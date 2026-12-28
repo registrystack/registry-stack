@@ -250,7 +250,7 @@ fn discovery_indexes_mapping_symbols_without_claiming_remote_evidence_types() {
 const DELIVERY: &str = r#"apiVersion: id.registrystack.org/formats/evidence/oid4vci-runtime/v1alpha1
 kind: EvidenceOid4vciRuntimeConfig
 credentialIssuer: https://issuer.example.test
-listener: {bind: 127.0.0.1:8081}
+listener: {bind: 127.0.0.1:8081, tlsTermination: loopback-plaintext}
 secretProviders: {file: {root: /run/secrets/delivery}}
 audit: {destination: stdout, hashKeyRef: secret:file/audit-hash-key}
 evidence: {baseUrl: 'https://evidence.example.test'}
@@ -298,7 +298,7 @@ fn wallet_delivery_key_reference_is_not_navigable_and_key_bytes_are_not_indexed(
 const VERIFIER: &str = r#"apiVersion: id.registrystack.org/formats/evidence/oid4vp-runtime/v1alpha1
 kind: EvidenceOid4vpRuntimeConfig
 publicBaseUrl: https://verifier.example.test
-listener: {bind: 127.0.0.1:8095}
+listener: {bind: 127.0.0.1:8095, tlsTermination: loopback-plaintext}
 secretProviders: {file: {root: /run/secrets/verifier}}
 audit: {destination: stdout, hashKeyRef: secret:file/audit-hash-key}
 clientIdentifiers:

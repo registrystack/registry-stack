@@ -379,9 +379,9 @@ fn with_metrics(harness: &Harness, metrics: &str, exposure: Option<&str>) {
         exposure.map_or_else(String::new, |value| format!("  networkExposure: {value}\n"));
     edit(
         harness,
-        "listener:\n  bind: 127.0.0.1:8095\n",
+        "listener:\n  bind: 127.0.0.1:8095\n  tlsTermination: loopback-plaintext\n",
         &format!(
-            "listener:\n  bind: 127.0.0.1:8095\nmetricsListener:\n  bind: \"{metrics}\"\n{exposure}"
+            "listener:\n  bind: 127.0.0.1:8095\n  tlsTermination: loopback-plaintext\nmetricsListener:\n  bind: \"{metrics}\"\n{exposure}"
         ),
     );
 }
@@ -494,6 +494,123 @@ async fn serve_revalidates_the_metrics_listener_before_any_socket_is_bound() {
         .await
         .unwrap_or_else(|_| panic!("{bind}: serve bound its sockets instead of refusing"));
         let error = served.expect_err("a mutated unsafe metrics listener is refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bind}");
+    }
+}
+
+fn with_listener(harness: &Harness, members: &str) {
+    edit(
+        harness,
+        "  bind: 127.0.0.1:8095\n  tlsTermination: loopback-plaintext\n",
+        members,
+    );
+}
+
+#[tokio::test]
+async fn a_listener_address_its_placement_does_not_allow_is_refused() {
+    const UPSTREAM: &str = "tlsTermination: operator-controlled-upstream";
+    for (bind, placement) in [
+        ("8.8.8.8:8095", UPSTREAM),
+        ("0.0.0.0:8095", UPSTREAM),
+        ("[::]:8095", UPSTREAM),
+        ("10.0.0.10:8095", "tlsTermination: loopback-plaintext"),
+        ("10.0.0.10:8095", "tlsTermination: development-loopback"),
+        (
+            "8.8.8.8:8095",
+            "tlsTermination: operator-controlled-upstream\n  networkExposure: container-private",
+        ),
+    ] {
+        let harness = Harness::new(&Options::default()).await;
+        with_listener(&harness, &format!("  bind: \"{bind}\"\n  {placement}\n"));
+        let offline = check_file(&harness.config_path, false, PRODUCTION).diagnostics;
+        let loaded = Oid4vpConfig::load(&harness.config_path, PRODUCTION)
+            .expect_err("the address is refused");
+        for diagnostics in [offline.as_slice(), loaded.diagnostics()] {
+            let [refusal] = diagnostics else {
+                panic!("{bind} {placement}: one refusal: {diagnostics:?}");
+            };
+            assert_eq!(refusal.code, "evidence.oid4vp.public-bind", "{bind}");
+            assert_eq!(refusal.path, "/listener/bind", "{bind}");
+            assert_eq!(refusal.source.as_ref().unwrap().line, Some(5), "{bind}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_listener_placement_loads() {
+    for (bind, placement) in [
+        ("127.0.0.1:8095", "tlsTermination: loopback-plaintext"),
+        ("127.0.0.1:8095", "tlsTermination: development-loopback"),
+        (
+            "10.0.0.10:8095",
+            "tlsTermination: operator-controlled-upstream",
+        ),
+        (
+            "0.0.0.0:8095",
+            "tlsTermination: operator-controlled-upstream\n  networkExposure: container-private",
+        ),
+    ] {
+        let harness = Harness::new(&Options::default()).await;
+        with_listener(&harness, &format!("  bind: {bind}\n  {placement}\n"));
+        assert_eq!(codes(&harness), Vec::<String>::new(), "{bind} {placement}");
+        let config = Oid4vpConfig::load(&harness.config_path, PRODUCTION)
+            .unwrap_or_else(|error| panic!("{bind} {placement}: {error}"));
+        assert_eq!(config.binding_fault(), None, "{bind} {placement}");
+    }
+}
+
+#[tokio::test]
+async fn a_listener_without_tls_termination_is_refused_where_it_stands() {
+    let harness = Harness::new(&Options::default()).await;
+    with_listener(&harness, "  bind: 127.0.0.1:8095\n");
+    let offline = check_file(&harness.config_path, false, PRODUCTION).diagnostics;
+    let loaded = Oid4vpConfig::load(&harness.config_path, PRODUCTION)
+        .expect_err("the missing member is refused");
+    for diagnostics in [offline.as_slice(), loaded.diagnostics()] {
+        let [missing] = diagnostics else {
+            panic!("one refusal: {diagnostics:?}");
+        };
+        assert_eq!(missing.code, "config.missing-key");
+        assert!(missing.path.starts_with("/listener"), "{missing:?}");
+        assert!(
+            format!("{} {}", missing.path, missing.message).contains("tlsTermination"),
+            "{missing:?}"
+        );
+        assert!(missing.source.as_ref().unwrap().line.is_some());
+    }
+}
+
+#[tokio::test]
+async fn an_unfilled_listener_member_defers_the_address_rule() {
+    for members in [
+        "  bind: ${EVIDENCE_OID4VP_TEST_UNSET_BIND}\n  tlsTermination: loopback-plaintext\n",
+        "  bind: 10.0.0.10:8095\n  tlsTermination: ${EVIDENCE_OID4VP_TEST_UNSET_TLS}\n",
+        "  bind: 8.8.8.8:8095\n  tlsTermination: ${EVIDENCE_OID4VP_TEST_UNSET_TLS}\n",
+        "  bind: 0.0.0.0:8095\n  tlsTermination: operator-controlled-upstream\n  networkExposure: ${EVIDENCE_OID4VP_TEST_UNSET_EXPOSURE}\n",
+    ] {
+        let harness = Harness::new(&Options::default()).await;
+        with_listener(&harness, members);
+        assert_eq!(codes(&harness), Vec::<String>::new(), "{members}");
+    }
+}
+
+#[tokio::test]
+async fn serve_revalidates_the_listener_address_before_any_socket_is_bound() {
+    use registry_evidence_oid4vp::service::{serve, VerifierService};
+
+    for bind in ["8.8.8.8:8095", "0.0.0.0:8095"] {
+        let harness = Harness::new(&Options::default()).await;
+        let mut config = harness.config();
+        config.listener.bind = bind.parse().expect("a socket address");
+        let service = std::sync::Arc::new(
+            VerifierService::load_with_clock(config, harness.clock())
+                .await
+                .expect("the service starts"),
+        );
+        // A service that does not refuse binds and stops at once.
+        let error = serve(service, std::future::ready(()))
+            .await
+            .expect_err("a listener address the placement does not allow is refused");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bind}");
     }
 }

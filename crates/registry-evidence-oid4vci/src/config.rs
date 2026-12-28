@@ -24,9 +24,9 @@ use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, Admitted, AuditKeyConfig,
     CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, ConfigBlockErrorKind,
     DeclaredPosture, DevelopmentClass, DevelopmentOnlyRefused, DevelopmentSetting,
-    DevelopmentWitness, Gated, JwksSource, ListenerNetworkExposure, MetricsBindError,
-    PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
-    SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
+    DevelopmentWitness, Gated, JwksSource, ListenerBind, ListenerNetworkExposure, MetricsBindError,
+    PostureReport, PrivateListenerConfig, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
+    RuntimeFileCheck, SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
 };
 use registry_platform_httputil::client::{
     valid_resource_uri, valid_scope_token, MAXIMUM_REQUESTED_SCOPES, MAXIMUM_REQUESTED_SCOPE_BYTES,
@@ -362,6 +362,10 @@ impl schemars::JsonSchema for AdmittedAlgorithmSchema {
 #[derive(Debug, Eq, PartialEq)]
 pub struct ListenerConfig {
     pub bind: SocketAddr,
+    /// Where TLS ends, which decides the addresses `bind` may name.
+    pub tls_termination: registry_platform_config::TlsTermination,
+    /// `container-private` additionally permits the wildcard address.
+    pub network_exposure: registry_platform_config::ListenerNetworkExposure,
     pub maximum_request_bytes: u32,
     pub request_timeout_milliseconds: u64,
 }
@@ -617,7 +621,11 @@ impl DeliveryConfig {
     /// configuration assembled in code is held to the rule the file is.
     pub(crate) fn binding_fault(&self) -> Option<&'static str> {
         binding_findings(
-            self.listener.bind,
+            PrivateListenerConfig {
+                bind: ListenerBind(self.listener.bind),
+                tls_termination: self.listener.tls_termination,
+                network_exposure: self.listener.network_exposure,
+            },
             self.metrics_listener
                 .as_ref()
                 .map(|metrics| (metrics.bind, metrics.network_exposure)),
@@ -806,10 +814,11 @@ impl AuditDocument {
 pub struct ListenerDocument {
     /// `bind`: the socket address the listener binds, with a fixed non-zero
     /// port: the published origin's port when the process serves it directly,
-    /// or the private port the TLS proxy forwards to.
+    /// or the private port the TLS proxy forwards to. `tlsTermination` and
+    /// `networkExposure` decide which addresses it may name.
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/listener"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
-    pub address: registry_platform_config::ListenerConfig,
+    pub address: PrivateListenerConfig,
     /// The largest request body accepted, in bytes. A limit no wallet request
     /// can survive leaves the service reporting itself ready while every
     /// request fails.
@@ -1233,7 +1242,7 @@ impl DeliveryDocument {
         let mut findings = Vec::new();
         self.transport_findings(&mut findings);
         findings.extend(binding_findings(
-            self.listener.address.bind.socket_addr(),
+            self.listener.address,
             self.metrics_listener
                 .map(|metrics| (metrics.bind.socket_addr(), metrics.network_exposure)),
         ));
@@ -1459,6 +1468,8 @@ impl DeliveryDocument {
             credential_issuer,
             listener: ListenerConfig {
                 bind: self.listener.address.bind.socket_addr(),
+                tls_termination: self.listener.address.tls_termination,
+                network_exposure: self.listener.address.network_exposure,
                 maximum_request_bytes: self.listener.maximum_request_bytes.get(),
                 request_timeout_milliseconds: self.listener.request_timeout_milliseconds.get(),
             },
@@ -1751,17 +1762,28 @@ const LISTENER_PORT_ACTION: &str = "Bind the listener to a fixed non-zero port: 
 /// nobody, because neither the published origin nor a proxy can name it. The
 /// metrics listener is a distinct private binding.
 fn binding_findings(
-    listener: SocketAddr,
+    listener: PrivateListenerConfig,
     metrics: Option<(SocketAddr, ListenerNetworkExposure)>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
-    if listener.port() == 0 {
+    if listener.bind.socket_addr().port() == 0 {
         findings.push(Finding::error(
             "evidence.oid4vci.listener-port",
             "/listener/bind",
             "the listener port must be fixed and non-zero, because wallets reach it through the published origin",
             LISTENER_PORT_ACTION,
         ));
+    }
+    if !listener.is_valid() {
+        findings.push(
+            Finding::error(
+                "evidence.oid4vci.public-bind",
+                "/listener/bind",
+                "listener.bind is not allowed for its tlsTermination and networkExposure",
+                "Bind a loopback address for loopback-plaintext or development-loopback, or a private address behind operator-controlled-upstream. A wildcard address also needs networkExposure: container-private.",
+            )
+            .reading(&["/listener/tlsTermination", "/listener/networkExposure"]),
+        );
     }
     let Some((metrics, exposure)) = metrics else {
         return findings;
@@ -1787,7 +1809,10 @@ fn binding_findings(
             .reading(&["/metricsListener/networkExposure"]),
         ),
     }
-    if let Err(cause) = check_metrics_bind_apart(metrics, &[("delivery listener", listener)]) {
+    if let Err(cause) = check_metrics_bind_apart(
+        metrics,
+        &[("delivery listener", listener.bind.socket_addr())],
+    ) {
         findings.push(
             Finding::error(
                 "evidence.oid4vci.metrics-shared-binding",
@@ -1868,6 +1893,8 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["offers", "issuers", _, "issuer"]
         | ["offers", "issuers", _, "jwksSource", "uri"] => "https://deferred.invalid",
         ["listener", "bind"] => "127.0.0.1:8090",
+        ["listener", "tlsTermination"] => "operator-controlled-upstream",
+        ["listener", "networkExposure"] => "private-address",
         ["metricsListener", "bind"] => "127.0.0.1:9090",
         ["metricsListener", "networkExposure"] => "private-address",
         ["validationMode"] => "strict",
@@ -1898,6 +1925,7 @@ kind: EvidenceOid4vciRuntimeConfig
 credentialIssuer: https://wallet.example.org
 listener:
   bind: 127.0.0.1:8090
+  tlsTermination: loopback-plaintext
 secretProviders:
   file:
     root: /run/secrets/evidence-oid4vci
@@ -3063,7 +3091,7 @@ store:
             .source
             .as_ref()
             .expect("the finding is positioned");
-        assert_eq!(source.line, Some(33));
+        assert_eq!(source.line, Some(34));
     }
 
     #[test]
@@ -3108,9 +3136,9 @@ store:
 
     fn with_metrics(listener: &str, metrics: &str) -> String {
         VALID.replace(
-            "listener:\n  bind: 127.0.0.1:8090\n",
+            "listener:\n  bind: 127.0.0.1:8090\n  tlsTermination: loopback-plaintext\n",
             &format!(
-                "listener:\n  bind: \"{listener}\"\nmetricsListener:\n  bind: \"{metrics}\"\n"
+                "listener:\n  bind: \"{listener}\"\n  tlsTermination: loopback-plaintext\nmetricsListener:\n  bind: \"{metrics}\"\n"
             ),
         )
     }
@@ -3144,7 +3172,11 @@ store:
     /// wildcard refusal points at `container-private`.
     #[test]
     fn a_metrics_refusal_names_its_cause_and_remedy() {
-        let listener: SocketAddr = "127.0.0.1:8090".parse().unwrap();
+        let listener = PrivateListenerConfig {
+            bind: ListenerBind("127.0.0.1:8090".parse().unwrap()),
+            tls_termination: registry_platform_config::TlsTermination::LoopbackPlaintext,
+            network_exposure: ListenerNetworkExposure::PrivateAddress,
+        };
         for (metrics, remedy, names_container_private) in [
             ("0.0.0.0:9090", "container-private", true),
             ("[::]:9090", "container-private", true),
@@ -3641,5 +3673,96 @@ store:
             config.binding_fault(),
             Some("the metrics listener must bind a loopback or private address")
         );
+    }
+
+    /// The listener block of `VALID` with these members.
+    fn with_listener(members: &str) -> String {
+        VALID.replace(
+            "  bind: 127.0.0.1:8090\n  tlsTermination: loopback-plaintext\n",
+            members,
+        )
+    }
+
+    #[test]
+    fn a_listener_address_its_placement_does_not_allow_is_refused() {
+        const UPSTREAM: &str = "tlsTermination: operator-controlled-upstream";
+        for (bind, placement) in [
+            ("8.8.8.8:8090", UPSTREAM),
+            ("0.0.0.0:8090", UPSTREAM),
+            ("[::]:8090", UPSTREAM),
+            ("10.0.0.10:8090", "tlsTermination: loopback-plaintext"),
+            ("10.0.0.10:8090", "tlsTermination: development-loopback"),
+            (
+                "8.8.8.8:8090",
+                "tlsTermination: operator-controlled-upstream\n  networkExposure: container-private",
+            ),
+        ] {
+            let text = with_listener(&format!("  bind: \"{bind}\"\n  {placement}\n"));
+            let offline = check(&text, false).diagnostics;
+            let loaded = load_from(&text).expect_err("the address is refused");
+            for diagnostics in [offline.as_slice(), loaded.diagnostics()] {
+                let [refusal] = diagnostics else {
+                    panic!("{bind} {placement}: one refusal: {diagnostics:?}");
+                };
+                assert_eq!(refusal.code, "evidence.oid4vci.public-bind", "{bind}");
+                assert_eq!(refusal.path, "/listener/bind", "{bind}");
+                assert_eq!(refusal.source.as_ref().unwrap().line, Some(5), "{bind}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_listener_placement_loads() {
+        for (bind, placement) in [
+            ("127.0.0.1:8090", "tlsTermination: loopback-plaintext"),
+            ("127.0.0.1:8090", "tlsTermination: development-loopback"),
+            (
+                "10.0.0.10:8090",
+                "tlsTermination: operator-controlled-upstream",
+            ),
+            (
+                "0.0.0.0:8090",
+                "tlsTermination: operator-controlled-upstream\n  networkExposure: container-private",
+            ),
+        ] {
+            let text = with_listener(&format!("  bind: {bind}\n  {placement}\n"));
+            let offline = check(&text, false).diagnostics;
+            assert!(offline.is_empty(), "{bind} {placement}: {offline:?}");
+            let config = load_from(&text)
+                .unwrap_or_else(|error| panic!("{bind} {placement}: {error}"));
+            assert_eq!(config.binding_fault(), None, "{bind} {placement}");
+        }
+    }
+
+    #[test]
+    fn a_listener_without_tls_termination_is_refused_where_it_stands() {
+        let text = with_listener("  bind: 127.0.0.1:8090\n");
+        let offline = check(&text, false).diagnostics;
+        let loaded = load_from(&text).expect_err("the missing member is refused");
+        for diagnostics in [offline.as_slice(), loaded.diagnostics()] {
+            let [missing] = diagnostics else {
+                panic!("one refusal: {diagnostics:?}");
+            };
+            assert_eq!(missing.code, "config.missing-key");
+            assert!(missing.path.starts_with("/listener"), "{missing:?}");
+            assert!(
+                format!("{} {}", missing.path, missing.message).contains("tlsTermination"),
+                "{missing:?}"
+            );
+            assert!(missing.source.as_ref().unwrap().line.is_some());
+        }
+    }
+
+    #[test]
+    fn an_unfilled_listener_member_defers_the_address_rule() {
+        for members in [
+            "  bind: ${EVIDENCE_OID4VCI_TEST_UNSET_BIND}\n  tlsTermination: loopback-plaintext\n",
+            "  bind: 10.0.0.10:8090\n  tlsTermination: ${EVIDENCE_OID4VCI_TEST_UNSET_TLS}\n",
+            "  bind: 8.8.8.8:8090\n  tlsTermination: ${EVIDENCE_OID4VCI_TEST_UNSET_TLS}\n",
+            "  bind: 0.0.0.0:8090\n  tlsTermination: operator-controlled-upstream\n  networkExposure: ${EVIDENCE_OID4VCI_TEST_UNSET_EXPOSURE}\n",
+        ] {
+            let offline = check(&with_listener(members), false).diagnostics;
+            assert!(offline.is_empty(), "{members}: {offline:?}");
+        }
     }
 }

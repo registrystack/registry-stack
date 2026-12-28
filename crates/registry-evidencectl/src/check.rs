@@ -31,32 +31,14 @@ pub(crate) fn target_explicit_settings(
     let file = path.to_string_lossy();
     let document = Reader::new(file.as_ref()).read(&bytes, &Expect::one(&TARGET))?;
     let projection = document.to_json_value();
-    let mut defaults = Vec::new();
     let (_, settings) = collect_posture_settings(|| {
         if let Some(issuers) = projection.pointer(ISSUERS).and_then(Value::as_object) {
-            for (id, entry) in issuers {
-                let Some(entry) = entry.as_object() else {
-                    continue;
-                };
+            for id in issuers.keys() {
                 let pointer = format!("{ISSUERS}/{}", escape_pointer_segment(id));
                 let _ = document.decode_at::<TargetIssuerEndpoint>(&format!("{pointer}/issuer"));
                 let _ = document
                     .decode_at::<TargetIssuerEndpoint>(&format!("{pointer}/jwksSource/uri"));
-                let clients_pointer = format!("{pointer}/allowedClients");
-                if entry.get("allowedClients").is_none() {
-                    let position = document.span_of(&pointer).map(|span| span.start);
-                    defaults.push(registry_cli_report::ExplicitSettingLine {
-                        code: "platform.posture.unrestricted-clients".to_owned(),
-                        file: Some(file.to_string()),
-                        pointer: Some(clients_pointer),
-                        line: position.map(|position| position.line),
-                        column: position.map(|position| position.column),
-                        summary: "This issuer entry admits a token from every client this issuer signs for"
-                            .to_owned(),
-                    });
-                } else {
-                    let _ = document.decode_at::<AllowedClients>(&clients_pointer);
-                }
+                let _ = document.decode_at::<AllowedClients>(&format!("{pointer}/allowedClients"));
                 let _ = document
                     .decode_at::<Stated<AccessTokenType>>(&format!("{pointer}/accessTokenType"));
                 let _ =
@@ -72,7 +54,6 @@ pub(crate) fn target_explicit_settings(
         .explicit
         .iter()
         .map(|setting| registry_cli_report::ExplicitSettingLine::from_found(setting, Some(&file)))
-        .chain(defaults)
         .collect())
 }
 

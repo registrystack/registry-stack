@@ -601,7 +601,7 @@ fn target_collision_report_counts_the_file_and_points_to_both_authored_keys() {
         .expect("the connection collision is reported");
     assert_eq!(diagnostic.path, "/connections/synthetic_register");
     let source = diagnostic.source.as_ref().expect("primary source position");
-    assert_eq!((source.line, source.column), (Some(42), Some(3)));
+    assert_eq!((source.line, source.column), (Some(44), Some(3)));
     assert_eq!(diagnostic.related.len(), 1);
     assert_eq!(
         diagnostic.related[0].path,
@@ -609,7 +609,7 @@ fn target_collision_report_counts_the_file_and_points_to_both_authored_keys() {
     );
     assert_eq!(
         (diagnostic.related[0].line, diagnostic.related[0].column),
-        (Some(35), Some(3))
+        (Some(37), Some(3))
     );
 }
 
@@ -1331,6 +1331,66 @@ fn target_identifiers_and_protocol_constants_keep_their_meaning() {
         &invalid,
         "/authentication/oidc/issuers/primary/algorithms/0",
     );
+}
+
+/// A target issuer states which clients it admits. An omitted member is
+/// refused, never read as admission of every client (CFG-EMPTY-3).
+#[test]
+fn a_target_issuer_states_its_allowed_clients() {
+    let schema = schema(TARGET_SCHEMA_FILE);
+    let issuer = "/authentication/oidc/issuers/primary";
+    let mut document = yaml_as_json(NORMALIZED_TARGET);
+    let mut omitted = document.pointer(issuer).unwrap().clone();
+    omitted.as_object_mut().unwrap().remove("allowedClients");
+    let refusal = |entry: Value| {
+        let mut document = document.clone();
+        *document.pointer_mut(issuer).unwrap() = entry;
+        assert!(!schema.is_valid(&document));
+        let report = target::read_target("target.yaml", &serde_json::to_vec(&document).unwrap())
+            .expect_err("a target without a client decision is refused");
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one refusal: {report:?}");
+        };
+        assert!(diagnostic.source.is_some(), "{diagnostic:?}");
+        diagnostic.clone()
+    };
+
+    let missing = refusal(omitted.clone());
+    assert_eq!(missing.code, "config.missing-key");
+    // The shared reader places a missing member at the mapping that lacks it.
+    assert_eq!(missing.path, issuer);
+    assert_eq!(
+        missing.message,
+        "the required member `allowedClients` is missing"
+    );
+    assert_eq!(
+        missing.suggested_action,
+        "Add `allowedClients`: list the OAuth clients whose access tokens are admitted, or write unrestricted to admit every client the issuer signs for."
+    );
+
+    let mut empty = omitted.clone();
+    empty["allowedClients"] = serde_json::json!([]);
+    let empty = refusal(empty);
+    assert_eq!(empty.code, "config.invalid-value");
+    assert_eq!(empty.path, format!("{issuer}/allowedClients"));
+    assert_eq!(
+        empty.message,
+        "expected unrestricted or a non-empty list of admitted values"
+    );
+
+    let mut unrestricted = omitted.clone();
+    unrestricted["allowedClients"] = serde_json::json!("unrestricted");
+    *document.pointer_mut(issuer).unwrap() = unrestricted.clone();
+    assert!(schema.is_valid(&document));
+    let target = target::read_target("target.yaml", &serde_json::to_vec(&document).unwrap())
+        .expect("the explicit keyword reads")
+        .value;
+    let mut governed = omitted;
+    governed["allowedClients"] = serde_json::json!("unrestricted");
+    governed["revokedKeyIds"] = serde_json::json!([]);
+    let mut expected = document["authentication"].clone();
+    expected["oidc"]["issuers"]["primary"] = governed;
+    assert_eq!(target.authentication.governed_value().unwrap(), expected);
 }
 
 #[test]

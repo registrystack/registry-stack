@@ -3,7 +3,8 @@ kind: PlatformIdentityFacts
 product: evidence
 issuer: http://127.0.0.1:8082
 audience: urn:example:resource:standalone-evidence
-allowedClients: unrestricted
+allowedClients:
+- example-caller
 claims:
   evidence_audience: string
   evidence_tags: string-array

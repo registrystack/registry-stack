@@ -611,6 +611,12 @@ within 512 Unicode characters and without whitespace or control characters. It
 names the signer and is never fetched. The OIDC issuer and connection origins
 use their separate network URL rules.
 
+Every entry of `authentication.oidc.issuers` states `allowedClients`: a list of
+the client identifiers whose access tokens it admits, or the word
+`unrestricted`. The reader refuses an omitted member and an empty list.
+`unrestricted` admits every client the issuer signs for, and `check` reports it
+as an explicit production setting.
+
 Optional `assertionIssuers` maps external client identifiers, preserved exactly,
 to the issuer strings they may assert. Omitted,
 any token carrying `registry_assertion_issuer` is refused. A present map has

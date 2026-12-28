@@ -167,7 +167,7 @@ mod tests {
             "apiVersion": OID4VP_RUNTIME_API_VERSION,
             "kind": OID4VP_RUNTIME_KIND,
             "publicBaseUrl": "https://verifier.example.org",
-            "listener": {"bind": "127.0.0.1:8095"},
+            "listener": {"bind": "127.0.0.1:8095", "tlsTermination": "loopback-plaintext"},
             "secretProviders": {"file": {"root": "/run/secrets/evidence-oid4vp"}},
             "audit": {
                 "destination": "file",
@@ -240,6 +240,12 @@ mod tests {
             !schema.is_valid(&document)
         };
         assert!(refused(&|document| document["version"] = Value::from(1)));
+        assert!(refused(&|document| {
+            document["listener"]
+                .as_object_mut()
+                .unwrap()
+                .remove("tlsTermination");
+        }));
         // The Evidence key rule refuses the Compose mount policy, so the
         // published contract does not offer it.
         assert!(refused(&|document| {

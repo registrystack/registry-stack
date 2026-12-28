@@ -2279,7 +2279,7 @@ mod tests {
             "apiVersion: {OID4VCI_RUNTIME_API_VERSION}\n\
              kind: {OID4VCI_RUNTIME_KIND}\n\
              credentialIssuer: https://wallet.example.org\n\
-             listener:\n  bind: 127.0.0.1:{port}\n\
+             listener:\n  bind: 127.0.0.1:{port}\n  tlsTermination: loopback-plaintext\n\
              secretProviders:\n  file:\n    root: {root}\n\
              audit:\n  destination: file\n  path: {root}/audit.jsonl\n  retentionDays: 90\n  hashKeyRef: secret:file/audit-hash-key\n\
              evidence:\n  baseUrl: https://evidence.example.org\n\
@@ -7029,6 +7029,22 @@ mod tests {
                 .await
                 .expect_err("a mutated unsafe metrics listener is refused");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[tokio::test]
+    async fn serve_revalidates_the_listener_address_before_any_socket_is_bound() {
+        for bind in ["8.8.8.8:8090", "0.0.0.0:8090"] {
+            let directory = canonical_tempdir();
+            let mut config = load_deployment(directory.path());
+            config.listener.bind = bind.parse().expect("a socket address");
+            let (service, _) = wired_service_over(config);
+
+            // A service that does not refuse binds and stops at once.
+            let error = serve(service, std::future::ready(()))
+                .await
+                .expect_err("a listener address the placement does not allow is refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{bind}");
         }
     }
 

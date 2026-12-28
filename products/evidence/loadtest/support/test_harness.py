@@ -299,6 +299,10 @@ class EvidenceHarnessTests(unittest.TestCase):
                 "origin: http://127.0.0.1:4711",
                 (project / "local-target.yaml").read_text(),
             )
+            self.assertIn(
+                "allowedClients:\n        - loadtest-001\n        - loadtest-002\n        - loadtest-003\n        maximum",
+                (project / "local-target.yaml").read_text(),
+            )
             self.assertFalse((project / "access").exists())
             # The local target names this file, so `check` needs it. The run compiles
             # its own authority from the plan.

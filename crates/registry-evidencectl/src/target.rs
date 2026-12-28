@@ -249,6 +249,7 @@ pub(crate) fn create_local_target(
                 "audience": "urn:example:audience:local-evidence",
                 "accessTokenType": "at+jwt", "algorithms": ["ES256"],
                 "jwksSource": {"type": "uri", "uri": "http://127.0.0.1:8081/oauth2/jwks"},
+                "allowedClients": "unrestricted",
                 "maximumTokenLifetimeSeconds": 300
             }},
             "principalClaim": "sub", "requesterTagsClaim": "evidence_tags",

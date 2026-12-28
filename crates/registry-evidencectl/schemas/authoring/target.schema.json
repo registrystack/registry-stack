@@ -249,7 +249,8 @@
           "type": "boolean"
         },
         "allowedClients": {
-          "$ref": "#/$defs/TargetAdmissionGate"
+          "$ref": "#/$defs/TargetAdmissionGate",
+          "description": "The OAuth clients whose access tokens this issuer entry admits.\nRequired: a list of client identifiers, or `unrestricted`.\n`unrestricted` admits every client the issuer signs for and is reported\nas an explicit production setting."
         },
         "assertionIssuers": {
           "additionalProperties": {
@@ -315,7 +316,8 @@
         "audience",
         "jwksSource",
         "algorithms",
-        "maximumTokenLifetimeSeconds"
+        "maximumTokenLifetimeSeconds",
+        "allowedClients"
       ],
       "type": "object"
     },

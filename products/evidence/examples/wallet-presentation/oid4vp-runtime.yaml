@@ -10,6 +10,7 @@ kind: EvidenceOid4vpRuntimeConfig
 publicBaseUrl: https://verifier.example.org
 listener:
   bind: 127.0.0.1:8095
+  tlsTermination: loopback-plaintext
 secretProviders:
   file:
     root: /run/secrets/wallet-verifier
