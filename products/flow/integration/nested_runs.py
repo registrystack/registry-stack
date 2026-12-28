@@ -213,8 +213,8 @@ def install(args, root, stack):
     return host, owners, pins["licence_renewal"]
 
 
-def building(owners, key="", **options):
-    return owners.request("breg", "/v1/records/buildings" + key + "?accessProfile=licensing_clerk",
+def building(owners, suffix="", **options):
+    return owners.request("breg", "/v1/records/buildings" + suffix + "?accessProfile=licensing_clerk",
                           "clerk", **options)
 
 
