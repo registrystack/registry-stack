@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/adapter/profile/profile.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/adapter/profile/v1alpha1
+kind: AdapterProfile
+id: inspection
+version: "1"
+operations:
+  - id: inspection
+    method: POST
+    path: /v1/inspection/{type}
+    pathParameters: [type]
+    recordTypeParameter: type
+    successStatus: 201
+    requestEnvelope: '{"request": {{record}}}'
+    responseEnvelope: '{"receipt": {{record}}}'
+  - id: lookup
+    method: GET
+    path: /v1/inspection/{type}/by-request/{key}
+    pathParameters: [type, key]
+    recordTypeParameter: type
+    recordIdParameter: key
+    responseEnvelope: '{"receipt": {{record}}}'
+  - id: settle
+    method: PUT
+    path: /v1/inspection/{type}/by-request/{key}/settle
+    pathParameters: [type, key]
+    recordTypeParameter: type
+    recordIdParameter: key
+    requestEnvelope: '{"request": {{record}}}'
+    responseEnvelope: '{"receipt": {{record}}}'
+problems:
+  - code: inspection.absent
+    status: 404
+    title: Receipt unavailable
+    classes: [outcome.not-found]
+  - code: inspection.unavailable
+    status: 502
+    title: No definitive reply
+    classes: [upstream, breaker.open, throttle.rejected, loop.maximum-iterations-reached, validation, conversion.unmapped, aggregation.duplicate, script, budget.exhausted, credential.rejected, disclosure.violation, egress.refused, outcome]
+  - code: inspection.request
+    status: 400
+    title: Request refused
+    classes: [facade]
+problemEnvelope: '{"code":"{{problemCode}}","status":{{status}}}'
