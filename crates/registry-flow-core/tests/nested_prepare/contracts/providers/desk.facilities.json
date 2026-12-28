@@ -1,0 +1,28 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "desk.facilities",
+  "version": "1",
+  "requests": {
+    "inspect": {
+      "version": "1",
+      "fields": {
+        "buildings": {
+          "type": "collection", "basis": "confirmed",
+          "identity": "building", "maximumItems": 3, "maximumBytes": 16384,
+          "items": {
+            "building": {"type": "reference", "resource": {"source": "desk.facilities", "kind": "record", "name": "building"}, "basis": "confirmed"},
+            "exits": {
+              "type": "collection", "basis": "confirmed",
+              "identity": "exit", "maximumItems": 32, "maximumBytes": 4096,
+              "items": {
+                "exit": {"type": "reference", "resource": {"source": "desk.facilities", "kind": "record", "name": "exit"}, "basis": "confirmed"},
+                "accessible": {"type": "boolean", "basis": "confirmed"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
