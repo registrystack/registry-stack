@@ -69,6 +69,15 @@ Lookups and batch Get take a JSON body over `POST`.
 `/health` and `/ready` also answer `HEAD`.
 Successful `GET /v1/registry` responses carry `Registry-Engine-Version` (omitted on concealed `404`).
 
+Before using a Proposal operation, check the response to `GET /v1/registry` with the caller's access profile.
+An authenticated caller with a visible Proposal Get can receive `Registry-Proposal-Status: submission-v1` to observe a specific submission.
+A caller who can start a Proposal or use one of its transitions can receive `Registry-Proposal-Settlement: by-key-v1` for recovery using the original request key.
+The Rust client requires a single matching header for each capability.
+Check the grant for the selected Action or Proposal separately. A missing header leaves that capability unavailable.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs, registry_metadata();
+    crates/registry-breg-client/src/response.rs, supports_proposal_settlement(), supports_proposal_observation(). */}
+
 <ApiReferenceTable id="routes" />
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, route_set(), probe_routes(), record_schema(), registry_metadata();
