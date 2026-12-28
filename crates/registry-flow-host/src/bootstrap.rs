@@ -189,7 +189,10 @@ impl Site {
             for grant in provider.operations.values() {
                 let external = grant.external();
                 if !grant.valid_token()
-                    || (external || grant.maximum_concurrent.is_some()) && envelope != ENVELOPE_V2
+                    || (external
+                        || grant.maximum_concurrent.is_some()
+                        || grant.reconciliation_role.is_some())
+                        && envelope != ENVELOPE_V2
                 {
                     return Err(Error::Incompatible);
                 }
@@ -652,6 +655,26 @@ impl Owner for Dispatch {
         bound.owner.completion_field(&selected)
     }
 
+    fn reconciliation_role(&self, request: &Invocation) -> Option<&str> {
+        // Require both the originally approved operation and its current installation.
+        self.owner(request).ok()?;
+        let bound = self.by_revision.get()?.get(&request.binding_revision)?;
+        let original = bound.prior.as_deref().unwrap_or(&self.site);
+        let role = original
+            .grant(&request.operation)
+            .ok()?
+            .reconciliation_role
+            .as_ref()?;
+        (self
+            .site
+            .grant(&request.operation)
+            .ok()?
+            .reconciliation_role
+            .as_ref()
+            == Some(role))
+        .then_some(role.as_str())
+    }
+
     fn access_profile(&self, operation: &str) -> Option<&str> {
         Some(self.site.grant(operation).ok()?.profile.as_str())
     }
@@ -742,7 +765,8 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
         }
         for (name, grant) in &provider.operations {
             let present = installed.operations.get(name).ok_or(Error::Denied)?;
-            if grant.role != present.role
+            if grant.reconciliation_role != present.reconciliation_role
+                || grant.role != present.role
                 || grant.profile != present.profile
                 || grant.token_ref.as_ref().map(|r| r.as_str())
                     != present.token_ref.as_ref().map(|r| r.as_str())

@@ -99,6 +99,10 @@ fn ceiling(base: u32, requested: Option<u32>) -> Result<u32> {
 }
 
 impl Config {
+    pub(crate) fn unguarded_write(&self) -> bool {
+        self.enabled && self.effect == Effect::Write && self.protocol.is_none()
+    }
+
     pub(crate) fn allows_request(&self, op: &registry_flow_core::Operation) -> bool {
         self.enabled
             && op.purpose == self.purpose
