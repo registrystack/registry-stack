@@ -59,6 +59,7 @@ async fn main() -> ExitCode {
                 &cli.installation,
                 cli.posture.as_deref(),
                 local_id_map,
+                |_| Vec::new(),
             )
         }
         (Command::Catalogue { service }, None) => {

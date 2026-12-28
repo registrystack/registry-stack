@@ -917,6 +917,22 @@ class LimitSweepTest(unittest.TestCase):
         self.assertTrue(runner.only_format_refuses(schema, spot, "2026-01-01x"))
         self.assertFalse(runner.only_format_refuses(schema, spot, "2026-01-02"))
 
+    def test_an_expression_a_deployment_fills_is_neither_judged_nor_changed(self) -> None:
+        text = LIMIT_EXAMPLE.replace("name: ", 'name: "${NAME:?Set the name}" # ', 1)
+        self.assertIn("${NAME", text)
+        anything = limit_rules(pattern=".*", most=100)
+        sweep = self.sweep("enumeration", limit_rules(), {**anything, "modes": [*limit_rules()["modes"], "fastx"]}, text)
+        self.assertEqual({read["name"] for read in self.reads}, {"${NAME:?Set the name}"})
+        self.assertEqual(len(sweep.problems), 1)
+        self.assertIn("/mode: the schema refuses a value it does not list", sweep.problems[0])
+        self.assertEqual(self.sweep("textLength", limit_rules(), anything, text).problems, [])
+        wrong = text.replace("mode: fast", "mode: other")
+        self.assertNotEqual(wrong, text)
+        self.assertEqual(
+            self.sweep("textLength", limit_rules(), anything, wrong).problems,
+            ["the schema refuses the example the check accepts"],
+        )
+
     def test_edits_replace_flow_and_block_values_in_place(self) -> None:
         text = "rooms:\n  main:\n    size: 3\nlist: [a]\ntext: |\n  one\n  two\nend: 1\n"
         root = yaml.compose(text)

@@ -30,6 +30,7 @@ async fn main() -> ExitCode {
                 &runtime,
                 posture.as_deref(),
                 |_| false,
+                registry_flow::runtime::check,
             )
         }
         Command::Worker(command) => command,

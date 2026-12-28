@@ -1525,6 +1525,11 @@ def reader_code(code: str) -> bool:
     return code.startswith("config.") and "duplicate" not in code and not code.startswith("config.substitution")
 
 
+def unfilled(value: Any) -> bool:
+    """Whether a text holds a `${...}` expression, which the reader fills before it decodes."""
+    return isinstance(value, str) and "${" in value
+
+
 class LimitSweep:
     """One `limits` case against one staged format."""
 
@@ -1543,7 +1548,9 @@ class LimitSweep:
         self.unstated: list[str] = []
 
     def valid(self, probes: list[Probe]) -> bool:
-        return self.validator.is_valid(with_values(self.document, probes))
+        """The schema's verdict, which cannot judge an expression a deployment fills."""
+        errors = self.validator.iter_errors(with_values(self.document, probes))
+        return all(unfilled(error.instance) for error in errors)
 
     def run(self) -> "LimitSweep":
         if not self.valid([]):
@@ -1551,6 +1558,8 @@ class LimitSweep:
             return self
         accepted, refused = [], []
         for spot in self.spots:
+            if unfilled(spot.value):
+                continue
             nodes = [self.validator.evolve(schema=node) for node in spot.schemas]
 
             def accepts(value: Any, nodes: list[Any] = nodes) -> bool:
