@@ -754,16 +754,37 @@ exchange. Declared empty Casework 404 and 410 refusals throw a
 These replies carry a valid `traceparent` and omit both the body and
 `Content-Type`. Inspect the status when `problem` is absent.
 
-Operations declaring `Idempotency-Key` send your `idempotencyKey` or a generated
-UUID. The receipt lookups, Messaging `readMessageReceipt` and Scheduling
-`readAppointmentReceipt`, are the only calls that require the original key.
-The generator lists them by contract and route, and stops when a keyed
-operation that looks like a read is not listed. Other operations send no
-idempotency header. The answer
+Writes declaring `Idempotency-Key` use your `idempotencyKey` or a generated
+UUID by default. Operations without that header send no key. The answer
 and error include the key the call used or would have sent. `outcomeUnknown`
 marks a dispatched mutation whose outcome could not be established, including
 a transport failure, 5xx, or unreadable success. Failures before dispatch and
 4xx responses leave it false.
+
+For receipt reads, always pass the original `idempotencyKey` to `client.call`.
+The client never generates a replacement key for a read.
+The generator lists dedicated receipt reads by contract and route and
+stops if it finds an unlisted keyed read.
+
+| Product | Operation | What to send with the key |
+| --- | --- | --- |
+| Casework | `lookupReviewAcceptance` | The original submission digest in `headers['Registry-Review-Submission-Digest']` |
+| Document Store | `readDocumentReservationReceipt` | The original reservation body |
+| Document Store | `readDocumentGrantReceipt` | The original `path.documentId` and grant body |
+| Messaging | `readMessageReceipt` | The original message submission body |
+| Scheduling | `readAppointmentReceipt` | The original appointment creation body |
+
+For a BReg immediate Action, keep the original target, access profile,
+command (including preconditions) and key. Use `client.call` on the same
+Action operation with `body: { lookupReceipt: command }` or, where supported,
+`body: { observeReceipt: command }`. Both read without invoking the Action.
+An observation can return 409 `action.receipt-absent` while the original
+write is still in flight. A read's `outcomeUnknown: false` describes the read
+alone. The write may still commit.
+
+An exact replay of a BReg write returns its retained receipt. A changed
+request under the same key receives 409 `idempotency.key-reused`. Use a new
+key if you recompute the input and start a new write.
 
 A call that cannot be built throws `TypeError` before anything is sent. Examples
 are a missing path value, an undeclared media type, or a receipt lookup without
@@ -773,12 +794,6 @@ Operations that a Standard Webhooks signature authenticates, such as
 Coordinator `admitEvent` and the `receiveReviewCompletion` routes, take the
 exact signed body as a `Uint8Array` and send those bytes unchanged. The client
 asks for no token and sends no bearer credential on them.
-
-Persist the original body, target, profile, preconditions and key for BReg
-replay. An exact replay returns the retained receipt. A changed request under
-the same key receives 409 `idempotency.key-reused`. Use a new key if you
-recompute the input and start a new write. Scheduling and Messaging receipt
-lookups require the original key and request.
 
 For unkeyed operations, use the route's recovery behavior.
 

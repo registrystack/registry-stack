@@ -5,6 +5,28 @@ import { Client, type Operations } from '../generated/casework.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const request = { requestId: id }
+test('acceptance recovery reads with the original submission key and digest', async () => {
+  const digest = 'sha256:' + 'a'.repeat(64)
+  const headers = { 'Registry-Review-Submission-Digest': digest }
+  const requests: unknown[] = []
+  let tokens = 0
+  const client = new Client(new Transport({
+    baseUrl: 'https://casework.example.test', token: () => { tokens++; return 'fixture' },
+    fetch: async (url, init, operation) => {
+      const sent = new Headers(init?.headers)
+      requests.push([new URL(String(url)).pathname, init?.method, operation?.mutating,
+        sent.get('idempotency-key'), sent.get('registry-review-submission-digest')])
+      return new Response(null, { status: 503 })
+    },
+  }))
+  await assert.rejects(client.call('lookupReviewAcceptance', { headers } as never),
+    { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' })
+  assert.equal(tokens, 0)
+  await assert.rejects(client.call('lookupReviewAcceptance', { headers, idempotencyKey: 'original' }),
+    { kind: 'unreachable', status: 503, outcomeUnknown: false })
+  assert.deepEqual(requests, [['/v1/review-submissions/acceptance', 'GET', false, 'original', digest]])
+})
+
 test('redelivery targets one observed generation and never retries an uncertain write', async () => {
   const sent: Request[] = []
   const c = new Client(new Transport({

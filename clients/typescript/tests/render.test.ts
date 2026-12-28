@@ -80,16 +80,19 @@ test('Render decodes an invalid render request to RegistryError', async () => {
 
 test('Render bounds negotiated JSON responses and decodes both envelopes', async () => {
   const digest = 'sha256:' + 'a'.repeat(64)
-  const envelope = { pdfBase64: 'JVBERg==', pdfDigest: digest, dataDigest: digest, documentVersion: '1', warnings: [] }
-  const sealed = { ...envelope, documentDigest: digest, signedFileDigest: digest, packageDigest: digest,
+  const common = { pdfBase64: 'JVBERg==', dataDigest: digest, packageDigest: digest, documentVersion: 'notice v1', warnings: [] }
+  const envelope = { ...common, pdfDigest: digest, requestDigest: digest }
+  const sealed = { ...common, documentDigest: digest, signedFileDigest: digest,
     seal: { id: 'fixture', level: 'B-B', certificateDigest: digest } }
   let extra = ''
+  let omitted = ''
   const client = new Client(new Transport({
     baseUrl: 'https://render.example',
     maxResponseBytes: 1024,
     fetch: async (url, init) => {
       assert.equal(new Headers(init?.headers).get('accept'), 'application/json')
-      return Response.json({ ...(String(url).includes('/seal/') ? sealed : envelope), extra })
+      const response = String(url).includes('/seal/') ? sealed : envelope
+      return Response.json({ ...response, extra, [omitted]: undefined })
     },
   }))
   const values = { path: { documentType: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
@@ -99,9 +102,15 @@ test('Render bounds negotiated JSON responses and decodes both envelopes', async
     const { data } = await client.call(operation, values)
     assert.ok('pdfBase64' in data)
     assert.equal(data.pdfBase64, envelope.pdfBase64)
+    assert.equal(data.packageDigest, digest)
+    if (operation === 'postV1RenderByType') assert.ok('requestDigest' in data && data.requestDigest === digest)
     extra = 'x'.repeat(1024)
     await assert.rejects(client.call(operation, values),
       (error: unknown) => error instanceof RegistryError && error.reason === 'too-large')
+  }
+  extra = ''
+  for (omitted of ['packageDigest', 'requestDigest']) {
+    await assert.rejects(client.call('postV1RenderByType', values), { kind: 'unexpected', reason: 'schema' })
   }
 })
 
