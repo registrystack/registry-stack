@@ -70,6 +70,18 @@ registry-platform-testing = { path = "../registry-platform-testing", features = 
 tower = { version = "0.5" }
 
 [[test]]
+name = "hosted_procedures"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_replay"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_upgrade"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "postgres_recovery"
 required-features = ["postgres-test"]
 

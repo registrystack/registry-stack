@@ -1258,7 +1258,7 @@ jobs:
         if: ${{ !cancelled() && contains(matrix.shards, 'flow') }}
         run: |
           python3 -m unittest scripts/test_install_local.py
-          cargo test --locked -p registry-flow-core --features schema --test schema
+          cargo test --locked -p registry-flow-core --features schema
           cargo test --locked -p registry-flow-delivery --features receiver-test --test receiver
           cargo fmt --manifest-path crates/registry-flow/Cargo.toml --all --check
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets -- -D warnings
@@ -1268,7 +1268,11 @@ jobs:
           FLOW_TEST_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
           export FLOW_TEST_BIN_DIR
           bash .github/scripts/install-apt-packages.sh poppler-utils
+          FLOW_TEST_REPLAY_DIR="$(mktemp -d)"
+          export FLOW_TEST_REPLAY_DIR
           products/flow/scripts/test-host-carry.sh
+          replay="$FLOW_TEST_REPLAY_DIR/v2"
+          python3 -B products/flow/integration/execution_replay.py "$replay/expected.json" "$replay/actual.json" --restart-dir "$replay/restarts"
 
       # These plan checks read the reports of the bregctl and documentsctl
       # built above, so the package run leaves them out.
@@ -1514,7 +1518,9 @@ jobs:
       - name: Verify the OID4VCI store contract on both backends
         env:
           EVIDENCE_OID4VCI_TEST_DATABASE_URL: postgresql://evidence:evidence_test@localhost:${{ job.services.postgres.ports['5432'] }}/evidence
-        run: cargo test --locked -p registry-evidence-oid4vci --features postgres-test --test store_contract
+        run: |
+          cargo test --locked -p registry-evidence-oid4vci --features postgres-test --test store_contract
+          cargo test --locked -p registry-evidence-oid4vci --features postgres-test --test inji_interoperability operations::
 
       - name: Compile cache report
         if: always()

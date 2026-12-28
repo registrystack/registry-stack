@@ -951,6 +951,31 @@ class RustGateInventoryTest(unittest.TestCase):
             "delivery test --locked -p registry-flow-delivery --features postgres-test "
             "--test owner_delivery --test postgres_handoff",
         ])
+        # Check each PostgreSQL unit test against its source name and a
+        # distinct ledger, independently of the list in the shell runner.
+        from rust_tests import read_crate
+
+        root = Path(__file__).resolve().parents[2]
+        ledger_tests = sorted(
+            test.path for test in read_crate(root, root / "crates/registry-flow")
+            if test.kind == "lib" and test.ignored is None
+            and any("postgres-test" in condition for condition in test.conditions)
+        )
+        runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
+        for index, name in enumerate(ledger_tests):
+            expected.append(f"createdb -U postgres ledger_{index}")
+            expected.append(f"ledger_{index} {runtime} --lib {name} -- --exact")
+        for target in ("postgres_upgrade", "postgres_replay"):
+            expected.append(f"createdb -U postgres {target}")
+            expected.append(f"{target} {runtime} --test {target}")
+        expected.extend([
+            "createdb -U postgres assessment",
+            "createdb -U postgres library",
+            "createdb -U postgres handover",
+            f"assessment {runtime} --test hosted_procedures",
+            "createdb -U postgres replay_current",
+            f"replay_current {runtime} --lib engine::replay_capture::current_writer -- --ignored --exact",
+        ])
         self.assertEqual(result.stderr.splitlines(), expected)
         # Cargo succeeds when a stale exact filter selects zero tests.
         empty = trace.replace("1 passed", "0 passed")

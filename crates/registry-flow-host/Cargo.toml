@@ -59,5 +59,9 @@ name = "flow-installation-schema"
 required-features = ["schema"]
 
 [[test]]
+name = "installation_schema"
+required-features = ["schema"]
+
+[[test]]
 name = "contracts"
 required-features = ["schema"]

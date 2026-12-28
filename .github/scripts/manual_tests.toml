@@ -28,6 +28,13 @@ tests = [
 ]
 
 [[manual]]
+file = "crates/registry-adapter/tests/postgres_native_binding.rs"
+reason = "Gap: the Adapter PostgreSQL job lacks the separately built Flow host test binary in ADAPTER_FLOW_TEST_BIN."
+tests = [
+    "installed_flow_owner_over_native_adapter",
+]
+
+[[manual]]
 file = "crates/registry-breg/src/tests/action_handler_benchmark_tests.rs"
 reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
 tests = [
@@ -240,6 +247,87 @@ file = "crates/registry-evidencectl/tests/production_handoff.rs"
 reason = "Gap: starts a complete local issuer and Evidence through Docker, which no Evidence job prepares."
 tests = [
     "public_lifecycle_keeps_local_dev_state_out_of_the_production_candidate",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/adapter/tests.rs"
+reason = "By design: installed_flow_owner_over_native_adapter starts this child with its live Adapter endpoint and signed grant."
+tests = [
+    "live",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/bootstrap/carry.rs"
+reason = "Gap: the fresh PostgreSQL job lacks a disposable private interface selected through FLOW_TEST_EXTERNAL_IP."
+tests = [
+    "installed_external_read_uses_the_approved_budget",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/evidence/tests.rs"
+reason = "Gap: needs an installed Evidence owner with disposable signing and delivery fixtures in FLOW_EVIDENCE_FIXTURE and FLOW_U_FIXTURE."
+tests = [
+    "native_evidence",
+    "native_operation",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/external/direct/files.rs"
+reason = "Gap: needs an authorized private listener and matching disposable FLOW_TEST_EXTERNAL_TLS certificates for the file owner."
+tests = [
+    "private_download_is_versioned_authenticated_and_checks_the_bytes",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/external/tests/network.rs"
+reason = "Gap: no CI job provides the authorized private FLOW_TEST_EXTERNAL_IP listener and its disposable FLOW_TEST_EXTERNAL_TLS trust bundle."
+tests = [
+    "acceptance_requires_authorized_durable_bounded_proof_and_original_receipt",
+    "generic_booking_has_no_authority_and_202_never_waits",
+    "lost_reply_then_lookup_miss_and_duplicate_conflict_leave_one_booking",
+    "only_a_first_definitive_conflict_returns_unavailable",
+    "private_version_requires_grant_source_scope_and_original_proof",
+    "protected_booking_rotates_credentials_and_settles_without_replay",
+    "retirement_is_correlated_and_prevents_late_arrival",
+    "untrusted_certificate_never_releases_credentials",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/external/tests/network.rs"
+reason = "Gap: needs an authorized private FLOW_TEST_EXTERNAL_IP listener. The redirect and two-peer cases also require FLOW_TEST_SECOND_IP."
+tests = [
+    "custom_method_ordered_segments_and_parts_manual_uncertainty_never_replays",
+    "redirects_are_opt_in_bounded_and_charged_at_each_hop",
+    "text_form_and_read_failures_are_distinct",
+    "two_unregistered_dynamic_peers_and_exact_response_fields",
+]
+
+[[manual]]
+file = "crates/registry-flow-host/src/register/commands/tests/live.rs"
+reason = "Gap: needs a disposable conditional-documents registry with distinct clerk and read-only observer grants supplied on stdin."
+tests = [
+    "observe_late_application",
+]
+
+[[manual]]
+file = "crates/registry-flow/src/schedule/postgres.rs"
+reason = "Gap: needs a dedicated TLS PostgreSQL cluster with the services.database test clock and FLOW_TEST_SCHEDULE_CLOCK."
+tests = [
+    "calendar_ledger",
+]
+
+[[manual]]
+file = "crates/registry-flow/tests/postgres_replay.rs"
+reason = "By design: the upgrade procedure compiles this checkpoint writer against the previous supported source and lockfile."
+tests = [
+    "previous_supported_writer",
+]
+
+[[manual]]
+file = "crates/registry-flow/tests/support/replay_capture.rs"
+reason = "By design: compares two restored copies of a previous writer's ledger after running the original and upgraded readers separately."
+tests = [
+    "previous_writer",
 ]
 
 [[manual]]
