@@ -105,7 +105,8 @@ const HASHED_VALUE_OPTIONS: [&str; 2] = ["--operator-reference", "--reason"];
 /// value itself as an unknown argument. Nor is it named on a command line
 /// that passes an option recorded only as a keyed hash, since an unquoted
 /// `--operator-reference change --private-42` refuses a continuation of that
-/// value. After `--` every token is a value, so none is named.
+/// value. The name of such an option itself is a fixed word, so it is named.
+/// After `--` every token is a value, so none is named.
 fn refused_argument(
     error: &clap::Error,
     command: &clap::Command,
@@ -130,7 +131,8 @@ fn refused_argument(
                     });
                 (shaped
                     && !follows_a_value_option(option, command, arguments)
-                    && !passes_a_hashed_value(arguments)
+                    && (HASHED_VALUE_OPTIONS.contains(&option)
+                        || !passes_a_hashed_value(arguments))
                     && !follows_the_terminator(option, arguments))
                 .then(|| option.to_owned())
             } else {
@@ -260,6 +262,22 @@ mod tests {
                 "{typed}"
             );
         }
+    }
+
+    #[test]
+    fn an_undeclared_hashed_option_is_named_without_its_value() {
+        assert_eq!(
+            refused(&["--reason=sentinel-7f3a9c"]),
+            "unexpected argument --reason"
+        );
+        assert_eq!(
+            refused(&["--reason=change", "--private-42"]),
+            "unexpected argument --reason"
+        );
+        assert_eq!(
+            refused(&["--private-42", "--reason=change"]),
+            "unexpected argument"
+        );
     }
 
     #[test]
