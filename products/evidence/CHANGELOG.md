@@ -11,6 +11,13 @@
 - Fixed: `credentialForHolderKey` in the Node.js client refuses a position that
   is not a whole number, as a `configuration` error. Before, `1.5` and
   `2 ** 32 + 1` read as 1 and answered another holder key's credential.
+- `evidence check-policy` and the verify commands refuse a verification policy
+  or holder-bound verification policy whose text the published contract refuses,
+  with `evidence.policy.invalid-text` at the member. It covers the pinned URIs,
+  the purpose, the configuration revision, the nonces, the subject role and
+  binding, the output handle and the key thumbprints. Before, `check-policy`
+  accepted such a policy, and verification then refused every credential under it,
+  also for an entry of `revokedKeyIds` that is no thumbprint.
 - `evidence` refuses a package whose bundle has an access-token issuer or JWKS
   URI above 512 characters, or an empty OAuth `scope`, `audience`, `resource` or
   `clientAssertionAudience`, or one above 512 characters, in a reviewed source

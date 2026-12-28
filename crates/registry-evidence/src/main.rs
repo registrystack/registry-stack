@@ -6254,8 +6254,8 @@ mod tests {
              evidenceType: urn:example:evidence-type:v1\n\
              purpose: example-purpose\n\
              audience: https://relying-party.example\n\
-             configurationRevision: sha256:0\n\
-             requestNonce: example-nonce\n\
+             configurationRevision: sha256:{revision}\n\
+             requestNonce: {binding}\n\
              expectedSubjects:\n\
              \x20 - {{role: subject, binding: urn:evidence:subject:v1_{binding}}}\n\
              expectedOutputs:\n\
@@ -6267,6 +6267,7 @@ mod tests {
              maximumAssertionLifetimeSeconds: 86400\n\
              clockSkewSeconds: 30\n",
             binding = "A".repeat(43),
+            revision = "0".repeat(64),
         )
     }
 
