@@ -201,7 +201,7 @@ impl Site {
                         .config
                         .secret_providers
                         .check_reference("tokenRef", token.as_str())
-                        .map_err(|_| Error::Invalid)?;
+                        .map_err(|_invalid_token_reference| Error::Invalid)?;
                 }
                 for variant in grant.variants.iter().flatten() {
                     if (variant.function.is_some()
@@ -828,7 +828,7 @@ pub async fn run_with_prior(
     installation: &Path,
     prior_installations: &[PathBuf],
 ) -> Result<Value> {
-    let posture = declared(cli.posture.as_deref()).map_err(|_| Error::Invalid)?;
+    let posture = declared(cli.posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
         site: Site::load(installation, posture)?,
         by_revision: OnceLock::new(),

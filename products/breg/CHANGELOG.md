@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: the Node.js client refuses a statistics release version or limit, a
+  record revision, a Proposal submission version and a Proposal message limit
+  that is not a whole number in range, as `invalid-request` before any request.
+  Before, it truncated a fraction and wrapped a large limit or submission
+  version, so `2 ** 32 + 2` read submission 2.
+
 - An immediate Action can require one final answer for every member of an
   approved relationship. List all roles in `commitGuards.approval.requiredAnswers`
   and bind repeated roles to existing read paths under `answerGroups`.

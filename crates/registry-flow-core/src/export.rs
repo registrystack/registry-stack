@@ -657,7 +657,8 @@ pub fn export(
     };
     contract["apiVersion"] = json!(project_version(format).name);
     contract["kind"] = json!(format.kind);
-    let mut bytes = serde_json::to_vec_pretty(&contract).map_err(|_| invalid("output"))?;
+    let mut bytes =
+        serde_json::to_vec_pretty(&contract).map_err(|_may_quote_contract| invalid("output"))?;
     bytes.push(b'\n');
     let digest = sha256_uri(&bytes);
     let next = verify_provider(&bytes, provider, &digest)?;

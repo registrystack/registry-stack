@@ -1400,7 +1400,7 @@ fn submission_digest_header(headers: &HeaderMap) -> Result<SubmissionDigest, Htt
         return Err(HttpError::Invalid);
     }
     SubmissionDigest::parse(header(headers, REVIEW_SUBMISSION_DIGEST_HEADER)?)
-        .map_err(|_| HttpError::Invalid)
+        .map_err(|_invalid_submission_digest| HttpError::Invalid)
 }
 
 async fn close_review_submission(

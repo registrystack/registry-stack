@@ -214,7 +214,8 @@ pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowP
     if cfg::sha256_uri(bytes) != digest {
         return Err(Error::Incompatible);
     }
-    registry_flow_core::verify_provider(bytes, identity, digest).map_err(|_| Error::Invalid)
+    registry_flow_core::verify_provider(bytes, identity, digest)
+        .map_err(|_private_provider_diagnostics| Error::Invalid)
 }
 
 impl Installation {
@@ -367,7 +368,7 @@ impl Installation {
                     )
                 };
                 let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
-                    .map_err(|_| denied("role"))?;
+                    .map_err(|_no_assigned_role| denied("role"))?;
                 if roles.actor_kind != cfg::identity_facts::ActorKind::Service {
                     return Err(denied("role"));
                 }

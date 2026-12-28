@@ -169,16 +169,16 @@ fn submission(
     grouped: bool,
 ) -> Result<(ReviewCreateRequest, SubmissionDigest, Option<u32>), MutationError> {
     let raw = registry_platform_canonical_json::parse_json_strict(bytes)
-        .map_err(|_| MutationError::InvalidRequest)?;
+        .map_err(|_may_quote_submission| MutationError::InvalidRequest)?;
     if grouped || raw.get("workId").is_some() {
         use registry_review_protocol::{
             work_submission_digest, ReviewContext, ReviewGroupSnapshot, ReviewWorkSubmission,
         };
         let work: ReviewWorkSubmission =
-            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
+            serde_json::from_value(raw.clone()).map_err(invalid_envelope_json)?;
         check_envelope(
             &raw,
-            serde_json::to_value(&work).map_err(|_| MutationError::InvalidRequest)?,
+            serde_json::to_value(&work).map_err(invalid_envelope_json)?,
             "/request",
         )?;
         let ReviewContext::Submitted { snapshot } = &work.request.context else {
@@ -191,8 +191,8 @@ fn submission(
             (false, Ok(_)) => return Err(MutationError::InvalidRequest),
             _ => {}
         }
-        let digest = work_submission_digest(producer, namespace, &work)
-            .map_err(|_| MutationError::InvalidRequest)?;
+        let digest =
+            work_submission_digest(producer, namespace, &work).map_err(invalid_approval_input)?;
         Ok((work.request, digest, work.expires_after_seconds))
     } else if raw.get("request").is_some() {
         let timed: TimedReviewCreateRequest =

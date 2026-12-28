@@ -517,7 +517,7 @@ impl Config {
         let expires_after_seconds = timer
             .map(u32::try_from)
             .transpose()
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_deadline_out_of_range| Error::Invalid)?;
         require(self.formal_return() == protected.get("returnReview").is_some())?;
         if !self.formal_return() {
             require(
@@ -722,7 +722,7 @@ impl Body {
     }
 
     pub(crate) fn check_time(&self, receipt: &ReviewAcceptance) -> Result<()> {
-        receipt.check().map_err(|_| Error::Invalid)?;
+        receipt.check().map_err(crate::invalid_review)?;
         match (self.seconds(), receipt.timed_binding()) {
             (Some(seconds), Some(timed)) => {
                 timed.check_duration(seconds).map_err(crate::invalid_review)

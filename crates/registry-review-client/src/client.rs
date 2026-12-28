@@ -1687,8 +1687,10 @@ fn check_ask_input(
 }
 
 fn submission_digest_header(expected: &SubmissionDigest) -> Result<HeaderValue, ReviewClientError> {
-    let mut digest = HeaderValue::from_str(expected.as_str())
-        .map_err(|_| ReviewClientError::invalid_request("the submission digest is invalid"))?;
+    let mut digest =
+        HeaderValue::from_str(expected.as_str()).map_err(|_invalid_digest_header| {
+            ReviewClientError::invalid_request("the submission digest is invalid")
+        })?;
     digest.set_sensitive(true);
     Ok(digest)
 }

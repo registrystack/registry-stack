@@ -6,7 +6,7 @@ mod machine;
 use machine::{access, start};
 use registry_flow::{Admission, Status};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-use reqwest::Client;
+use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use std::{
     process::Command,

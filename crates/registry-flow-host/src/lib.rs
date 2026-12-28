@@ -43,3 +43,44 @@ pub mod permit;
 
 mod bootstrap;
 pub use bootstrap::{catalogue, catalogue_target, run, run_with_prior};
+
+// Only a fully checked submission, receipt or result can serve as review evidence.
+fn invalid_review(_failed_check: registry_review_protocol::ProtocolError) -> Error {
+    Error::Invalid
+}
+
+// No selection failure proves authority. Keep missing and mismatched grants
+// indistinguishable to callers.
+fn no_register_grant(_unbound: registry_breg_client::BRegMetadataSelectionError) -> Error {
+    Error::Denied
+}
+
+// Only local command construction uses this mapping. The owner handles
+// exchange failures separately because a dispatched action may have taken effect.
+fn invalid_action(_rejected_command: registry_breg_client::BRegActionError) -> Error {
+    Error::Invalid
+}
+
+// The worker cannot use a reference until the resolver yields its exact bytes.
+fn unavailable_reference(_unresolved: registry_platform_config::SecretError) -> Error {
+    Error::Unavailable
+}
+
+// A failed constructor invalidates the installation before any delivery is attempted.
+fn incompatible_delivery(_rejected_binding: registry_flow_delivery::Failure) -> Error {
+    Error::Incompatible
+}
+
+// Owners handle any more precise evidence about dispatch or lookup first.
+fn failed_attempt(error: Error) -> Observation {
+    match error {
+        Error::Denied | Error::Unauthenticated => Observation::Denied,
+        Error::Unavailable => Observation::Unknown,
+        Error::Malformed
+        | Error::IdempotencyKeyInvalid
+        | Error::Invalid
+        | Error::Missing
+        | Error::Conflict
+        | Error::Incompatible => Observation::Invalid,
+    }
+}

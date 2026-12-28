@@ -439,7 +439,7 @@ impl Database {
             .await?;
         let active = activation::active_activation(&*tx, &layout())
             .await
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(unverified_ledger)?;
         let plans = match current {
             Some(plan) => Some(upgrade::deployments(&*tx, plan, priors).await?),
             None => None,

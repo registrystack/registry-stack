@@ -199,7 +199,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
                 .with_token_provider(token)
                 .with_maximum_mutation_retries(0),
         )
-        .map_err(|_| Error::Incompatible)
+        .map_err(|_invalid_register_connection| Error::Incompatible)
     };
     let mut proofs = BTreeMap::new();
     let mut readers = BTreeMap::new();
@@ -534,7 +534,6 @@ impl Owner for Register {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
             Err(Error::Unavailable) if matches!(mode, Mode::Lookup | Mode::Close) => {
                 Observation::Pending
             }

@@ -277,7 +277,7 @@ fn main() -> ExitCode {
             }
             e.exit()
         }
-        Err(_) => {
+        Err(_may_quote_argument) => {
             return output(
                 true,
                 "flow",

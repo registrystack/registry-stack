@@ -344,7 +344,7 @@ impl Approval {
         if let Some(binding) = receipt.timed_binding() {
             result
                 .check_for_with_approval_form(&binding, form.as_ref())
-                .map_err(|_| Error::Invalid)?;
+                .map_err(crate::invalid_review)?;
         }
         let expected = &receipt.accepted;
         require(

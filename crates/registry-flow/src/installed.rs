@@ -136,7 +136,7 @@ impl InstalledPlan {
             .into_iter()
             .map(|(name, source)| (name, source.into_bytes()))
             .collect();
-        let project = core::load_sources(files).map_err(|_| Error::Incompatible)?;
+        let project = core::load_sources(files).map_err(incompatible_project)?;
         if archive.limits
             != project
                 .plan
@@ -146,7 +146,7 @@ impl InstalledPlan {
         {
             return Err(Error::Incompatible);
         }
-        if project.digest().map_err(|_| Error::Incompatible)? != package.package_digest
+        if project.digest().map_err(incompatible_project)? != package.package_digest
             || !project.test().diagnostics.is_empty()
         {
             return Err(Error::Incompatible);
@@ -294,7 +294,7 @@ impl InstalledPlan {
         if plan.composition.is_some() {
             archive["limits"] = json!(core::Bounds::LIMITS);
         }
-        let bytes = canonicalize_json(&archive).map_err(|_| Error::Invalid)?;
+        let bytes = canonicalize_json(&archive).map_err(Error::invalid_canonical_input)?;
         Ok(Self {
             exclusive,
             package: Package {

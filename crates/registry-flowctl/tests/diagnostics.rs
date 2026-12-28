@@ -41,7 +41,7 @@ fn init_reports_the_io_kind_without_the_destination() {
     let dir = tempfile::tempdir().unwrap();
     let destination = "private-destination";
     fs::write(dir.path().join(destination), b"existing").unwrap();
-    let result = report(dir.path(), &["init", destination], 1);
+    let result = report(dir.path(), &["init", destination], 3);
     let finding = &result["diagnostics"][0];
     assert_eq!(finding["code"], "flow.init.destination");
     assert!(finding["message"]
