@@ -25,6 +25,7 @@ use std::time::Duration;
 
 mod dispatch;
 mod group;
+mod nested;
 mod projection;
 #[cfg(test)]
 mod tests;
@@ -179,6 +180,8 @@ struct Office {
     /// Exact provider-produced inputs. Start and local decision values have
     /// already been checked and computed in the deterministic replay.
     fields: BTreeMap<String, (String, String)>,
+    /// Full checked source for a narrower, authorized form projection.
+    collections: BTreeMap<String, Field>,
     /// Group to actual producer step and operation, fixed before dispatch.
     groups: BTreeMap<String, (String, String)>,
 }
@@ -262,6 +265,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         return Err(Error::Incompatible);
     }
     config.check_operation(op)?;
+    let collections = nested::sources(&ctx, &fields)?;
     let deadline = ctx
         .process
         .timers
@@ -303,6 +307,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         source,
         groups,
         fields,
+        collections,
     }))
 }
 
@@ -549,7 +554,17 @@ impl Office {
             } else {
                 &r.protected["steps"][step]
             };
-            require(values.get(input) == source["output"].get(field))?;
+            if let Some(full) = self.collections.get(input) {
+                nested::matches_projection(
+                    full,
+                    &self.operation.inputs[input],
+                    source,
+                    field,
+                    values.get(input),
+                )?;
+            } else {
+                require(values.get(input) == source["output"].get(field))?;
+            }
         }
         require(
             r.protected.get("occurrence").is_some()

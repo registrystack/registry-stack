@@ -239,6 +239,62 @@ fn field(schema: &Value, basis: Basis) -> Option<Field> {
     f.well_formed().then_some(f)
 }
 
+/// The same owner-approved display contract is checked during export and
+/// installation. Keys and revision metadata are never implicit display fields.
+pub fn display_collection(schema: &Value, basis: Basis) -> Option<Field> {
+    fn array(schema: &Value, basis: Basis, depth: u64) -> Option<Field> {
+        let row = &schema["items"];
+        if depth > crate::Bounds::LIMITS.depth
+            || schema["type"] != "array"
+            || schema.get("minItems").is_some_and(|v| v != 0)
+            || schema.get("uniqueItems").is_some_and(|v| v != false)
+            || row["type"] != "object"
+            || row["additionalProperties"] != false
+            || row.get("patternProperties").is_some()
+            || [schema, row].iter().any(|s| {
+                ["$ref", "anyOf", "oneOf", "allOf", "contains", "prefixItems"]
+                    .iter()
+                    .any(|k| s.get(*k).is_some())
+            })
+        {
+            return None;
+        }
+        let properties = row["properties"].as_object()?;
+        let required = row
+            .get("required")
+            .map_or(Some(&[][..]), |r| r.as_array().map(Vec::as_slice))?;
+        if required
+            .iter()
+            .any(|v| v.as_str().is_none_or(|k| !properties.contains_key(k)))
+        {
+            return None;
+        }
+        let mut items = Index::new();
+        for (name, member) in properties {
+            let mut f = if member["type"] == "array" {
+                array(member, basis, depth + 1)?
+            } else {
+                field(member, basis)?
+            };
+            f.optional = !required.iter().any(|v| v == name);
+            items.insert(name.clone(), f);
+        }
+        Some(Field {
+            kind: Type::Collection,
+            basis,
+            maximum_items: Some(serde_json::from_value(schema["maxItems"].clone()).ok()?),
+            maximum_bytes: Some(
+                serde_json::from_value(schema["x-registry-maxBytes"].clone()).ok()?,
+            ),
+            items: Some(items),
+            ..Field::default()
+        })
+    }
+    let display = array(schema, basis, 1)?;
+    crate::nested::recipient_shape(&display, "display").ok()?;
+    Some(display)
+}
+
 fn names(fields: &Index<String>) -> bool {
     let mut ids = std::collections::BTreeSet::new();
     fields
@@ -246,7 +302,7 @@ fn names(fields: &Index<String>) -> bool {
         .all(|(k, v)| crate::fields::field_name(k) && ExternalId::new(v).is_ok() && ids.insert(v))
 }
 
-fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
+fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Option<Operation> {
     let op = &mut s.contract;
     if op.native.is_some() || !names(&s.inputs) || !names(&s.outputs) {
         return None;
@@ -432,6 +488,8 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
                         basis: Basis::Confirmed,
                         ..Default::default()
                     }
+                } else if v2 && schema["type"] == "array" {
+                    display_collection(schema, origin.basis.unwrap_or_default())?
                 } else {
                     field(schema, origin.basis.unwrap_or_default())?
                 };
@@ -579,7 +637,7 @@ pub fn export(
     for (name, choices) in spec.operations {
         let selections = choices
             .into_iter()
-            .map(|s| bind(s, &spec.owner, &report).ok_or_else(|| invalid(&name)))
+            .map(|s| bind(s, &spec.owner, &report, v2).ok_or_else(|| invalid(&name)))
             .collect::<Result<Vec<_>, _>>()?;
         operations.insert(name, selections);
     }

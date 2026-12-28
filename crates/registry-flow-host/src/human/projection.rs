@@ -37,6 +37,16 @@ fn output_accepts(field: &Field, source: &Value) -> bool {
 
 fn display_accepts(schema: &Value, field: &Field) -> bool {
     match (schema["type"].as_str(), field.kind) {
+        (Some("array"), Type::Collection) => {
+            let Some(mut approved) =
+                registry_flow_core::export::display_collection(schema, field.basis)
+            else {
+                return false;
+            };
+            // Presence of a top-level property is checked by check_policy.
+            approved.optional = field.optional;
+            json!(approved) == json!(field)
+        }
         (Some("string"), Type::String) => {
             schema.get("enum").is_none()
                 && schema.get("format").is_none()
