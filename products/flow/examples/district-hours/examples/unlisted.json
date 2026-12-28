@@ -1,0 +1,31 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "opening",
+  "input": {
+    "district": "north",
+    "period": "am"
+  },
+  "events": [
+    {
+      "step": "lookup",
+      "response": {
+        "status": "absent"
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "lookup",
+        "operation": "directory.hours",
+        "values": {
+          "district": "north",
+          "period": "am"
+        }
+      }
+    ],
+    "end": "unlisted",
+    "output": {}
+  }
+}

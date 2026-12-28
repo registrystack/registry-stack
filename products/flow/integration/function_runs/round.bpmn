@@ -1,0 +1,20 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:analytics">
+  <process id="estimate" name="Round a quoted amount down to hundreds" isExecutable="true">
+    <startEvent id="start" name="Receive amount">
+      <extensionElements><flow:request ref="intake.quote"/></extensionElements>
+    </startEvent>
+    <serviceTask id="round" name="Round down">
+      <extensionElements>
+        <flow:call ref="analytics.round_amount" version="1">
+          <flow:input name="amount" from="start.amount"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="quoted" name="Return rounded amount">
+      <extensionElements><flow:output name="rounded" from="round.rounded"/></extensionElements>
+    </endEvent>
+    <sequenceFlow id="request" sourceRef="start" targetRef="round"/>
+    <sequenceFlow id="reply" sourceRef="round" targetRef="quoted"/>
+  </process>
+</definitions>

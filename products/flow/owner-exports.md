@@ -33,6 +33,23 @@ initiator, status and other protocol fields from the approved contract.
 For example, the question shows `registrationNumber`. The office receives
 the protected subject separately. A `no-visit` outcome discloses no finding.
 
+## Choose the mapping version
+
+`flow export` uses the mapping's `apiVersion` for the provider document.
+Keep `capabilityVersion: 2` in a `flow/mapping/v1alpha1` file. For a
+[v1alpha2 mapping](mappings/renewal/casework.v1alpha2.json), use
+`id.registrystack.org/formats/flow/mapping/v1alpha2` and omit
+`capabilityVersion`. The output uses `flow/provider/v1alpha2`. Supply the
+same native owner explanation for either version.
+
+Omit `settlement` and `reconciliationIntervalSeconds` for a read. For a
+v1alpha2 office task, confirm that the owner can reconcile a request by
+its key before choosing `"settlement": "by-key"`. Set
+`reconciliationIntervalSeconds` to a positive interval within
+`windowSeconds`. The renewal review example uses 30 seconds. The
+offline export checks the mapping against the supplied definition.
+The operator must still verify the installed owner's support and grants.
+
 ## Check the owners and make a comparison point
 
 Keep owner reports with the operator and owners. Send only reviewed

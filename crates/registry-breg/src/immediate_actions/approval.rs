@@ -349,7 +349,10 @@ pub(super) fn validate_writers(
         }).and_then(|item| entities.get(&item.entity_id)) else {
             continue;
         };
-        if !trusted_writers(actions, entity, trusted_fields(guard)) {
+        if !guard.answer_groups.is_empty() {
+            validate_answer_groups(action, guard, entity, entities, errors);
+        }
+        if !trusted_writers(actions, entity, trusted_fields(guard), None) {
             errors.push(Diagnostic::error(
                 "breg.action.approval-invalid",
                 format!("actions[{}].commitGuards.approval", action.id),
@@ -359,13 +362,97 @@ pub(super) fn validate_writers(
     }
 }
 
+fn validate_answer_groups(
+    action: &CompiledAction,
+    guard: &ApprovalGuardSource,
+    root: &CompiledEntity,
+    entities: &BTreeMap<String, CompiledEntity>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let path = format!("actions[{}].commitGuards.approval", action.id);
+    if guard
+        .required_answers
+        .iter()
+        .any(|role| registry_review_protocol::ReviewProgressCode::parse(role).is_err())
+    {
+        errors.push(Diagnostic::error(
+            "breg.action.approval-invalid",
+            format!("{path}.requiredAnswers"),
+            "Use review role ids with at most 64 lowercase letters, digits, hyphens or underscores, starting with a letter",
+        ));
+    }
+    for (role, group) in &guard.answer_groups {
+        let location = format!("{path}.answerGroups[{role}]");
+        if !guard.required_answers.contains(role) {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                location.clone(),
+                "Name the group role in requiredAnswers alongside the single answers",
+            ));
+        }
+        let Some(read) = root
+            .read_paths
+            .get(&group.relationship)
+            .filter(|read| registry_review_protocol::ReviewProgressCode::parse(&read.id).is_ok())
+        else {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                format!("{location}.relationship"),
+                "Name a read path on the approval target with a valid review identifier",
+            ));
+            continue;
+        };
+        if action.effects.iter().any(|effect| {
+            effect.target.entity_id == read.through || effect.target.entity_id == read.to
+        }) {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                location.clone(),
+                "Keep writes to the approved relationship and its members outside this Action",
+            ));
+        }
+        // A complete set cannot be checked through a projection which
+        // could silently hide a member. Never elevate the invoking profile.
+        for grant in action
+            .permissions
+            .iter()
+            .filter(|p| p.operations.contains(&Operation::Invoke))
+        {
+            let id = &grant.profile_id;
+            let complete = root.access_profiles.get(id).is_some_and(|profile| {
+                profile.row_boundaries.is_empty()
+                    && profile.membership_boundaries.is_empty()
+                    && profile.require_consent.is_empty()
+                    && profile.read_paths.iter().any(|p| p.path == read.id)
+            }) && [&root.id, &read.through, &read.to].iter().all(|entity| {
+                entities.get(*entity).is_some_and(|entity| {
+                    !crate::disclosure::plan(entity, id).may_withhold_record()
+                })
+            });
+            if !complete {
+                errors.push(Diagnostic::error(
+                    "breg.action.approval-invalid",
+                    location.clone(),
+                    &format!("Use an invoking profile with an unrestricted read path and no concealed records. Check profile `{id}` and read path `{}`", read.id),
+                ));
+            }
+        }
+    }
+}
+
 fn trusted_writers(
     actions: &[CompiledAction],
     entity: &CompiledEntity,
     trusted: [(&String, SystemValueSource); 4],
+    predecessor: Option<&String>,
 ) -> bool {
+    let protected = || {
+        trusted
+            .into_iter()
+            .chain(predecessor.map(|field| (field, SystemValueSource::PreviousRevision)))
+    };
     let mut found = BTreeSet::new();
-    for (field, _) in trusted {
+    for (field, _) in protected() {
         if entity
             .access_profiles
             .values()
@@ -379,9 +466,7 @@ fn trusted_writers(
             && writer.target_uses.iter().any(|usage| {
                 usage.entity_id == entity.id
                     && matches!(usage.operation, Operation::Create | Operation::Patch)
-                    && trusted
-                        .iter()
-                        .any(|(field, _)| usage.fields.contains(*field))
+                    && protected().any(|(field, _)| usage.fields.contains(field))
             })
         {
             return false;
@@ -397,28 +482,37 @@ fn trusted_writers(
                     CompiledPlanMutation::Set { field, .. }
                     | CompiledPlanMutation::Clear { field } => field,
                 };
-                let Some((_, expected)) = trusted.iter().find(|(name, _)| *name == field) else {
+                let Some((_, expected)) = protected().find(|(name, _)| *name == field) else {
                     continue;
                 };
-                if !matches!(mutation, CompiledPlanMutation::Set { value: CompiledPlanValue::FromSystem {source}, .. } if source == expected)
+                if !matches!(mutation, CompiledPlanMutation::Set { value: CompiledPlanValue::FromSystem {source}, .. } if *source == expected)
                 {
                     return false;
                 }
                 recorded.insert(field);
                 found.insert(field);
             }
+            if recorded.is_empty() {
+                continue;
+            }
             // A resubmission may preserve first filing time, but may never
             // combine the issuer of one caller with another caller's subject.
-            if !recorded.is_empty()
-                && trusted[..3]
-                    .iter()
-                    .any(|(field, _)| !recorded.contains(*field))
+            if trusted[..3]
+                .iter()
+                .any(|(field, _)| !recorded.contains(*field))
             {
                 return false;
             }
+            // A correction must replace the entire human tuple together with
+            // the locked predecessor. A first filing sets only the time.
+            if let Some(previous) = predecessor {
+                if recorded.contains(previous) == recorded.contains(trusted[3].0) {
+                    return false;
+                }
+            }
         }
     }
-    found.len() == trusted.len()
+    found.len() == protected().count()
 }
 
 /// Describe only complete, caller-readable filing tuples recorded by one
@@ -430,42 +524,74 @@ pub(crate) fn trusted_filing_digests(
     entity: &CompiledEntity,
     readable: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    use SystemValueSource::{HumanIssuer, HumanPrincipalClaim, HumanSubject, RequestTime};
-    actions
+    use SystemValueSource::{
+        HumanIssuer, HumanPrincipalClaim, HumanSubject, PreviousRevision, RequestTime,
+    };
+    let effects = actions
         .iter()
         .flat_map(|action| &action.effects)
-        .filter(|effect| effect.target.entity_id == entity.id)
-        .filter_map(|effect| {
-            let field = |source| {
-                let mut matching = effect
-                    .mutations
-                    .iter()
-                    .filter_map(|mutation| match mutation {
-                        CompiledPlanMutation::Set {
-                            field,
-                            value: CompiledPlanValue::FromSystem { source: actual },
-                        } if source == *actual && readable.contains(field) => Some(field),
-                        _ => None,
-                    });
-                let first = matching.next()?;
-                matching.next().is_none().then_some((first, source))
-            };
-            let tuple = [
-                field(HumanIssuer)?,
-                field(HumanPrincipalClaim)?,
-                field(HumanSubject)?,
-                field(RequestTime)?,
-            ];
-            if !trusted_writers(actions, entity, tuple) {
-                return None;
-            }
-            let names = tuple
-                .iter()
-                .map(|(id, _)| entity.api_field_name(id))
-                .collect::<Option<Vec<_>>>()?;
-            Some(crate::artifacts::binding_digest(
-                &serde_json::json!({"version":1,"fields":names}),
-            ))
+        .filter(|effect| effect.target.entity_id == entity.id);
+    let predecessors = effects
+        .clone()
+        .flat_map(|effect| &effect.mutations)
+        .filter_map(|mutation| match mutation {
+            CompiledPlanMutation::Set {
+                field,
+                value:
+                    CompiledPlanValue::FromSystem {
+                        source: PreviousRevision,
+                    },
+            } if readable.contains(field) => Some(field),
+            _ => None,
         })
-        .collect()
+        .collect::<BTreeSet<_>>();
+    let filings = effects.filter_map(|effect| {
+        let field = |source| {
+            let mut matching = effect
+                .mutations
+                .iter()
+                .filter_map(|mutation| match mutation {
+                    CompiledPlanMutation::Set {
+                        field,
+                        value: CompiledPlanValue::FromSystem { source: actual },
+                    } if source == *actual && readable.contains(field) => Some(field),
+                    _ => None,
+                });
+            let first = matching.next()?;
+            matching.next().is_none().then_some((first, source))
+        };
+        Some([
+            field(HumanIssuer)?,
+            field(HumanPrincipalClaim)?,
+            field(HumanSubject)?,
+            field(RequestTime)?,
+        ])
+    });
+    let mut digests = BTreeSet::new();
+    for tuple in filings {
+        if !trusted_writers(actions, entity, tuple, None) {
+            continue;
+        }
+        let Some(names) = tuple
+            .iter()
+            .map(|(id, _)| entity.api_field_name(id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        digests.insert(crate::artifacts::binding_digest(
+            &serde_json::json!({"version":1,"fields":names}),
+        ));
+        for &field in &predecessors {
+            let Some(name) = entity.api_field_name(field) else {
+                continue;
+            };
+            if trusted_writers(actions, entity, tuple, Some(field)) {
+                digests.insert(crate::artifacts::binding_digest(
+                    &serde_json::json!({"version":1,"fields":names,"previousRevision":name}),
+                ));
+            }
+        }
+    }
+    digests
 }

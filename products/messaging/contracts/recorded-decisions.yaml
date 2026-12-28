@@ -258,6 +258,13 @@ decisions:
       after the rotation replays its receipt or is refused as expired, and
       never sends again. The audit journal keeps naming the caller by
       pseudonym.
+      An authorized sender can explicitly settle the original request.
+      The first transaction to claim the key determines its outcome.
+      Acceptance preserves the original receipt. Prevention writes a spent
+      key with a separate digest over the key reference, original key and
+      canonical request hash. It creates no message or receipt. Settlement
+      never turns expired, inconsistent or missing receipt evidence from
+      an accepted submission into proof of prevention.
     alsoTrue: >-
       The raw issuer and subject name the authenticated caller, not a
       recipient, and under a profile that admits a human or agent actor or
@@ -270,8 +277,13 @@ decisions:
     residual: >-
       An unkeyed digest lets anyone who reads the table and can guess a
       caller's issuer, subject, and key confirm that the caller spent that
-      key, which a random key makes impractical.
+      key, which a random key makes impractical. For a prevention, knowing
+      the original key would also allow checking a guessed request against
+      the retained digest.
     evidence:
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_prevents_only_the_original_senders_key_across_restart}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_racing_submission_has_one_durable_outcome}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_returns_the_committed_receipt_and_never_promotes_expiry_to_prevention}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: an_idempotency_key_replays_one_request_and_refuses_another}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: an_idempotency_key_is_scoped_to_the_issuer_as_well_as_the_subject}
@@ -319,7 +331,8 @@ decisions:
       the runtime process. A submission is charged after the role check and
       before the body is read, a replay included; past the burst it is
       refused with 429 rate-limit.exceeded and Retry-After, and a limiter
-      that cannot decide answers 503 service.unavailable. Original receipt
+      that cannot decide answers 503 service.unavailable. Explicit settlement
+      uses this same sender admission and rate check. Original receipt
       observation does not consume or require this submission budget, is
       not throttled, and publishes no 429.
     alsoTrue: >-

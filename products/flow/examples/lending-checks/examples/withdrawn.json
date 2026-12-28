@@ -1,0 +1,24 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "sample",
+  "input": {"tag": "C-23"},
+  "startAt": "2032-07-09T08:00:00Z",
+  "events": [
+    {"advanceSeconds": 120},
+    {"step": "query", "response": {"status": "servicing", "tag": "C-23", "bin": "North-2"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "query", "operation": "stock.inspect", "values": {"tag": "C-23"}}
+    ],
+    "disclosures": {
+      "query": {"operation": "stock.inspect", "recipient": "inventory", "purpose": "check_availability", "settings": {}, "fields": ["tag"], "verifiedInitiator": false}
+    },
+    "route": [
+      "start", "settle", "query", "condition", "withdrawn"
+    ],
+    "end": "withdrawn",
+    "output": {}
+  }
+}

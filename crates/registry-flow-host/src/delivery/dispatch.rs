@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_flow_delivery::{documents::Status, notices::Progress};
+use registry_flow_delivery::{
+    documents::Status,
+    notices::{Notice, Progress},
+};
 use registry_messaging_client::MessageStatus;
 use serde::de::DeserializeOwned;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -44,6 +50,21 @@ struct Issued {
 }
 
 impl Trace {
+    // Flow may have crashed between journalling Messaging's receipt and
+    // committing the corresponding acceptance. Neither may be overwritten.
+    fn prevented(
+        &self,
+        notice: &Notice<'_>,
+        accepted: Option<&Acceptance>,
+        recorded: Option<&Value>,
+    ) -> Result<Observation> {
+        require(accepted.is_none() && recorded.is_none())?;
+        Ok(Observation::Closed {
+            evidence: json!({"prevented":true, "key":self.key, "messageKey":notice.key(),
+                "requestDigest":notice.digest()}),
+        })
+    }
+
     fn confirm<T: Serialize>(self, receipt: T, output: Value) -> Result<Observation> {
         Ok(Observation::Confirmed {
             output,
@@ -133,7 +154,7 @@ impl GrantCheck {
 }
 
 impl Delivery {
-    async fn binding(&self, r: &Invocation) -> Result<(Trace, BearerToken)> {
+    async fn binding(&self, r: &Invocation) -> Result<(Trace, BearerToken, Option<Value>)> {
         require(
             !r.run.is_nil()
                 && r.step == self.step
@@ -170,12 +191,25 @@ impl Delivery {
             }
             _ => return Err(Error::Denied),
         };
-        match &self.task {
-            Task::Grant { directory, .. } | Task::Message { directory, .. } => {
+        let message = match &self.task {
+            Task::Grant { directory, .. } => {
                 directory.resolve(self, r)?;
+                None
             }
-            _ => {}
-        }
+            Task::Message {
+                directory,
+                data,
+                notice,
+                ..
+            } => {
+                let recipient = directory.resolve(self, r)?;
+                Some(match notice {
+                    Some(notice) => notice.project(r, &recipient)?,
+                    None => project(data, &r.call["values"], &["application"])?,
+                })
+            }
+            _ => None,
+        };
         let bearer = token(&self.token).await?;
         let caller = bearer.caller_digest();
         if caller.is_none() && !matches!(self.task, Task::Render { .. }) {
@@ -207,7 +241,7 @@ impl Delivery {
         if let Some(prepared) = r.protected.get("prepared") {
             require(*prepared == json!(trace))?;
         }
-        Ok((trace, bearer))
+        Ok((trace, bearer, message))
     }
 
     async fn attempt(
@@ -216,11 +250,19 @@ impl Delivery {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
+        let close = mode == Mode::Close
+            && matches!(
+                self.task,
+                Task::Message {
+                    notice: Some(_),
+                    ..
+                }
+            );
         require(
             r.protected.get("prepared").is_some()
-                && matches!(mode, Mode::Dispatch | Mode::Lookup)
+                && (matches!(mode, Mode::Dispatch | Mode::Lookup) || close)
                 && (accepted.is_none()
-                    || mode == Mode::Lookup
+                    || (mode == Mode::Lookup || close)
                         && matches!(
                             self.task,
                             Task::Message {
@@ -229,7 +271,7 @@ impl Delivery {
                             }
                         )),
         )?;
-        let (trace, bearer) = self.binding(r).await?;
+        let (trace, bearer, message) = self.binding(r).await?;
         let client = self
             .database
             .as_ref()
@@ -414,9 +456,9 @@ impl Delivery {
                 template,
                 sender,
                 directory,
-                data,
                 access,
                 evidence,
+                ..
             } => {
                 let target = directory.resolve(self, r)?;
                 let grant = access
@@ -429,7 +471,7 @@ impl Delivery {
                         effect,
                         &trace.request,
                         &address,
-                        project(data, values, &["application"])?,
+                        message.ok_or(Error::Invalid)?,
                         grant.as_ref(),
                     )
                     .map_err(failure)?;
@@ -478,10 +520,22 @@ impl Delivery {
                     }
                     receipt
                 } else {
-                    let receipt = sender
-                        .exchange(&notice, &bearer, exchange, check)
-                        .await
-                        .map_err(failure)?;
+                    let receipt = if close {
+                        require(accepted.is_none_or(|a| a.binding["trace"] == json!(trace)))?;
+                        // Settle the original key. A missing lookup cannot prove prevention.
+                        let Some(receipt) =
+                            sender.settle(&notice, &bearer).await.map_err(failure)?
+                        else {
+                            return trace.prevented(&notice, accepted, None);
+                        };
+                        require(accepted.is_none_or(|a| a.binding["receipt"] == json!(receipt)))?;
+                        receipt
+                    } else {
+                        sender
+                            .exchange(&notice, &bearer, exchange, check)
+                            .await
+                            .map_err(failure)?
+                    };
                     journal
                         .record(notice.key(), notice.digest(), &receipt)
                         .await

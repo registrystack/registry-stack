@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Scoped operations on the private delivery origin. No portal interaction,
+//! wallet instruction, credential or status list ever enters Flow.
+use super::*;
+use registry_evidence_client::{
+    operations::{Kind, Mode as Exchange, Outcome, Receipt, Request},
+    SelectorValue,
+};
+use registry_flow_core::{evidence::Until, Settlement};
+
+/// Operator approval of the owner's installed generation. The generation
+/// pins the posted grant, participant, policy, trust and store lifetime.
+/// availableUntil is the independently guaranteed recovery horizon.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(rename = "EvidenceOperations")
+)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Profile {
+    purpose: ExternalId,
+    generation: Digest,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    channel: Option<LocalId>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[serde(rename = "walletExpirySeconds")]
+    expiry_seconds: Option<BoundedU32<1, 31536000>>,
+    /// Unix seconds. The horizon must also be in the future at activation.
+    available_until:
+        registry_platform_yaml::BoundedU64<1, { DateTime::<Utc>::MAX_UTC.timestamp() as u64 }>,
+}
+
+impl Profile {
+    fn horizon(&self) -> Result<DateTime<Utc>> {
+        DateTime::from_timestamp(self.available_until.get() as i64, 0)
+            .filter(|t| *t > Utc::now())
+            .ok_or(Error::Denied)
+    }
+
+    pub(super) fn check(&self, c: &Config, op: &Operation) -> Result<()> {
+        let wallet = matches!(
+            op.activity,
+            Activity::OfferCredential | Activity::RequestPresentation
+        );
+        let status = op.activity == Activity::CheckCredentialStatus;
+        let s = &c.selection;
+        if !(wallet || status)
+            || c.owner != s.issuer
+            || self.channel != s.channel
+            || self.expiry_seconds != s.expiry_seconds
+            || wallet
+                && (op.recovery.settlement != Some(Settlement::ByKey)
+                    || s.status_policy != StatusPolicy::NotChecked)
+            || self.horizon().is_err()
+            || !c.read.operation_fields(op)
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+
+    fn request(&self, c: &Config, r: &Invocation, id: &Identity) -> Result<Request> {
+        let reference = |key: &str| match id.selectors.get(key) {
+            Some(SelectorValue::String(value)) => Ok(value.clone()),
+            _ => Err(Error::Invalid),
+        };
+        let kind = if c.selection.credential.is_some() {
+            Kind::Status
+        } else if c.selection.until.is_some() {
+            Kind::Offer
+        } else {
+            Kind::Presentation
+        };
+        let req = Request {
+            key: r.operation_key.clone(),
+            kind,
+            subject_ref: id.binding.clone(),
+            filing_ref: reference("filingRef")?,
+            purpose: self.purpose.to_string(),
+            audience: c.selection.audience.to_string(),
+            issuer: c.selection.issuer.to_string(),
+            requirement: c.question.to_string(),
+            revision: c.question_digest.to_string(),
+            credential_ref: (kind == Kind::Status)
+                .then(|| reference("credentialRef"))
+                .transpose()?,
+        };
+        if !req.valid()
+            || req.subject_ref == req.filing_ref
+            || req
+                .credential_ref
+                .as_ref()
+                .is_some_and(|v| v == &req.subject_ref || v == &req.filing_ref)
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(req)
+    }
+
+    pub(super) fn preflight(&self) -> Result<()> {
+        self.horizon().map(|_| ())
+    }
+
+    pub(super) async fn access(
+        &self,
+        owner: &RelyingParty,
+        r: &Invocation,
+        id: &Identity,
+    ) -> Result<()> {
+        self.preflight()?;
+        let req = self.request(&owner.config, r, id)?;
+        // Observe checks the exact, still-live posted grant even for an
+        // absent key. There is no unauthenticated catalogue of private grants.
+        owner
+            .client
+            .operation(Exchange::Observe, &req)
+            .await
+            .map_err(assertion::failure)?;
+        Ok(())
+    }
+
+    pub(super) async fn observe(
+        &self,
+        owner: &RelyingParty,
+        r: &Invocation,
+        mode: Mode,
+        saved: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        let (identity, prepared) = owner.context(r)?;
+        let req = self.request(&owner.config, r, &identity)?;
+        let status = req.kind == Kind::Status;
+        let available_until = self.horizon()?;
+        let binding = |handle: &str| {
+            json!({"key":r.operation_key,"requestDigest":prepared["requestDigest"],
+            "profileDigest":owner.pin,"handle":handle})
+        };
+        if let Some(a) = saved {
+            if status
+                || a.due_at.is_some()
+                || a.available_until != available_until
+                || a.created_at > Utc::now()
+                || a.created_at >= a.available_until
+                || a.binding != binding(a.binding["handle"].as_str().ok_or(Error::Invalid)?)
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        let exchange = match mode {
+            Mode::Dispatch if saved.is_none() => {
+                // Late restarts can still observe or prevent on the old key.
+                // A new send requires the full promised receipt lifetime.
+                if (available_until - Utc::now()).num_seconds()
+                    < owner
+                        .binding
+                        .receipt_seconds
+                        .max(owner.binding.recovery_seconds)
+                {
+                    return Err(Error::Denied);
+                }
+                Exchange::Create
+            }
+            Mode::Lookup => Exchange::Observe,
+            Mode::Close if !status => Exchange::Prevent,
+            _ => return Err(Error::Invalid),
+        };
+        let Some(receipt) = owner
+            .client
+            .operation(exchange, &req)
+            .await
+            .map_err(assertion::failure)?
+        else {
+            return if mode == Mode::Lookup && saved.is_none() {
+                Ok(Observation::NoReceipt)
+            } else {
+                Err(Error::Invalid)
+            };
+        };
+        if saved.is_some_and(|a| a.binding != binding(&receipt.handle)) {
+            return Err(Error::Invalid);
+        }
+        let mut evidence = json!({"key":req.key,"requestDigest":prepared["requestDigest"],
+            "profileDigest":owner.pin,"questionDigest":owner.config.question_digest,
+            "filingDigest":identity.filing,"assertionDigest":digest(&receipt)?});
+        match receipt.outcome {
+            Outcome::Prevented if mode == Mode::Close && saved.is_none() => {
+                evidence["prevented"] = json!(true);
+                return Ok(Observation::Closed { evidence });
+            }
+            Outcome::Unavailable => return Ok(Observation::Unknown),
+            Outcome::Failed | Outcome::Abandoned | Outcome::Prevented => {
+                return Err(Error::Invalid)
+            }
+            _ => {}
+        }
+        if !status && saved.is_none() {
+            // Persist first authenticated observation, even if a lost reply
+            // was recovered after completion. This is Flow's acceptance time,
+            // never a fabricated issuer clock or the start of an expiry timer.
+            return Ok(Observation::Accepted(Acceptance {
+                binding: binding(&receipt.handle),
+                created_at: Utc::now(),
+                due_at: None,
+                available_until,
+            }));
+        }
+        let output = match (req.kind, receipt.outcome) {
+            (Kind::Presentation, Outcome::VerifiedTrue | Outcome::VerifiedFalse) => {
+                let (verified, until) = times(&owner.config, &receipt)?;
+                json!({"status":"verified","answer":receipt.outcome==Outcome::VerifiedTrue,
+                    "verifiedAt":verified,"usableUntil":until})
+            }
+            (Kind::Presentation, Outcome::Declined) => json!({"status":"declined"}),
+            (Kind::Presentation, Outcome::NotEstablished) => json!({"status":"not-verified"}),
+            (Kind::Presentation, Outcome::Expired) => json!({"status":"presentation-expired"}),
+            (Kind::Offer, Outcome::Offered | Outcome::Received | Outcome::Issued)
+                if owner.config.selection.until == Some(Until::Offered) =>
+            {
+                json!({"status":"offered"})
+            }
+            (Kind::Offer, Outcome::Issued) => json!({"status":"issued"}),
+            (Kind::Offer, Outcome::Expired)
+                if owner.config.selection.until == Some(Until::Issued) =>
+            {
+                json!({"status":"offer-expired"})
+            }
+            (Kind::Presentation | Kind::Offer, Outcome::Pending | Outcome::Received)
+            | (Kind::Offer, Outcome::Offered) => return Ok(Observation::Pending),
+            (Kind::Status, Outcome::NotChecked)
+                if owner.config.selection.status_policy == StatusPolicy::NotChecked =>
+            {
+                json!({"status":"not-checked"})
+            }
+            (Kind::Status, Outcome::Current | Outcome::Suspended | Outcome::Revoked)
+                if owner.config.selection.status_policy == StatusPolicy::Required =>
+            {
+                let (verified, until) = times(&owner.config, &receipt)?;
+                evidence["verifiedAt"] = json!(verified);
+                evidence["usableUntil"] = json!(until);
+                json!({"status":receipt.outcome})
+            }
+            _ => return Err(Error::Invalid),
+        };
+        evidence["resultDigest"] = json!(result_digest(&output, &evidence)?);
+        Ok(Observation::Confirmed {
+            output,
+            evidence,
+            completed_at: None,
+        })
+    }
+}
+
+fn times(c: &Config, receipt: &Receipt) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+    let now = Utc::now();
+    if !receipt.usable_at(now.timestamp()) {
+        return Err(Error::Invalid);
+    }
+    let time = |v: Option<i64>| {
+        v.and_then(|t| DateTime::from_timestamp(t, 0))
+            .ok_or(Error::Invalid)
+    };
+    let at = time(receipt.verified_at)?;
+    let until = assertion::usable_until(
+        now,
+        at,
+        time(receipt.usable_until)?,
+        c.selection.maximum_age_seconds.get(),
+        c.freshness_seconds.get(),
+    )?;
+    Ok((at, until))
+}

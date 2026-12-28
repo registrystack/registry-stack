@@ -270,10 +270,25 @@ def flow(binaries, *args, error=None):
     return report
 
 
-def check_result(name, actual, expected):
-    for field in ("route", "rule", "values", "end", "output", "calls", "disclosures"):
-        assert json.dumps(actual[field], sort_keys=True) == json.dumps(expected[field], sort_keys=True), (name, field)
-    assert "next" not in actual
+def check_examples(project, report):
+    # Flow compares the complete expect.values inside the simulator, then
+    # redacts those private observations from the public report.
+    cases = scenarios()
+    examples, simulation = report["examples"], report["simulation"]
+    assert set(examples) == {f"examples/{name}.json" for name in cases}
+    assert simulation["discovered"] == simulation["run"] == simulation["passed"] == len(cases)
+    assert simulation["skipped"] == simulation["failed"] == simulation["liveCalls"] == 0
+    assert simulation["coverage"]["untested"] == []
+    assert all(note not in json.dumps(report) for note in (NOTE, OTHER_NOTE))
+    for name, case in cases.items():
+        file = f"examples/{name}.json"
+        expected = example(*case)["expect"]
+        authored = json.loads((project / file).read_text())["expect"]
+        assert json.dumps(authored, sort_keys=True) == json.dumps(expected, sort_keys=True), name
+        actual = examples[file]
+        assert actual["values"] == {} and "next" not in actual, name
+        for field in ("route", "rule", "end", "output", "calls", "disclosures"):
+            assert json.dumps(actual[field], sort_keys=True) == json.dumps(expected[field], sort_keys=True), (name, field)
 
 
 def package(root, binaries):
@@ -289,11 +304,7 @@ def package(root, binaries):
     first = flow(binaries, "test", project)
     second = flow(binaries, "test", project)
     assert first["examples"] == second["examples"]
-    assert set(first["examples"]) == {f"examples/{name}.json" for name in scenarios()}
-    for name, case in scenarios().items():
-        expected = example(*case)["expect"]
-        actual = first["examples"][f"examples/{name}.json"]
-        check_result(name, actual, expected)
+    check_examples(project, first)
     checked = flow(binaries, "build", project, "--output", output)
     verified = flow(binaries, "verify", output, "--digest", checked["digest"])
     assert len({r["digest"] for r in (check, inspection, first, second, checked, verified)}) == 1
@@ -460,11 +471,8 @@ def replay_inputs(root, binaries, digest, persisted, keys):
             write(path, dict(fixture, input=body))
         report = flow(binaries, "test", replay)
         assert report["digest"] == digest
-        examples = report["examples"]
-        assert len(examples) == len(keys)
-        for name, case in scenarios().items():
-            check_result(name, examples[f"examples/{name}.json"], example(*case)["expect"])
-        return "sha256:" + hashlib.sha256(json.dumps(examples, sort_keys=True).encode()).hexdigest()
+        check_examples(replay, report)
+        return "sha256:" + hashlib.sha256(json.dumps(report["examples"], sort_keys=True).encode()).hexdigest()
 
 
 def exercise_host(host, db, root, binaries, digest):

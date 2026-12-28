@@ -45,6 +45,12 @@ pub struct VerifiedEvent {
     pub digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Predecessor::is_absent")]
     pub predecessor: Predecessor,
 }
@@ -82,7 +88,7 @@ fn opaque<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String,
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Producer {
     Machine { caller: VerifiedCaller },
-    Hook { event: VerifiedEvent },
+    Hook { event: Box<VerifiedEvent> },
 }
 
 impl Producer {
@@ -165,6 +171,7 @@ mod tests {
             bindings: Default::default(),
             providers: Default::default(),
             event_sources: Default::default(),
+            schedules: Default::default(),
         };
         InstalledPlan::verify(&package, &digest, deployment).unwrap()
     }

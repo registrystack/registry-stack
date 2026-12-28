@@ -4046,8 +4046,21 @@
           "maximumCount": "number"
         }
       },
+      "ApprovalAnswerGroupSource": {
+        "members": {
+          "maximumItems": "number",
+          "relationship": {
+            "type": "LocalId"
+          }
+        }
+      },
       "ApprovalGuardSource": {
         "members": {
+          "answerGroups": {
+            "map": {
+              "type": "ApprovalAnswerGroupSource"
+            }
+          },
           "authority": {
             "type": "LocalId"
           },

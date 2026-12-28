@@ -1,0 +1,19 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "quote",
+  "input": {"guests": []},
+  "events": [],
+  "expect": {
+    "route": [
+      "start", "tickets",
+      "total", "fee", "route", "add_guests"
+    ],
+    "rule": {"fee": "empty"},
+    "values": {"total.paid": 0, "fee.amount": "missing"},
+    "calls": [],
+    "disclosures": {},
+    "end": "add_guests",
+    "output": {}
+  }
+}

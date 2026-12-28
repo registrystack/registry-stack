@@ -256,10 +256,11 @@ the resend). Reads, ingestion run calls, and action target-condition requests
 are never resent. Each attempt has the full attempt timeout, so a call can
 take up to three attempt timeouts plus the waits.
 
-BReg holds a response under the key only for a committed success, so a resend
-after a 5xx either replays that success or runs the operation again.
+BReg holds a response under the key for a committed write or confirmed
+prevention. An unspent key still allows a first write.
 
-When the returned error still reports `is_outcome_unknown()`, recover by
+When a first write is still permitted and the returned error reports
+`is_outcome_unknown()`, recover by
 sending the same request with the same key. A new key could apply the
 mutation twice. A refusal that answers a resend does not prove the earlier
 attempt left no effect, so the client then returns the earlier unknown-outcome
@@ -268,9 +269,10 @@ error instead of the refusal.
 BReg keeps a key spent for good but holds its response only for the receipt
 horizon (`retention.receiptRetentionDays`, 7 days by default). The same
 request under the same key after that horizon gets `idempotency.expired`
-(410) and does not run again: an earlier attempt committed and its response is
-gone. `is_outcome_unknown()` is false for it and the client never resends it;
-read the resource to learn its current state.
+(410) and does not run again. `is_outcome_unknown()` is false for this refusal
+and the client never resends it. Read the resource to learn its current state.
+If you settled the key, expiry alone cannot distinguish a committed write
+from confirmed prevention.
 
 `select_action` selects an Action's declared immediate or Proposal mode.
 Immediate Actions use `invoke_action`; Proposal-mode Actions use
@@ -458,6 +460,16 @@ caller needs to distinguish an absent receipt from an ambiguous failure. Only
 time. An in-flight command may still commit. Retry only when permitted, under
 the original key and with the exact prepared bytes. Preserve the attempt for
 reconciliation after a denial, expiry or unknown outcome.
+
+To prevent a late first write after cancellation, check
+`supports_action_settlement()` on the registry response metadata. For an
+immediate Action without attachments, call
+`settle_action_receipt(&binding, &prepared, &inputs, &key)` under the original
+caller and profile. It makes one request with the original prepared command.
+`BRegActionSettlement::Committed(receipt)` returns the existing result.
+`BRegActionSettlement::Prevented` permanently closes that key without applying
+the Action. If the reply is lost, repeat only the identical settlement. An error
+establishes neither outcome. Never invoke the Action as a fallback.
 
 These APIs do not authenticate saved evidence or bind a token provider to a
 principal. The application must protect its state and bind attempts to its exact

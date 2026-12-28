@@ -20,6 +20,20 @@ proves a deadline ended the work. `ReviewResultResponse::Expired` means the
 evidence is gone. For a withdrawal use `cancel_timed_review_request` and
 check whether it won.
 
+For independent requests that share a filing and policy, verify
+`work_review_policy` first. Submit a `ReviewWorkSubmission` through
+`create_or_recover_review_work`, keeping its original key and the digest from
+`work_submission_digest`. Use `lookup_review_work_acceptance` to read a lost
+acceptance without creating work or `close_review_work` to withdraw.
+
+Before admission, use `closable_review_policy` to check the owner's close
+capability. For withdrawal without an acceptance, call `close_review_submission`
+or `close_timed_review_submission` with the expected producer ID, original
+creation key, request and digest. Keep the returned `ReviewSubmissionClosure`.
+A lost reply is recovered by the same close, never by submitting the work.
+[Casework's withdrawal guide](../../products/casework/README.md#stop-a-submission-whose-acceptance-may-be-lost)
+describes the three outcomes and the retention boundary.
+
 For a signed approval policy, scope the producer client with
 `with_approval_form(binding)` using the independently installed ID, version
 and digest. Keep a plain client for ordinary approvals. A person holding a

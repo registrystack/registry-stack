@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A direct operation is scoped to one installed variant. Only the worker
+//! decides when to dispatch, look up an uncertain effect, or settle a key.
+type Context<'a> = crate::binding::Context<'a, Option<Url>, Option<Arc<dyn TokenProvider>>>;
+use registry_flow::{
+    Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Result,
+};
+use registry_flow_core::{
+    external::{self, Destination, Effect, HttpMapping, HttpWhen, Rendered},
+    Activity, Basis, Fields, Method, Occurrence, Protection, Recovery, Settings,
+};
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::{sha256_uri, DestinationTransport, PrivateRanges, SecretReference};
+use registry_platform_httputil::{self as http, destination, PeerPolicy, TokenProvider};
+use registry_platform_yaml::{BoundedU32, LocalId, UniqueList};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use url::Url;
+
+mod files;
+mod policy;
+mod protocol;
+mod transport;
+use files::{FileGrant, Files};
+pub(crate) use policy::Config;
+use policy::{Authentication, Limits, Network};
+
+fn digest(value: &impl Serialize) -> Result<String> {
+    canonicalize_json(&serde_json::to_value(value)?)
+        .map(|b| sha256_uri(&b))
+        .map_err(|_noncanonical_request_evidence| Error::Invalid)
+}
+
+fn require(condition: bool) -> Result<()> {
+    condition.then_some(()).ok_or(Error::Incompatible)
+}
+
+struct Direct {
+    named: bool,
+    config: Config,
+    limits: Limits,
+    procedure: String,
+    step: String,
+    operation: String,
+    institution: String,
+    project: String,
+    revision: String,
+    binding: Binding,
+    profile: String,
+    settings: Settings,
+    mapping: HttpMapping,
+    inputs: Fields,
+    outputs: Fields,
+    origin: Option<Url>,
+    token: Option<Arc<dyn TokenProvider>>,
+    peer: PeerPolicy,
+    roots: Vec<reqwest::Certificate>,
+    policy_digest: String,
+    files: Files,
+}
+
+pub(crate) fn check_contract(
+    config: &Config,
+    op: &registry_flow_core::Operation,
+    origin: Option<&Url>,
+) -> Result<Limits> {
+    let mapping = op.direct_http().ok_or(Error::Incompatible)?;
+    let named = op.activity == Activity::CallExternal;
+    let limits = config.check(mapping, &op.inputs, &op.recovery, origin)?;
+    mapping
+        .validate(&op.inputs, &op.outputs, &op.recovery)
+        .map_err(|_invalid_http_mapping| Error::Incompatible)?;
+    require(op.recipient == config.recipient && op.purpose == config.purpose)?;
+    let verified = op
+        .outputs
+        .iter()
+        .filter(|(_, f)| f.basis == Basis::Confirmed)
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    require(
+        verified.len() == config.verified_fields.len()
+            && verified
+                .iter()
+                .all(|key| config.verified_fields.contains(*key))
+            && (verified.is_empty()
+                || named && config.protected() && mapping.after_budget.is_none())
+            && (named
+                || config
+                    .protocol
+                    .as_ref()
+                    .is_none_or(|p| p.acceptance_seconds.is_none()))
+            && (!named || !mapping.responses.contains_key("202")),
+    )?;
+    Ok(limits)
+}
+
+pub(crate) fn install(
+    config: &Config,
+    package: &registry_flow::Package,
+    ctx: Context<'_>,
+) -> Result<Arc<dyn Owner>> {
+    let op = ctx.operation;
+    let mapping = op.direct_http().ok_or(Error::Incompatible)?;
+    let named = op.activity == Activity::CallExternal;
+    let b = ctx.binding;
+    let r = &op.recovery;
+    let origin = ctx.endpoint.as_ref();
+    let limits = check_contract(config, op, origin)?;
+    require(
+        matches!(op.activity, Activity::CallExternal | Activity::HttpRequest)
+            && config.protected() == ctx.token.is_some()
+            && op.native.is_none()
+            && op.exclusive_key.is_none()
+            && !op.enforces_expiry
+            && !op.deadline_required
+            && !b.owner_expiry
+            && package.bindings.get(&ctx.step.reference) == Some(b)
+            && ctx.step.settings == op.settings
+            && !ctx.profile.is_empty()
+            && b.kind
+                == if mapping.effect == Effect::Read {
+                    Kind::Read
+                } else {
+                    Kind::Other
+                }
+            && b.business_uniqueness == (r.protection == Protection::BusinessKey)
+            && i64::from(b.maximum_attempts) == i64::from(r.maximum_attempts.get())
+            && b.retry_delay_seconds == i64::from(r.retry_delay_seconds.get())
+            && b.recovery_seconds == i64::from(r.window_seconds.get())
+            && b.receipt_seconds == i64::from(r.evidence_seconds.get())
+            && u64::from(config.attempt_timeout_milliseconds.get())
+                <= b.attempt_timeout_milliseconds
+            && b.attempt_timeout_milliseconds <= 60_000,
+    )?;
+    let files = Files::install(config, package, &ctx, limits.request)?;
+    let roots = config.roots(&ctx.resolver)?;
+    let policy_digest = digest(&(
+        config,
+        origin.map(Url::as_str),
+        &ctx.profile,
+        mapping,
+        &op.inputs,
+        &op.outputs,
+        r,
+    ))?;
+    Ok(Arc::new(Direct {
+        named,
+        config: config.clone(),
+        limits,
+        procedure: ctx.process.id.clone(),
+        step: ctx.step.id.clone(),
+        operation: ctx.step.reference.clone(),
+        institution: package.institution.clone(),
+        project: package.project.clone(),
+        revision: package.binding_revision()?,
+        binding: b.clone(),
+        profile: ctx.profile,
+        settings: op.settings.clone(),
+        mapping: mapping.clone(),
+        inputs: op.inputs.clone(),
+        outputs: op.outputs.clone(),
+        origin: origin.cloned(),
+        token: ctx.token,
+        peer: ctx.peer,
+        roots,
+        policy_digest,
+        files,
+    }))
+}
+
+struct Command {
+    rendered: Rendered,
+    target: Url,
+    digest: String,
+    versions: BTreeMap<String, files::Version>,
+}
+
+impl Command {
+    fn prepared(&self) -> Value {
+        json!({"requestDigest":self.digest})
+    }
+}
+
+impl Direct {
+    fn command(&self, r: &Invocation) -> Result<Command> {
+        let occurrence: Occurrence = serde_json::from_value(r.protected["occurrence"].clone())
+            .map_err(|_invalid_protected_occurrence| Error::Denied)?;
+        let key = occurrence
+            .effect(
+                &self.institution,
+                &self.project,
+                &self.operation,
+                &self.binding.destination,
+                "business",
+            )
+            .map_err(|_invalid_http_key| Error::Denied)?;
+        let mut call = json!(&self.settings);
+        call["operation"] = json!(self.operation);
+        call["step"] = json!(self.step);
+        call["values"] = r.call["values"].clone();
+        if r.run.is_nil()
+            || occurrence.run != r.run.to_string()
+            || occurrence.step != self.step
+            || r.step != self.step
+            || r.protected["step"] != self.step
+            || r.protected["process"] != self.procedure
+            || r.protected["procedure"] != self.procedure
+            || r.operation != self.operation
+            || r.operation_key != key
+            || r.binding_revision != self.revision
+            || r.destination != self.binding.destination
+            || r.audience != self.binding.audience
+            || r.service_role != self.binding.role
+            || r.deadline_seconds.is_some()
+            || call != r.call
+        {
+            return Err(Error::Denied);
+        }
+        let rendered = self
+            .mapping
+            .render(&self.inputs, &r.call["values"], &key)
+            .map_err(|_invalid_request_projection| Error::Invalid)?;
+        let target = self.target(&rendered)?;
+        let versions = self.files.versions(self, r, &occurrence)?;
+        // Includes the approved mapping, original inputs, endpoint, purpose
+        // and exact file releases. Never persist bearer material or wire data.
+        let digest = digest(&(
+            "flow.direct-http/1",
+            &self.policy_digest,
+            &self.revision,
+            &key,
+            &call,
+            &versions,
+        ))?;
+        let command = Command {
+            rendered,
+            target,
+            digest,
+            versions,
+        };
+        if r.protected
+            .get("prepared")
+            .is_some_and(|s| *s != command.prepared())
+        {
+            return Err(Error::Denied);
+        }
+        Ok(command)
+    }
+
+    async fn bearer(&self) -> Result<Option<http::BearerToken>> {
+        let Some(token) = &self.token else {
+            return Ok(None);
+        };
+        token.bearer_token().await.map(Some).map_err(|e| match e {
+            http::TokenError::Unavailable | http::TokenError::Transport { .. } => {
+                Error::Unavailable
+            }
+            _ => Error::Denied,
+        })
+    }
+
+    async fn attempt(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        let command = self.command(r)?;
+        if r.protected.get("prepared") != Some(&command.prepared()) {
+            return Err(Error::Denied);
+        }
+        let attempt = r.protected.get("dispatchAttempt").and_then(Value::as_u64);
+        match mode {
+            Mode::Dispatch if accepted.is_none() => {
+                if self.mapping.effect == Effect::Write {
+                    let n = attempt.ok_or(Error::Denied)?;
+                    if n == 0
+                        || n > self.binding.maximum_attempts as u64
+                        || n > 1 && !self.binding.business_uniqueness
+                    {
+                        return Err(Error::Denied);
+                    }
+                }
+            }
+            Mode::Lookup | Mode::Close if self.config.protocol.is_some() => {}
+            Mode::Lookup | Mode::Close if self.mapping.effect == Effect::Write => {
+                return Ok(Observation::Unknown)
+            }
+            _ => return Err(Error::Invalid),
+        }
+        let proof = protocol::Proof {
+            key: &r.operation_key,
+            digest: command.digest.clone(),
+            mode,
+            first: attempt == Some(1),
+            accepted,
+        };
+        proof.check_prior(self)?;
+        let response = self.exchange(command, &r.operation_key, mode).await?;
+        proof.observe(self, response)
+    }
+}
+
+#[async_trait::async_trait]
+impl Owner for Direct {
+    fn access_profile(&self, operation: &str) -> Option<&str> {
+        (operation == self.operation).then_some(self.profile.as_str())
+    }
+
+    async fn access(&self, r: &Invocation) -> Result<()> {
+        self.command(r)?;
+        self.bearer().await?;
+        Ok(())
+    }
+
+    async fn permits(&self, r: &Invocation) -> bool {
+        self.access(r).await.is_ok()
+    }
+
+    async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
+        Ok(Some(self.command(r)?.prepared()))
+    }
+
+    async fn observe(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        match tokio::time::timeout(self.limits.attempt, self.attempt(r, mode, accepted)).await {
+            Ok(Ok(value)) => value,
+            Ok(Err(Error::Denied | Error::Unauthenticated)) => Observation::Denied,
+            Ok(Err(Error::Unavailable)) | Err(_) => Observation::Unknown,
+            Ok(Err(_)) => Observation::Invalid,
+        }
+    }
+}

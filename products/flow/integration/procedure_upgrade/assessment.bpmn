@@ -1,0 +1,50 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:assessment"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="assessment" isExecutable="true">
+    <startEvent id="begin"/>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <userTask id="review">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="licence_renewal" version="1" office="licensing">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+          <flow:input name="currentExpiry" from="read.currentExpiry"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <boundaryEvent id="deadline" attachedToRef="review">
+      <timerEventDefinition><timeDuration>PT172800S</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <exclusiveGateway id="decision" default="other"/>
+    <exclusiveGateway id="routing"/>
+    <endEvent id="routine"/>
+    <endEvent id="follow_up"/>
+    <endEvent id="declined"/>
+    <endEvent id="expired"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="read"/>
+    <sequenceFlow id="submitted" sourceRef="read" targetRef="review"/>
+    <sequenceFlow id="elapsed" sourceRef="deadline" targetRef="expired"/>
+    <sequenceFlow id="decided" sourceRef="review" targetRef="decision"/>
+    <sequenceFlow id="other" sourceRef="decision" targetRef="declined"/>
+    <sequenceFlow id="approved" sourceRef="decision" targetRef="routing">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="shop" sourceRef="routing" targetRef="routine">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.category = "retail"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="practice" sourceRef="routing" targetRef="follow_up">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.category = "professional"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

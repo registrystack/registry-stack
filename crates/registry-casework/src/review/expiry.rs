@@ -20,6 +20,19 @@ impl ReviewRequestRecord {
         &self,
         result: &TimedReviewResult,
     ) -> Result<(), ReviewRuntimeError> {
+        if self.return_binding.is_some()
+            && result.status
+                == TimedReviewResultStatus::Review(ReviewResultStatus::ChangesRequested)
+        {
+            self.policy
+                .closure()?
+                .validate_return(
+                    result.outcome.as_deref(),
+                    result.public_reason.as_deref(),
+                    result.result.as_ref(),
+                )
+                .map_err(|_invalid_stored_return| ReviewRuntimeError::Corrupt)?;
+        }
         let form = if result.status == TimedReviewResultStatus::Review(ReviewResultStatus::Approved)
             && (result.result.is_some()
                 || self.policy.readable().is_some_and(|policy| {
@@ -60,7 +73,7 @@ pub(super) async fn owner_time(tx: &Transaction<'_>) -> Result<DateTime<Utc>, Re
     Ok(tx.query_one("SELECT clock_timestamp()", &[]).await?.get(0))
 }
 
-async fn read_acceptance(
+pub(super) async fn read_acceptance(
     tx: &Transaction<'_>,
     record: &ReviewRequestRecord,
 ) -> Result<ReviewAcceptance, ReviewRuntimeError> {
@@ -109,6 +122,7 @@ impl CaseworkService {
                 timed.request,
                 digest,
                 Some(seconds),
+                None,
                 None,
                 idempotency_key,
             )

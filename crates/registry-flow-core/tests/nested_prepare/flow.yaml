@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: inspection, version: "1"}
+processes:
+  inspect:
+    file: processes/inspect.bpmn
+    callers: {machine: {roles: [inspector]}}
+connections: {office: desk.facilities}

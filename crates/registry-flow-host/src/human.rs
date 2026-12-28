@@ -11,9 +11,10 @@ use registry_flow_core::{Activity, Basis, Field, Mapping, Operation, Type};
 use registry_platform_httputil::client::{TokenError, TokenProvider, TransportKind};
 use registry_platform_yaml::{Digest, DisplayText, ExternalId, LocalId, Url};
 use registry_review_protocol::{
-    canonical_bytes, submission_digest, timed_submission_digest, ContentDigest, HumanIdentity,
-    PolicyBinding, ReviewAcceptance, ReviewCancelRequest, ReviewCancelResponse, ReviewContext,
-    ReviewCreateRequest, ReviewResult, ReviewResultStatus, ReviewWork, SubjectBinding,
+    canonical_bytes, submission_digest, timed_submission_digest, work_submission_digest,
+    ContentDigest, HumanIdentity, PolicyBinding, ReviewAcceptance, ReviewCancelRequest,
+    ReviewCancelResponse, ReviewContext, ReviewCreateRequest, ReviewResult, ReviewResultStatus,
+    ReviewSubmissionClosure, ReviewWork, ReviewWorkSubmission, SubjectBinding,
     TimedReviewCreateRequest, TimedReviewResultStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod dispatch;
+mod group;
+mod nested;
 mod projection;
+mod returns;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +142,8 @@ pub struct HumanPolicy {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HumanOutcome {
+    #[serde(deserialize_with = "crate::installation::selectors::required")]
+    #[cfg_attr(feature = "schema", schemars(with = "Settlement"))]
     pub settlement: Settlement,
     pub code: LocalId,
 }
@@ -149,19 +155,39 @@ pub enum Settlement {
     Approved,
     Rejected,
     Answered,
+    #[serde(skip_deserializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    ChangesRequested,
+}
+
+// Only the checked v2 installation reader selects this decoder. Legacy
+// documents and direct reads retain the original three settlement classes.
+impl<'de> Deserialize<'de> for crate::installation::selectors::Typed<Settlement> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Self, D::Error> {
+        let label = String::deserialize(de)?;
+        if label == Settlement::RETURN_CODE {
+            return Ok(Self(Settlement::ChangesRequested));
+        }
+        Settlement::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(label))
+            .map(Self)
+    }
 }
 
 impl Settlement {
+    const RETURN_CODE: &'static str = "changes-requested";
+
     fn status(self) -> ReviewResultStatus {
         match self {
             Self::Approved => ReviewResultStatus::Approved,
             Self::Rejected => ReviewResultStatus::Rejected,
             Self::Answered => ReviewResultStatus::Answered,
+            Self::ChangesRequested => ReviewResultStatus::ChangesRequested,
         }
     }
 }
 
 struct Office {
+    group: Option<group::Group>,
     config: Config,
     client: CaseworkClient,
     token: Arc<dyn TokenProvider>,
@@ -176,6 +202,8 @@ struct Office {
     /// Exact provider-produced inputs. Start and local decision values have
     /// already been checked and computed in the deterministic replay.
     fields: BTreeMap<String, (String, String)>,
+    /// Full checked source for a narrower, authorized form projection.
+    collections: BTreeMap<String, Field>,
     /// Group to actual producer step and operation, fixed before dispatch.
     groups: BTreeMap<String, (String, String)>,
 }
@@ -191,8 +219,36 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     let mut fields = BTreeMap::new();
     let mut locate = |group: &str, path: &str| -> Result<()> {
         let (step, _) = path.split_once('.').ok_or(Error::Incompatible)?;
-        let producer = ctx.process.steps.get(step).ok_or(Error::Incompatible)?;
-        let key = (step.to_owned(), producer.reference.clone());
+        let reference = if step == "start" && ctx.plan.callable(&ctx.process.id).is_some() {
+            let origin = op
+                .origins
+                .values()
+                .chain(&op.requires)
+                .find(|o| o.group.as_str() == group && o.operation.is_some())
+                .ok_or(Error::Incompatible)?;
+            let provider = origin.provider.as_ref().ok_or(Error::Incompatible)?;
+            let mut candidates = ctx
+                .plan
+                .contracts
+                .iter()
+                .filter(|(_, c)| &c.provider == provider);
+            let (alias, _) = candidates.next().ok_or(Error::Incompatible)?;
+            if candidates.next().is_some() {
+                return Err(Error::Incompatible);
+            }
+            format!(
+                "{alias}.{}",
+                origin.operation.as_ref().ok_or(Error::Incompatible)?
+            )
+        } else {
+            ctx.process
+                .steps
+                .get(step)
+                .ok_or(Error::Incompatible)?
+                .reference
+                .clone()
+        };
+        let key = (step.to_owned(), reference);
         if groups
             .insert(group.into(), key.clone())
             .is_some_and(|prior| prior != key)
@@ -231,6 +287,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         return Err(Error::Incompatible);
     }
     config.check_operation(op)?;
+    let collections = nested::sources(&ctx, &fields)?;
     let deadline = ctx
         .process
         .timers
@@ -238,6 +295,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         .map(|t| i64::try_from(t.seconds).map_err(|_| Error::Incompatible))
         .transpose()?;
     let timeout = Duration::from_millis(ctx.binding.attempt_timeout_milliseconds);
+    let group = group::Group::selected(&ctx)?;
     let client = CaseworkClient::new(
         CaseworkClientConfig::new(ctx.endpoint, ctx.peer)
             .with_attempt_timeout(timeout)
@@ -250,7 +308,14 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     } else {
         client
     };
+    if group.is_some()
+        && (!config.answers.is_empty()
+            || op.recovery.settlement != Some(registry_flow_core::Settlement::ByKey))
+    {
+        return Err(Error::Incompatible);
+    }
     Ok(Arc::new(Office {
+        group,
         config: config.clone(),
         client,
         token: ctx.token,
@@ -264,6 +329,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         source,
         groups,
         fields,
+        collections,
     }))
 }
 
@@ -323,6 +389,13 @@ fn proof<'a>(protected: &'a Value, group: &str) -> Result<&'a Value> {
         .as_str()
         .and_then(|path| path.split_once('.'))
         .ok_or(Error::Invalid)?;
+    if step == "start"
+        && protected["occurrence"]["scope"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+    {
+        return protected["ancestorProofs"].get(group).ok_or(Error::Invalid);
+    }
     protected["steps"].get(step).ok_or(Error::Invalid)
 }
 
@@ -375,8 +448,7 @@ impl Config {
             let mut used = BTreeSet::new();
             for (role, group) in &self.answers {
                 let prior = proof(protected, group.as_str())?;
-                let prior_body: Body =
-                    serde_json::from_value(prior["evidence"]["request"].clone())?;
+                let prior_body = Body::prior(prior)?;
                 let answer = &prior_body.request();
                 let result: ReviewResult<TimedReviewResultStatus> =
                     serde_json::from_value(prior["evidence"]["result"].clone())?;
@@ -442,14 +514,38 @@ impl Config {
             context: ReviewContext::Submitted { snapshot },
             result_constraints: None,
         };
-        let body = match timer {
-            None => Body::Ordinary(request),
-            Some(seconds) => Body::Timed(TimedReviewCreateRequest {
+        let expires_after_seconds = timer
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_deadline_out_of_range| Error::Invalid)?;
+        require(self.formal_return() == protected.get("returnReview").is_some())?;
+        if !self.formal_return() {
+            require(
+                protected.get("requesterReference").is_none()
+                    && protected.get("returnPredecessor").is_none(),
+            )?;
+        }
+        let body = if protected.get("occurrence").is_some() {
+            let mut work = ReviewWorkSubmission {
+                work_id: serde_json::from_value(protected["workId"].clone())?,
                 request,
-                expires_after_seconds: seconds
-                    .try_into()
-                    .map_err(|_deadline_out_of_range| Error::Invalid)?,
-            }),
+                expires_after_seconds,
+            };
+            if self.formal_return() {
+                returns::bind(self, &mut work, protected, evidence, key)?;
+            } else {
+                require(protected["round"] == 1)?;
+            }
+            Body::Work(work)
+        } else {
+            require(!self.formal_return())?;
+            match expires_after_seconds {
+                None => Body::Ordinary(request),
+                Some(expires_after_seconds) => Body::Timed(TimedReviewCreateRequest {
+                    request,
+                    expires_after_seconds,
+                }),
+            }
         };
         body.digest(self)?;
         Ok(body)
@@ -487,8 +583,29 @@ impl Office {
             )?;
         }
         for (input, (step, field)) in &self.fields {
-            require(values.get(input) == r.protected["steps"][step]["output"].get(field))?;
+            let source = if step == "start" {
+                let origin = self.operation.origins.get(input).ok_or(Error::Invalid)?;
+                proof(&r.protected, origin.group.as_str())?
+            } else {
+                &r.protected["steps"][step]
+            };
+            if let Some(full) = self.collections.get(input) {
+                nested::matches_projection(
+                    full,
+                    &self.operation.inputs[input],
+                    source,
+                    field,
+                    values.get(input),
+                )?;
+            } else {
+                require(values.get(input) == source["output"].get(field))?;
+            }
         }
+        require(
+            r.protected.get("occurrence").is_some()
+                == (self.operation.recovery.settlement
+                    == Some(registry_flow_core::Settlement::ByKey)),
+        )?;
         let initiator = self.operation.initiator.as_ref().ok_or(Error::Invalid)?;
         require(
             proof(&r.protected, &self.source)?["output"][&initiator.field]
@@ -506,14 +623,18 @@ impl Office {
                     .map_or(field.optional, |v| field.accepts(v)),
             )?;
         }
-        self.config.body(
+        let body = self.config.body(
             &self.step,
             &r.operation_key,
             r.deadline_seconds,
             values,
             &r.protected,
             &self.source,
-        )
+        )?;
+        match &self.group {
+            Some(selected) => selected.bind(body, &self.config, &r.protected),
+            None => Ok(body),
+        }
     }
 }
 
@@ -521,13 +642,59 @@ impl Office {
 /// be interpreted as an ordinary submission if expiry support is unavailable.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum Body {
+pub(crate) enum Body {
+    Work(ReviewWorkSubmission),
     Timed(TimedReviewCreateRequest),
     Ordinary(ReviewCreateRequest),
 }
 impl Body {
-    fn request(&self) -> &ReviewCreateRequest {
+    /// Only the v2 envelope carries an independently allocated work ID.
+    /// Decoding a legacy submission here must never discard that requirement.
+    pub(crate) fn prior(prior: &Value) -> Result<Self> {
+        let raw = &prior["evidence"]["request"];
+        let body: Body = serde_json::from_value(raw.clone())?;
+        require(serde_json::to_value(&body)? == *raw)?;
+        match (&body, prior.get("occurrence")) {
+            (Self::Work(work), Some(occurrence)) => {
+                let name = work.request.work.as_ref().ok_or(Error::Invalid)?;
+                if prior.get("returnReview").is_some() {
+                    returns::identity(
+                        work,
+                        prior,
+                        prior["operationKey"].as_str().ok_or(Error::Invalid)?,
+                    )?;
+                } else {
+                    require(
+                        prior["workId"] == json!(work.work_id)
+                            && prior["round"] == 1
+                            && name.round == 1
+                            && prior["procedure"] == name.procedure
+                            && occurrence["step"] == name.step
+                            && prior.get("requesterReference").is_none()
+                            && prior["operationKey"] == work.request.requester_reference,
+                    )?;
+                }
+            }
+            (Self::Work(_), _) | (_, Some(_)) => return Err(Error::Invalid),
+            _ => {}
+        }
+        Ok(body)
+    }
+
+    /// The available-until timestamp becomes known only at settlement.
+    /// Keep it with that result, so concurrent acceptance and close replies
+    /// produce one identical admission binding.
+    fn stable_receipt(&self, receipt: &ReviewAcceptance) -> ReviewAcceptance {
+        let mut stable = receipt.clone();
+        if matches!(self, Self::Work(_)) {
+            stable.available_until = None;
+        }
+        stable
+    }
+
+    pub(crate) fn request(&self) -> &ReviewCreateRequest {
         match self {
+            Self::Work(work) => &work.request,
             Self::Timed(t) => &t.request,
             Self::Ordinary(o) => o,
         }
@@ -535,22 +702,26 @@ impl Body {
 
     fn seconds(&self) -> Option<u32> {
         match self {
+            Self::Work(work) => work.expires_after_seconds,
             Self::Timed(t) => Some(t.expires_after_seconds),
             Self::Ordinary(_) => None,
         }
     }
 
     fn digest(&self, c: &Config) -> Result<ContentDigest> {
-        let producer = c.producer_id.as_str();
-        let source = c.source.as_str();
+        self.submission_digest(c.producer_id.as_str(), c.source.as_str())
+    }
+
+    pub(crate) fn submission_digest(&self, producer: &str, source: &str) -> Result<ContentDigest> {
         match self {
+            Self::Work(work) => work_submission_digest(producer, source, work),
             Self::Timed(t) => timed_submission_digest(producer, source, t),
             Self::Ordinary(o) => submission_digest(producer, source, o),
         }
         .map_err(crate::invalid_review)
     }
 
-    fn check_time(&self, receipt: &ReviewAcceptance) -> Result<()> {
+    pub(crate) fn check_time(&self, receipt: &ReviewAcceptance) -> Result<()> {
         receipt.check().map_err(crate::invalid_review)?;
         match (self.seconds(), receipt.timed_binding()) {
             (Some(seconds), Some(timed)) => {
@@ -573,7 +744,7 @@ impl Body {
     }
 }
 
-fn check_result<S: Copy + Into<TimedReviewResultStatus>>(
+pub(crate) fn check_result<S: Copy + Into<TimedReviewResultStatus>>(
     receipt: &ReviewAcceptance,
     result: &ReviewResult<S>,
 ) -> Result<()> {

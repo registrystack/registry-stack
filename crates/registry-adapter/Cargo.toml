@@ -220,6 +220,10 @@ name = "postgres_metrics_served"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "postgres_native_binding"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "postgres_runtime_grants_served"
 required-features = ["postgres-test"]
 

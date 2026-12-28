@@ -1,0 +1,23 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    targetNamespace="urn:example:control-replay" expressionLanguage="urn:registry:flow:condition:1">
+  <process id="inspect" isExecutable="true">
+    <startEvent id="begin"/>
+    <callActivity id="reassess" calledElement="visit">
+      <extensionElements>
+        <flow:input name="ref" from="start.ref"/>
+        <flow:repeat whileOutcome="revisit" delayDays="1"/>
+      </extensionElements>
+      <standardLoopCharacteristics loopMaximum="2"/>
+    </callActivity>
+    <exclusiveGateway id="route" default="limit"/>
+    <endEvent id="clear"/>
+    <endEvent id="limit_reached"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="reassess"/>
+    <sequenceFlow id="result" sourceRef="reassess" targetRef="route"/>
+    <sequenceFlow id="ok" sourceRef="route" targetRef="clear">
+      <conditionExpression xsi:type="tFormalExpression">reassess.outcome = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="limit" sourceRef="route" targetRef="limit_reached"/>
+  </process>
+</definitions>

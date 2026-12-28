@@ -1,0 +1,122 @@
+{
+  "ok": false,
+  "command": "check",
+  "status": "domain-refusal",
+  "apiVersion": "id.registrystack.org/formats/flow/report/v1alpha2",
+  "kind": "FlowReport",
+  "version": "0.63.0-dev",
+  "projectStatus": "invalid",
+  "simulated": false,
+  "simulation": {
+    "coverage": null,
+    "discovered": null,
+    "failed": 0,
+    "liveCalls": 0,
+    "mode": "synthetic",
+    "passed": 0,
+    "results": [],
+    "run": 0,
+    "skipped": null
+  },
+  "target": {
+    "findings": [],
+    "liveChecks": [],
+    "status": "not-checked"
+  },
+  "diagnostics": [
+    {
+      "affected": [
+        "permit_issue.issue",
+        "permit_issue.issued",
+        "permit_issue.registration"
+      ],
+      "artifact": "BPMN",
+      "code": "flow.mapping.origin",
+      "examples": [
+        "examples/approved.json",
+        "examples/missing.json",
+        "examples/refused.json",
+        "examples/unlisted.json"
+      ],
+      "field": "issue.approval",
+      "file": "processes/issue.bpmn",
+      "mapping": {
+        "complete": true,
+        "eligibleInputs": [
+          "review.receipt"
+        ],
+        "expected": {
+          "allowEmpty": false,
+          "basis": "unclassified",
+          "codes": [],
+          "constant": false,
+          "on": [
+            "approved"
+          ],
+          "optional": false,
+          "origin": {
+            "field": "receipt",
+            "group": "decision",
+            "inputs": {
+              "band": {
+                "decision": "fee_band",
+                "field": "band",
+                "group": "classification",
+                "inputs": {
+                  "level": {
+                    "field": "socialLevel",
+                    "group": "revision",
+                    "inputs": {},
+                    "operation": "read",
+                    "provider": "breg.events",
+                    "settings": {
+                      "projection": "permit_review"
+                    },
+                    "start": false
+                  }
+                },
+                "settings": {},
+                "start": false
+              },
+              "subject": {
+                "field": "application",
+                "group": "revision",
+                "inputs": {},
+                "operation": "read",
+                "provider": "breg.events",
+                "settings": {
+                  "projection": "permit_review"
+                },
+                "start": false
+              }
+            },
+            "operation": "review",
+            "provider": "casework.municipal",
+            "settings": {
+              "policy": "street_event"
+            },
+            "start": false
+          },
+          "publish": false,
+          "type": "reference"
+        },
+        "from": "read.application",
+        "input": "approval",
+        "process": "permit_issue",
+        "reason": "Use review.receipt for issue.approval. Replace the mapping with <flow:input name=\"approval\" from=\"review.receipt\"/> and run flow check again.",
+        "relatedSources": [],
+        "step": "issue"
+      },
+      "message": "permit_issue / issue.approval requires a reference from offices.review policy=street_event (receipt) on approved. The field does not originate from the required operation, submission or decision.",
+      "objectId": "issue",
+      "path": "/issue/approval",
+      "severity": "error",
+      "source": {
+        "column": 11,
+        "file": "desk/processes/issue.bpmn",
+        "line": 45
+      },
+      "suggestedAction": "Use review.receipt for issue.approval. Replace the mapping with <flow:input name=\"approval\" from=\"review.receipt\"/> and run flow check again."
+    }
+  ]
+}

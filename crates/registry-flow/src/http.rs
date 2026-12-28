@@ -223,6 +223,12 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
             HookField::Revision => json!(e.subject.revision()),
         };
     }
+    // Keep correlation fields only from a signed submitted transition.
+    // Legacy envelopes lacking it retain their exact prior projection.
+    let submit = matches!(source.subject, HookSubject::Proposal { .. })
+        && e.event_type == "proposal.submitted"
+        && e.data["transition"] == "submitted"
+        && e.data["state"] == "submitted";
     let reference = Reference {
         source: e.source,
         object_type: source.object_type.clone(),
@@ -233,6 +239,19 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         input,
         producer: VerifiedEvent {
             predecessor,
+            submission_version: submit
+                .then(|| {
+                    e.data["submissionVersion"]
+                        .as_u64()
+                        .and_then(|v| u32::try_from(v).ok())
+                })
+                .flatten(),
+            action_revision: submit
+                .then(|| e.data["actionRevision"].as_str().map(str::to_owned))
+                .flatten(),
+            effect_digest: submit
+                .then(|| e.data["effectDigest"].as_str().map(str::to_owned))
+                .flatten(),
             source: reference.source.clone(),
             event_id: e.id.clone(),
             event_type: e.event_type,
@@ -324,6 +343,8 @@ impl Api {
             .route(LOOKUP, post(lookup))
             .route(STATUS, get(status))
             .route(COMMAND, post(command))
+            .route(WAKE, post(wake))
+            .route(SCHEDULE_HISTORY, post(schedule_history))
             .route(METRICS, get(metrics))
             .route(CAPABILITIES, get(capabilities))
             .layer(DefaultBodyLimit::max(1_048_576))
@@ -378,6 +399,8 @@ pub const HOOK: &str = "/v1/triggers/{trigger}/hooks";
 pub const LOOKUP: &str = "/v1/runs/lookup";
 pub const STATUS: &str = "/v1/runs/{run}";
 pub const COMMAND: &str = "/v1/runs/{run}/commands";
+pub const SCHEDULE_HISTORY: &str = "/v1/schedules/history";
+pub const WAKE: &str = "/v1/runs/{run}/wake";
 pub const METRICS: &str = "/metrics";
 pub const CAPABILITIES: &str = "/v1/capabilities";
 
@@ -440,7 +463,9 @@ async fn event(
             &e.id,
             e.input,
             Some(&e.reference),
-            Some(admission::Producer::Hook { event: e.producer }),
+            Some(admission::Producer::Hook {
+                event: Box::new(e.producer),
+            }),
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
@@ -462,6 +487,29 @@ async fn status(
     ))
 }
 
+/// Read private operator history using the same closed request envelope as run lookup.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ScheduleQuery {
+    pub schedule_id: registry_platform_yaml::LocalId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<chrono::NaiveDate>,
+}
+async fn schedule_history(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<crate::schedule::History>> {
+    let caller = api.caller(&headers).await?;
+    let query: ScheduleQuery = serde_json::from_value(decode(&body)?)?;
+    Ok(Json(
+        api.flow
+            .schedule_history(&caller, query.schedule_id.as_str(), query.before)
+            .await?,
+    ))
+}
+
 async fn lookup(
     State(api): State<Arc<Api>>,
     headers: HeaderMap,
@@ -470,6 +518,35 @@ async fn lookup(
     let caller = api.caller(&headers).await?;
     let reference: Reference = serde_json::from_value(decode(&body)?)?;
     Ok(Json(api.flow.lookup(&caller, &reference).await?))
+}
+
+/// A hint identifies a delivery, never its result. The authenticated
+/// permission and deduplication live at the existing service boundary.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Wake {
+    event_id: uuid::Uuid,
+}
+
+async fn wake(
+    State(api): State<Arc<Api>>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode> {
+    let caller = api.caller(&headers).await?;
+    let event: Wake = serde_json::from_value(decode(&body)?)?;
+    if event.event_id.is_nil() {
+        return Err(Error::Invalid);
+    }
+    api.flow
+        .wake(
+            &caller,
+            run.parse().map_err(|_invalid_run_id| Error::Missing)?,
+            &event.event_id.to_string(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn command(
@@ -504,7 +581,7 @@ async fn capabilities(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result
     Ok(Json(
         json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
         "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
-        "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
+        "interpreterVersion":api.flow.interpreter_version(),"operations":p.bindings.keys().collect::<Vec<_>>(),
         "eventTriggers":api.hooks.keys().collect::<Vec<_>>() }),
     ))
 }

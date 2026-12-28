@@ -28,7 +28,7 @@ pub(super) async fn pending_review_fixture(
     .await
 }
 
-async fn fixture(required: bool) -> (client_http::ClientFixture, Arc<LocalReview>) {
+pub(super) async fn fixture(required: bool) -> (client_http::ClientFixture, Arc<LocalReview>) {
     let mut source = registry_source(false);
     let review = Arc::new(LocalReview {
         calls: 0.into(),
@@ -56,7 +56,7 @@ async fn fixture(required: bool) -> (client_http::ClientFixture, Arc<LocalReview
     (fixture, review)
 }
 
-async fn submit(
+pub(super) async fn submit(
     fixture: &client_http::ClientFixture,
     prefix: &str,
 ) -> registry_breg_client::BRegProposal {

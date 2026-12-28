@@ -117,7 +117,11 @@ use crate::store::{PreparedRequest, StoreError, ACCESS_TOKEN_DOMAIN, OFFER_DOMAI
 /// The schema a deployment uses unless it names another.
 pub const DEFAULT_SCHEMA: &str = "evidence_oid4vci";
 
-const MIGRATIONS: [(i64, &str); 1] = [(1, include_str!("migrations/0001_store.sql"))];
+pub(crate) mod operations;
+const MIGRATIONS: [(i64, &str); 2] = [
+    (1, include_str!("migrations/0001_store.sql")),
+    (2, include_str!("migrations/0002_operations.sql")),
+];
 
 /// The first half of every advisory lock this store takes. The second half is
 /// a hash of the schema and what is being serialized.
@@ -443,7 +447,7 @@ impl PostgresStore {
         format!("{}.{name}", self.schema)
     }
 
-    async fn client(&self) -> Result<Object, StoreError> {
+    pub(crate) async fn client(&self) -> Result<Object, StoreError> {
         self.pool.get().await.map_err(|error| {
             log_unreachable(&error);
             StoreError::Unavailable
@@ -457,7 +461,7 @@ impl PostgresStore {
     ///
     /// The transaction then bounds its own waits below the request timeout. A
     /// wait that runs out is refused like any other database failure.
-    async fn begin<'c>(
+    pub(crate) async fn begin<'c>(
         &self,
         client: &'c mut Object,
         operation: &'static str,
@@ -630,7 +634,11 @@ impl PostgresStore {
             nonce: sealed.get(2),
             ciphertext: sealed.get(3),
         };
-        Ok(self.open(&binding, &sealed)?)
+        let prepared = self.open(&binding, &sealed)?;
+        if let Some(handle) = prepared.exchange_id().strip_prefix(operations::PREFIX) {
+            self.redeem_instruction(transaction, handle, now).await?;
+        }
+        Ok(prepared)
     }
 
     /// Count a refused transaction code against the offer, locking it out at
@@ -803,14 +811,15 @@ impl PostgresStore {
     }
 }
 
-#[async_trait]
-impl Store for PostgresStore {
-    async fn remember_offer(
+impl PostgresStore {
+    /// An owner operation records its receipt in this very transaction.
+    pub(crate) async fn remember_in(
         &self,
+        transaction: &Transaction<'_>,
         code: &str,
         transaction_code: Option<&str>,
         generation: &CatalogGeneration,
-        prepared: PreparedRequest,
+        prepared: &PreparedRequest,
         now: i64,
     ) -> Result<(), StoreError> {
         let key = self.tag_keys.current();
@@ -826,13 +835,9 @@ impl Store for PostgresStore {
                 tag_key_version: key.version(),
                 generation,
             },
-            &prepared,
+            prepared,
         )?;
-        let mut client = self.client().await?;
-        let transaction = self
-            .begin(&mut client, "begin remembering an offer")
-            .await?;
-        self.lock_keyspace(&transaction, "offers").await?;
+        self.lock_keyspace(transaction, "offers").await?;
         let row = transaction
             .query_one(&self.statements.size_offer_keyspace, &[&tags, &now])
             .await
@@ -846,10 +851,6 @@ impl Store for PostgresStore {
             None
         };
         if let Some(refusal) = refusal {
-            transaction
-                .rollback()
-                .await
-                .map_err(failed("roll back a refused offer"))?;
             return Err(refusal);
         }
         let expires_at = now.saturating_add(self.offer_lifetime_seconds);
@@ -885,6 +886,33 @@ impl Store for PostgresStore {
             )
             .await
             .map_err(failed("remember an offer"))?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Store for PostgresStore {
+    async fn remember_offer(
+        &self,
+        code: &str,
+        transaction_code: Option<&str>,
+        generation: &CatalogGeneration,
+        prepared: PreparedRequest,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self
+            .begin(&mut client, "begin remembering an offer")
+            .await?;
+        self.remember_in(
+            &transaction,
+            code,
+            transaction_code,
+            generation,
+            &prepared,
+            now,
+        )
+        .await?;
         transaction
             .commit()
             .await
@@ -996,6 +1024,11 @@ impl Store for PostgresStore {
             self.open(&binding, &sealed)
         })()
         .map_err(Refusal::from);
+        if let Ok(prepared) = &outcome {
+            if let Some(handle) = prepared.exchange_id().strip_prefix(operations::PREFIX) {
+                self.claim_operation(&transaction, handle, now).await?;
+            }
+        }
         Self::settle(transaction, outcome).await
     }
 
@@ -1008,6 +1041,9 @@ impl Store for PostgresStore {
         let Ok(transaction) = self.begin(&mut client, "begin a purge").await else {
             return 0;
         };
+        if self.expire_operations(&transaction, now).await.is_err() {
+            return 0;
+        }
         let mut expired: u64 = 0;
         for sql in &self.statements.sweep_tables {
             match transaction.execute(sql, &[&now]).await {

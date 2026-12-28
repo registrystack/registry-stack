@@ -35,7 +35,9 @@ mod directory;
 mod dispatch;
 mod file;
 mod install;
+mod returns;
 pub(crate) use install::install;
+pub(crate) use returns::check_message;
 
 pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
     use registry_flow_delivery::handoff;
@@ -122,7 +124,7 @@ registry_platform_yaml::tagged_union!(Config);
 impl Config {
     // The reviewed flow-delivery-v2 pin uses "kind" independently of the
     // operator file's discriminator. Keep the complete serialized variant.
-    fn pin_value(&self) -> Result<Value> {
+    pub(crate) fn pin_value(&self) -> Result<Value> {
         let Value::Object(entries) = Config::serialize(self, serde_json::value::Serializer)? else {
             return Err(Error::Invalid);
         };
@@ -221,6 +223,7 @@ enum Task {
         directory: Directory,
         data: Projection,
         access: Option<Box<GrantCheck>>,
+        notice: Option<Box<returns::Notice>>,
         evidence: Evidence,
     },
 }

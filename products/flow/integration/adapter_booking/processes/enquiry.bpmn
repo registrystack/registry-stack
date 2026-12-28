@@ -1,0 +1,40 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:visits"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="enquiry" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="reserve" name="Book an inspection">
+      <extensionElements>
+        <flow:call ref="inspection.book" operationName="inspection.book" version="1">
+          <flow:input name="applicationRef" from="read.licence"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="result"/>
+    <endEvent id="booked"/>
+    <endEvent id="unavailable"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="checked" sourceRef="read" targetRef="reserve"/>
+    <sequenceFlow id="reply" sourceRef="reserve" targetRef="result"/>
+    <sequenceFlow id="confirmed" sourceRef="result" targetRef="booked">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reserve.status = "booked"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="taken" sourceRef="result" targetRef="unavailable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reserve.status = "unavailable"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

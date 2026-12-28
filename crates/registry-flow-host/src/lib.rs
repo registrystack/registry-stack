@@ -6,9 +6,13 @@ use registry_flow::{Error, Observation};
 use registry_platform_httputil::client::TokenProvider;
 use std::sync::Arc;
 
+mod adapter;
 mod binding;
 mod components;
 mod delivery;
+pub mod evidence;
+pub mod external;
+mod function;
 mod human;
 mod owner;
 mod register;
@@ -38,7 +42,7 @@ pub mod installation;
 pub mod permit;
 
 mod bootstrap;
-pub use bootstrap::{catalogue, run};
+pub use bootstrap::{catalogue, catalogue_target, run, run_with_prior};
 
 // Only a fully checked submission, receipt or result can serve as review evidence.
 fn invalid_review(_failed_check: registry_review_protocol::ProtocolError) -> Error {

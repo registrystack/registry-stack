@@ -256,7 +256,11 @@ async fn mutate(
     let Ok(id) = Uuid::parse_str(&id) else {
         return concealed(FailedCheck::Visibility);
     };
-    let Ok(selected) = super::proposals::selected_profile(raw.as_deref()) else {
+    let raw = raw.as_deref();
+    let receipt_profile = raw
+        .filter(|_| addition)
+        .and_then(|query| query.strip_suffix("&receipt=by-key-v1"));
+    let Ok(selected) = super::proposals::selected_profile(receipt_profile.or(raw)) else {
         return concealed(FailedCheck::Visibility);
     };
     let (action, _, authority) = match authorize(
@@ -365,7 +369,29 @@ async fn mutate(
         let definition = &proposal.attachments[&slot];
         (&definition.content_types, definition.maximum_bytes)
     };
-    let (content_type, bytes) = if removal {
+    let mut receipt = None;
+    let (content_type, bytes) = if receipt_profile.is_some() {
+        let Ok((content_type, read)) = super::proposals::addition_receipt(
+            &headers,
+            body,
+            action,
+            content_types,
+            u64::from(maximum_bytes),
+        )
+        .await
+        else {
+            return super::proposals::admitted_http_refusal(
+                mutations,
+                &authority,
+                HttpMethod::Post,
+                &correlation,
+                invalid_request(),
+            )
+            .await;
+        };
+        receipt = Some(read);
+        (Some(content_type), None)
+    } else if removal {
         if !to_bytes(body, 0).await.is_ok_and(|bytes| bytes.is_empty()) {
             return super::proposals::admitted_http_refusal(
                 mutations,
@@ -436,6 +462,7 @@ async fn mutate(
         }
     };
     let input = super::proposals::ProposalMutationInput {
+        receipt,
         action_id: &action.id,
         proposal_id: Some(id),
         operation: ProposalAuthorityOperation::Lifecycle(if addition {

@@ -857,7 +857,7 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
             ReviewContextPolicy::Submitted => "admitted bounded snapshot",
             ReviewContextPolicy::CurrentSource { .. } => "fresh human caller read; source values are ephemeral",
         };
-        Ok(json!({
+        let mut explanation = json!({
             "binding": compiled.identity,
             "label": review.label,
             "purpose": review.purpose,
@@ -882,7 +882,11 @@ pub(super) fn explain(project: &Path) -> Result<Value> {
             "resubmission": crate::report::ExplainResubmission::of(review),
             "recovery": ["request idempotency receipt", "revision-fenced decision receipt", "authenticated result fetch and resumable feed"],
             "refusals": ["untrusted producer", "policy binding mismatch", "concealed source", "changed subject or contract", "stale task revision", "ineligible reviewer"],
-        }))
+        });
+        if !review.answer_roles.is_empty() {
+            explanation["answerRoles"] = json!(review.answer_roles);
+        }
+        Ok(explanation)
     }).collect::<std::result::Result<Vec<Value>,registry_casework_core::ReviewPolicyError>>()?;
     let mut access_profiles = policy
         .access_profiles

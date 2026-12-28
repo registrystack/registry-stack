@@ -70,6 +70,7 @@ use crate::{
 };
 use registry_platform_crypto::PrivateJwk;
 
+pub mod operations;
 mod operator;
 
 pub use operator::{

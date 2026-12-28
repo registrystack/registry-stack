@@ -1,0 +1,15 @@
+{
+  "name": "registry-flow-modeler-check",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.11.0" },
+  "scripts": {
+    "test": "node roundtrip.mjs",
+    "test:editor": "node edit.mjs"
+  },
+  "devDependencies": {
+    "bpmn-js": "18.33.1",
+    "dmn-js": "18.2.0",
+    "playwright-core": "1.66.1"
+  }
+}

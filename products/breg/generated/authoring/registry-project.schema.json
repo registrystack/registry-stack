@@ -952,10 +952,42 @@
       ],
       "type": "object"
     },
+    "ApprovalAnswerGroupSource": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumItems": {
+          "description": "At least one member and no more than one full read page.",
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "relationship": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Id of a read path on the conditional patch target."
+        }
+      },
+      "required": [
+        "relationship",
+        "maximumItems"
+      ],
+      "type": "object"
+    },
     "ApprovalGuardSource": {
       "additionalProperties": false,
       "description": "A decision over one conditional patch. References are local field and\ninput ids. The review snapshot uses their public API names.",
       "properties": {
+        "answerGroups": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ApprovalAnswerGroupSource"
+          },
+          "description": "A grouped decision covers every member of each named read path.\nKeys must be roles in requiredAnswers. Omit for an ordinary approval.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "authority": {
           "$ref": "#/$defs/LocalId"
         },
@@ -994,7 +1026,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "requiredAnswers": {
-          "description": "Require the authority to bind the displayed fields to one verified answer per named policy.",
+          "description": "Require the authority to bind the displayed fields to every named\nanswer. Each role has one answer unless it names an answer group.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },

@@ -1,0 +1,15 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "excursion",
+  "input": {"tripRef": "museum", "pupils": 24, "escorts": 2},
+  "events": [],
+  "expect": {
+    "values": {"assess.required": 2, "assess.cover": "adequate"},
+    "route": ["intake", "assess", "coverage", "staffed"],
+    "calls": [],
+    "disclosures": {},
+    "end": "staffed",
+    "output": {}
+  }
+}

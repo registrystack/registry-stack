@@ -41,7 +41,7 @@ fn init_reports_the_io_kind_without_the_destination() {
     let dir = tempfile::tempdir().unwrap();
     let destination = "private-destination";
     fs::write(dir.path().join(destination), b"existing").unwrap();
-    let result = report(dir.path(), &["init", destination], 1);
+    let result = report(dir.path(), &["init", destination], 3);
     let finding = &result["diagnostics"][0];
     assert_eq!(finding["code"], "flow.init.destination");
     assert!(finding["message"]
@@ -91,8 +91,7 @@ fn blank_starter_tests_the_request_through_receipt() {
     assert!(err.is_empty());
     for fact in [
         "simulated",
-        "1 run, 1 passed, 0 failed",
-        "No external calls",
+        "1 passed · received · 0 external calls (simulation)",
     ] {
         assert!(out.contains(fact), "{out}");
     }
@@ -108,7 +107,7 @@ fn blank_starter_tests_the_request_through_receipt() {
     let (out, err) = flow(root, &["test", "draft"], 1);
     assert!(err.contains("flow.example.mismatch"), "{err}");
     assert!(
-        out.contains("examples/received.json (simulated) → received (failed)"),
+        out.contains("examples/received.json (simulation failed)"),
         "{out}"
     );
 }
@@ -123,10 +122,13 @@ fn only_test_refuses_a_valid_project_without_examples() {
     assert_eq!(r["status"], "domain-refusal");
     assert_eq!(r["ok"], false);
     assert_eq!(r["simulated"], false);
+    assert_eq!(r["simulation"]["run"], 0);
+    assert_eq!(r["simulation"]["passed"], 0);
+    assert_eq!(r["simulation"]["failed"], 0);
     assert_eq!(r["examples"], json!({}));
-    assert_eq!(r["diagnostics"][0]["code"], "flow.test.no-examples");
+    assert_eq!(r["diagnostics"][0]["code"], "flow.test.empty");
     let (out, err) = flow(root, &args, 1);
-    assert!(out.contains("0 run, 0 passed, 0 failed"), "{out}");
+    assert!(out.contains("0 examples run"), "{out}");
     assert!(
         err.contains("examples/") && err.contains("flow test"),
         "{err}"
@@ -171,10 +173,8 @@ fn failed_simulations_count_even_without_a_trace() {
     let (out, err) = flow(root, &args, 1);
     assert!(err.contains("flow.value.invalid"), "{err}");
     for fact in [
-        "simulated",
-        "examples/quote-ordinary.json (simulated) → failed",
-        "1 run, 0 passed, 1 failed",
-        "No external calls",
+        "examples/quote-ordinary.json (simulation failed)",
+        "0 passed · 1 failed · 0 skipped · 0 external calls (simulation)",
     ] {
         assert!(out.contains(fact), "{out}");
     }
@@ -385,8 +385,21 @@ fn machine_help_publishes_starter_choices() {
         .find(|opt| opt["display"] == "--template <TEMPLATE>")
         .unwrap();
     let names = template["possible_values"].as_array().unwrap();
-    assert_eq!(names.len(), 8);
-    assert!(names.contains(&json!("quote")));
+    assert_eq!(names.len(), 10);
+    for template in [
+        "blank",
+        "classification",
+        "documents",
+        "notify",
+        "office",
+        "permit",
+        "permit-timed",
+        "quote",
+        "shared",
+        "waiting-room",
+    ] {
+        assert!(names.contains(&json!(template)), "{template}");
+    }
 }
 
 #[test]
@@ -409,4 +422,42 @@ fn inspection_identifies_allowed_sources_and_shared_consumers() {
         out.contains("decision/frozen_fee used by exception.fee"),
         "{out}"
     );
+}
+
+#[test]
+fn unavailable_declared_sources_are_distinct_from_malformed_files() {
+    for name in [
+        "contracts/providers/breg.events.json",
+        "processes/issue.bpmn",
+    ] {
+        let dir = starter("permit");
+        let file = dir.path().join("draft").join(name);
+        fs::remove_file(&file).unwrap();
+        let body = report(dir.path(), &["check", "draft"], 3);
+        assert_eq!(body["projectStatus"], "unknown");
+        assert_eq!(body["diagnostics"][0]["code"], "flow.io.read");
+        assert_eq!(body["diagnostics"][0]["file"], name);
+        fs::write(&file, b"{").unwrap();
+        let body = report(dir.path(), &["check", "draft"], 1);
+        assert_eq!(body["projectStatus"], "invalid");
+    }
+}
+
+#[test]
+fn the_starter_identifies_its_example_and_the_next_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (text, _) = flow(dir.path(), &["init", "desk"], 0);
+    for term in ["examples/received.json", "received", "flow test desk"] {
+        assert!(text.contains(term), "{term} missing in {text}");
+    }
+    let body = report(dir.path(), &["init", "desk2"], 0);
+    assert_eq!(
+        body["starter"]["examples"],
+        json!(["examples/received.json"])
+    );
+    assert_eq!(body["starter"]["next"], "flow test desk2");
+    let (help, _) = flow(dir.path(), &["--help"], 0);
+    for term in ["--scaffold", "--target", "v1alpha1", "v1alpha2"] {
+        assert!(help.contains(term), "{term} missing in {help}");
+    }
 }

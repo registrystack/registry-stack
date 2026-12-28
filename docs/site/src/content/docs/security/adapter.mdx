@@ -59,6 +59,28 @@ TLS certificate.
     crates/registry-adapter/tests/camel_http_authentication.rs, none_sends_nothing_and_stays_loopbound;
     crates/registry-adapter/tests/egress_tls_wiring.rs, acknowledged_anonymous_https_sends_no_authentication_header. */}
 
+For `inspection.book` version 1, give Registry Flow one native access profile covering booking, lookup and settlement.
+The [gateway contract](../../reference/adapter-effective-contract/#authority) exposes only the lookup and grants no write access.
+For native calls, Adapter rechecks the contract and a separate binding to the caller, access profile, source and response retention.
+Set `idempotency.responseRetentionSeconds` to cover Flow's `evidenceSeconds` without exceeding the source guarantee you approve in `guaranteeSeconds`.
+
+{/* Evidence: crates/registry-adapter/src/facade/native.rs binding() describe() matches(),
+    crates/registry-adapter/src/facade.rs answer(),
+    crates/registry-adapter-engine/src/load.rs single_attempt_origin,
+    crates/registry-adapter-core/src/runtime.rs IdempotencyRetention,
+    crates/registry-flow-host/src/adapter/client.rs check_manifest send(). */}
+
+Use a source that enforces one booking per request key and can either return the booking or permanently retire an unused key.
+Leave retries to Flow.
+Only a matching `slot_taken` source receipt on the first reserved dispatch means `unavailable`.
+On a retry the booking may already exist, even if a lookup found nothing.
+Resolve the outcome using the original key and request digest.
+
+{/* Evidence: crates/registry-flow/src/worker/execution.rs lease_v2,
+    crates/registry-flow-host/src/adapter.rs check_contract classify(),
+    crates/registry-flow-host/src/adapter/tests.rs receipts_are_exact_even_when_the_gateway_claims_success,
+    products/flow/integration/adapter_booking.py exercise(). */}
+
 ## Audit and refusal monitoring
 
 The facade's audit journal records exchanges through the platform audit writer, with operation

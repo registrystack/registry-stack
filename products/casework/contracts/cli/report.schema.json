@@ -942,6 +942,17 @@
     "ExplainPolicy": {
       "additionalProperties": false,
       "properties": {
+        "answerRoles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ReviewAnswerRole"
+          },
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "binding": {
           "$ref": "#/$defs/ReviewPolicyIdentity"
         },
@@ -1834,6 +1845,96 @@
       ],
       "type": "object"
     },
+    "ReviewAnswerRole": {
+      "additionalProperties": false,
+      "properties": {
+        "cardinality": {
+          "$ref": "#/$defs/ReviewCardinality"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outcomes": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "policy": {
+          "$ref": "#/$defs/ReviewPolicyIdentity"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "question": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "description": "Answer question fields that must match the decision display.",
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "relationship": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "description": "Required answer result fields disclosed in this role's findings.",
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "revisit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewRevisit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "policy",
+        "procedure",
+        "step",
+        "cardinality",
+        "outcomes"
+      ],
+      "type": "object"
+    },
+    "ReviewCardinality": {
+      "enum": [
+        "one",
+        "each"
+      ],
+      "type": "string"
+    },
     "ReviewCompletionDestinationPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -2267,6 +2368,26 @@
       "required": [
         "terminalRetentionDays",
         "accountabilityRetentionDays"
+      ],
+      "type": "object"
+    },
+    "ReviewRevisit": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumPasses": {
+          "description": "Includes the first answer. A producer never selects the pass number.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "outcome",
+        "maximumPasses"
       ],
       "type": "object"
     },

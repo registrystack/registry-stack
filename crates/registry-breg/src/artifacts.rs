@@ -2140,19 +2140,44 @@ pub(crate) fn openapi_action_operation(
         }
     )});
     let request = if action.supports_receipt_lookup(route.kind) {
-        json!({"oneOf": [command, {
+        let mut forms = vec![
+            command.clone(),
+            json!({
+                "type": "object",
+                "description": "Read the held receipt under the original key and authority. A missing receipt never invokes the Action.",
+                "additionalProperties": false,
+                "required": ["lookupReceipt"],
+                "properties": {"lookupReceipt": command}
+
+            }),
+        ];
+        // Settlement is a running engine capability. It cannot change
+        // generated project bytes or attest to a future installed engine.
+        if !matches!(access_profiles, OpenApiAccessProfiles::All) {
+            forms.push(json!({
             "type": "object",
-            "description": "Read the held receipt under the original key and authority. A missing receipt never invokes the Action.",
+            "description": "Settle the original command under the same caller and key. Recover its receipt or permanently prevent that command, without invoking it.",
             "additionalProperties": false,
-            "required": ["lookupReceipt"],
-            "properties": {"lookupReceipt": command}
-        }, {
+            "required": ["settleReceipt"],
+            "properties": {"settleReceipt": command}
+
+            }));
+            let ok = &mut responses["200"];
+            ok["description"] =
+                json!("Immediate action receipt or confirmed prevention on settleReceipt");
+            let schema = &mut ok["content"]["application/json"]["schema"];
+            let receipt = schema.take();
+            *schema = json!({"oneOf":[receipt,{"type":"object","additionalProperties":false,
+                "properties":{"settlement":{"const":"prevented"}},"required":["settlement"]}]});
+        }
+        forms.push(json!({
             "type": "object",
             "description": "Observe the same keyed receipt. action.receipt-absent means none was held during this check. An in-flight operation may yet commit.",
             "additionalProperties": false,
             "required": ["observeReceipt"],
             "properties": {"observeReceipt": command}
-        }]})
+        }));
+        json!({"oneOf":forms})
     } else {
         command
     };
@@ -2409,6 +2434,9 @@ fn immediate_binding(
             "contextInputs":guard.context_inputs.iter().map(|id|input(id)).collect::<BTreeSet<_>>(),
             "answers":guard.required_answers,
         });
+        if !guard.answer_groups.is_empty() {
+            descriptor["answerGroups"]=json!(guard.answer_groups);
+        }
         if !guard.context_files.is_empty() {
             descriptor["contextFiles"]=json!(guard.context_files.iter().map(|id|input(id)).collect::<BTreeSet<_>>());
         }

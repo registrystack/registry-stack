@@ -1,0 +1,31 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:schedule">
+  <process id="quote" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="office.submit"/></extensionElements>
+    </startEvent>
+    <businessRuleTask id="fee">
+      <extensionElements><flow:decision ref="classify">
+        <flow:input name="level" from="start.level"/>
+      </flow:decision></extensionElements>
+    </businessRuleTask>
+    <callActivity id="second" calledElement="assess">
+      <extensionElements><flow:input name="level" from="start.level"/></extensionElements>
+    </callActivity>
+    <intermediateCatchEvent id="pause">
+      <timerEventDefinition><timeDuration>PT2S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <task id="others">
+      <extensionElements>
+        <flow:each items="start.entries" item="entry" output="fees" maxItems="5" maxBytes="4096">
+          <flow:decision ref="classify"><flow:input name="level" from="entry.level"/></flow:decision>
+        </flow:each>
+      </extensionElements>
+    </task>
+    <endEvent id="done"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="fee"/>
+    <sequenceFlow id="s1" sourceRef="fee" targetRef="second"/>
+    <sequenceFlow id="s2" sourceRef="second" targetRef="pause"/>
+    <sequenceFlow id="s3" sourceRef="pause" targetRef="others"/>
+    <sequenceFlow id="s4" sourceRef="others" targetRef="done"/>
+  </process>
+</definitions>

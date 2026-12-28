@@ -11,6 +11,8 @@ pub(crate) use asks::ProposalReadDisclosure;
 pub(crate) use forms::digest as additional_form_digest;
 mod context_projection;
 mod messages;
+mod observation;
+mod receipts;
 use crate::api::proposals::ProposalMutationInput;
 use crate::lifecycle::{
     proposal_status_and_turn, ProposalApplicationProgress, ProposalAvailability,
@@ -1098,6 +1100,10 @@ impl MutationTransaction {
                 "contentType":attachment.content_type,"sha256":attachment.sha256(),
                 "byteSize":attachment.bytes.as_ref().map(Vec::len)})),
         });
+        if let Some((digest, size)) = input.receipt.as_ref().and_then(|r| r.binary.as_ref()) {
+            canonical_request["attachment"]["sha256"] = json!(digest);
+            canonical_request["attachment"]["byteSize"] = json!(size);
+        }
         // Bound only when stated, so every other upload keeps its request digest.
         if let Some(document_type) = input
             .attachment
@@ -1394,9 +1400,26 @@ impl MutationTransaction {
         document: &ProposalDocument,
         authority: &ProposalAuthority,
     ) -> Result<String, MutationError> {
-        let mut payload = json!({"action":document.action_id,"actionRevision":document.action_revision,
-            "proposal":document.proposal_id,"version":document.header.submission_version,
-            "revision":document.header.workflow_revision,"profile":authority.common.access_profile(),
+        self.proposal_etag_at(
+            document,
+            authority,
+            &document.action_revision,
+            document.header.workflow_revision,
+            document.header.submission_version,
+        )
+    }
+
+    fn proposal_etag_at(
+        &self,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+        action_revision: &str,
+        revision: i64,
+        version: i64,
+    ) -> Result<String, MutationError> {
+        let mut payload = json!({"action":document.action_id,"actionRevision":action_revision,
+            "proposal":document.proposal_id,"version":version,
+            "revision":revision,"profile":authority.common.access_profile(),
             "principal":authority.common.principal(),"purpose":authority.common.purpose(),
             "targets":authority.targets.iter().map(|(entity,boundaries)|json!({"entity":entity,
                 "boundaries":boundaries.iter().map(|b|json!({"field":b.field(),"operator":b.operator().as_str(),"values":b.values()})).collect::<Vec<_>>()
@@ -1414,7 +1437,7 @@ impl MutationTransaction {
             .key_hasher()
             .audit_reference_hash(
                 "breg-proposal-etag-v1",
-                &document.action_revision,
+                action_revision,
                 std::str::from_utf8(&canonical).map_err(|_| MutationError::Unavailable)?,
             )
             .map_err(|_| MutationError::Unavailable)?;
@@ -1721,6 +1744,9 @@ impl MutationTransaction {
             .proposal_document_binding(tx, registry, input, Some(&document))
             .await?;
         if let Some(stored) = lock_and_load(tx, &binding).await? {
+            if !matches!(stored.metadata, StoredResultMetadata::Proposal { .. }) {
+                return Err(MutationError::IdempotencyConflict);
+            }
             let disclosure = self
                 .replay_proposal_disclosure(
                     &mut guarded,
@@ -1985,6 +2011,9 @@ impl MutationTransaction {
             lock_and_load(tx, &binding).await?
         };
         if let Some(stored) = stored {
+            if !matches!(stored.metadata, StoredResultMetadata::Proposal { .. }) {
+                return Err(MutationError::IdempotencyConflict);
+            }
             let document = if let Some(document) = existing {
                 document
             } else {
@@ -4995,7 +5024,23 @@ impl MutationTransaction {
         {
             return Err(MutationError::PreconditionFailed);
         }
-        let tx = guarded.transaction();
+        Self::verify_submission_review(
+            guarded.transaction(),
+            registry,
+            document,
+            frozen,
+            expected_authority,
+        )
+        .await
+    }
+
+    async fn verify_submission_review(
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        document: &ProposalDocument,
+        frozen: &crate::proposal_workflow::ProposalSnapshot,
+        expected_authority: &str,
+    ) -> Result<(), MutationError> {
         let accepted =
             crate::review_store::load_review_status_binding(tx, registry, document, frozen).await?;
         if let Some(row) = tx
@@ -5006,7 +5051,7 @@ impl MutationTransaction {
                 &[
                     &document.action_id,
                     &document.proposal_id,
-                    &document.header.submission_version,
+                    &i64::from(frozen.version().get()),
                 ],
             )
             .await
@@ -5021,7 +5066,7 @@ impl MutationTransaction {
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let status =
                 serde_json::to_value(result.status).map_err(|_| MutationError::Unavailable)?;
-            if row.get::<_, String>(0) != *expected_authority
+            if row.get::<_, String>(0) != expected_authority
                 || row.get::<_, Uuid>(1) != result.result_id
                 || row.get::<_, String>(3)
                     != status.as_str().ok_or(MutationError::PreconditionFailed)?

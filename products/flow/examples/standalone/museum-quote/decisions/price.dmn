@@ -1,0 +1,36 @@
+<definitions id="price_rules" name="Price" xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" namespace="urn:example:museum">
+  <decision id="price" name="Five credits per paid ticket">
+    <decisionTable id="price_table" hitPolicy="UNIQUE">
+      <input id="in_guests"><inputExpression id="value_guests" typeRef="number"><text>guests</text></inputExpression></input>
+      <input id="in_paid"><inputExpression id="value_paid" typeRef="number"><text>paid</text></inputExpression></input>
+      <output id="price_result" name="amount" typeRef="string">
+        <outputValues><text>"missing","free","five_credits","ten_credits","fifteen_credits"</text></outputValues>
+      </output>
+      <rule id="empty">
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"missing"</text></outputEntry>
+      </rule>
+      <rule id="children">
+        <inputEntry><text>&gt; 0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <outputEntry><text>"free"</text></outputEntry>
+      </rule>
+      <rule id="one">
+        <inputEntry><text>&gt; 0</text></inputEntry>
+        <inputEntry><text>1</text></inputEntry>
+        <outputEntry><text>"five_credits"</text></outputEntry>
+      </rule>
+      <rule id="two">
+        <inputEntry><text>&gt; 0</text></inputEntry>
+        <inputEntry><text>2</text></inputEntry>
+        <outputEntry><text>"ten_credits"</text></outputEntry>
+      </rule>
+      <rule id="three">
+        <inputEntry><text>&gt; 0</text></inputEntry>
+        <inputEntry><text>3</text></inputEntry>
+        <outputEntry><text>"fifteen_credits"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

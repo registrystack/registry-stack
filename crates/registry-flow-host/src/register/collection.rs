@@ -7,6 +7,9 @@ use registry_breg_client::{
     BRegSnapshotListRequest, RegistryRecord, RegistryRecordCollectionResponse, RegistryRecordMeta,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Rows and their version evidence are ordered by canonical record identity.
 /// A cursor is consumed within one attempt and never becomes a Flow input.
 pub(super) struct Rows<'a> {
@@ -126,6 +129,9 @@ impl<'a> Rows<'a> {
             .unzip();
         let mut evidence = json!({"source":self.source,"recordType":self.cfg.record_type,
             "members":members,"projectionDigest":digest(&items)?,"pages":self.pages,"bytes":self.bytes});
+        if let CollectionRequest::Relationship { path, .. } = &self.cfg.request {
+            evidence["relationship"] = json!(path);
+        }
         if let Some(snapshot) = snapshot {
             evidence["snapshot"] = json!(snapshot);
         }
@@ -161,6 +167,58 @@ pub(super) fn supports_equality(operators: &[String]) -> bool {
     operators.iter().any(|operator| operator == "equals")
 }
 
+// A selected structured field belongs to its parent record and revision.
+// $select cannot narrow its children. Require all approved fields exactly,
+// including the stable sibling key, before accepting the whole column.
+fn matches_child(field: &Field, schema: &Value) -> bool {
+    let Some(items) = &field.items else {
+        return false;
+    };
+    let Some(key) = field.identity.as_deref() else {
+        return false;
+    };
+    let row = &schema["items"];
+    let Some(required) = row["required"].as_array() else {
+        return false;
+    };
+    schema["type"] == "array"
+        && field
+            .maximum_items
+            .is_some_and(|n| schema["maxItems"] == n.get())
+        && field
+            .maximum_bytes
+            .is_some_and(|n| schema["x-registry-maxBytes"] == n.get())
+        && row["type"] == "object"
+        && row["additionalProperties"] == false
+        && row.get("patternProperties").is_none()
+        && row["properties"]
+            .as_object()
+            .is_some_and(|m| m.len() == items.len())
+        && required.iter().any(|v| v == key)
+        && items.iter().all(|(name, child)| {
+            let member = &row["properties"][name];
+            child.basis == Basis::Confirmed
+                && child.optional != required.iter().any(|v| v == name)
+                && if child.kind == Type::Collection {
+                    matches_child(child, member)
+                } else if name == key {
+                    // A key within a structured value need only be unique
+                    // among siblings. It is not a standalone BReg record ID.
+                    child.kind == Type::Reference
+                        && member["type"] == "string"
+                        && (member["format"] == "uuid"
+                            || member["minLength"].as_u64().is_some_and(|n| n >= 1)
+                                && member["maxLength"].as_u64().is_some_and(|n| n <= 512))
+                } else {
+                    read::schema_matches(child, member)
+                }
+        })
+}
+
+fn snapshot_page(pin: &str, observed: &str, cursor: bool, continuation: bool) -> Result<()> {
+    require(!pin.is_empty() && observed == pin && cursor == continuation)
+}
+
 impl Collection {
     fn selection(&self) -> BTreeSet<&str> {
         self.fields.values().map(ExternalId::as_str).collect()
@@ -169,6 +227,16 @@ impl Collection {
     pub(super) fn check(&self, op: &Operation, source: &str) -> Result<()> {
         check_status(op, &self.status)?;
         let rows = row_fields(op, self.output.as_str(), self.maximum_items.get())?;
+        let out = &op.outputs[self.output.as_str()];
+        if out.is_nested() {
+            require(
+                matches!(
+                    self.request,
+                    CollectionRequest::Query { snapshot: true, .. }
+                ) && out.identity.as_deref() == Some(self.identity.as_str())
+                    && registry_flow_core::nested::shape(out, self.output.as_str()).is_ok(),
+            )?;
+        }
         let mut seen = BTreeSet::new();
         declare(&mut seen, &rows, self.identity.as_str(), Type::Reference)?;
         declare(&mut seen, &rows, self.version.as_str(), Type::Integer)?;
@@ -299,7 +367,12 @@ impl Collection {
                             .any(|id| id == f.identifier())
                 })
                 .ok_or(Error::Denied)?;
-            require(read::schema_matches(&rows[name.as_str()], field.schema()))?;
+            let child = &rows[name.as_str()];
+            require(if child.kind == Type::Collection {
+                matches_child(child, field.schema())
+            } else {
+                read::schema_matches(child, field.schema())
+            })?;
         }
         if matches!(self.request, CollectionRequest::Batch { .. }) {
             // Batch Get cannot use $select. Require the complete, exact profile.
@@ -428,7 +501,12 @@ impl Collection {
                     .map_err(breg_error)?;
                 pin = Some(page.value.snapshot.clone());
                 loop {
-                    require(pin.as_ref() == Some(&page.value.snapshot))?;
+                    snapshot_page(
+                        pin.as_deref().ok_or(Error::Invalid)?,
+                        &page.value.snapshot,
+                        page.value.value.page_info.next_cursor.is_some(),
+                        page.value.continuation.is_some(),
+                    )?;
                     rows.absorb(&page.value.value, &page.metadata)?;
                     let Some(next) = page.value.continuation else {
                         break;

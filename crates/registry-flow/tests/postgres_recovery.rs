@@ -288,6 +288,7 @@ fn command(action: Action, s: &Status) -> Command {
         action,
         expected_revision: s.revision,
         reason_code: "requested".into(),
+        report: None,
     }
 }
 

@@ -1,0 +1,18 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:control-replay">
+  <process id="review" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="book.order"/></extensionElements>
+    </startEvent>
+    <callActivity id="survey" calledElement="inspect">
+      <extensionElements>
+        <flow:items from="start.sites" item="site" output="results" concurrency="2"/>
+        <flow:input name="ref" from="site.ref"/>
+      </extensionElements>
+      <multiInstanceLoopCharacteristics/>
+    </callActivity>
+    <endEvent id="reviewed"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="survey"/>
+    <sequenceFlow id="finish" sourceRef="survey" targetRef="reviewed"/>
+  </process>
+</definitions>

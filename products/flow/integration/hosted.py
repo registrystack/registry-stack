@@ -14,6 +14,8 @@ import tempfile
 import time
 import uuid
 from contextlib import closing, contextmanager, ExitStack
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -96,7 +98,7 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator(*, documents=False, recovery=False, reconcile=False, cancel=False):
+def operator(*, documents=False, recovery=False, reconcile=False, cancel=False, wake=False):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
@@ -112,6 +114,10 @@ def operator(*, documents=False, recovery=False, reconcile=False, cancel=False):
         claims.update(scope="flow:inspect flow:cancel", jti=str(uuid.uuid4()))
         tokens["CANCELLER"] = jwt.encode(claims, key, algorithm="ES256",
                                         headers={"typ": "at+jwt", "kid": "operator-key"})
+    if wake:
+        claims.update(scope="flow:wake", jti=str(uuid.uuid4()))
+        tokens["WAKER"] = jwt.encode(claims, key, algorithm="ES256",
+                                    headers={"typ": "at+jwt", "kid": "operator-key"})
     if reconcile:
         claims.update(scope="flow:inspect flow:reconcile", jti=str(uuid.uuid4()))
         tokens["RECONCILER"] = jwt.encode(claims, key, algorithm="ES256",
@@ -205,6 +211,8 @@ def installation(variant, service, project, env, recipient_port, *, timed=False)
             if digest != "sha256:" + resources[identity]:
                 raise ValueError("unexpected office provider export")
         ref = alias.upper() + "_EXPORT"
+        if variant == "renewal":
+            ref = {"breg.licensing": "REGISTER_EXPORT", "casework.licensing": "OFFICES_EXPORT"}[identity]
         env[ref] = raw.decode()
         providers[alias] = dict(provider=identity, contractRef="secret:env/" + ref,
                                 expectedDigest=digest, **options)
@@ -279,16 +287,25 @@ def runtime(root, digest, address):
 
 
 @contextmanager
-def register_observer(service):
-    """Read only the disposable owner's envelope identifiers and delivery state."""
+def owner_observer(service, product):
+    """Read only this disposable owner's database through the local TLS cluster."""
+    assert product in ("breg", "casework")
     state = Path(service.env["RSTACK_DEV_STATE_DIR"]) / service.run
-    address = urlsplit((state / "breg-runtime-url").read_text())
+    address = urlsplit((state / (product + "-runtime-url")).read_text())
     assert address.hostname == "127.0.0.1" and service.run in address.path
+    if product == "casework":
+        admin = urlsplit(service.env["RSTACK_DEV_DATABASE_URL"])
+        assert address.hostname == admin.hostname and address.port == admin.port
+        assert address.path.endswith("_casework")
     with psycopg.connect(service.env["RSTACK_DEV_DATABASE_URL"], dbname=address.path[1:],
                          sslmode="verify-full", sslrootcert=service.env["RSTACK_DEV_DATABASE_CA"],
                          options="-c default_transaction_read_only=on") as db:
         assert db.pgconn.ssl_in_use
         yield db
+
+
+def register_observer(service):
+    return owner_observer(service, "breg")
 
 
 def delivery_summary(rows):
@@ -320,6 +337,124 @@ def committed_record(service, event_type, index):
     assert len(rows) == index + 1
     event, reference, revision = rows[index]
     return str(event), reference, revision
+
+
+def compare_target(root, project, binaries, env, config, command, digest):
+    """Compare an offline prediction with the same installed grants before any filing."""
+    catalogue = [binaries / "flow-host", "--posture", "development", "--installation"]
+    service = ["catalogue", "--service", root / "service.yaml", "--for-check"]
+    target = root / "target.json"
+    revision = run(catalogue + [root / "installation.yaml", *service, target], env)
+    check = [binaries / "flow", "check", project, "--format", "json", "--target"]
+    # No tokens or operator configuration cross to the offline command.
+    report = run(check + [target], {})
+    result = report["target"]
+    assert report["digest"] == digest and report["projectStatus"] == "valid"
+    assert result["status"] == "match" and result["liveChecks"] and not result["findings"]
+    assert revision == {key: result[key] for key in ("build", "installationRevision")}
+    # Withhold the register write while retaining the read. The previous
+    # snapshot still matches, but cannot enable planning on this installation.
+    path = root / "without-action.yaml"
+    missing = json.loads(json.dumps(config))
+    register = next(p for p in missing["providers"].values() if "action" in p.get("operations", {}))
+    del register["operations"]["action"]
+    write(path, missing)
+    other = root / "other.json"
+    run(catalogue + [path, *service, other], env)
+    failed = subprocess.run(check + [other], env={}, capture_output=True, timeout=60)
+    assert failed.returncode == 1 and not failed.stderr
+    mismatch = json.loads(failed.stdout)
+    assert mismatch["projectStatus"] == "valid" and mismatch["target"]["status"] == "mismatch"
+    assert any(f["requirement"] == "operation" and f["status"] == "mismatch"
+               for f in mismatch["target"]["findings"])
+    run(command[:-1] + [path, "plan"], env, denied=True)
+    assert run(check + [target], {})["target"] == result
+    print("Offline target and host plan agree on missing action. Original target",
+          hashlib.sha256(target.read_bytes()).hexdigest(), flush=True)
+
+
+def check_renewal_plan(plan, config, digest, names, route):
+    """Compare the installed grants and exports with the exact operator-approved package."""
+    assert plan["packageDigest"] == digest and "permit" not in config
+    assert plan["eventTriggers"] == [names.trigger] and set(plan["processes"]) == {names.trigger}
+    selections = {route.read: (names.register, "read", "licensing_read"),
+                  route.review: (names.office, "review", "licensing_producer"),
+                  route.action: (names.register, "action", "licensing_write")}
+    assert sorted(plan["operations"]) == sorted(a + "." + op for a, op, _ in selections.values())
+    steps = plan["processes"][names.trigger]["steps"]
+    assert steps.keys() == selections.keys()
+    for step, (alias, operation, profile) in selections.items():
+        actual = steps[step]
+        assert actual["operation"] == alias + "." + operation
+        assert actual["profile"] == profile and actual["serviceRole"] == licensing.office.WORKER
+        assert actual["providerDigest"] == config["providers"][alias]["expectedDigest"]
+        assert actual["native"]["project"] == "licensing"
+
+
+def check_renewal_effects(rows, route, event, record, proposed, result):
+    approved = result["status"] == "approved"
+    expected = {route.read, route.review}
+    if approved:
+        expected.add(route.action)
+    assert len(rows) == len(expected) and {r[0] for r in rows} == expected
+    application = None
+    for step, phase, producer, values, evidence, attempts in rows:
+        assert phase == "confirmed" and all(producer[k] == v for k, v in event.items())
+        if step == route.read:
+            assert attempts == 1 and values == dict(recordId=record, revision=2)
+            assert evidence["recordId"] == record and evidence["revision"] == 2
+            assert evidence.get("submission", {}).get("firstSubmittedAt")
+            filed_at = datetime.fromisoformat(evidence["submission"]["firstSubmittedAt"])
+            assert filed_at.tzinfo is not None
+        elif step == route.review:
+            assert evidence["result"] == result
+        else:
+            assert values["approval"] == result["resultId"] and values["newExpiry"] == proposed
+            assert evidence["action"] == "renew_licence"
+            assert evidence["results"] == dict(licence=dict(recordType="licence", recordId=record, revision=3))
+            application = evidence["applicationId"]
+            assert application
+    return application, filed_at
+
+
+def observe_renewal(service, db, names, route, run_id, event, reference, source, record, proposed, result, source_record):
+    """Count actual owner rows and match the registered write to Flow's protected receipt."""
+    with psycopg.connect(db["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
+                         sslrootcert=db["RSTACK_DEV_DATABASE_CA"],
+                         options="-c default_transaction_read_only=on") as ledger:
+        assert ledger.pgconn.ssl_in_use
+        # A v2 effect's storage key identifies the occurrence. Its checked call retains the local step.
+        rows = ledger.execute(
+            "SELECT request #>> '{call,step}', phase, request #> '{protected,producer}', "
+            "request #> '{call,values}', evidence, attempts FROM registry_flow.flow_effects "
+            "WHERE run_id=%s", (run_id,)).fetchall()
+    event = dict(eventId=event, reference=reference, revision=2, source=source,
+                 eventType="renewal_filed", objectType="licence")
+    application, filed_at = check_renewal_effects(rows, route, event, record, proposed, result)
+    assert source_record["recordId"] == record and int(source_record["revisionId"]) == 2
+    filing = source_record["domainData"]
+    assert datetime.fromisoformat(filing["firstSubmittedAt"]) == filed_at
+    assert filing["submitterSubject"] == read(service.source / "dev.yaml")["people"]["clerk"]["subject"]
+    with owner_observer(service, "casework") as office:
+        assert office.execute(
+            "SELECT r.request_id::text, r.policy_id, r.subject_version, r.work_procedure, r.work_step, "
+            "r.lifecycle, t.state, r.first_submitted_at, r.initiator_issuer, r.initiator_subject "
+            "FROM casework_review_requests r LEFT JOIN casework_review_tasks t "
+            "USING(request_id) WHERE r.subject_id=%s", (record,)).fetchall() == [
+                (result["requestId"], "licence_renewal", "2", names.trigger, route.review, result["status"],
+                 "decided", filed_at, filing["submitterIssuer"], filing["submitterSubject"])]
+    with register_observer(service) as registry:
+        assert registry.execute(
+            "SELECT a.application_id::text, r.target_record_revision, r.mutation_kind, a.result_count "
+            "FROM registry_internal.registry_immediate_action_results r "
+            "JOIN registry_internal.registry_immediate_action_applications a USING(key_reference, action_id) "
+            "WHERE r.action_id='renew_licence' AND r.target_record_id=%s", (record,)).fetchall() == (
+                [(application, 3, "patch", 1)] if application else [])
+        assert not registry.execute(
+            "SELECT 1 FROM registry_internal.registry_immediate_action_applications "
+            "WHERE action_id NOT IN ('create_licence','file_renewal','renew_licence')").fetchone()
+    print("Filing time and initiator match at all three products. No permit action.", flush=True)
+    print("Renewal observations", "reads=1", "decisions=1", f"applications={int(bool(application))}", flush=True)
 
 
 class Host:
@@ -466,6 +601,10 @@ def exercise(args):
         return exercise_inventory(args)
     with tempfile.TemporaryDirectory(prefix="flow-host-") as base, ExitStack() as stack:
         root = Path(base)
+        renewal = observe = names = None
+        if variant == "renewal" and args.candidate:
+            aliases = getattr(args, "renewal_bindings", None)
+            names = stack.enter_context(licensing.renewal_bindings(*(aliases or ())))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             address = "127.0.0.1:" + str(sock.getsockname()[1])
@@ -526,11 +665,17 @@ def exercise(args):
             if digest != PACKAGE:
                 raise ValueError("unexpected certificate package")
         ends = None
-        if args.candidate and variant == "enquiry":
+        if args.candidate and variant in ("enquiry", "renewal"):
             checked = licensing.report(args.flow_bin_dir / "flow", "test", project)
             if checked["digest"] != digest:
                 raise ValueError("Tested package differs from the approved candidate")
-            ends = licensing.enquiry_ends(checked["plan"])
+            if names:
+                verified = licensing.report(args.flow_bin_dir / "flow", "verify", root / "package", "--digest", digest)
+                assert verified["digest"] == digest
+                renewal = licensing.renewal_route(checked["plan"])
+                observe = partial(observe_renewal, service, db, names, renewal)
+            else:
+                ends = licensing.enquiry_ends(checked["plan"])
         print("Package", digest, flush=True)
         if variant == "documents":
             from verifier import verified_store
@@ -551,7 +696,7 @@ def exercise(args):
             from permit_loss import lose_replies
             cancellations = [] if variant == "permits" else None
             loss = stack.enter_context(lose_replies(service, review_ack=True, cancellations=cancellations))
-            config["providers"]["offices"]["endpoint"] = loss[0]
+            config["providers"][names.office if names else "offices"]["endpoint"] = loss[0]
         elif args.recovery:
             from permit_loss import lose_replies
             loss = stack.enter_context(lose_replies(service))
@@ -571,6 +716,8 @@ def exercise(args):
                    "--runtime", root / "runtime.yaml", "--installation", root / "installation.yaml"]
         host = Host(origin, command, env, hook)
         ref = (hook["provider"].upper() if hook else "INTAKE") + "_EXPORT"
+        if names:
+            ref = config["providers"][names.register]["contractRef"].removeprefix("secret:env/")
         host.cli("capabilities")
         run(command + ["capabilities"], {**env, ref: env[ref] + " "}, denied=True)
         if variant == "offices":
@@ -583,7 +730,11 @@ def exercise(args):
         host.cli("migrate")
         if variant == "renewal-business":
             licensing.invalid_installations(root, command, env, config)
+        if variant in ("permits", "renewal") and not args.timed:
+            compare_target(root, project, args.flow_bin_dir, env, config, command, digest)
         plan = host.cli("plan")
+        if renewal:
+            check_renewal_plan(plan, config, digest, names, renewal)
         print("Operations", json.dumps(plan["operations"]), flush=True)
         print("Plan", plan["planDigest"], flush=True)
         host.cli("apply", "--approved-plan", "different", "--operator", "supervisor", denied=True)
@@ -616,6 +767,7 @@ def exercise(args):
             filing_order.exercise(host, service, committed_record, delay, policy)
         elif variant in licensing.PROJECTS:
             licensing.exercise(variant, host, service, committed_record, different=args.different_enquiry, ends=ends,
+                               renewal=renewal, observe=observe,
                                recovery=loss if args.review_recovery else None,
                                restart=restart if args.review_recovery else None)
         elif variant == "permits":
@@ -647,6 +799,8 @@ if __name__ == "__main__":
     parser.add_argument("--candidate", type=Path,
                         help="Use the supplied owners, mappings and project for the local licensing check")
     parser.add_argument("--expected-digest", help="Require the checked package digest before activation")
+    parser.add_argument("--renewal-bindings", nargs=3, metavar=("REGISTER", "OFFICE", "HOOK"),
+                        help="Set the operator-approved BReg and Casework aliases and renewal process ID")
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--replay", action="store_true", help="Capture and replay genuine signed redeliveries")
@@ -662,6 +816,8 @@ if __name__ == "__main__":
     parser.add_argument("--newer-filing", action="store_true", help="Hold an older filing after its read")
     parser.add_argument("--different-enquiry", action="store_true", help="Change alias, operation, field and office results")
     arguments = parser.parse_args()
+    if arguments.renewal_bindings and (arguments.variant != "renewal" or not arguments.candidate):
+        parser.error("renewal-bindings requires a renewal --candidate")
     if arguments.different_enquiry and (arguments.variant != "enquiry" or arguments.review_recovery or arguments.candidate):
         parser.error("different-enquiry requires the regular enquiry starting project")
     if arguments.newer_filing and (arguments.variant != "renewal" or arguments.review_recovery or arguments.candidate):

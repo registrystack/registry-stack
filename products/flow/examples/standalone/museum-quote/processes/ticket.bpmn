@@ -1,0 +1,26 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:museum"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="ticket" name="Classify one visitor" isExecutable="true">
+    <startEvent id="begin"/>
+    <businessRuleTask id="band" name="Apply the age threshold">
+      <extensionElements>
+        <flow:decision ref="admission">
+          <flow:input name="age" from="start.age"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <exclusiveGateway id="choose"/>
+    <endEvent id="free"/>
+    <endEvent id="paid"/>
+    <sequenceFlow id="classify" sourceRef="begin" targetRef="band"/>
+    <sequenceFlow id="decide" sourceRef="band" targetRef="choose"/>
+    <sequenceFlow id="child" sourceRef="choose" targetRef="free">
+      <conditionExpression xsi:type="tFormalExpression">band.category = "free"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="standard" sourceRef="choose" targetRef="paid">
+      <conditionExpression xsi:type="tFormalExpression">band.category = "paid"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

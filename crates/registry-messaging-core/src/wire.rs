@@ -314,6 +314,43 @@ pub struct MessageReceipt {
     pub links: MessageLinks,
 }
 
+/// A settlement either preserves the original acceptance or permanently
+/// prevents submission. An absent, expired or unverified receipt is neither.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MessageSettlement {
+    Accepted {
+        binding: String,
+        receipt: MessageReceipt,
+    },
+    Prevented {
+        binding: String,
+    },
+}
+
+impl fmt::Debug for MessageSettlement {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Accepted { .. } => "MessageSettlement::Accepted",
+            Self::Prevented { .. } => "MessageSettlement::Prevented",
+        })
+    }
+}
+
+/// Correlate a reply with the exact key and bytes sent on this exchange.
+/// The key admits visible ASCII only. Never log the binding or use it as
+/// authority: Messaging independently verifies the authenticated submitter
+/// and stores its canonical request identity.
+#[must_use]
+pub fn settlement_binding(key: &str, body: &[u8]) -> String {
+    let payload = [key.as_bytes(), b"\0", body].concat();
+    let digest = registry_platform_crypto::domain_separated_sha256(
+        b"registry-messaging-settlement-v1\0",
+        &payload,
+    );
+    format!("sha256:{}", hex::encode(digest))
+}
+
 /// How one attempt ended, without any provider text.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]

@@ -56,6 +56,7 @@ pub mod offer;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub mod service;
+pub use service::operations;
 pub mod storage;
 pub mod store;
 

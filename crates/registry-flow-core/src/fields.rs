@@ -46,6 +46,17 @@ fn decimal(s: &str, scale: u32) -> bool {
         && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit())
 }
 
+impl Basis {
+    pub(crate) fn weakest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Proposed, _) | (_, Self::Proposed) => Self::Proposed,
+            (Self::Unclassified, _) | (_, Self::Unclassified) => Self::Unclassified,
+            (Self::Derived, _) | (_, Self::Derived) => Self::Derived,
+            _ => Self::Confirmed,
+        }
+    }
+}
+
 impl Field {
     pub(crate) fn bounds(&self) -> Option<(i64, i64)> {
         match (
@@ -63,7 +74,33 @@ impl Field {
         }
     }
 
+    /// Only the v1alpha2 reader may opt in to recursive collection shapes.
+    pub fn is_nested(&self) -> bool {
+        self.items
+            .as_ref()
+            .is_some_and(|row| row.values().any(|f| f.kind == Type::Collection))
+    }
+
+    pub(crate) fn contract_field(&self, v2: bool, source: bool) -> bool {
+        if self.is_nested() && v2 {
+            if source {
+                crate::nested::shape(self, "item").is_ok()
+            } else {
+                crate::nested::recipient_shape(self, "item").is_ok()
+            }
+        } else {
+            self.well_formed()
+        }
+    }
+
     pub(crate) fn well_formed(&self) -> bool {
+        if self.kind == Type::Collection {
+            return !self.is_nested() && crate::nested::recipient_shape(self, "item").is_ok();
+        }
+        self.valid_constraints()
+    }
+
+    pub(crate) fn valid_constraints(&self) -> bool {
         let numeric = self.minimum.is_some()
             || self.maximum.is_some()
             || self.minimum_text.is_some()
@@ -77,28 +114,7 @@ impl Field {
             && self.resource.as_ref().is_none_or(|r| {
                 k == Type::Reference && qualified(&r.source) && local(&r.name) && local(&r.kind)
             })
-            && self.items.as_ref().is_none_or(|row| {
-                !self.publish
-                    && !self.constant
-                    && !row.is_empty()
-                    && row.len() <= 128
-                    && row.iter().all(|(name, item)| {
-                        field_name(name)
-                            && item.kind != Type::Collection
-                            && item.on.is_empty()
-                            && !item.publish
-                            && !item.constant
-                            && item.well_formed()
-                            && (item.basis != Basis::Proposed || self.basis == Basis::Proposed)
-                    })
-                    && self.identity.as_ref().is_none_or(|key| {
-                        row.get(key).is_some_and(|id| {
-                            id.kind == Type::Reference
-                                && !id.optional
-                                && id.basis == Basis::Confirmed
-                        })
-                    })
-            })
+            && (!collection || !self.publish && !self.constant)
             && (k == Type::Integer) == numeric
             && (!numeric || self.bounds().is_some())
             && (k == Type::String) == self.maximum_length.is_some()
@@ -142,6 +158,11 @@ impl Field {
     pub fn accepts(&self, v: &Value) -> bool {
         let string = v.as_str().unwrap_or_default();
         match self.kind {
+            Type::Collection if self.is_nested() => {
+                crate::nested::validate(self, v, "item").is_ok()
+            }
+            // Inferred flat outputs can carry top-level mapping flags. Preserve
+            // the existing value check without re-reading them as owner fields.
             Type::Collection => {
                 let (Some(row), Some(max), Some(bytes), Some(items)) = (
                     &self.items,
@@ -215,12 +236,7 @@ impl Field {
                             && to.iter().all(|(key, f)| f.accepts_type(&from[key]))
                     }))
             && (self.optional || !source.optional)
-            && match self.basis {
-                Basis::Confirmed => source.basis == Basis::Confirmed,
-                Basis::Derived => matches!(source.basis, Basis::Confirmed | Basis::Derived),
-                Basis::Proposed => true,
-                Basis::Unclassified => source.basis != Basis::Proposed,
-            }
+            && self.basis.weakest(source.basis) == self.basis
             && match self.kind {
                 Type::String => {
                     self.minimum_chars() <= source.minimum_chars()
@@ -277,6 +293,10 @@ pub(crate) fn validate(fields: &Fields, v: &Value, step: &str) -> Checked<()> {
                 .any(|c| v.get("status").and_then(Value::as_str) == Some(c.as_str()));
         if !match obj.get(name) {
             None => !active || field.optional,
+            Some(v) if active && field.is_nested() => {
+                crate::nested::validate(field, v, &format!("{step}.{name}"))?;
+                true
+            }
             Some(v) => active && field.accepts(v),
         } {
             return Err(error(&format!("{step}.{name}")));

@@ -53,11 +53,7 @@ impl BaseRegistryClient {
         };
         let current = BRegProposal::from_response(response.value.as_bytes())
             .map_err(|_| invalid_receipt())?;
-        use sha2::{Digest, Sha256};
-        let hash = Sha256::digest(bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let hash = addition_digest(bytes);
         let current_slot = current
             .additions
             .get(&slot.id)
@@ -295,4 +291,12 @@ impl BRegProposal {
         }
         Ok(())
     }
+}
+
+pub(super) fn addition_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }

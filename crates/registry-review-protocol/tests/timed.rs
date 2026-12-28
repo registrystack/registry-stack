@@ -119,3 +119,103 @@ fn expiry_is_payload_free_and_equality_belongs_to_the_owner() {
     result.subject.version = "4".into();
     assert!(result.check_for(&admitted).is_err());
 }
+
+#[test]
+fn closing_the_original_key_correlates_without_a_copy_of_the_snapshot() {
+    let submission = timed();
+    let digest = timed_submission_digest("office", "registry", &submission).unwrap();
+    let key = review_submission_key_digest("office", "original");
+    assert_eq!(
+        key.as_str(),
+        "sha256:21eb56003fcaa7ab8cd4f08ce80c48b06d1be175578d86d1044b0daa12b8a116"
+    );
+    assert_ne!(key, review_submission_key_digest("other", "original"));
+    assert_ne!(key, review_submission_key_digest("office", "changed"));
+    let request = ReviewCloseRequest {
+        producer: "office".into(),
+        source: "registry".into(),
+        policy: submission.request.policy.clone(),
+    };
+    request.check().unwrap();
+    let mut wire = json!(request);
+    assert_eq!(wire.as_object().unwrap().len(), 3);
+    wire["request"] = json!(submission.request);
+    assert!(serde_json::from_value::<ReviewCloseRequest>(wire).is_err());
+    let receipt = ReviewSubmissionClosure::Prevented {
+        key_digest: key.clone(),
+        submission_digest: digest.clone(),
+    };
+    let check = |id: &ContentDigest, expected: &SubmissionDigest| {
+        receipt.check_for(
+            id,
+            expected,
+            &submission.request,
+            Some(submission.expires_after_seconds),
+            None,
+        )
+    };
+    check(&key, &digest).unwrap();
+    assert!(check(&digest, &digest).is_err());
+    assert!(check(&key, &key).is_err());
+    let mut contradictory = json!(receipt);
+    contradictory["result"] = json!(null);
+    assert!(serde_json::from_value::<ReviewSubmissionClosure>(contradictory).is_err());
+}
+#[test]
+fn the_entire_work_envelope_participates_in_the_canonical_digest() {
+    let mut timed = timed();
+    timed.request.work = Some(ReviewWork {
+        procedure: "service".into(),
+        step: "inspect".into(),
+        round: 1,
+    });
+    let mut work = ReviewWorkSubmission {
+        work_id: Uuid::new_v4(),
+        request: timed.request.clone(),
+        expires_after_seconds: Some(timed.expires_after_seconds),
+    };
+    let digest =
+        |w: &ReviewWorkSubmission| work_submission_digest("worker", "registry", w).unwrap();
+    let first = digest(&work);
+    assert_ne!(
+        first,
+        timed_submission_digest("worker", "registry", &timed).unwrap()
+    );
+    assert_ne!(
+        first,
+        work_submission_digest("other", "registry", &work).unwrap()
+    );
+    assert_ne!(
+        first,
+        work_submission_digest("worker", "other", &work).unwrap()
+    );
+    work.expires_after_seconds = None;
+    let untimed = digest(&work);
+    assert_ne!(first, untimed);
+    assert_ne!(
+        untimed,
+        submission_digest("worker", "registry", &timed.request).unwrap()
+    );
+    work.work_id = Uuid::new_v4();
+    assert_ne!(untimed, digest(&work));
+    let wire = json!(work);
+    for (field, change) in [
+        ("/workId", json!(Uuid::nil())),
+        ("/request/work/round", json!(2)),
+        ("/request/work", json!(null)),
+        ("/request/policy", json!({"id":"permit"})),
+    ] {
+        let mut bad = wire.clone();
+        *bad.pointer_mut(field).unwrap() = change;
+        assert!(
+            !serde_json::from_value::<ReviewWorkSubmission>(bad).is_ok_and(|w| w.check().is_ok())
+        );
+    }
+    for key in ["expiresAfterSeconds", "previous", "answerRoles", "group"] {
+        let mut bad = wire.clone();
+        bad[key] = json!(null);
+        assert!(serde_json::from_value::<ReviewWorkSubmission>(bad).is_err());
+    }
+    work.request.changed_inputs = Some(vec![]);
+    assert!(work.check().is_err());
+}

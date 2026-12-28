@@ -14,11 +14,16 @@ workspace = true
 schema = ["dep:schemars", "registry-platform-yaml/schema"]
 
 [dependencies]
+chrono = { workspace = true, features = ["serde"] }
+chrono-tz.workspace = true
+registry-platform-calendar.workspace = true
 registry-platform-yaml.workspace = true
 registry-platform-config.workspace = true
 registry-platform-canonical-json.workspace = true
+registry-platform-script.workspace = true
+rhai.workspace = true
 roxmltree = "=0.21.1"
-schemars = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true, features = ["chrono04"] }
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
@@ -28,6 +33,10 @@ tempfile.workspace = true
 
 [[example]]
 name = "flow-schema"
+required-features = ["schema"]
+
+[[test]]
+name = "authoring_schema"
 required-features = ["schema"]
 
 [[test]]

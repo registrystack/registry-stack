@@ -1,0 +1,21 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: control_replay, version: "1"}
+connections: {book: breg.stock}
+processes:
+  review:
+    file: processes/review.bpmn
+    callers: {machine: {roles: [keeper]}}
+    asService: {role: record, products: [book]}
+  inspect:
+    file: processes/inspect.bpmn
+    callable:
+      inputs:
+        ref: {type: reference, basis: confirmed}
+      returns: {clear: {}, limit_reached: {}}
+  visit:
+    file: processes/visit.bpmn
+    callable:
+      inputs:
+        ref: {type: reference, basis: confirmed}
+      returns: {clear: {}, revisit: {}}

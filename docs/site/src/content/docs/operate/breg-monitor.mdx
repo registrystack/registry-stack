@@ -430,13 +430,14 @@ Find the code printed by a command, log, or HTTP problem (`*` matches any prefix
 | `source.unavailable` | DB unreachable/pool exhausted, audit write failed, or snapshot invalidated by erasure | Check DB and audit destination, or take a fresh snapshot reference |
 | `external-projection.unavailable`, `status`, `external-refresh.status`, `grant-expired`, `ttl-headroom`, `breg.external-refresh.*`, `breg.runtime.external-refresh-id-collision` | External projection or refresh plan diagnostic from `doctor`, `check`, or startup | Fix `externalSources`/`externalRefresh.plans`, renew `grantValidUntil` (keeps epoch/cache), adjust `intervalSeconds`, or rename colliding plan IDs |
 | `external-source-facts.*`, `external_source.*`, `external_store.*`, `external_refresh.*`, `external_projection.*` | External source setup, worker crash (exits 1), or `bregctl external-projection` CLI failure | Pass absolute `--runtime-config`, fix `externalSources`/secrets/DB/audit, inspect before retrying `purge --apply` after `database.unavailable` or `audit.unavailable` |
-| `idempotency.expired` | Write committed but receipt expired | Read the record directly |
+| `idempotency.expired` | The key is spent and the reply expired | Check the Record and retained evidence. After [settlement](../../reference/breg-api/#prevent-a-late-first-write), expiry alone cannot distinguish a committed Action from a prevented one |
 | `history.rebaseline.live-rows.unverified` | Live row disagrees with journal head | Compare suspect records' revisions |
 | `proposal-retention.mode.retain`, `detail.pinned` | Action retains detail or submission version is pinned | Preview without `--apply` or settle the Proposal first |
 | `import-authority.already-open`, `grant.not-importable`, `data.import.ingestion-run.*` | Import authority already open, missing `import` grant, closed, blocked by a changed import rule, or cancelled, or the Record type sends the operation to a Proposal | Close/open authority, add `import` grant in successor, or start a new run/checkpoint |
 | `data.export.checkpoint.refused`, `data.*.input.refused`, `breg-url.refused`, `access-token.refused` | Export checkpoint mismatch, invalid input file, non-HTTPS/non-loopback URL, or bad token file | Match output/checkpoint/release pair or start fresh, and fix file/URL/token |
 
 {/* Evidence: crates/registry-bregctl/src/doctor.rs; crates/registry-breg/src/postgres/catalog.rs;
+    crates/registry-breg/tests/postgres_immediate_actions.rs settle_by_key_serializes_with_invocation_without_creating_an_application();
     crates/registry-breg/src/package.rs; crates/registry-breg/src/migration.rs;
     crates/registry-bregctl/src/lib.rs; crates/registry-breg/src/startup.rs;
     crates/registry-breg/src/external_projection_maintenance.rs;

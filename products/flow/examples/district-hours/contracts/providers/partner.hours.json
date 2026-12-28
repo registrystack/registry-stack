@@ -1,0 +1,132 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "partner.hours",
+  "version": "1",
+  "requests": {
+    "enquire": {
+      "version": "1",
+      "fields": {
+        "district": {
+          "type": "code",
+          "codes": [
+            "central",
+            "north",
+            "east"
+          ],
+          "basis": "confirmed"
+        },
+        "period": {
+          "type": "code",
+          "codes": [
+            "am",
+            "pm"
+          ],
+          "basis": "confirmed"
+        }
+      }
+    }
+  },
+  "operations": {
+    "hours": [
+      {
+        "activity": "call-external",
+        "settings": {
+          "version": "1"
+        },
+        "recipient": "district-directory",
+        "purpose": "check-opening",
+        "inputs": {
+          "district": {
+            "type": "code",
+            "codes": [
+              "central",
+              "north",
+              "east"
+            ],
+            "basis": "confirmed"
+          },
+          "period": {
+            "type": "code",
+            "codes": [
+              "am",
+              "pm"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "district": {
+            "start": true,
+            "field": "district",
+            "group": "enquiry"
+          },
+          "period": {
+            "start": true,
+            "field": "period",
+            "group": "enquiry"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "found",
+              "absent",
+              "not-checked"
+            ],
+            "basis": "confirmed"
+          },
+          "open": {
+            "type": "boolean",
+            "basis": "confirmed",
+            "on": [
+              "found"
+            ]
+          }
+        },
+        "http": {
+          "type": "fixed-read",
+          "method": "GET",
+          "path": "/availability/{district}",
+          "query": [
+            {
+              "name": "period",
+              "value": {
+                "from": "period"
+              }
+            }
+          ],
+          "headers": {
+            "Accept": {
+              "value": "application/json"
+            }
+          },
+          "responses": {
+            "200": {
+              "status": "found",
+              "fields": {
+                "open": {
+                  "pointer": "/available",
+                  "type": "boolean"
+                }
+              }
+            },
+            "404": {
+              "status": "absent"
+            }
+          },
+          "afterBudget": "not-checked"
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 60,
+          "evidenceSeconds": 3600
+        }
+      }
+    ]
+  }
+}

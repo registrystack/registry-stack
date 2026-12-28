@@ -145,6 +145,12 @@ pub struct BRegResponseMetadata {
     #[serde(skip)]
     engine_version: Option<String>,
     #[serde(skip)]
+    action_settlement: bool,
+    #[serde(skip)]
+    proposal_settlement: bool,
+    #[serde(skip)]
+    proposal_observation: bool,
+    #[serde(skip)]
     response_bytes: Option<usize>,
 }
 
@@ -155,8 +161,42 @@ impl BRegResponseMetadata {
             etag,
             location: None,
             engine_version: None,
+            action_settlement: false,
+            proposal_settlement: false,
+            proposal_observation: false,
             response_bytes: None,
         }
+    }
+
+    /// A Registry metadata response explicitly advertised by-key settlement
+    /// for immediate Actions that support receipt lookup. The caller must
+    /// separately check the selected action and its grants.
+    #[must_use]
+    pub fn supports_action_settlement(&self) -> bool {
+        self.action_settlement
+    }
+
+    /// Check the selected Action and caller-visible operations separately.
+    #[must_use]
+    pub fn supports_proposal_settlement(&self) -> bool {
+        self.proposal_settlement
+    }
+
+    /// Check the selected Proposal's Get grant separately.
+    #[must_use]
+    pub fn supports_proposal_observation(&self) -> bool {
+        self.proposal_observation
+    }
+
+    pub(crate) fn with_action_settlement(mut self, headers: &reqwest::header::HeaderMap) -> Self {
+        let unique = |name: &str, expected: &str| {
+            let mut values = headers.get_all(name).iter();
+            values.next().is_some_and(|h| h == expected) && values.next().is_none()
+        };
+        self.proposal_settlement = unique("registry-proposal-settlement", "by-key-v1");
+        self.proposal_observation = unique("registry-proposal-status", "submission-v1");
+        self.action_settlement = unique("registry-action-settlement", "by-key-v1");
+        self
     }
 
     /// Exact decoded body size for bounded register and Proposal reads.

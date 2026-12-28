@@ -13,6 +13,9 @@ pub struct OfficeControls {
     pub step: LocalId,
     #[serde(default, skip_serializing_if = "is_false")]
     pub corrections: bool,
+    /// Omit for legacy independent work and ordinary office exchanges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formal_return: Option<FormalReturnPolicy>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "questions_schema"))]
     pub questions: BTreeMap<LocalId, FollowUpRule>,
@@ -180,7 +183,15 @@ fn controls(schema: &Value) -> Option<OfficeControls> {
             rule.as_object()?.get("input")?.as_object()?;
         }
     }
-    serde_json::from_value(value.clone()).ok()
+    let parsed: OfficeControls = serde_json::from_value(value.clone()).ok()?;
+    // Require named objects, without positional, null or implicit aliases.
+    if let Some(authored) = fields.get("formalReturn") {
+        let formal = parsed.formal_return.as_ref()?;
+        if serde_json::to_value(formal).ok()? != *authored {
+            return None;
+        }
+    }
+    Some(parsed)
 }
 pub(super) fn uses_files(schema: &Value) -> bool {
     controls(schema).is_some_and(|c| {
@@ -220,16 +231,21 @@ impl ReviewPolicy {
             }
             size <= crate::MAXIMUM_RESULT_FILE_BYTES
                 && office.questions.len() <= 16
-                && (office.corrections || !office.questions.is_empty())
+                && match &office.formal_return {
+                    Some(rules) => !office.corrections && rules.valid(self),
+                    None => {
+                        (office.corrections || !office.questions.is_empty())
+                            && self.resubmission.is_default()
+                    }
+                }
                 && self.context == crate::ReviewContextPolicy::Submitted
                 && self.display_schema["additionalProperties"] == false
-                && self.resubmission.is_default()
                 && self.stages.iter().all(|s| s.exclude_initiator)
         });
         if !valid {
             findings.push("casework.review-policy.invalid-office-controls","/displaySchema/x-registry-office",
                  "expected closed controls for named submitted work with initiator exclusion",
-                 "Choose a procedure and step, start each correction at the first stage and declare up to 16 separate supplementary questions at known stages with at most 64 MiB in files.");
+                 "Choose a procedure and step. Use one correction mode, name submitted fields or files for public instructions, and declare up to 16 supplementary questions at known stages with at most 64 MiB in files.");
         }
         findings
     }
@@ -239,9 +255,32 @@ impl ReviewPolicy {
         at: &str,
         findings: &mut Findings,
     ) {
-        if self
-            .office_controls()
-            .is_some_and(|c| !c.questions.is_empty())
+        let Some(office) = self.office_controls() else {
+            return;
+        };
+        if let Some(limit) = office
+            .formal_return
+            .as_ref()
+            .and_then(|policy| policy.limit.as_ref())
+        {
+            let queue = limit.escalation_queue.as_str();
+            if !project.queues.iter().any(|q| q.id == queue)
+                || !project
+                    .teams
+                    .iter()
+                    .any(|t| t.serves.iter().any(|id| id == queue))
+            {
+                findings.push(
+                    "casework.review-policy.invalid-escalation-queue",
+                    format!(
+                        "{at}/displaySchema/x-registry-office/formalReturn/limit/escalationQueue"
+                    ),
+                    "the escalation queue must have a serving team",
+                    "Choose a declared queue served by a team.",
+                );
+            }
+        }
+        if (!office.questions.is_empty() || office.formal_return.is_some())
             && project.trusted_producers.iter().any(|p| {
                 p.review_policies.contains(&self.id)
                     && (p.initiator_profile.is_none()
@@ -249,7 +288,7 @@ impl ReviewPolicy {
                         || p.trusted_initiator_principal_claim.is_none())
             })
         {
-            findings.push("casework.review-policy.missing-respondent",format!("{at}/displaySchema/x-registry-office/questions"),
+            findings.push("casework.review-policy.missing-respondent",format!("{at}/displaySchema/x-registry-office/{}", if office.formal_return.is_some() {"formalReturn"} else {"questions"}),
                 "each producer of this policy must bind the responding person",
                 "Set initiatorProfile, trustedInitiatorIssuer and trustedInitiatorPrincipalClaim for each producer.");
         }

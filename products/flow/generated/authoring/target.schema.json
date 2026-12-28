@@ -1,0 +1,598 @@
+{
+  "$defs": {
+    "Activity": {
+      "enum": [
+        "read-record",
+        "ask-an-office",
+        "request-decision",
+        "run-registry-action",
+        "notify-a-system",
+        "render-document",
+        "store-document",
+        "grant-document-access",
+        "send-message",
+        "call-external"
+      ],
+      "type": "string"
+    },
+    "Capabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "capabilityVersion": {
+          "format": "uint32",
+          "maximum": 2,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "controls": {
+          "items": {
+            "$ref": "#/$defs/Control"
+          },
+          "maxItems": 12,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecutionLimits"
+            }
+          ],
+          "description": "Omission grants no composed execution."
+        },
+        "work": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkLimits"
+            }
+          ],
+          "description": "Omission grants no work budget."
+        }
+      },
+      "required": [
+        "capabilityVersion",
+        "controls"
+      ],
+      "type": "object"
+    },
+    "Control": {
+      "description": "The interpreter's local controls. Installed remote operations are described\nseparately, using the provider's exact checked selections.",
+      "enum": [
+        "decide",
+        "split",
+        "merge",
+        "owner-expiry",
+        "prepare",
+        "each-local",
+        "parallel",
+        "items",
+        "repeat",
+        "call",
+        "wait"
+      ],
+      "type": "string"
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "ExecutionLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumAttempts": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumDepth": {
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumExecutionBytes": {
+          "format": "uint32",
+          "maximum": 67108864,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumProofBytes": {
+          "format": "uint32",
+          "maximum": 67108864,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumProviderRecoverySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRequests": {
+          "format": "uint32",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRunningTimeSeconds": {
+          "format": "uint32",
+          "maximum": 315360000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumSteps": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumWaits": {
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maximumDepth",
+        "maximumSteps",
+        "maximumItems",
+        "maximumExecutionBytes",
+        "maximumProofBytes",
+        "maximumRequests",
+        "maximumAttempts",
+        "maximumWaits",
+        "maximumRunningTimeSeconds",
+        "maximumProviderRecoverySeconds"
+      ],
+      "type": "object"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "Grant": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptTimeoutMilliseconds": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumConcurrent": {
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/Variant"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "role",
+        "attemptTimeoutMilliseconds",
+        "variants"
+      ],
+      "type": "object"
+    },
+    "Handler": {
+      "description": "The discriminator describes a fixed host capability. No expressions,\npolicy, private inputs or arbitrary rules travel with a selection.",
+      "enum": [
+        "independent",
+        "reviewed",
+        "notification",
+        "simulation-only",
+        "unresolved"
+      ],
+      "type": "string"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "properties": {
+        "eventType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "fields": {
+          "items": {
+            "pattern": "^[a-z][a-zA-Z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 1024,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "provider": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "pattern": "^[a-zA-Z0-9_.-]{1,64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "eventType",
+        "version",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "ProjectVersion": {
+      "enum": [
+        "v1alpha1",
+        "v1alpha2"
+      ],
+      "type": "string"
+    },
+    "Provider": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "operations": {
+          "additionalProperties": false,
+          "maxProperties": 512,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/Grant"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "provider": {
+          "pattern": "^[a-z][a-z0-9_-]{0,63}[.][a-z][a-z0-9_-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "expectedDigest",
+        "operations"
+      ],
+      "type": "object"
+    },
+    "Requirement": {
+      "enum": [
+        "plan",
+        "target",
+        "build",
+        "project-version",
+        "capability-version",
+        "control",
+        "provider",
+        "provider-digest",
+        "caller-role",
+        "service-role",
+        "operation",
+        "handler",
+        "settings",
+        "trigger",
+        "projection",
+        "sequence",
+        "work",
+        "execution",
+        "recovery",
+        "expiry",
+        "owner-profile"
+      ],
+      "type": "string"
+    },
+    "Scope": {
+      "enum": [
+        "installation",
+        "provider",
+        "operation",
+        "process"
+      ],
+      "type": "string"
+    },
+    "State": {
+      "description": "An operator grant on a stable schedule ID. Omission never enables a start.",
+      "enum": [
+        "enabled",
+        "paused",
+        "retired"
+      ],
+      "type": "string"
+    },
+    "Unresolved": {
+      "additionalProperties": false,
+      "description": "An unavailable check has a fixed identifier and a service-local scope.\nOmit the provider, operation or process when the entire service is affected.",
+      "properties": {
+        "operation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            }
+          ]
+        },
+        "process": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            }
+          ]
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            }
+          ]
+        },
+        "requirement": {
+          "$ref": "#/$defs/Requirement"
+        },
+        "scope": {
+          "$ref": "#/$defs/Scope"
+        }
+      },
+      "required": [
+        "requirement",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "Variant": {
+      "additionalProperties": false,
+      "properties": {
+        "activity": {
+          "$ref": "#/$defs/Activity"
+        },
+        "evidenceSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "handler": {
+          "$ref": "#/$defs/Handler"
+        },
+        "maximumAttempts": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRecoverySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ownerExpiry": {
+          "type": "boolean"
+        },
+        "permittedDeadlineSeconds": {
+          "description": "Omission applies the owner's general expiry capability.",
+          "items": {
+            "format": "uint32",
+            "maximum": 31536000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 128,
+          "minItems": 1,
+          "type": [
+            "array"
+          ],
+          "uniqueItems": true
+        },
+        "settings": {
+          "additionalProperties": {
+            "pattern": "^[a-zA-Z0-9_.-]{1,64}$",
+            "type": "string"
+          },
+          "maxProperties": 17,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId",
+            "enum": [
+              "projection",
+              "policy",
+              "action",
+              "template",
+              "version",
+              "locale",
+              "evidence",
+              "sender",
+              "custodian",
+              "expiryHours",
+              "office",
+              "recordType",
+              "selector",
+              "documentType",
+              "request",
+              "operationName",
+              "granteeKind"
+            ],
+            "x-registry-member-names": true
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "activity",
+        "settings",
+        "handler",
+        "maximumAttempts",
+        "maximumRecoverySeconds",
+        "evidenceSeconds",
+        "ownerExpiry"
+      ],
+      "type": "object"
+    },
+    "WorkLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumPredicates": {
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRows": {
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumTables": {
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumWorkBytes": {
+          "format": "uint32",
+          "maximum": 67108864,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maximumRows",
+        "maximumPredicates",
+        "maximumTables",
+        "maximumWorkBytes"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/flow/target/target.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Only the reader constructs a usable snapshot. Serializing it retains the\nenvelope consumed separately by the platform reader.",
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/flow/target/v1alpha1",
+      "type": "string"
+    },
+    "build": {
+      "maxLength": 64,
+      "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$",
+      "type": "string"
+    },
+    "callerRoles": {
+      "items": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "maxItems": 256,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "capabilities": {
+      "$ref": "#/$defs/Capabilities"
+    },
+    "hooks": {
+      "additionalProperties": false,
+      "maxProperties": 64,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/Hook"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "installationRevision": {
+      "$ref": "#/$defs/Digest"
+    },
+    "kind": {
+      "const": "FlowTarget",
+      "type": "string"
+    },
+    "projectVersions": {
+      "items": {
+        "$ref": "#/$defs/ProjectVersion"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "providers": {
+      "additionalProperties": false,
+      "maxProperties": 64,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "schedules": {
+      "additionalProperties": false,
+      "maxProperties": 64,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/State"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "unresolved": {
+      "items": {
+        "$ref": "#/$defs/Unresolved"
+      },
+      "maxItems": 512,
+      "type": "array",
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "build",
+    "installationRevision",
+    "projectVersions",
+    "capabilities",
+    "providers",
+    "hooks",
+    "callerRoles",
+    "unresolved",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "FlowTarget",
+  "type": "object",
+  "x-registry-maximum-bytes": 1048576
+}

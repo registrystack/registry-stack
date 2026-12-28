@@ -1,15 +1,20 @@
 mod ask_clocks;
 mod asks;
+mod closure;
 mod corrections;
 mod expiry;
 use expiry::{expire_review, owner_time};
 pub(crate) mod files;
 mod followups;
+pub(crate) mod formal_return;
+pub(crate) mod group;
 mod inbox;
 mod maintenance;
 pub(crate) mod operator;
 mod recovery;
 mod required_answers;
+mod work;
+pub(crate) use work::supports_review_work;
 mod source_answers;
 mod staffing;
 mod work_list;
@@ -375,6 +380,12 @@ struct ReviewRequestRecord {
     result_constraints: Option<Value>,
     context: Option<registry_casework_core::ReviewContext>,
     answer_references: required_answers::References,
+    group: Option<group::Stored>,
+    work_id: Uuid,
+    work_round: u32,
+    return_binding: Option<String>,
+    return_inputs: Option<String>,
+    return_replaces: Option<i64>,
 }
 
 static SUBMITTED_CONTEXT: ReviewContextPolicy = ReviewContextPolicy::Submitted;
@@ -646,6 +657,7 @@ impl CaseworkService {
             digest,
             None,
             None,
+            None,
             idempotency_key,
         )
         .await
@@ -660,6 +672,7 @@ impl CaseworkService {
         digest: ContentDigest,
         expires_after_seconds: Option<u32>,
         previous: Option<&ReviewAnswerReference>,
+        work_id: Option<Uuid>,
         idempotency_key: &str,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
         let audit = self
@@ -679,6 +692,7 @@ impl CaseworkService {
                 &request,
                 &digest,
                 previous,
+                work_id,
                 idempotency_key,
                 audit,
             )
@@ -687,8 +701,14 @@ impl CaseworkService {
             ReviewRecovery::Recovered(recovered) => return Ok(*recovered),
             ReviewRecovery::Fresh(audit) => *audit,
         };
+        // A replay never depends on the reader being available. Keep any
+        // fresh refusal until after the transaction's second receipt check.
+        let group = group::prepare(self, producer, &request, work_id).await;
+        let formal = formal_return::prepare(self, producer, &request, work_id).await;
         self.store
             .create_review(
+                group,
+                formal,
                 producer,
                 actor,
                 request,
@@ -696,6 +716,7 @@ impl CaseworkService {
                 digest,
                 expires_after_seconds,
                 previous,
+                work_id,
                 idempotency_key,
                 audit,
             )
@@ -1535,7 +1556,13 @@ impl CaseworkService {
         } else {
             None
         };
+        let findings = if delegated.is_none() && final_task.held_by_caller {
+            group::reviewer_findings(self, actor, task_id, &record).await?
+        } else {
+            Default::default()
+        };
         Ok(ReviewTaskContext {
+            findings,
             signed_form,
             task_id,
             request_id: record.request_id,
@@ -1908,8 +1935,14 @@ impl CaseworkService {
             .decision
             .check_input()
             .map_err(ReviewRuntimeError::Validation)?;
-        self.preflight_review_source(actor, task_id, false, source_profile_id, token)
+        let record = self
+            .preflight_review_source(actor, task_id, false, source_profile_id, token)
             .await?;
+        let group = if record.return_binding.is_some() {
+            formal_return::recheck(self, actor, &record, task_id).await
+        } else {
+            group::recheck(self, actor, &record, task_id, &request.decision).await
+        };
         let file = self
             .check_named_file(actor, task_id, &request.decision)
             .await?;
@@ -1919,6 +1952,7 @@ impl CaseworkService {
                 task_id,
                 request.decision,
                 file,
+                group,
                 expected_revision,
                 idempotency_key,
             )
@@ -1932,7 +1966,7 @@ impl CaseworkService {
         supervisory_assign: bool,
         source_profile_id: Option<&str>,
         token: &str,
-    ) -> Result<(), ReviewRuntimeError> {
+    ) -> Result<ReviewRequestRecord, ReviewRuntimeError> {
         let record = self.store.review_request_for_task(task_id).await?;
         if !record.submitted {
             self.store
@@ -1945,7 +1979,8 @@ impl CaseworkService {
         }
         ensure_review_result_retained(&record)?;
         self.preflight_review_record_source(&record, source_profile_id, token)
-            .await
+            .await?;
+        Ok(record)
     }
 
     /// A terminal task read releases only Casework-owned retained state.
@@ -3098,12 +3133,14 @@ impl PostgresStore {
         request: &ReviewCreateRequest,
         digest: &ContentDigest,
         previous: Option<&ReviewAnswerReference>,
+        work_id: Option<Uuid>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewRecovery, ReviewRuntimeError> {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
+        let key = closure::lock_key(&transaction, &producer.id, idempotency_key).await?;
         if let Some(response) = review_idempotent_response(
             &transaction,
             actor,
@@ -3124,7 +3161,11 @@ impl PostgresStore {
                 recovered: true,
             })));
         }
-        let binding_digest = review_submission_binding_digest(&producer.id, request);
+        let binding_digest = work::binding_digest(&producer.id, request, work_id);
+        closure::refuse_closed_key(&transaction, &key).await?;
+        if work_id.is_some() {
+            work::check_fresh(&transaction, &resource, idempotency_key, &binding_digest).await?;
+        }
         let reservation = transaction
             .query_opt(
                 "SELECT submission_digest,request_id,recovery_deadline
@@ -3179,6 +3220,8 @@ impl PostgresStore {
     #[allow(clippy::too_many_arguments)]
     async fn create_review(
         &self,
+        group: Result<Option<group::Admission>, ReviewRuntimeError>,
+        formal: Result<Option<formal_return::Admission>, ReviewRuntimeError>,
         producer: &registry_casework_core::ReviewProducerPolicy,
         actor: &ActorContext,
         request: ReviewCreateRequest,
@@ -3186,13 +3229,15 @@ impl PostgresStore {
         digest: ContentDigest,
         expires_after_seconds: Option<u32>,
         previous: Option<&ReviewAnswerReference>,
+        work_id: Option<Uuid>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
         let mut client = self.client().await?;
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
-        let binding_digest = review_submission_binding_digest(&producer.id, &request);
+        let key = closure::lock_key(&transaction, &producer.id, idempotency_key).await?;
+        let binding_digest = work::binding_digest(&producer.id, &request, work_id);
         let (work_procedure, work_step, work_round) = stored_work(&request);
         // A resubmission can resume a retained round that was still available
         // when it arrived. The new review's deadline starts only at admission.
@@ -3226,6 +3271,10 @@ impl PostgresStore {
                 accepted,
                 recovered: true,
             });
+        }
+        closure::refuse_closed_key(&transaction, &key).await?;
+        if work_id.is_some() {
+            work::check_fresh(&transaction, &resource, idempotency_key, &binding_digest).await?;
         }
         let reservation = transaction
             .query_opt(
@@ -3290,9 +3339,22 @@ impl PostgresStore {
         if !request.policy.matches(&policy_binding(&snapshot)) {
             return Err(ReviewRuntimeError::PolicyMismatch);
         }
+        // Legacy proof selection and predecessor rules have no work ID.
+        // Do not admit an initial opaque request through either contract.
+        let group = group?;
+        let formal = formal?;
+        if snapshot.formal_return().is_some() != formal.is_some()
+            || (work_id.is_some() && work_round > 1 && formal.is_none())
+            || (formal.is_some() && (group.is_some() || previous.is_some() != (work_round > 1)))
+            || (!snapshot.answer_roles.is_empty() && group.is_none())
+            || (work_id.is_some() && !supports_review_work(&snapshot))
+        {
+            return Err(ReviewRuntimeError::Invalid);
+        }
         if let Some(office) = snapshot.office_controls() {
             if request.work.as_ref().is_none_or(|w| {
-                w.procedure != office.procedure.as_str() || w.step != office.step.as_str()
+                w.procedure != office.procedure.as_str()
+                    || ((formal.is_none() || w.round == 1) && w.step != office.step.as_str())
             }) || request.first_submitted_at.is_none()
                 || request.policy != snapshot.binding().into()
             {
@@ -3303,7 +3365,8 @@ impl PostgresStore {
         // For fresh named work a later arrival is not evidence of succession.
         // Under the same subject lock as supersession, compare every retained
         // sibling, including settled work and out-of-order legacy histories.
-        // An unchanged filing permits only a higher round. Distinct versions
+        // Independent IDs may share one filing, never change its digest.
+        // On the legacy path an unchanged filing permits only a higher round. Distinct versions
         // must be canonical positive u64 revisions from this trusted producer.
         // Use CASE to keep untrusted opaque text away from numeric casts.
         if request.work.is_some()
@@ -3315,6 +3378,8 @@ impl PostgresStore {
                AND subject_id=$6 AND policy_id=$7
                AND work_procedure=$8 AND work_step=$9
                AND CASE
+                 WHEN $15 OR work_id<>'00000000-0000-0000-0000-000000000000'
+                    THEN subject_version=$10 AND subject_digest<>$11
                  WHEN $13 AND ($14 OR (policy_snapshot->>'format'='registry-casework-review-policy/v5'
                     AND policy_snapshot#>>'{displaySchema,x-registry-office,corrections}'='true')) THEN TRUE
                  WHEN subject_version=$10 THEN subject_digest<>$11 OR work_round >= $12
@@ -3339,6 +3404,7 @@ impl PostgresStore {
                         &work_round,
                         &previous.is_none(),
                         &snapshot.office_controls().is_some_and(|office| office.corrections),
+                        &work_id.is_some(),
                     ],
                 )
                 .await?
@@ -3346,15 +3412,17 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::SubmissionConflict);
         }
-        corrections::check_fresh(
-            &transaction,
-            producer,
-            &request,
-            &snapshot,
-            expires_after_seconds,
-            previous,
-        )
-        .await?;
+        if formal.is_none() {
+            corrections::check_fresh(
+                &transaction,
+                producer,
+                &request,
+                &snapshot,
+                expires_after_seconds,
+                previous,
+            )
+            .await?;
+        }
         let requires_initiator = snapshot.stages.iter().any(|stage| stage.exclude_initiator);
         // A producer with no trusted initiator issuer submits only policies that
         // exclude nobody, so an initiator it names is not recorded: storing it
@@ -3384,7 +3452,11 @@ impl PostgresStore {
                     snapshot: submitted,
                 },
             ) => {
-                let display = if snapshot.required_answers.is_empty() {
+                let display = if let Some(admission) = &formal {
+                    &admission.snapshot.display
+                } else if let Some(admission) = &group {
+                    &admission.sealed.snapshot.display
+                } else if snapshot.required_answers.is_empty() {
                     submitted
                 } else {
                     &evidence
@@ -3500,7 +3572,7 @@ impl PostgresStore {
                      WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                        AND source_namespace=$4
                        AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
-                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9
+                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9 AND work_id='00000000-0000-0000-0000-000000000000'
                      ORDER BY created_at DESC,request_id DESC LIMIT 1
                      FOR UPDATE",
                     &[
@@ -3532,7 +3604,7 @@ impl PostgresStore {
                        AND NOT EXISTS(SELECT 1 FROM casework_review_requests later
                          WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
                            AND later.work_procedure=r.work_procedure
-                           AND later.work_step=r.work_step
+                           AND later.work_step=r.work_step AND later.work_id=r.work_id
                            AND later.result_erased_at IS NOT NULL
                            AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
                        AND r.policy_digest=$3 AND r.submission_digest=$4
@@ -3596,6 +3668,20 @@ impl PostgresStore {
             }
             (returning, _) => returning,
         };
+        let returning = if let Some(admission) = &formal {
+            admission
+                .verify(
+                    &transaction,
+                    &self.current_configuration()?,
+                    producer,
+                    &request,
+                    &policy,
+                    expires_after_seconds,
+                )
+                .await?
+        } else {
+            returning
+        };
         let initial_stage = returning.as_ref().map_or(0, |(index, _, _)| *index);
         let initial_stage =
             u16::try_from(initial_stage).map_err(|_| ReviewRuntimeError::Corrupt)?;
@@ -3611,8 +3697,8 @@ impl PostgresStore {
                 "INSERT INTO casework_review_submission_reservations(
                     binding_digest,producer_id,source_namespace,subject_source,subject_type,subject_id,
                     subject_version,policy_id,submission_digest,request_id,recovery_deadline,
-                    retained_until,created_at,work_procedure,work_step,work_round)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15)",
+                    retained_until,created_at,work_procedure,work_step,work_round,work_id,formal_return)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15,$16,$17)",
                 &[
                     &binding_digest,
                     &producer.id,
@@ -3629,6 +3715,8 @@ impl PostgresStore {
                     &work_procedure,
                     &work_step,
                     &work_round,
+                    &work_id.unwrap_or(Uuid::nil()),
+                    &formal.is_some(),
                 ],
             )
             .await?;
@@ -3638,7 +3726,7 @@ impl PostgresStore {
                  WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                    AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5
                    AND subject_id=$6 AND policy_id=$7
-                   AND work_procedure=$8 AND work_step=$9 AND lifecycle='reviewing'
+                   AND work_procedure=$8 AND work_step=$9 AND work_id=$10 AND lifecycle='reviewing'
                  ORDER BY request_id FOR UPDATE",
                 &[
                     &producer.id,
@@ -3650,6 +3738,7 @@ impl PostgresStore {
                     &request.policy.id,
                     &work_procedure,
                     &work_step,
+                    &work_id.unwrap_or(Uuid::nil()),
                 ],
             )
             .await?;
@@ -3693,7 +3782,21 @@ impl PostgresStore {
                 .await?;
         }
 
-        let answers_until = if let Some(proof) = &evidence {
+        let answers_until = if let Some(admission) = &group {
+            Some(
+                admission
+                    .reserve(
+                        &transaction,
+                        producer,
+                        &request,
+                        initiator
+                            .as_ref()
+                            .ok_or(ReviewRuntimeError::InitiatorRequired)?,
+                        &digest,
+                    )
+                    .await?,
+            )
+        } else if let Some(proof) = &evidence {
             let check = required_answers::Evidence {
                 policy: &policy,
                 producer,
@@ -3720,11 +3823,19 @@ impl PostgresStore {
         let expires_at =
             expires_after_seconds.map(|seconds| now + TimeDelta::seconds(i64::from(seconds)));
         let first_submitted_at = first_submission(request.first_submitted_at, now);
+        if (group.is_some() || formal.is_some()) && first_submitted_at != request.first_submitted_at
+        {
+            return Err(ReviewRuntimeError::Invalid);
+        }
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
-            registry_casework_core::ReviewContext::Submitted { snapshot } => {
-                ("submitted", snapshot.clone())
-            }
+            registry_casework_core::ReviewContext::Submitted { snapshot } => (
+                "submitted",
+                formal
+                    .as_ref()
+                    .map_or(snapshot, |a| &a.snapshot.display)
+                    .clone(),
+            ),
             registry_casework_core::ReviewContext::CurrentSource { binding } => (
                 "current-source",
                 serde_json::to_value(binding).map_err(|_| ReviewRuntimeError::Invalid)?,
@@ -3751,10 +3862,10 @@ impl PostgresStore {
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title,first_submitted_at,
-                    work_procedure,work_step,work_round,expires_at)
+                    work_procedure,work_step,work_round,expires_at,work_id,group_binding,return_binding,return_inputs,return_replaces)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
-                        $28,$29,$30,$31)",
+                        $28,$29,$30,$31,$32,$33,$34,$35,$36)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3787,9 +3898,26 @@ impl PostgresStore {
                     &work_step,
                     &work_round,
                     &expires_at,
+                    &work_id.unwrap_or(Uuid::nil()),
+                    &group.as_ref().map(|g| g.sealed.binding.as_str()),
+                    &formal.as_ref().map(|a| a.binding.as_str()),
+                    &formal.as_ref().map(|a| a.inputs.as_str()),
+                    &formal.as_ref().and_then(|a| a.replaces),
                 ],
             )
             .await?;
+        if work_id.is_some() {
+            let reserved=transaction.execute(
+                "INSERT INTO casework_review_work_keys(key_digest,work_digest,return_case,return_round)
+                 VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                &[&key.as_str(), &binding_digest,
+                    &formal.as_ref().map(|a| a.case.as_str()),
+                    &formal.as_ref().map(|_|work_round)],
+            ).await?;
+            if reserved != 1 {
+                return Err(ReviewRuntimeError::SubmissionConflict);
+            }
+        }
         if let Some(predecessor) = previous {
             corrections::link(&transaction, request_id, predecessor).await?;
         }
@@ -4110,71 +4238,8 @@ impl PostgresStore {
         if record.subject != request.subject {
             return Err(ReviewRuntimeError::NotFound);
         }
-        let now = owner_time(&transaction).await?;
-        if record.lifecycle != ReviewRequestLifecycle::Reviewing || record.is_due(now) {
-            let result = if record.lifecycle == ReviewRequestLifecycle::Reviewing {
-                expire_review(&transaction, &record, now, &mut audit).await?
-            } else {
-                ensure_review_result_retained(&record)?;
-                audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
-                load_result(&transaction, &record).await?
-            };
-            let response = ReviewCancelResponse::AlreadyTerminal { result };
-            insert_review_idempotency(
-                &transaction,
-                request_id,
-                actor,
-                "review.cancel",
-                &resource,
-                idempotency_key,
-                &request_hash,
-                &serde_json::to_value(&response)?,
-            )
-            .await?;
-            audit.commit(transaction).await?.settle(client).await?;
-            return Ok(response);
-        }
-        let result = settle_review(
-            &transaction,
-            &record,
-            ReviewResultStatus::Cancelled,
-            None,
-            None,
-            None,
-            now,
-        )
-        .await?;
-        let cancel_event_id = Uuid::new_v4();
-        transaction
-            .execute(
-                "INSERT INTO casework_review_history(event_id,request_id,task_id,kind,actor_ref,detail,occurred_at)
-                 VALUES($1,$2,NULL,'review-cancelled',NULL,$3,$4)",
-                &[
-                    &cancel_event_id,
-                    &request_id,
-                    &json!({"reason": request.reason}),
-                    &now,
-                ],
-            )
-            .await?;
-        // The cancellation is audited like every other mutation once the
-        // transaction commits. The record stays minimal: the private reason
-        // never leaves the review history row.
-        audit.record(
-            cancel_event_id,
-            json!({
-                "event": "casework.review-cancelled",
-                "eventId": cancel_event_id,
-                "reviewRequestId": request_id,
-                "actor": {
-                    "issuer": actor.principal.issuer,
-                    "subject": actor.principal.subject,
-                },
-                "profileId": actor.profile_id,
-                "resultId": result.result_id,
-            }),
-        )?;
-        let response = ReviewCancelResponse::Cancelled { result };
+        let response =
+            settle_withdrawal(&transaction, &record, actor, &request.reason, &mut audit).await?;
         insert_review_idempotency(
             &transaction,
             request_id,
@@ -4186,7 +4251,6 @@ impl PostgresStore {
             &serde_json::to_value(&response)?,
         )
         .await?;
-        ask_clocks::audit_events(&transaction, request_id, &mut audit).await?;
         audit.commit(transaction).await?.settle(client).await?;
         Ok(response)
     }
@@ -5649,12 +5713,14 @@ impl PostgresStore {
         Ok(task)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn decide_review_task(
         &self,
         actor: &ActorContext,
         task_id: Uuid,
         decision_kind: DecisionKind,
         file: files::NamedFile,
+        group: Result<Option<ContentDigest>, ReviewRuntimeError>,
         expected_revision: i64,
         idempotency_key: &str,
     ) -> Result<ReviewTransition, ReviewRuntimeError> {
@@ -5819,7 +5885,25 @@ impl PostgresStore {
             file,
         )
         .await?;
-        let validity = if matches!(
+        let validity = if record.return_binding.is_some() {
+            formal_return::before_signature(
+                &transaction,
+                &configuration,
+                &record,
+                &decision.decision,
+                group,
+            )
+            .await
+        } else if record.group.is_some()
+            && matches!(
+                decision.decision,
+                DecisionKind::Answer { .. }
+                    | DecisionKind::Approve { .. }
+                    | DecisionKind::ApproveForm { .. }
+            )
+        {
+            group::before_signature(&transaction, configuration.project, &record, group).await
+        } else if matches!(
             decision.decision,
             DecisionKind::Approve { .. } | DecisionKind::ApproveForm { .. }
         ) && !policy.required_answers.is_empty()
@@ -5838,6 +5922,11 @@ impl PostgresStore {
         // A deadline wins even when the prerequisite evidence was lost.
         match validity {
             Ok(until) if until > now => {}
+            Err(ReviewRuntimeError::Invalid) if record.return_binding.is_some() => {
+                return Err(ReviewRuntimeError::Blocked(
+                    "the submitted filing can no longer be verified".into(),
+                ));
+            }
             Ok(_) | Err(ReviewRuntimeError::Invalid) => {
                 return Err(ReviewRuntimeError::Blocked(
                     "a required answer is no longer available for approval".into(),
@@ -6173,7 +6262,12 @@ async fn insert_stage_tasks(
             },
         )
         .map_err(|_| ReviewRuntimeError::SourceInvalid)?;
-        tx.execute("INSERT INTO casework_review_tasks(task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,created_at,updated_at,waiting_since) VALUES($1,$2,$3,$4,$5,$6,'open',1,$7,$7,$8)",&[&task_id,&request_id,&i32::from(stage_index),&stage.id,&i32::from(slot),&routing.queue,&now,&record.first_submitted_at.unwrap_or(record.created_at)]).await?;
+        let controls = policy.formal_return();
+        let queue = controls
+            .as_ref()
+            .and_then(|f| f.escalation_queue(record.work_round))
+            .unwrap_or(&routing.queue);
+        tx.execute("INSERT INTO casework_review_tasks(task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,created_at,updated_at,waiting_since) VALUES($1,$2,$3,$4,$5,$6,'open',1,$7,$7,$8)",&[&task_id,&request_id,&i32::from(stage_index),&stage.id,&i32::from(slot),&queue,&now,&record.first_submitted_at.unwrap_or(record.created_at)]).await?;
         tasks.push((task_id, stage.id.clone()));
     }
     Ok(tasks)
@@ -6472,6 +6566,71 @@ impl PostgresStore {
         transaction.commit().await?;
         Ok(result)
     }
+}
+
+/// The producer can withdraw open work only. The request lock determines
+/// whether withdrawal, a decision or the owner's deadline wins.
+async fn settle_withdrawal(
+    transaction: &Transaction<'_>,
+    record: &ReviewRequestRecord,
+    actor: &ActorContext,
+    reason: &str,
+    audit: &mut crate::audit::AuditOperation,
+) -> Result<TimedReviewCancelResponse, ReviewRuntimeError> {
+    let request_id = record.request_id;
+    let now = owner_time(transaction).await?;
+    if record.lifecycle != ReviewRequestLifecycle::Reviewing || record.is_due(now) {
+        let result = if record.lifecycle == ReviewRequestLifecycle::Reviewing {
+            expire_review(transaction, record, now, audit).await?
+        } else {
+            ensure_review_result_retained(record)?;
+            audit.record_outcome(crate::audit::AuditOutcome::Unchanged);
+            load_result(transaction, record).await?
+        };
+        return Ok(ReviewCancelResponse::AlreadyTerminal { result });
+    }
+    let result = settle_review(
+        transaction,
+        record,
+        ReviewResultStatus::Cancelled,
+        None,
+        None,
+        None,
+        now,
+    )
+    .await?;
+    let cancel_event_id = Uuid::new_v4();
+    transaction
+        .execute(
+            "INSERT INTO casework_review_history(event_id,request_id,task_id,kind,actor_ref,detail,occurred_at)
+             VALUES($1,$2,NULL,'review-cancelled',NULL,$3,$4)",
+            &[
+                &cancel_event_id,
+                &request_id,
+                &json!({"reason": reason}),
+                &now,
+            ],
+        )
+        .await?;
+    // The cancellation is audited like every other mutation once the
+    // transaction commits. The record stays minimal: the private reason
+    // never leaves the review history row.
+    audit.record(
+        cancel_event_id,
+        json!({
+            "event": "casework.review-cancelled",
+            "eventId": cancel_event_id,
+            "reviewRequestId": request_id,
+            "actor": {
+                "issuer": actor.principal.issuer,
+                "subject": actor.principal.subject,
+            },
+            "profileId": actor.profile_id,
+            "resultId": result.result_id,
+        }),
+    )?;
+    ask_clocks::audit_events(transaction, request_id, audit).await?;
+    Ok(ReviewCancelResponse::Cancelled { result })
 }
 
 async fn settle_review(
@@ -6774,7 +6933,7 @@ fn request_query(predicate: &str) -> String {
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
                 result_erased_at,producer_issuer,producer_subject,title,source_namespace,
-                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round
+                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round,group_binding,work_id,return_binding,return_inputs,return_replaces
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6803,10 +6962,23 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
     // Split protected correlation once at the storage boundary, even when a
     // future policy format can only be listed, inspected and cancelled.
     let mut answer_references = required_answers::References::new();
+    let mut group = None;
+    let group_binding: Option<String> = row.get("group_binding");
     let context = if context_erased {
         None
     } else {
         match context_strategy.as_str() {
+            "submitted" if group_binding.is_some() => {
+                let proof = group::Stored::read(
+                    &context_value,
+                    group_binding
+                        .as_deref()
+                        .ok_or(ReviewRuntimeError::Corrupt)?,
+                )?;
+                let snapshot = proof.snapshot.display.clone();
+                group = Some(proof);
+                Some(ReviewContext::Submitted { snapshot })
+            }
             "submitted" if policy.document.requires_answers() => {
                 let proof = required_answers::submitted(&context_value)
                     .map_err(|_invalid_stored_answers| ReviewRuntimeError::Corrupt)?;
@@ -6840,6 +7012,12 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
                 .map_err(|_| ReviewRuntimeError::Corrupt)?,
         },
         requester_reference: row.get(7),
+        work_id: row.get("work_id"),
+        work_round: u32::try_from(row.get::<_, i64>("work_round"))
+            .map_err(|_| ReviewRuntimeError::Corrupt)?,
+        return_binding: row.get("return_binding"),
+        return_inputs: row.get("return_inputs"),
+        return_replaces: row.get("return_replaces"),
         title: row.get("title"),
         policy,
         submission_digest: ContentDigest::parse(&row.get::<_, String>(9))
@@ -6866,6 +7044,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
         },
         result_constraints: row.get(17),
         answer_references,
+        group,
         context,
     })
 }

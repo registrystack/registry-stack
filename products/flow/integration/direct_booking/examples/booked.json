@@ -1,0 +1,14 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "booking",
+  "input": {"applicationRef": "case", "privateTag": "local-only"},
+  "events": [{"step": "reserve", "response": {"status": "booked", "visit": "visit-1"}}],
+  "expect": {
+    "calls": [{"step": "reserve", "operation": "inspection.book", "values": {"applicationRef": "case"}}],
+    "disclosures": {"reserve": {"operation": "inspection.book", "recipient": "district", "purpose": "check",
+      "settings": {"version": "1"}, "fields": ["applicationRef"], "verifiedInitiator": false}},
+    "end": "booked",
+    "output": {"visit": "visit-1"}
+  }
+}

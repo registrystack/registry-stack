@@ -280,6 +280,9 @@ pub struct Loaded {
     /// A digest of the project, profile and pack bytes, so a cursor
     /// minted under other artifacts is refused.
     pub deployment: String,
+    /// Present only on the checked, synchronous, single-attempt HTTP subset.
+    /// This describes routing and custody, never the meaning of a source reply.
+    pub single_attempt_origin_digest: Option<String>,
 }
 
 /// One project binding the runtime left unserved, with a stable reason code
@@ -892,6 +895,7 @@ fn load_inner(
         target.apply(&mut authored, &pack)?;
     }
     Ok(Loaded {
+        single_attempt_origin_digest: single_attempt_origin(&authored, &pack),
         profile,
         problem_envelope: authored.problem_envelope,
         project,
@@ -907,6 +911,84 @@ fn load_inner(
         resolver,
         deployment,
     })
+}
+
+/// A native consumer can pin one reviewed group of commands to a single
+/// upstream. Keep this opt-in capability separate from the gateway export,
+/// which never advertises writes. A budget alone cannot rule out a refresh
+/// resend, fallback, alternate endpoint or unchecked route.
+fn single_attempt_origin(plan: &CompiledAuthoring, pack: &AdapterPack) -> Option<String> {
+    use registry_adapter_core::{Expression, HttpMethod};
+
+    if !plan.unserved.is_empty()
+        || plan.endpoints.len() != 1
+        || pack.endpoints.len() != 1
+        || !pack.source_routes.is_empty()
+        || !pack.route_templates.is_empty()
+        || pack.routes.len() != plan.served.len()
+    {
+        return None;
+    }
+    let (name, endpoint) = plan.endpoints.first_key_value()?;
+    let declared = pack.endpoints.get(name)?;
+    if declared.operations.len() != plan.served.len()
+        || endpoint.egress.plan().static_credential().is_none()
+        || declared.request_headers.len() != 1
+        || !declared
+            .request_headers
+            .iter()
+            .any(|h| h.as_str().eq_ignore_ascii_case("idempotency-key"))
+        || !declared.response_headers.is_empty()
+    {
+        return None;
+    }
+    for op in &plan.served {
+        if op.maximum_upstream_calls != 1
+            || op.async_completion.is_some()
+            || op.resume.is_some()
+            || op.target_contract.is_some()
+        {
+            return None;
+        }
+        let steps = match op.steps.as_slice() {
+            [Step::IdempotentConsumer(guard)]
+                if guard.eager
+                    && !guard.completion_eager
+                    && matches!(&guard.expression, Expression::Header(key) if key.eq_ignore_ascii_case("idempotency-key")) =>
+            {
+                guard.steps.as_slice()
+            }
+            steps if op.method == HttpMethod::Get => steps,
+            _ => return None,
+        };
+        let [Step::To(send), Step::SetBody(Expression::Rhai(_))] = steps else {
+            return None;
+        };
+        let params = send.parameters.as_ref()?;
+        let source = declared.operations.iter().find(|item| {
+            Some(item.id.as_str()) == params.operation.as_ref().map(|id| id.as_str())
+        })?;
+        if !params.throw_exception_on_failure
+            || send.uri.component != SendComponent::Http
+            || send.uri.id != *name
+            || params.path.is_none()
+            || params.http_uri.is_some()
+            || !params.query.is_empty()
+            || source.async_completion.is_some()
+            || match op.method {
+                HttpMethod::Get => params.http_method != Some(HttpMethod::Get),
+                HttpMethod::Post | HttpMethod::Put => {
+                    params.http_method != Some(HttpMethod::Post)
+                        || !source.idempotent_upstream
+                        || source.safe_upstream
+                }
+                HttpMethod::Patch => true,
+            }
+        {
+            return None;
+        }
+    }
+    Some(sha256_uri(endpoint.base.as_bytes()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

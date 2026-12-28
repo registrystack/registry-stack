@@ -635,7 +635,8 @@ impl AuditOperation {
                 "SELECT EXISTS (SELECT 1 FROM casework_review_history WHERE event_id = ANY($1))
                      OR EXISTS (SELECT 1 FROM casework_directory_events WHERE event_id = ANY($1))
                      OR EXISTS (SELECT 1 FROM casework_review_terminal_events WHERE event_id = ANY($1))
-                     OR EXISTS (SELECT 1 FROM casework_review_ask_events WHERE event_id = ANY($1))",
+                     OR EXISTS (SELECT 1 FROM casework_review_ask_events WHERE event_id = ANY($1))
+                     OR EXISTS (SELECT 1 FROM casework_review_submission_closures WHERE event_id = ANY($1))",
                 &[&events],
             )
             .await

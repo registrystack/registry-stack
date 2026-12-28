@@ -1,0 +1,47 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "partner.inspection",
+  "version": "2",
+  "requests": {
+    "outing": {
+      "version": "1",
+      "fields": {
+        "tripRef": {"type": "string", "maximumLength": 48, "basis": "confirmed"},
+        "pupils": {"type": "integer", "minimum": 1, "maximum": 120, "basis": "confirmed"},
+        "escorts": {"type": "integer", "minimum": 0, "maximum": 12, "basis": "confirmed"}
+      }
+    }
+  },
+  "operations": {
+    "arrange": [{
+      "activity": "call-external",
+      "recipient": "district",
+      "purpose": "check",
+      "settings": {"version": "1"},
+      "inputs": {"trip": {"type": "string", "maximumLength": 48, "basis": "confirmed"}},
+      "origins": {"trip": {"field": "tripRef", "start": true, "group": "outing"}},
+      "outputs": {
+        "status": {"type": "code", "codes": ["scheduled", "full"], "basis": "proposed"},
+        "visit": {"type": "string", "maximumLength": 64, "basis": "confirmed", "on": ["scheduled"], "publish": true}
+      },
+      "http": {
+        "type": "direct",
+        "destination": "fixed",
+        "method": "POST",
+        "effect": "write",
+        "path": "/visits",
+        "mediaType": "application/json",
+        "body": {"json": {"/application": {"from": "trip"}, "/requestKey": {"from": "operationKey"}}},
+        "responses": {
+          "201": {"status": "scheduled", "fields": {"visit": {"type": "string", "maximumLength": 64, "pointer": "/id"}}},
+          "409": {"status": "full", "when": {"pointer": "/code", "equals": "slot_taken"}}
+        }
+      },
+      "recovery": {
+        "method": "lookup", "protection": "business-key", "settlement": "by-key",
+        "maximumAttempts": 2, "retryDelaySeconds": 1, "windowSeconds": 90, "evidenceSeconds": 300
+      }
+    }]
+  }
+}

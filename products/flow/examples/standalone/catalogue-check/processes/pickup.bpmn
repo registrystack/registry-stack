@@ -1,0 +1,36 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:catalogue"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="pickup" name="Recommend a collection route" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="books.enquire"/></extensionElements>
+    </startEvent>
+    <callActivity id="check" name="Check once more tomorrow if unavailable" calledElement="check_title">
+      <extensionElements>
+        <flow:input name="title" from="start.title"/>
+        <flow:repeat whileOutcome="retry" delayDays="1"/>
+      </extensionElements>
+      <standardLoopCharacteristics loopMaximum="2"/>
+    </callActivity>
+    <exclusiveGateway id="route"/>
+    <endEvent id="collect"/>
+    <endEvent id="join_waitlist"/>
+    <endEvent id="unknown_title"/>
+    <endEvent id="contact_library"/>
+    <sequenceFlow id="enquire" sourceRef="start" targetRef="check"/>
+    <sequenceFlow id="respond" sourceRef="check" targetRef="route"/>
+    <sequenceFlow id="available" sourceRef="route" targetRef="collect">
+      <conditionExpression xsi:type="tFormalExpression">check.outcome = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="borrowed" sourceRef="route" targetRef="join_waitlist">
+      <conditionExpression xsi:type="tFormalExpression">check.outcome = "loaned"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="absent" sourceRef="route" targetRef="unknown_title">
+      <conditionExpression xsi:type="tFormalExpression">check.outcome = "missing"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unconfirmed" sourceRef="route" targetRef="contact_library">
+      <conditionExpression xsi:type="tFormalExpression">check.outcome = "limit_reached"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

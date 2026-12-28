@@ -103,12 +103,21 @@ impl Project {
                 "events":c.events.keys().collect::<Vec<_>>(),"requests":c.requests.keys().collect::<Vec<_>>()
             }));
         }
+        if let Some(c) = &self.plan.composition {
+            for (name, script) in &c.scripts {
+                objects.insert(format!("script/{name}"),json!({
+                    "type":"script","file":script.file,"runtime":script.runtime,"entry":script.entry,
+                    "capabilities":["local-script"],"inputs":script.inputs,"outputs":script.outputs,
+                    "pins":c.script_pins[name],
+                }));
+            }
+        }
         for (name, d) in &self.plan.decisions {
             objects.insert(
                 format!("decision/{name}"),
                 json!({
                     "type":"decision","file":d.file,"label":d.label,"capabilities":["decide"],
-                    "inputs":d.inputs,"outputs":{(d.output.clone()):d.codes},"rules":d.rules
+                    "inputs":d.inputs,"outputs":d.declared_outputs(),"rules":d.rules
                 }),
             );
         }
@@ -131,6 +140,11 @@ impl Project {
                 "authority":p.definition,"start":p.start,"examples":examples,"capabilities":["check","test","review"],
                 "dependencies":p.steps.keys().map(|s|ident(s)).collect::<Vec<_>>()
             }));
+            if let Some(schedule) = self.plan.schedule(id) {
+                let entry = objects.get_mut(&format!("process/{id}")).unwrap();
+                entry["schedule"] = json!(schedule);
+                entry["scheduleRulesRevision"] = json!(crate::schedule::RULES_REVISION);
+            }
             for step in p.steps.values() {
                 let mut dependencies = p.producers(step).map(ident).collect::<BTreeSet<_>>();
                 let mut item = json!({"type":step.kind,"label":step.label,"file":p.definition.file,
@@ -145,11 +159,22 @@ impl Project {
                 if matches!(step.kind, Kind::Event | Kind::Request) {
                     item["outputs"] = json!(p.input);
                 }
+                if step.kind == Kind::Call {
+                    dependencies.insert(format!("process/{}", step.reference));
+                }
                 if let Some(name) = step.decision_dependency() {
                     let decision = &self.plan.decisions[name];
                     dependencies.insert(format!("decision/{name}"));
                     item["inputTypes"] = json!(decision.inputs);
-                    item["outputs"] = json!({(decision.output.clone()):decision.codes});
+                    if step.decision_inputs.is_empty() {
+                        item["outputs"] = decision.declared_outputs();
+                    } else {
+                        let review = decision
+                            .review(&step.decision_inputs)
+                            .expect("checked decision domain");
+                        item["outputs"] = review["outputs"].clone();
+                        item["decisionReview"] = review;
+                    }
                     item["capabilities"] = json!(["decide"]);
                 }
                 if let Some(local) = &step.local {
@@ -159,6 +184,13 @@ impl Project {
                     item["local"] = json!(local);
                     item["capabilities"] = match local {
                         crate::local::Local::Prepare(_) => json!(["prepare"]),
+                        crate::local::Local::Script(name) => {
+                            dependencies.insert(format!("script/{name}"));
+                            item["reference"] = json!(name);
+                            item["inputTypes"] =
+                                json!(self.plan.composition.as_ref().unwrap().scripts[name].inputs);
+                            json!(["local-script"])
+                        }
                         crate::local::Local::Each { .. }
                             if step.decision_dependency().is_some() =>
                         {

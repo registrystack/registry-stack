@@ -336,7 +336,7 @@ The [mandate check](../../reference/mandate-checks/) lets a service ask whether 
 
 ### Actions, Proposals, reviews, and files
 
-For a supported Immediate Action, a caller can [look up a receipt](../../reference/breg-api/) using the original command and key.
+For a supported Immediate Action, a caller can [look up a receipt](../../reference/breg-api/#check-a-receipt-without-invoking-the-action) using the original command and key.
 BReg checks current authority and visibility before releasing the original result.
 The key and digest bind the inputs that met `requiredWhen` and `allowedWhen` on the first call.
 BReg skips those checks on lookup so a date rule cannot hide a past effect.
@@ -346,9 +346,16 @@ The response `409 action.receipt-absent` means BReg found no committed receipt w
 The original write can still commit. If you retry, keep the same caller, profile, key, inputs and target conditions.
 If the receipt is unavailable, the outcome remains unknown.
 
+If cancellation must prevent a delayed first write, [settle the original key](../../reference/breg-api/#prevent-a-late-first-write).
+Invoke and settlement take the same lock for that caller's key (`BREG-SEC-10` and `BREG-SEC-12`).
+A confirmed prevention permanently spends the key. It creates no business effect and cannot undo a committed one.
+Keep the original caller identity and key protected. A different caller or key can represent a separate attempt.
+
 {/* Evidence: crates/registry-breg/src/api/actions.rs parse_body;
     crates/registry-breg/src/postgres/mutation.rs invoke_or_lookup_action;
+    crates/registry-breg/src/mutation/action.rs load_action_answer(), recover_action_receipt();
     crates/registry-breg/tests/postgres_immediate_actions.rs receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure,
+    settle_by_key_serializes_with_invocation_without_creating_an_application,
     create_only_action_requires_no_condition_and_replays_without_crud_grants,
     immediate_action_recovery_erasure_and_current_authority_do_not_reexecute;
     crates/registry-breg/tests/postgres_field_rules.rs receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds;
@@ -373,9 +380,44 @@ Use the original key and conditions to recover a lost response.
 When the decision depends on earlier answers, list the keys used by the approval policy in `commitGuards.approval.requiredAnswers`.
 These can be policy IDs or distinct roles for separate steps under one policy.
 Pin a review policy that verifies the source, timing and filing of each answer.
-BReg requires the exact displayed fields and a distinct request ID, result ID and submission digest for each key.
+BReg requires the exact displayed fields and a distinct request ID, result ID and submission digest for each answer.
 The approved submission digest covers both the display and the references.
 Without this setting the submitted snapshot must match the reviewed fields directly.
+
+For [one answer per related Record](../../configure/breg-actions/#require-an-answer-for-every-related-record),
+the review authority must verify the final eligible answer for every role and member,
+including any earlier answers that permit a repeat visit.
+BReg checks the decision accepted by that authority. It does not choose answers by policy name.
+Supply the decision's request ID and result ID in the two required UUID inputs.
+Keep the complete original `ReviewWorkSubmission` in the restricted submission input.
+Preserve the procedure, step and first round on the request. The digest binds the
+producer, registry, work ID, whole request and any expiry interval.
+The inner request alone cannot prove approval.
+
+The submitted snapshot contains `display`, the pinned `decisionPolicy` and
+`work` with `type: decision`. Of these, show reviewers only `display`.
+Protect `work.answers`, which must contain exactly the configured roles.
+For each relationship, supply `relationship` and the complete `entries` in ascending
+member UUID order. Each entry binds `item.key` and the member Record revision
+`item.version` to its `proof`. A single answer has one entry and omits
+`relationship` and `item`. Each proof carries `workId`, `round: 1`, `requestId`,
+`resultId` and `submissionDigest`. Reusing any work, request, result or digest
+across answers fails the check.
+
+BReg rechecks the filing and compares every current member ID and revision inside
+the write transaction. An added, removed, replaced, repeated, unavailable or revised
+member invalidates the approval. A membership mismatch returns
+`412 precondition.failed` without changing the Records. Obtain a fresh decision
+over the current set before trying to apply that change.
+
+{/* Evidence: crates/registry-review-protocol/src/group.rs ReviewGroupSnapshot, ReviewGroupWork, ReviewAnswerProof;
+    crates/registry-review-protocol/src/work.rs ReviewWorkSubmission, work_submission_digest();
+    crates/registry-breg/src/mutation/action/approval.rs submission(), expected_approval(), grouped_approval_preserves_the_whole_work_submission();
+    crates/registry-breg/src/mutation/action/approval/groups.rs members(), recheck(), verify_membership();
+    crates/registry-breg/src/mutation/action.rs verify_membership, allocate_revision_commit;
+    crates/registry-breg/src/problem.rs PreconditionFailed;
+    crates/registry-breg/src/review_store.rs approved_action_evidence(), check_action_result();
+    crates/registry-breg/tests/support/grouped_approval.rs grouped_approval_rechecks_the_complete_live_relationship_before_committing(). */}
 
 For a signed form, bind the inputs that depend on the decision under `resultFields` and `resultFiles`.
 BReg compares the complete form with the authoritative result, including the order of file references.

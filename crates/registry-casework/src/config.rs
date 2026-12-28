@@ -361,6 +361,18 @@ pub struct RuntimeConfig {
         )
     )]
     pub context_providers: BTreeMap<String, registry_casework_breg::BregBinding>,
+    /// Operator-approved filing and membership reader for each grouped decision policy.
+    #[serde(
+        default,
+        deserialize_with = "registry_casework_core::typed::local_id_keys"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "BTreeMap<registry_platform_yaml::LocalId, registry_casework_breg::BregGroupBinding>"
+        )
+    )]
+    pub group_sources: BTreeMap<String, registry_casework_breg::BregGroupBinding>,
     /// The Document Store that keeps the files of review results. Required
     /// only when a review policy's `resultSchema` asks for a file.
     #[serde(default)]
@@ -1102,6 +1114,12 @@ impl RuntimeConfig {
 
     fn binding_secret_references(&self) -> Vec<(Vec<&str>, &str)> {
         let mut references = Vec::new();
+        for (policy, binding) in &self.group_sources {
+            references.push((
+                vec!["groupSources", policy.as_str(), "tokenRef"],
+                binding.token_ref.as_str(),
+            ));
+        }
         for (source_id, binding) in &self.context_providers {
             for (member, reference) in [
                 ("clientIdRef", &binding.client_id_ref),
@@ -1452,6 +1470,15 @@ impl RuntimeConfig {
     /// Refuses a context-provider binding that provider construction would
     /// refuse, at the member that breaks the rule, without resolving a secret.
     fn check_context_providers(&self, findings: &mut Vec<RuntimeConfigError>) {
+        for (policy, binding) in &self.group_sources {
+            if binding.check().is_err() {
+                findings.push(RuntimeConfigError::InvalidContextProvider {
+                    path: format!("groupSources.{policy}"),
+                    pointer: pointer_to(&["groupSources",policy]),
+                    reason: "use a valid service base URL and distinct, nonempty subject fields separate from the filing identity fields".to_owned(),
+                });
+            }
+        }
         for (deployment, binding) in &self.context_providers {
             if binding
                 .human_source_authentication
@@ -1855,6 +1882,57 @@ impl RuntimeConfig {
         project: &CaseworkProject,
         findings: &mut Vec<RuntimeConfigError>,
     ) {
+        let grouped = project
+            .review_policies
+            .iter()
+            .filter(|policy| {
+                !policy.answer_roles.is_empty()
+                    || policy
+                        .office_controls()
+                        .is_some_and(|o| o.formal_return.is_some())
+            })
+            .map(|policy| &policy.id)
+            .collect::<BTreeSet<_>>();
+        let configured = self.group_sources.keys().collect::<BTreeSet<_>>();
+        for id in grouped.symmetric_difference(&configured) {
+            findings.push(RuntimeConfigError::InvalidContextProvider {
+                path: format!("groupSources.{id}"),
+                pointer: pointer_to(&["groupSources", id]),
+                reason: "bind exactly one Record reader for each grouped decision or formal return policy"
+                    .to_owned(),
+            });
+        }
+        for policy in &project.review_policies {
+            let Some(reader) = self.group_sources.get(&policy.id) else {
+                continue;
+            };
+            let Some(office) = policy.office_controls() else {
+                continue;
+            };
+            let Some(formal) = office.formal_return else {
+                continue;
+            };
+            let selected = |name: &str| {
+                reader
+                    .subject_fields
+                    .iter()
+                    .any(|field| field.as_str() == name)
+            };
+            if reader.procedure != office.procedure
+                || reader.step != office.step
+                || selected(formal.replacement_field.as_str())
+                || formal
+                    .codes
+                    .values()
+                    .any(|rule| !selected(rule.input.as_str()))
+            {
+                findings.push(RuntimeConfigError::InvalidContextProvider{
+                    path:format!("groupSources.{}",policy.id),
+                    pointer:pointer_to(&["groupSources",&policy.id]),
+                    reason:"pin the office procedure and initial step and read the correction inputs separately from the replacement field".to_owned()
+                });
+            }
+        }
         let declared_providers = project
             .context_providers
             .iter()
@@ -2746,6 +2824,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
         | ["authentication", "oidc", "issuers", _, "jwksSource", "uri"]
         | ["taskAuthority", "issuer" | "exchangeAudience"]
         | ["taskAuthority", "statusClients", _]
+        | ["groupSources", _, "baseUrl"]
         | ["contextProviders", _, "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"]
         | ["destinations", "hooks", _, "url"] => "https://deferred.invalid",
         ["documentStore", "baseUrl" | "tokenEndpoint" | "clientAssertionAudience" | "resource"] => {

@@ -3205,3 +3205,51 @@ async fn a_handoff_refusal_is_named_only_while_the_refused_submission_is_current
     server.abort();
     fixture.finish().await;
 }
+
+#[tokio::test]
+async fn proposal_settlement_manual_approval_after_a_lost_hook_is_rechecked_without_submitting_work(
+) {
+    use registry_breg_client::BRegProposalDisposition as Status;
+    let authority = Authority::start_with_results(false, true, [ResultReply::Approved; 2]).await;
+    let mut source = registry_source(json!(policy()));
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("apply"));
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let bindings = authority.registry.clone();
+    let fixture = client_http::ClientFixture::start_with_pool(registry, claims(), 1, move |s| {
+        s.with_review_result_source(bindings)
+    })
+    .await;
+    let id = submitted(&fixture, "lost-approval").await;
+    accepted_due(&fixture, &authority, id).await;
+    let client = &fixture.http.client;
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let name = id.to_string();
+    let observe = || client.observe_proposal_submission(&get, "correct-name", &name, 1);
+    assert_eq!(observe().await.unwrap().value.disposition, Status::Pending);
+    assert_eq!(result_count(&fixture).await, 0);
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), 0);
+    // Simulate a missing completion notification. Only the normal delivery
+    // worker can retain the result. Observation cannot deliver on its behalf.
+    assert!(run_worker(&fixture, &authority).await.unwrap().unwrap());
+    assert_eq!(result_count(&fixture).await, 1);
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        observe().await.unwrap().value.disposition,
+        Status::ReadyToApply
+    );
+    assert_eq!(authority.state.requests.load(Ordering::SeqCst), 2);
+    assert!(authority.state.creates.lock().unwrap().is_empty());
+    let row=fixture.database.admin.query_one("SELECT (SELECT count(*) FROM registry_internal.registry_proposal_review_submissions),(SELECT count(*) FROM registry_internal.registry_proposal_applications)",&[]).await.unwrap();
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (1, 0));
+    fixture.finish().await;
+}

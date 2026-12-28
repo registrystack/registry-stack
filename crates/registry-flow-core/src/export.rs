@@ -2,14 +2,18 @@
 //! Compile a reviewed mapping against the owner's public explanation.
 //! No CLI invocation, live service, secret provider or owner crate is needed.
 use crate::{
-    native::{decode, MAPPING_FORMAT},
+    native::{
+        decode_profiles, project_version, recovery_issue, MAPPING_FORMAT, MAPPING_V2_FORMAT,
+        PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
+    },
     problem, verify_provider, Activity, Basis, Errors, Field, FlowProvider, Index, Operation,
     Trigger, Type,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
-    BoundedU32, Digest, ExternalId, LocalId, UniqueList, MAXIMUM_DOCUMENT_BYTES,
+    escape_pointer_segment, BoundedU32, Digest, ExternalId, LocalId, Severity, UniqueList,
+    MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,7 +27,8 @@ use std::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowMapping {
-    pub capability_version: BoundedU32<2, 2>,
+    #[cfg_attr(feature = "schema", schemars(required, with = "BoundedU32<2, 2>"))]
+    pub capability_version: Option<BoundedU32<2, 2>>,
     pub provider: ExternalId,
     pub version: ExternalId,
     pub owner: Owner,
@@ -83,6 +88,83 @@ pub struct Native {
     pub inputs: Index<String>,
     pub outputs: Index<String>,
     pub effects: UniqueList<LocalId>,
+    /// Only the Casework explanation can supply roles. The policy revision
+    /// above also covers the owner-selected visibility and separation rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub answer_roles: Option<Index<AnswerRole>>,
+}
+
+/// Public review-policy pins in an approved v2 export. They constrain the
+/// plan. The office independently validates actual answers and permissions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnswerRole {
+    pub policy: AnswerPolicy,
+    pub procedure: LocalId,
+    pub step: LocalId,
+    pub cardinality: Cardinality,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relationship: Option<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_items: Option<BoundedU32<1, 64>>,
+    pub outcomes: UniqueList<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revisit: Option<Revisit>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    pub question: Index<ExternalId>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    pub result: Index<ExternalId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AnswerPolicy {
+    pub id: LocalId,
+    pub version: ExternalId,
+    pub digest: Digest,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Cardinality {
+    One,
+    Each,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Revisit {
+    pub outcome: LocalId,
+    pub maximum_passes: BoundedU32<2, 64>,
+}
+
+impl AnswerRole {
+    pub(crate) fn valid(&self) -> bool {
+        let each = self.cardinality == Cardinality::Each;
+        each == self.relationship.is_some()
+            && each == self.maximum_items.is_some()
+            && (1..=64).contains(&self.outcomes.len())
+            && self
+                .revisit
+                .as_ref()
+                .is_none_or(|r| !self.outcomes.contains(&r.outcome))
+            && self
+                .question
+                .keys()
+                .chain(self.result.keys())
+                .all(|n| ExternalId::new(n).is_ok())
+            && self
+                .result
+                .values()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == self.result.len()
+    }
 }
 
 fn invalid(at: &str) -> Errors {
@@ -157,6 +239,62 @@ fn field(schema: &Value, basis: Basis) -> Option<Field> {
     f.well_formed().then_some(f)
 }
 
+/// The same owner-approved display contract is checked during export and
+/// installation. Keys and revision metadata are never implicit display fields.
+pub fn display_collection(schema: &Value, basis: Basis) -> Option<Field> {
+    fn array(schema: &Value, basis: Basis, depth: u64) -> Option<Field> {
+        let row = &schema["items"];
+        if depth > crate::Bounds::LIMITS.depth
+            || schema["type"] != "array"
+            || schema.get("minItems").is_some_and(|v| v != 0)
+            || schema.get("uniqueItems").is_some_and(|v| v != false)
+            || row["type"] != "object"
+            || row["additionalProperties"] != false
+            || row.get("patternProperties").is_some()
+            || [schema, row].iter().any(|s| {
+                ["$ref", "anyOf", "oneOf", "allOf", "contains", "prefixItems"]
+                    .iter()
+                    .any(|k| s.get(*k).is_some())
+            })
+        {
+            return None;
+        }
+        let properties = row["properties"].as_object()?;
+        let required = row
+            .get("required")
+            .map_or(Some(&[][..]), |r| r.as_array().map(Vec::as_slice))?;
+        if required
+            .iter()
+            .any(|v| v.as_str().is_none_or(|k| !properties.contains_key(k)))
+        {
+            return None;
+        }
+        let mut items = Index::new();
+        for (name, member) in properties {
+            let mut f = if member["type"] == "array" {
+                array(member, basis, depth + 1)?
+            } else {
+                field(member, basis)?
+            };
+            f.optional = !required.iter().any(|v| v == name);
+            items.insert(name.clone(), f);
+        }
+        Some(Field {
+            kind: Type::Collection,
+            basis,
+            maximum_items: Some(serde_json::from_value(schema["maxItems"].clone()).ok()?),
+            maximum_bytes: Some(
+                serde_json::from_value(schema["x-registry-maxBytes"].clone()).ok()?,
+            ),
+            items: Some(items),
+            ..Field::default()
+        })
+    }
+    let display = array(schema, basis, 1)?;
+    crate::nested::recipient_shape(&display, "display").ok()?;
+    Some(display)
+}
+
 fn names(fields: &Index<String>) -> bool {
     let mut ids = std::collections::BTreeSet::new();
     fields
@@ -164,7 +302,7 @@ fn names(fields: &Index<String>) -> bool {
         .all(|(k, v)| crate::fields::field_name(k) && ExternalId::new(v).is_ok() && ids.insert(v))
 }
 
-fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
+fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Option<Operation> {
     let op = &mut s.contract;
     if op.native.is_some() || !names(&s.inputs) || !names(&s.outputs) {
         return None;
@@ -180,6 +318,7 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
         return None;
     }
     let mut action_revision = None;
+    let mut answer_roles = None;
     let revision = match owner.product {
         Product::Breg => {
             let model = &report["explanation"];
@@ -306,6 +445,13 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
                 "/binding/id",
                 op.settings.get("policy")?,
             )?;
+            if let Some(value) = policy.get("answerRoles") {
+                let roles: Index<AnswerRole> = serde_json::from_value(value.clone()).ok()?;
+                if json!(roles) != *value {
+                    return None;
+                }
+                answer_roles = Some(roles);
+            }
             let display = &policy["displaySchema"];
             if policy["binding"]["version"] != op.settings.get("version")?.as_str()
                 || policy["purpose"]
@@ -342,6 +488,8 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
                         basis: Basis::Confirmed,
                         ..Default::default()
                     }
+                } else if v2 && schema["type"] == "array" {
+                    display_collection(schema, origin.basis.unwrap_or_default())?
                 } else {
                     field(schema, origin.basis.unwrap_or_default())?
                 };
@@ -370,6 +518,7 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
         inputs: s.inputs,
         outputs: s.outputs,
         effects: s.effects,
+        answer_roles,
     });
     Some(s.contract)
 }
@@ -388,18 +537,83 @@ pub struct Comparison {
     pub changed_operations: Vec<String>,
 }
 
+/// The declared mapping profile selects the output envelope. The owner's
+/// explanation keeps its own version and is checked independently by bind.
+fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, bool), Errors> {
+    let (decoded, v2) = decode_profiles::<FlowMapping>(
+        "mapping.json", bytes, MAPPING_FORMAT, MAPPING_V2_FORMAT,
+    )
+        .map_err(|mut errors| {
+            for d in &mut errors {
+                if d.path.ends_with("/contract/recovery/settlement")
+                    || d.path.ends_with("/contract/recovery/reconciliationIntervalSeconds")
+                {
+                    d.finding.suggested_action.push_str(
+                        " Omit both keys for v1alpha1 and pure reads. A v1alpha2 office task needs \
+                         by-key settlement and a positive reconciliationIntervalSeconds within windowSeconds.",
+                    );
+                }
+            }
+            errors
+        })?;
+    let spec = decoded.value;
+    if spec.capability_version.is_some() == v2 {
+        let remedy = if v2 {
+            "Remove capabilityVersion. The v1alpha2 mapping declares its profile through apiVersion."
+        } else {
+            "Add capabilityVersion 2 to the v1alpha1 mapping."
+        };
+        let at = if v2 {
+            "/capabilityVersion"
+        } else {
+            "/apiVersion"
+        };
+        return Err(vec![decoded
+            .document
+            .diagnostic_at_key(
+                Severity::Error,
+                "flow.mapping.profile",
+                at,
+                "The mapping has an incompatible capability declaration.",
+                remedy,
+            )
+            .into()]);
+    }
+    for (name, variants) in &spec.operations {
+        for (i, selection) in variants.iter().enumerate() {
+            if let Some((key, remedy)) = recovery_issue(&selection.contract, v2) {
+                let base = format!(
+                    "/operations/{}/{i}/contract/recovery",
+                    escape_pointer_segment(name)
+                );
+                let path = format!("{base}/{key}");
+                let at = if decoded.document.key_span_of(&path).is_some() {
+                    &path
+                } else {
+                    &base
+                };
+                let mut d = decoded.document.diagnostic_at_key(
+                    Severity::Error,
+                    "flow.operation.settlement",
+                    at,
+                    "The recovery settings do not match this activity and mapping version.",
+                    remedy,
+                );
+                d.path = path;
+                return Err(vec![d.into()]);
+            }
+        }
+    }
+    Ok((spec, v2))
+}
+
 pub fn export(
     mapping: &Path,
     report: &Path,
     output: &Path,
     against: Option<&Path>,
 ) -> Result<(String, Comparison), Errors> {
-    let spec = decode::<FlowMapping>(
-        "mapping.json",
-        &load(mapping, MAXIMUM_DOCUMENT_BYTES)?,
-        &MAPPING_FORMAT,
-    )?
-    .value;
+    let (spec, v2) = read_mapping(&load(mapping, MAXIMUM_DOCUMENT_BYTES)?)?;
     let report = parse_json_strict_within(
         &load(report, 8 * MAXIMUM_DOCUMENT_BYTES)?,
         ParseLimits {
@@ -423,21 +637,26 @@ pub fn export(
     for (name, choices) in spec.operations {
         let selections = choices
             .into_iter()
-            .map(|s| bind(s, &spec.owner, &report).ok_or_else(|| invalid(&name)))
+            .map(|s| bind(s, &spec.owner, &report, v2).ok_or_else(|| invalid(&name)))
             .collect::<Result<Vec<_>, _>>()?;
         operations.insert(name, selections);
     }
     let provider = spec.provider.as_str();
     let mut contract = json!(FlowProvider {
-        capability_version: Some(spec.capability_version),
+        capability_version: spec.capability_version,
         provider: provider.to_owned(),
         version: spec.version.as_str().to_owned(),
         events: spec.events,
         requests: spec.requests,
         operations
     });
-    contract["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha1");
-    contract["kind"] = json!("FlowProvider");
+    let format = if v2 {
+        PROVIDER_V2_FORMAT
+    } else {
+        PROVIDER_FORMAT
+    };
+    contract["apiVersion"] = json!(project_version(format).name);
+    contract["kind"] = json!(format.kind);
     let mut bytes =
         serde_json::to_vec_pretty(&contract).map_err(|_may_quote_contract| invalid("output"))?;
     bytes.push(b'\n');

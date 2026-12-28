@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: directory, version: "1"}
+connections: {web: http.public}
+processes:
+  search:
+    file: processes/search.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+    asService: {role: http-worker, products: [web]}
+httpRequests:
+  search:
+    connection: web
+    effect: read
+    destination: unrestricted
+    inputs:
+      item: {type: string, maximumLength: 2048, basis: confirmed}
+    url: {value: "http://directory.invalid/catalogue"}
+    method: SEARCH
+    headers:
+      Accept: {value: application/json}
+      Idempotency-Key: {from: operationKey}
+    mediaType: multipart/form-data
+    body:
+      multipart:
+        - {name: item, mediaType: text/plain, source: {from: item}}
+        - {name: scope, mediaType: text/plain, source: {value: local}}
+    limits: {maximumRequestBytes: 1024, maximumResponseBytes: 256}
+    responses:
+      "200":
+        status: listed
+        fields:
+          note: {type: string, pointer: /note, maximumLength: 32}
+    afterBudget: not-checked
+    recovery:
+      method: read
+      protection: none
+      maximumAttempts: 2
+      retryDelaySeconds: 1
+      windowSeconds: 30
+      evidenceSeconds: 300

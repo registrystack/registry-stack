@@ -354,7 +354,7 @@ impl BregBinding {
         Self::client_config_for_url(&self.base_url, posture)
     }
 
-    fn client_config_for_url(
+    pub(crate) fn client_config_for_url(
         url: &str,
         posture: Posture,
     ) -> Result<BaseRegistryClientConfig, ReviewContextError> {

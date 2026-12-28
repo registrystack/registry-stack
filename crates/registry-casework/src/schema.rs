@@ -255,6 +255,11 @@ fn absent_secret_provider_requirement(provider: &str, reference_pattern: &str) -
                 "taskAuthority": {
                     "properties": {"signingKeyRef": forbidden}
                 },
+                "groupSources": {
+                    "additionalProperties": {
+                        "properties": {"tokenRef": forbidden}
+                    }
+                },
                 "contextProviders": {
                     "additionalProperties": {
                         "properties": {
@@ -923,6 +928,15 @@ mod tests {
         instance["database"]["caBundleRef"] =
             Value::String("secret:file/database-ca.pem".to_owned());
         instance["audit"]["hashKeyRef"] = Value::String("secret:env/CASEWORK_AUDIT_KEY".to_owned());
+        instance["groupSources"] = serde_json::json!({
+            "review": {
+                "baseUrl": "https://registry.example.test", "tokenRef": "secret:file/source",
+                "source": "facility-registry", "registryRevision": format!("sha256:{}", "a".repeat(64)),
+                "profile": "membership", "recordType": "facility", "procedure": "request", "step": "decide",
+                "subjectFields": ["name"], "issuerField": "issuedBy", "subjectField": "filedBy",
+                "claimField": "claim", "firstSubmittedAt": "submitted"
+            }
+        });
         instance["contextProviders"] = serde_json::json!({
             "facility-registry": {
                 "humanSourceAuthentication": {
@@ -991,6 +1005,10 @@ mod tests {
         optional_references_absent
             .as_object_mut()
             .unwrap()
+            .remove("groupSources");
+        optional_references_absent
+            .as_object_mut()
+            .unwrap()
             .remove("destinations");
         assert!(schema.is_valid(&optional_references_absent));
         assert!(read(&optional_references_absent).is_ok());
@@ -1001,6 +1019,7 @@ mod tests {
             "/database/caBundleRef",
             "/authentication/oidc/issuers/main/jwksSource/documentRef",
             "/audit/hashKeyRef",
+            "/groupSources/review/tokenRef",
             "/contextProviders/facility-registry/clientIdRef",
             "/contextProviders/facility-registry/clientAssertionKeyRef",
             "/contextProviders/facility-registry/delegatedDisplayExchange/clientIdRef",

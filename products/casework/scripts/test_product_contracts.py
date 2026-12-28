@@ -40,6 +40,60 @@ def rust_test_attributes(source: str, name: str) -> str | None:
 
 
 class ProductContractTests(unittest.TestCase):
+    def test_close_submission_declares_explicit_capability_and_minimal_request(self):
+        api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        paths = api["paths"]
+        policy_headers = paths["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]["headers"]
+        self.assertIn("Registry-Review-Close", policy_headers)
+        self.assertEqual(policy_headers["Registry-Review-Close"]["schema"]["const"], "registry.review.close.v1")
+        close = paths["/v1/review-submissions/close"]["post"]
+        headers = {p["name"] for p in close["parameters"] if p["in"] == "header" and p["required"]}
+        self.assertEqual(headers, {"Idempotency-Key", "Registry-Review-Submission-Digest"})
+        self.assertTrue(close["responses"]["200"]["headers"]["Registry-Review-Producer"]["required"])
+        schemas = api["components"]["schemas"]
+        selector = schemas["ReviewCloseRequest"]
+        self.assertEqual(set(selector["properties"]), {"producer", "source", "policy"})
+        self.assertEqual(set(selector["required"]), set(selector["properties"]))
+        self.assertFalse(selector["additionalProperties"])
+        variants = schemas["ReviewSubmissionClosure"]["oneOf"]
+        self.assertEqual(
+            {v["properties"]["disposition"]["const"] for v in variants},
+            {"prevented", "cancelled", "already-terminal"},
+        )
+        for variant in variants:
+            required = {"disposition", "keyDigest", "submissionDigest"}
+            if variant["properties"]["disposition"]["const"] != "prevented":
+                required.update({"acceptance", "result"})
+            self.assertEqual(set(variant["required"]), required)
+
+    def test_grouped_decision_binds_work_without_disclosing_the_proofs(self):
+        api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        headers = api["paths"]["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]["headers"]
+        self.assertEqual(headers["Registry-Review-Group"]["schema"]["const"], "registry.review.group.v1")
+        schemas = api["components"]["schemas"]
+        self.assertIn("answerRoles", schemas["ReviewPolicyClosure"]["properties"])
+        self.assertEqual(set(schemas["ReviewGroupSnapshot"]["required"]), {"decisionPolicy", "display", "work"})
+        self.assertIn("findings", schemas["ReviewTaskContext"]["properties"])
+        self.assertEqual(set(schemas["ReviewFinding"]["properties"]), {"item", "outcome", "result"})
+
+    def test_independent_work_declares_a_separate_endpoint_and_capability(self):
+        api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        paths = api["paths"]
+        policy_headers = paths["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]["headers"]
+        self.assertIn("Registry-Review-Work", policy_headers)
+        self.assertEqual(policy_headers["Registry-Review-Work"]["schema"]["const"], "registry.review.work.v1")
+        work = paths["/v1/review-submissions/work"]["post"]
+        required = {p["name"] for p in work["parameters"] if p.get("required")}
+        self.assertIn("Registry-Review-Submission-Digest", required)
+        for code in ("200", "201"):
+            self.assertTrue(work["responses"][code]["headers"]["Registry-Review-Producer"]["required"])
+        schemas = api["components"]["schemas"]
+        body = schemas["ReviewWorkSubmission"]
+        self.assertEqual(set(body["required"]), {"request","workId"})
+        self.assertEqual(set(body["properties"]), {"request","workId","expiresAfterSeconds"})
+        self.assertFalse(body["additionalProperties"])
+        self.assertNotIn("workId", schemas["ReviewCreateRequest"]["properties"])
+
     def test_standalone_example_has_one_submitted_review_policy(self):
         project = (PRODUCT / "examples/standalone-decision/casework.yaml").read_text()
         fixture = (PRODUCT / "examples/standalone-decision/fixtures/standalone-decision.yaml").read_text()

@@ -95,6 +95,7 @@ pub struct Providers {
     /// Trusted capability digests keyed by provider identity.
     pub digests: BTreeMap<String, String>,
     pub hooks: BTreeMap<String, HookSource>,
+    pub schedules: BTreeMap<String, crate::schedule::State>,
     pub revision: String,
 }
 
@@ -105,6 +106,7 @@ impl Providers {
             bindings: BTreeMap::new(),
             digests: BTreeMap::new(),
             hooks: BTreeMap::new(),
+            schedules: BTreeMap::new(),
             revision: "standalone-v1".into(),
         }
     }
@@ -225,6 +227,7 @@ impl Runtime {
                 policy_revision,
                 bindings: providers.bindings,
                 providers: providers.digests,
+                schedules: providers.schedules,
                 event_sources: providers
                     .hooks
                     .iter()
@@ -303,9 +306,19 @@ impl Runtime {
         let p = self.plan.package();
         let mut report = json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
             "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
-            "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
+            "interpreterVersion":self.plan.interpreter_version(),"operations":p.bindings.keys().collect::<Vec<_>>(),
             "eventTriggers":self.hooks.keys().collect::<Vec<_>>() });
         let plan = self.plan.checked();
+        if let Some(c) = &plan.composition {
+            if !self.plan.schedules.is_empty() {
+                report["schedules"] = json!({"state":self.plan.schedules,"definitions":c.schedules,"rulesRevision":c.schedule_rules_revision});
+            }
+            report["requirements"] = json!(c.requirements);
+            report["definitions"] = json!(c.definitions);
+            report["effectiveLimits"] = json!(registry_flow_core::Bounds::LIMITS);
+            report["maximumDemand"] = json!(c.bounds);
+            report["runDeadlineDays"] = json!(c.deadlines_days);
+        }
         if plan.capability_version.is_some() {
             report["capabilityVersion"] = json!(2);
             let mut routes = json!({});
@@ -366,7 +379,9 @@ impl Runtime {
     }
 
     pub async fn activation_plan(&self, db: &Database) -> Result<(Inventory, Value)> {
-        let mut inventory = db.inspect().await?;
+        let inventory = db
+            .inspect_for(Some(self.plan.clone()), &self.activation_priors)
+            .await?;
         let mut value = self.capabilities()?;
         if !self.activation_priors.is_empty() {
             let mut revisions = self
@@ -377,22 +392,16 @@ impl Runtime {
             revisions.sort_unstable();
             value["priorBindingRevisions"] = json!(revisions);
         }
-        if !inventory.open.is_empty() {
-            let client = db.client().await?;
-            let mut blocked =
-                db::incompatible_priors(&**client, self.plan.package(), &self.activation_priors)
-                    .await?;
-            // Only report runs in this inventory. Activation checks new admissions under lock.
-            blocked.retain(|run| inventory.open.binary_search(run).is_ok());
-            if !blocked.is_empty() {
-                value["openRunConflict"] = json!("prior-installation-mismatch");
-                value["openRunRecovery"] = json!(
-                    "Use the original runtimes and bindings with --prior for plan, apply and serve, or finish open runs and reconcile cancelled deliveries on the active version before retrying."
-                );
-                inventory.incompatible.extend(blocked);
-                inventory.incompatible.sort_unstable();
-                inventory.incompatible.dedup();
-            }
+        if !inventory.incompatible.is_empty() {
+            value["openRunConflict"] = json!("prior-installation-mismatch");
+            value["openRunRecovery"] = json!(
+                "Use the original runtimes and bindings with --prior for plan, apply and serve, or finish open runs and reconcile cancelled deliveries on the active version before retrying."
+            );
+        }
+        if !inventory.blocked.is_empty() {
+            value["blockedRunRecovery"] = json!(
+                "Apply fences the listed runs and keeps their original deployments and effects. Restore the exact supported worker, prior bindings, grants and protected data before authorized reconciliation. Only an unstarted run with canCancel may be cancelled directly."
+            );
         }
         value["inventory"] = json!(inventory);
         let retention = &self.loaded.config.retention;
@@ -432,13 +441,16 @@ impl Runtime {
             .map_err(Error::audit_unavailable)?;
         let p = self.plan.package();
         let id = db
-            .activate_with_priors(
+            .activate_reviewed(
                 p,
                 &p.binding_revision()?,
                 c.database_id.as_str(),
                 inventory.active,
                 &actor,
-                &self.activation_priors,
+                db::upgrade::Approval {
+                    priors: &self.activation_priors,
+                    blocked: &inventory.blocked,
+                },
             )
             .await?;
         Ok(json!({"activation":id,"version":p.version}))
@@ -465,6 +477,31 @@ impl Runtime {
     }
 
     pub async fn serve(self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<()> {
+        // Duroxide installs a stdout logger if the application has none.
+        // Keep stdout exclusively for the machine-readable shutdown report.
+        use tracing_subscriber::{
+            filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt,
+        };
+        let _ = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::filter::Targets::new()
+                    .with_target("duroxide", LevelFilter::WARN)
+                    .with_target("registry_flow", LevelFilter::WARN)
+                    .with_target(
+                        registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
+                        LevelFilter::WARN,
+                    ),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_target(false)
+                    .with_current_span(false)
+                    .with_span_list(false)
+                    .with_writer(std::io::stderr),
+            )
+            .try_init();
+
         let c = &self.loaded.config;
         let listener = tokio::net::TcpListener::bind(c.listener.bind.socket_addr())
             .await

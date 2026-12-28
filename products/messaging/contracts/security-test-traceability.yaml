@@ -10,6 +10,7 @@ note: >-
 entries:
   - id: MESSAGING-SEC-01
     tests:
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_requires_authorized_sender_and_valid_submission_before_spending_a_key}
       - {path: crates/registry-messaging/src/http.rs, name: a_credential_for_another_audience_is_challenged}
       - {path: crates/registry-platform-oidc/src/lib.rs, name: jwks_fetcher_negative_cache_remembers_unknown_kid}
       - {path: crates/registry-messaging/src/http.rs, name: a_submission_authentication_refusal_does_not_poll_the_body}
@@ -53,6 +54,8 @@ entries:
       - {path: crates/registry-messaging/src/smtp/tests.rs, name: development_plaintext_refuses_an_answer_that_is_not_loopback}
   - id: MESSAGING-SEC-04
     tests:
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_returns_the_committed_receipt_and_never_promotes_expiry_to_prevention}
+      - {path: crates/registry-messaging-client/tests/http_boundary.rs, name: message_settlement_checks_the_original_key_body_and_closed_owner_outcome}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: original_receipt_reads_preserve_ownership_request_expiry_and_product_state}
       - {path: crates/registry-messaging-core/src/visibility.rs, name: another_caller_is_told_the_message_is_not_visible}
       - {path: crates/registry-messaging-core/src/visibility.rs, name: a_missing_message_answers_exactly_like_an_invisible_one}
@@ -141,6 +144,7 @@ entries:
       - {path: crates/registry-messaging-core/src/receipt.rs, name: a_terminal_state_is_never_displaced_by_the_other_terminal_state}
   - id: MESSAGING-SEC-08
     tests:
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_audits_before_prevention_and_replays_after_a_lost_reply}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: original_receipt_disclosure_requires_both_audit_entries}
       - {path: crates/registry-platform-activation/tests/postgres_activation.rs, name: postgres_version_floor_precedes_missing_ledger_observation}
       - {path: crates/registry-messaging/tests/postgres_package.rs, name: apply_refuses_a_newer_schema_before_activation_and_audits_the_refusal}
@@ -190,6 +194,9 @@ entries:
       - {path: crates/registry-messagingctl/src/lib.rs, name: a_malformed_or_future_cutoff_is_refused_before_any_file_or_database}
   - id: MESSAGING-SEC-11
     tests:
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_prevents_only_the_original_senders_key_across_restart}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: message_settlement_racing_submission_has_one_durable_outcome}
+      - {path: crates/registry-messaging-client/tests/http_boundary.rs, name: message_settlement_never_retries_or_treats_uncertainty_as_prevention}
       - {path: crates/registry-messaging/tests/postgres_retention.rs, name: a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent}
       - {path: crates/registry-messaging/tests/postgres_retention.rs, name: the_schema_refuses_a_spent_key_that_keeps_part_of_its_caller}
       - {path: crates/registry-messaging/tests/postgres_retention.rs, name: a_record_is_deleted_record_days_after_a_terminal_state_with_everything_it_holds}

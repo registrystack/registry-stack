@@ -12585,3 +12585,6 @@ async fn proposal_request_refusals_locate_fixed_members_and_preserve_controls() 
     postgres_harness::assert_every_audit_request_answered_once(&fixture.audit_capture.entries());
     fixture.finish().await;
 }
+
+#[path = "support/proposal_settlement.rs"]
+mod proposal_settlement;

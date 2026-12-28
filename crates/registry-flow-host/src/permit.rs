@@ -14,6 +14,7 @@ mod action;
 mod answers;
 pub(crate) use answers::AnswerPin;
 mod call;
+pub(crate) use call::{ACTION, ASK, ATTENDANCE, CURRENT, ISSUE, READ, REVIEW};
 mod creation;
 mod limits;
 mod plan;
@@ -32,6 +33,13 @@ pub struct PermitOwner {
     issue: BaseRegistryClient,
     office: CaseworkClient,
     answers: std::collections::BTreeMap<String, AnswerPin>,
+}
+
+pub(crate) fn profile_supports(read: &str, version: &str) -> bool {
+    matches!(
+        (read, version),
+        ("permit_review", "1") | (call::ATTENDANCE, "2")
+    )
 }
 
 impl PermitOwner {
@@ -56,10 +64,7 @@ impl PermitOwner {
             value.trim().is_empty() || value.trim() != *value || value.chars().any(char::is_control)
         }) || config.read_profile == config.issue_profile
             || config.policy.check().is_err()
-            || !matches!(
-                (config.read_profile.as_str(), config.policy.version.as_str()),
-                ("permit_review", "1") | (call::ATTENDANCE, "2")
-            )
+            || !profile_supports(&config.read_profile, config.policy.version.as_str())
         {
             return Err(Error::Incompatible);
         }

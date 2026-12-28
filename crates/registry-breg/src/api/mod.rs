@@ -905,6 +905,9 @@ async fn openapi(
     {
         return unavailable();
     }
+    if claims.principal().is_some() {
+        proposals::describe_receipts(&mut paths);
+    }
     statistics::append_openapi(&service, &claims, &options, &mut paths, &mut schemas);
     if service.external_views.is_some() {
         crate::external_view_artifacts::append(
@@ -931,6 +934,12 @@ async fn openapi(
         has_record_schemas,
         has_registry_metadata,
     );
+    if has_registry_metadata {
+        paths["/v1/registry"]["get"]["responses"]["200"]["headers"]["Registry-Action-Settlement"] = json!({
+            "description":"Immediate Actions with receipt lookup support settleReceipt under the original key.",
+            "schema":{"type":"string","const":"by-key-v1"}
+        });
+    }
     crate::artifacts::append_gis_metadata_openapi(&mut paths, &mut schemas);
     let visible_gis = gis::visible_gis_openapi_targets(
         &service,
@@ -1302,14 +1311,56 @@ async fn registry_metadata(
     // A peer that runs in lock-step with this engine release, such as a
     // Casework source adapter, compares this header with its own release and
     // names a mismatch instead of reporting an undecodable contract.
-    (
-        [(
-            axum::http::HeaderName::from_static("registry-engine-version"),
-            registry_platform_buildinfo::DISPLAY_VERSION,
-        )],
+    let mut response = (
+        [
+            (
+                axum::http::HeaderName::from_static("registry-engine-version"),
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            ),
+            (
+                axum::http::HeaderName::from_static("registry-action-settlement"),
+                "by-key-v1",
+            ),
+        ],
         Json(metadata),
     )
-        .into_response()
+        .into_response();
+    use crate::model::ProposalOperation as Op;
+    if claims.principal().is_some() {
+        if visible_proposals.iter().any(|(_, _, op)| *op == Op::Get) {
+            response.headers_mut().insert(
+                "registry-proposal-status",
+                HeaderValue::from_static("submission-v1"),
+            );
+        }
+        if visible_proposals.iter().any(|(_, _, op)| {
+            matches!(
+                op,
+                Op::Answer
+                    | Op::Edit
+                    | Op::Add
+                    | Op::Submit
+                    | Op::Revise
+                    | Op::Cancel
+                    | Op::Apply
+                    | Op::Rebase
+                    | Op::Retry
+                    | Op::Message
+            )
+        }) || actions::visible_actions(&service, &claims, &options)
+            .iter()
+            .any(|surface| {
+                surface.route.kind == crate::model::ActionRouteKind::Invoke
+                    && surface.action.execution.is_proposal()
+            })
+        {
+            response.headers_mut().insert(
+                "registry-proposal-settlement",
+                HeaderValue::from_static("by-key-v1"),
+            );
+        }
+    }
+    response
 }
 
 async fn record_schema(

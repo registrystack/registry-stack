@@ -1,3 +1,7 @@
+mod answer_roles;
+pub use answer_roles::*;
+mod formal_return;
+pub use formal_return::*;
 mod office;
 pub use office::*;
 mod required_answers;
@@ -560,6 +564,17 @@ pub struct ReviewPolicy {
         schemars(schema_with = "required_review_answers_schema")
     )]
     pub required_answers: BTreeMap<String, RequiredReviewAnswer>,
+    /// Independently checked singleton or complete relationship findings.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "answer_roles::read_roles"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "review_answer_roles_schema")
+    )]
+    pub answer_roles: BTreeMap<String, ReviewAnswerRole>,
     #[serde(deserialize_with = "crate::typed::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
@@ -703,6 +718,7 @@ impl ReviewPolicy {
         }
         tag(ReviewPolicyError::Identity, identity);
         tag(ReviewPolicyError::Dependencies, self.requirement_findings());
+        tag(ReviewPolicyError::Dependencies, self.answer_role_findings());
         tag(ReviewPolicyError::Dependencies, self.office_findings());
 
         let mut stages = Findings::default();
@@ -1158,8 +1174,10 @@ impl ReviewPolicy {
         dependencies: crate::ReviewPolicyDependencies,
     ) -> Result<ReviewPolicyClosure, ReviewPolicyError> {
         // Preserve the digest of every policy expressible before forms.
-        let format = if self.office_controls().is_some() {
+        let format = if !self.answer_roles.is_empty() {
             ReviewPolicyClosureFormat::CURRENT
+        } else if self.office_controls().is_some() {
+            ReviewPolicyClosureFormat::V5
         } else if self.requires_form_contract() {
             ReviewPolicyClosureFormat::V4
         } else if self.required_answers.is_empty() {
@@ -1181,6 +1199,7 @@ impl ReviewPolicy {
             resubmission: self.resubmission,
             correctable: self.correctable.clone(),
             required_answers: self.required_answers.clone(),
+            answer_roles: self.answer_roles.clone(),
             identity: ReviewPolicyIdentity {
                 id: self.id.clone(),
                 version: self.version.clone(),
@@ -1242,13 +1261,16 @@ pub enum ReviewPolicyClosureFormat {
     /// Opt-in follow-ups and exact material correction succession.
     #[serde(rename = "registry-casework-review-policy/v5")]
     V5,
+    /// Group decisions over owner-verified answer sets.
+    #[serde(rename = "registry-casework-review-policy/v6")]
+    V6,
 }
 
 impl ReviewPolicyClosureFormat {
-    /// The form new closures are written in.
-    pub const CURRENT: Self = Self::V5;
+    /// Latest supported closure form. Existing policies keep their original form.
+    pub const CURRENT: Self = Self::V6;
     pub fn supports_forms(self) -> bool {
-        matches!(self, Self::V4 | Self::V5)
+        matches!(self, Self::V4 | Self::V5 | Self::V6)
     }
 
     fn is_unnamed(&self) -> bool {
@@ -1418,6 +1440,17 @@ pub struct ReviewPolicyClosure {
         schemars(schema_with = "required_review_answers_schema")
     )]
     pub required_answers: BTreeMap<String, RequiredReviewAnswer>,
+    /// Independently checked singleton or complete relationship findings.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "answer_roles::read_roles"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "review_answer_roles_schema")
+    )]
+    pub answer_roles: BTreeMap<String, ReviewAnswerRole>,
     pub dependencies: crate::ReviewPolicyDependencies,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -1443,7 +1476,9 @@ pub struct ReviewPolicyClosure {
 
 impl ReviewPolicyClosure {
     fn has_compatible_requirements(&self) -> bool {
-        if self.display_schema.get(OFFICE_CONTROLS).is_some() {
+        if !self.answer_roles.is_empty() {
+            self.format == ReviewPolicyClosureFormat::V6 && self.as_policy().check().is_ok()
+        } else if self.display_schema.get(OFFICE_CONTROLS).is_some() {
             self.format == ReviewPolicyClosureFormat::V5 && self.as_policy().check().is_ok()
         } else if self.as_policy().requires_form_contract() {
             self.format == ReviewPolicyClosureFormat::V4
@@ -1623,6 +1658,56 @@ impl ReviewPolicyClosure {
             )
             .into());
         }
+        Self::validate_public_reason(outcome_policy, public_reason)?;
+        if outcome_policy.settlement == ReviewOutcomeSettlement::ChangesRequested {
+            if let Some(policy) = self.formal_return() {
+                let value = result.ok_or_else(|| {
+                    ReviewValidationError::new(RESULT_PATH, ReviewValidationReason::ResultRequired)
+                })?;
+                policy.read_corrections(value)?;
+                return Ok(());
+            }
+        }
+        if result.is_some()
+            && outcome_policy.settlement == ReviewOutcomeSettlement::Approved
+            && (!outcome_policy.result_required || !self.format.supports_forms())
+        {
+            return Err(ReviewValidationError::new(
+                RESULT_PATH,
+                ReviewValidationReason::ResultNotDeclared,
+            )
+            .into());
+        }
+        match (result, self.result_schema.as_ref()) {
+            (Some(result), Some(schema)) => {
+                validate_result(schema, result)?;
+                if let Some(constraints) = constraints {
+                    validate_result_narrowing(constraints, result)?;
+                }
+            }
+            (Some(_), None) => {
+                return Err(ReviewValidationError::new(
+                    RESULT_PATH,
+                    ReviewValidationReason::ResultNotDeclared,
+                )
+                .into());
+            }
+            (None, Some(_)) if outcome_policy.result_required => {
+                return Err(ReviewValidationError::new(
+                    RESULT_PATH,
+                    ReviewValidationReason::ResultRequired,
+                )
+                .into());
+            }
+            (None, _) => {}
+        }
+        Ok(())
+    }
+
+    fn validate_public_reason(
+        outcome_policy: &ReviewOutcomePolicy,
+        public_reason: Option<&str>,
+    ) -> Result<(), ReviewDecisionValidationError> {
         if public_reason.is_some_and(|text| text.len() > MAXIMUM_PUBLIC_REASON_BYTES) {
             return Err(ReviewValidationError::new(
                 PUBLIC_REASON_PATH,
@@ -1665,39 +1750,6 @@ impl ReviewPolicyClosure {
             }
             _ => {}
         }
-        if result.is_some()
-            && outcome_policy.settlement == ReviewOutcomeSettlement::Approved
-            && (!outcome_policy.result_required || !self.format.supports_forms())
-        {
-            return Err(ReviewValidationError::new(
-                RESULT_PATH,
-                ReviewValidationReason::ResultNotDeclared,
-            )
-            .into());
-        }
-        match (result, self.result_schema.as_ref()) {
-            (Some(result), Some(schema)) => {
-                validate_result(schema, result)?;
-                if let Some(constraints) = constraints {
-                    validate_result_narrowing(constraints, result)?;
-                }
-            }
-            (Some(_), None) => {
-                return Err(ReviewValidationError::new(
-                    RESULT_PATH,
-                    ReviewValidationReason::ResultNotDeclared,
-                )
-                .into());
-            }
-            (None, Some(_)) if outcome_policy.result_required => {
-                return Err(ReviewValidationError::new(
-                    RESULT_PATH,
-                    ReviewValidationReason::ResultRequired,
-                )
-                .into());
-            }
-            (None, _) => {}
-        }
         Ok(())
     }
 
@@ -1706,6 +1758,7 @@ impl ReviewPolicyClosure {
             resubmission: self.resubmission,
             correctable: self.correctable.clone(),
             required_answers: self.required_answers.clone(),
+            answer_roles: self.answer_roles.clone(),
             id: self.identity.id.clone(),
             label: self.label.clone(),
             version: self.identity.version.clone(),
@@ -2085,6 +2138,9 @@ impl SignedReviewForm {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewTaskContext {
+    /// Owner-checked findings by role, only for the current decision holder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub findings: BTreeMap<String, Vec<ReviewFinding>>,
     /// Only the active task holder in this stage receives the exact form
     /// already signed. Neither the prior reviewer's identity nor private
     /// notes are part of this value.
@@ -3968,6 +4024,7 @@ mod tests {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
             required_answers: Default::default(),
+            answer_roles: Default::default(),
             id: "registry-correction".to_owned(),
             label: None,
             version: "1".to_owned(),
@@ -4024,6 +4081,7 @@ mod tests {
             resubmission: ReviewResubmissionPolicy::default(),
             correctable: Vec::new(),
             required_answers: Default::default(),
+            answer_roles: Default::default(),
             id: "standalone-question".to_owned(),
             label: None,
             version: "1".to_owned(),
@@ -4139,6 +4197,125 @@ mod tests {
             assert_eq!(findings.len(), 1, "{findings:?}");
             assert_eq!(findings[0].code, code);
             assert!(findings[0].pointer.starts_with("/stages/1/outcomes"));
+        }
+    }
+
+    #[test]
+    fn formal_return_file_codes_and_public_reason_are_explicit_policy_choices() {
+        let mut policy = approval_policy(vec![stage("review", 1)]);
+        policy.display_schema["properties"]["report"] = file_property();
+        policy.display_schema["x-registry-office"] = json!({
+            "procedure":"filing","step":"review",
+            "formalReturn":{"recipient":"initiator","replacementField":"replacesRevision","codes":{
+                "report":{"input":"report","kind":"file","instruction":"Provide a legible report."}
+            }}
+        });
+        policy.outcomes.last_mut().unwrap().public_reason = ReviewPublicReasonRule::Required;
+        let closure = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let body = json!({"version":1,"corrections":[{"code":"report","instruction":"Provide a legible report."}]});
+        let read = |reason| {
+            closure
+                .validate_return(Some("changes-requested"), reason, Some(&body))
+                .is_ok()
+        };
+        assert!(!read(None));
+        assert!(read(Some("Please replace the report.")));
+        assert!(closure
+            .validate_return(Some("approved"), None, Some(&body))
+            .is_err());
+        let mut wrong = policy.clone();
+        wrong.purpose = ReviewPurpose::Answer;
+        assert!(wrong.check().is_err());
+        for (name, value) in [
+            (
+                "limit",
+                json!({"maximumReturns":0,"escalationQueue":"staff"}),
+            ),
+            (
+                "limit",
+                json!({"maximumReturns":65,"escalationQueue":"staff"}),
+            ),
+            ("limit", json!({"maximumReturns":1})),
+            ("replacementField", json!("report")),
+            ("replacementField", Value::Null),
+        ] {
+            let mut wrong = policy.clone();
+            wrong.display_schema["x-registry-office"]["formalReturn"][name] = value;
+            assert!(wrong.check().is_err(), "{name}");
+        }
+        let mut wrong = policy.clone();
+        wrong.display_schema["x-registry-office"]["formalReturn"]["codes"]["report"]["kind"] =
+            json!("field");
+        assert!(wrong.check().is_err());
+        policy.display_schema["x-registry-office"]["corrections"] = json!(true);
+        assert!(policy.check().is_err());
+    }
+
+    #[test]
+    fn formal_return_is_a_closed_public_list_only_on_the_selected_outcome() {
+        let mut policy = approval_policy(vec![stage("review", 1)]);
+        policy.display_schema["x-registry-office"] = json!({
+            "procedure":"filing","step":"review",
+            "formalReturn":{"recipient":"initiator","replacementField":"replacesRevision","codes":{
+                "summary":{"input":"summary","kind":"field","instruction":"Correct the summary.","example":"A short summary."}
+            }}
+        });
+        let closure = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .expect("pinned office may return a declared correction");
+        let body = json!({"version":1,"corrections":[{"code":"summary","instruction":"Correct the summary.","example":"A short summary."}]});
+        let accepted = |result: Option<&Value>| {
+            closure
+                .validate_outcome("changes-requested", Some("private"), None, result, None)
+                .is_ok()
+        };
+        assert!(accepted(Some(&body)));
+        assert!(!accepted(None));
+        assert!(closure
+            .validate_outcome("rejected", Some("private"), None, Some(&body), None)
+            .is_err());
+        assert!(closure
+            .validate_approval("approved", None, Some(&body), None)
+            .is_err());
+        for (name, value) in [
+            ("code", json!("unknown")),
+            ("instruction", json!("private")),
+            ("example", json!("unapproved")),
+            ("reason", json!("private")),
+            ("evidence", json!("private")),
+            ("approval", json!({})),
+        ] {
+            let mut invalid = body.clone();
+            invalid["corrections"][0][name] = value;
+            assert!(!accepted(Some(&invalid)), "{name}");
+        }
+        let mut duplicate = body.clone();
+        duplicate["corrections"]
+            .as_array_mut()
+            .unwrap()
+            .push(body["corrections"][0].clone());
+        assert!(!accepted(Some(&duplicate)));
+        for replacement in [
+            json!({"version":1,"corrections":[]}),
+            json!({"version":2,"corrections":body["corrections"]}),
+            json!({"version":1,"corrections":[["summary","Correct the summary."]]}),
+        ] {
+            assert!(!accepted(Some(&replacement)));
+        }
+        for (pointer, value) in [
+            ("/recipient", json!("reviewer")),
+            ("/codes/summary/input", json!("private")),
+            ("/codes/summary/instruction", json!("a".repeat(513))),
+            ("/codes/summary/kind", json!("evidence")),
+            ("/codes/summary/example", Value::Null),
+        ] {
+            let mut wrong = policy.clone();
+            *wrong.display_schema["x-registry-office"]["formalReturn"]
+                .pointer_mut(pointer)
+                .unwrap() = value;
+            assert!(wrong.check().is_err(), "{pointer}");
         }
     }
 

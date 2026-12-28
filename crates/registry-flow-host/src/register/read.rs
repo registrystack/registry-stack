@@ -84,7 +84,7 @@ impl Filing {
     }
 }
 
-pub(super) fn subject_digest(id: &str, revision: u64, facts: &Value) -> Result<ContentDigest> {
+pub(crate) fn subject_digest(id: &str, revision: u64, facts: &Value) -> Result<ContentDigest> {
     let mut document = facts.clone();
     require(
         document.is_object()

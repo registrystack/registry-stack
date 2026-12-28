@@ -5,6 +5,9 @@
 
 use super::*;
 mod answers;
+mod receipts;
+pub(crate) use receipts::ProposalReceipt;
+pub(super) use receipts::{addition_receipt, describe_receipts};
 pub(super) mod messages;
 use crate::audit::StatedAttribution;
 use crate::idempotency::PartyBinding;
@@ -43,6 +46,7 @@ pub(crate) struct ExecutorLease {
 }
 
 pub(crate) struct ProposalMutationInput<'a> {
+    pub receipt: Option<ProposalReceipt>,
     pub action_id: &'a str,
     pub proposal_id: Option<Uuid>,
     pub operation: ProposalAuthorityOperation,
@@ -1795,7 +1799,9 @@ pub(super) async fn start(
             .await;
         }
     };
-    let Ok(bytes) = bounded_body_to(body, action.maximum_snapshot_bytes as usize).await else {
+    let Ok((bytes, receipt)) =
+        receipts::command_body(body, action.maximum_snapshot_bytes as usize, action, true).await
+    else {
         return admitted_http_refusal(
             mutations,
             &authority,
@@ -1805,6 +1811,19 @@ pub(super) async fn start(
         )
         .await;
     };
+    if headers.contains_key("registry-proposal-action-revision")
+        && single_header(&headers, "registry-proposal-action-revision")
+            != Some(action.definition_revision.as_str())
+    {
+        return admitted_http_refusal(
+            mutations,
+            &authority,
+            HttpMethod::Post,
+            &correlation,
+            precondition_failed(),
+        )
+        .await;
+    }
     let input = match parse_start_body(action, &bytes) {
         Ok(input) => input,
         Err(location) => {
@@ -1820,6 +1839,7 @@ pub(super) async fn start(
     };
     match mutations
         .proposal_mutation(ProposalMutationInput {
+            receipt,
             action_id: &action.id,
             proposal_id: None,
             operation: ProposalAuthorityOperation::Start,
@@ -1943,8 +1963,25 @@ pub(super) async fn submission(
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
+    let observation = if headers.contains_key("registry-proposal-status") {
+        if single_header(&headers, "registry-proposal-status") != Some("submission-v1")
+            || claims.principal().is_none()
+        {
+            return admitted_http_refusal(
+                mutations,
+                &authority,
+                HttpMethod::Get,
+                &correlation,
+                invalid_request(),
+            )
+            .await;
+        }
+        Some(&claims)
+    } else {
+        None
+    };
     match mutations
-        .proposal_submission_read(id, version, &authority, &correlation)
+        .proposal_submission_read(id, version, &authority, &correlation, observation)
         .await
     {
         Ok(Some(value)) => json_response(value, None),
@@ -2079,7 +2116,9 @@ pub(super) async fn transition(
         )
         .await;
     };
-    let Ok(bytes) = bounded_body_to(body, action.maximum_snapshot_bytes as usize).await else {
+    let Ok((bytes, receipt)) =
+        receipts::command_body(body, action.maximum_snapshot_bytes as usize, action, false).await
+    else {
         return admitted_http_refusal(
             mutations,
             &authority,
@@ -2104,6 +2143,7 @@ pub(super) async fn transition(
     };
     match mutations
         .proposal_mutation(ProposalMutationInput {
+            receipt,
             action_id: &action.id,
             proposal_id: Some(id),
             operation: ProposalAuthorityOperation::Lifecycle(operation),

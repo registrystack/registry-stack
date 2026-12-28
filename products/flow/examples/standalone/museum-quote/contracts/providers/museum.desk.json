@@ -1,0 +1,24 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "museum.desk",
+  "version": "1",
+  "requests": {
+    "visit": {
+      "version": "1",
+      "fields": {
+        "guests": {
+          "type": "collection",
+          "identity": "id",
+          "maximumItems": 3,
+          "maximumBytes": 256,
+          "basis": "confirmed",
+          "items": {
+            "id": {"type": "reference", "basis": "confirmed"},
+            "age": {"type": "integer", "minimum": 0, "maximum": 110, "basis": "confirmed"}
+          }
+        }
+      }
+    }
+  }
+}

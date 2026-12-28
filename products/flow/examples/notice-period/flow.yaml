@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: notice_period, version: "1"}
+processes:
+  pause:
+    file: processes/pause.bpmn
+    callable:
+      inputs: {}
+      returns:
+        elapsed: {}

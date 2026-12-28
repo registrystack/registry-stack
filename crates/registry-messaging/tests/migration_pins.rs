@@ -29,6 +29,10 @@ const PINS: &[(&str, &str)] = &[
         "0104_idempotency_key_length.sql",
         "733db02da5d4c0519bedf8b75af3125192567175417b2810a7b4618b35dae803",
     ),
+    (
+        "0105_message_prevention.sql",
+        "381b428f74418fdab3df9bb659eeae897b99dea3607242d34774c8f010e1a501",
+    ),
 ];
 
 #[test]

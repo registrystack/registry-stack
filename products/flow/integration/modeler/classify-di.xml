@@ -1,0 +1,32 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<bpmndi:BPMNDiagram xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="ServiceDiagram">
+  <bpmndi:BPMNPlane id="ServicePlane" bpmnElement="classify">
+    <bpmndi:BPMNShape id="shape_begin" bpmnElement="begin">
+      <dc:Bounds x="42" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_choose" bpmnElement="choose" isMarkerVisible="true">
+      <dc:Bounds x="195" y="295" width="50" height="50"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_pass" bpmnElement="pass">
+      <dc:Bounds x="382" y="302" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="shape_refer" bpmnElement="refer">
+      <dc:Bounds x="382" y="442" width="36" height="36"/>
+    </bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="edge_enter" bpmnElement="enter">
+      <di:waypoint x="78" y="320"/>
+      <di:waypoint x="195" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_accept" bpmnElement="accept">
+      <di:waypoint x="245" y="320"/>
+      <di:waypoint x="382" y="320"/>
+    </bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="edge_manual" bpmnElement="manual">
+      <di:waypoint x="220" y="345"/>
+      <di:waypoint x="220" y="460"/>
+      <di:waypoint x="382" y="460"/>
+    </bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane>
+</bpmndi:BPMNDiagram>

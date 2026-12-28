@@ -8,8 +8,9 @@ use registry_casework::problem::{
 use registry_casework::ReviewTaskDecisionRequest;
 use registry_casework_core::{
     OwnReviewDecisionPage, ReviewAcceptance, ReviewCancelRequest, ReviewClockCorrelation,
-    ReviewCreateRequest, ReviewDecisionReceipt, ReviewRequestAccepted, ReviewRequestView,
-    ReviewResultFeedPage, ReviewTaskState, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    ReviewCloseRequest, ReviewCreateRequest, ReviewDecisionReceipt, ReviewRequestAccepted,
+    ReviewRequestView, ReviewResultFeedPage, ReviewSubmissionClosure, ReviewTaskState,
+    ReviewWorkSubmission, TimedReviewCancelResponse, TimedReviewCreateRequest,
     TimedReviewRequestAccepted, TimedReviewResult,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -152,7 +153,20 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
     });
     let mut acceptance = binding.clone();
     acceptance["recoveryDeadline"] = json!("2026-10-20T00:00:00Z");
+    let mut settled = acceptance.clone();
+    settled["availableUntil"] = result["availableUntil"].clone();
+    cancelled["completedAt"] = json!("2026-09-20T00:50:00Z");
     Ok(BTreeMap::from([
+        (
+            "ReviewWorkSubmission",
+            typed_examples::<ReviewWorkSubmission>(vec![json!({
+                "workId":"00000000-0000-4000-8000-000000000009",
+                "request":{"policy":policy,"subject":subject,"requesterReference":"case-2",
+                    "work":{"procedure":"permits","step":"review","round":1},
+                    "context":{"mode":"submitted","snapshot":{"field":"value"}}},
+                "expiresAfterSeconds":3600
+            })])?,
+        ),
         (
             "TimedReviewCreateRequest",
             typed_examples::<TimedReviewCreateRequest>(vec![json!({
@@ -164,6 +178,22 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
         (
             "TimedReviewRequestAccepted",
             typed_examples::<TimedReviewRequestAccepted>(vec![binding])?,
+        ),
+        (
+            "ReviewCloseRequest",
+            typed_examples::<ReviewCloseRequest>(vec![
+                json!({"producer":"office","source":"breg-a","policy":policy}),
+            ])?,
+        ),
+        (
+            "ReviewSubmissionClosure",
+            typed_examples::<ReviewSubmissionClosure>(vec![
+                json!({"disposition":"prevented","keyDigest":digest,"submissionDigest":digest}),
+                json!({"disposition":"cancelled","keyDigest":digest,"submissionDigest":digest,
+                       "acceptance":settled,"result":cancelled}),
+                json!({"disposition":"already-terminal","keyDigest":digest,"submissionDigest":digest,
+                       "acceptance":settled,"result":expired}),
+            ])?,
         ),
         (
             "ReviewAcceptance",

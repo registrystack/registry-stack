@@ -149,7 +149,7 @@ Experimental `POST /v1/public-check` is unauthenticated and exists only when dec
 
 ## Replay protection
 
-Registry Evidence holds no credential or presentation replay state. Its request-binding checks do not consume a credential or prevent its reuse. Evidence and its verifiers check signatures, expiry, audience, nonce equality, and other request bindings. Those checks alone do not consume a credential, so Registry Evidence does not claim replay prevention or single-use enforcement.
+The Evidence assertion service holds no credential or presentation replay state. Its request-binding checks do not consume a credential or prevent its reuse. Evidence and its verifiers check signatures, expiry, audience, nonce equality, and other request bindings. Those checks alone do not consume a credential, so Registry Evidence does not claim replay prevention or single-use enforcement.
 
 Replay prevention for one-time credentials belongs to the surrounding protocol or issuer that creates and validates a one-time challenge. Issuing a challenge, retaining it, and retiring it belong to the relying party, as RFC 9901 section 7.3 places the challenge lifecycle in the surrounding protocol.
 
@@ -168,6 +168,30 @@ Other products may retain operation receipts or replay recovery state under thei
     crates/registry-evidence-oid4vp/src/session.rs, module documentation and consume,
     one_claim_wins_and_consume_releases_the_bytes;
     crates/registry-evidence-oid4vp/src/contracts.rs, the read response. */}
+
+## Private issuance operations
+
+Keep `/v1/evidence-operations` and `/v1/evidence-interactions` private.
+The standard `evidence-oid4vci` configuration enables neither route.
+Before opting in, migrate the PostgreSQL store and install expiring grants for the exact caller, subject, filing, issuer, requirement revision, purpose and audience.
+Only a separately authorised portal client can retrieve the offer or presentation challenge.
+Change the catalogue generation whenever a selector, trust policy, question or grant binding changes.
+
+{/* Evidence: crates/registry-evidence-oid4vci/src/service/operations.rs with_operations Grant::new interact(),
+    crates/registry-evidence-client/src/client/operations.rs same_scope,
+    crates/registry-evidence-oid4vci/tests/operations/wallet.rs the_default_service_registers_no_private_channels. */}
+
+PostgreSQL retains the receipt after clearing the encrypted wallet instruction.
+Keep the operation tag key stable across replicas and restarts. Changing it blocks recovery by key.
+Recover with the original request and key while the grant is valid.
+A request to prevent an operation leaves any existing acceptance in place.
+If issuer confirmation is lost, the receipt stays at `received`. The token is spent and issuance remains uncertain.
+Only `issued` confirms issuance.
+
+{/* Evidence: crates/registry-evidence-oid4vci/src/storage/postgres/operations.rs operation_by_key complete_operation claim_operation,
+    crates/registry-evidence-oid4vci/src/service.rs deliver_claim,
+    crates/registry-evidence-oid4vci/tests/operations/wallet.rs withdrawal_serializes_with_creation_and_binds_the_original_request,
+    losing_the_issuer_confirmation_never_permits_a_second_issuance, saturated_or_rekeyed_owners_cannot_reopen_an_exchange. */}
 
 ## Subject binding and presentation
 
@@ -230,6 +254,11 @@ A credential from a requirement that declares `credentialStatus` carries a statu
   A compromised key can sign new credentials or a list that marks a withdrawn credential valid.
   When verifiers reject the key ID, every credential and list it signed fails verification.
   Reissue credentials that are still needed under the replacement key.
+- **Private status checks**. To establish current status, the service checks a retained, audience-scoped credential against the issuer's signed list.
+  A wallet handle alone cannot establish current status. Looking up a receipt never extends its validity.
+
+{/* Evidence: crates/registry-evidence-client/src/client/operations.rs PrivateCredential usable_at,
+    crates/registry-evidence-oid4vci/tests/operations/wallet.rs status_uses_a_pinned_private_credential_and_the_current_signed_list. */}
 
 {/* Evidence: products/evidence/contracts/status-list-profile.yaml;
     crates/registry-evidence/src/config.rs, validity_past_one_year_without_credential_status_is_accepted;

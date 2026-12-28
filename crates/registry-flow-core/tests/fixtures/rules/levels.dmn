@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             namespace="urn:example:schedule" id="schedule">
+  <decision id="classify" name="Check the published schedule">
+    <decisionTable id="levels">
+      <input id="in_level" label="Reported level">
+        <inputExpression id="level_value" typeRef="integer"><text>level</text></inputExpression>
+      </input>
+      <output id="out_band" name="band" typeRef="string" label="Rate band">
+        <outputValues><text>"missing", "unlisted", "lower", "higher"</text></outputValues>
+      </output>
+      <output id="out_reason" name="reason" typeRef="string" label="Explanation">
+        <outputValues><text>"information_required", "outside_schedule", "concession", "standard_rate"</text></outputValues>
+      </output>
+      <rule id="ask"><description>Ask for a level</description>
+        <inputEntry><text>null</text></inputEntry>
+        <outputEntry><text>"missing"</text></outputEntry>
+        <outputEntry><text>"information_required"</text></outputEntry>
+      </rule>
+      <rule id="before">
+        <inputEntry><text>&lt;= 1</text></inputEntry>
+        <outputEntry><text>"unlisted"</text></outputEntry>
+        <outputEntry><text>"outside_schedule"</text></outputEntry>
+      </rule>
+      <rule id="after">
+        <inputEntry><text>&gt;= 6</text></inputEntry>
+        <outputEntry><text>"unlisted"</text></outputEntry>
+        <outputEntry><text>"outside_schedule"</text></outputEntry>
+      </rule>
+      <rule id="discount">
+        <inputEntry><text>2</text></inputEntry>
+        <outputEntry><text>"lower"</text></outputEntry>
+        <outputEntry><text>"concession"</text></outputEntry>
+      </rule>
+      <rule id="ordinary">
+        <inputEntry><text>[3..5]</text></inputEntry>
+        <outputEntry><text>"higher"</text></outputEntry>
+        <outputEntry><text>"standard_rate"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

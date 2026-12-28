@@ -10,6 +10,9 @@ struct Arguments {
     /// Absolute path to the operator's trusted installation.
     #[arg(long)]
     installation: PathBuf,
+    /// Earlier approved installation for each --prior runtime, in order.
+    #[arg(long, value_name = "FILE")]
+    prior_installation: Vec<PathBuf>,
     #[arg(long)]
     posture: Option<String>,
     #[arg(long)]
@@ -26,6 +29,9 @@ enum Command {
     Catalogue {
         #[arg(long)]
         service: PathBuf,
+        /// Write a limited, offline service snapshot to a new file.
+        #[arg(long, value_name = "FILE")]
+        for_check: Option<PathBuf>,
     },
     #[command(flatten)]
     Worker(Operation),
@@ -51,27 +57,61 @@ fn local_id_map(path: &str) -> bool {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Arguments::parse();
+    if !cli.prior_installation.is_empty() && !matches!(&cli.command, Command::Worker(_)) {
+        eprintln!(
+            "{}",
+            serde_json::json!({"code":registry_flow::Error::Invalid.to_string()})
+        );
+        return ExitCode::FAILURE;
+    }
     let result = match (cli.command, cli.runtime) {
         (Command::Check(check), None) => {
-            return check.run::<Installation>(
+            return check.run_with(
                 env!("CARGO_BIN_NAME"),
-                ENVELOPE,
-                &cli.installation,
+                ENVELOPE.kind,
                 cli.posture.as_deref(),
                 local_id_map,
+                |posture, environment| {
+                    Installation::check_offline(&cli.installation, posture, environment)
+                },
             )
         }
-        (Command::Catalogue { service }, None) => {
-            registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service)
+        (
+            Command::Catalogue {
+                service,
+                for_check: Some(path),
+            },
+            None,
+        ) => {
+            match registry_flow_host::catalogue_target(
+                cli.posture.as_deref(),
+                &cli.installation,
+                &service,
+                &path,
+            ) {
+                Ok(summary) => Ok(summary),
+                Err(err) => {
+                    eprintln!("{}", serde_json::json!(err.diagnostic));
+                    return ExitCode::FAILURE;
+                }
+            }
         }
+        (
+            Command::Catalogue {
+                service,
+                for_check: None,
+            },
+            None,
+        ) => registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service),
         (Command::Worker(command), Some(runtime)) => {
-            registry_flow_host::run(
+            registry_flow_host::run_with_prior(
                 Cli {
                     posture: cli.posture,
                     runtime,
                     command,
                 },
                 &cli.installation,
+                &cli.prior_installation,
             )
             .await
         }

@@ -288,7 +288,8 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1schemas~1{record_type_id}/get/responses/503/content/application~1problem+json/schema", JSON.parse("{\"allOf\":[{\"$ref\":\"/components/schemas/Problem\"},{\"properties\":{\"code\":{\"enum\":[\"service.unavailable\"]}},\"type\":\"object\"}]}")],
 ])
 const routes: Record<string, Operation> = Object.create(null)
-const actionReceiptLookups = new Map<string, string[]>([["actions.update-contact-email.invoke",["lookupReceipt","observeReceipt"]]])
+const actionReceiptFields = ["lookupReceipt","observeReceipt","settleReceipt"]
+const actionReceipts = new Map<string, string[]>([["actions.update-contact-email.invoke",["lookupReceipt","observeReceipt"]]])
 type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>; responses: Record<number, Array<ResponseVariant & { rule?: string }>> }
 const definitions: Record<string, Definition> = Object.fromEntries([
   ["getHealth", JSON.parse("{\"method\":\"GET\",\"path\":\"/health\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1health/get/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"anonymous\":true,\"mutating\":false}")],
@@ -339,19 +340,20 @@ export class Client {
     const route = routes[operation]
     if (!route) throw new TypeError("Unknown operation")
     const body = options.body
-    const fields = actionReceiptLookups.get(operation)
-    if (fields && body && typeof body === "object" && fields.some(name => name in body)) {
+    const fields = actionReceipts.get(operation)
+    if (fields && body && typeof body === "object" && actionReceiptFields.some(name => name in body)) {
       // Snapshot once. Optional fields set to undefined are absent from JSON.
       const envelope: Record<string, unknown> = { ...body }
       const keys = Object.keys(envelope).filter(key => envelope[key] !== undefined)
-      const field = fields.find(name => keys.includes(name))
+      const field = actionReceiptFields.find(name => keys.includes(name))
+      if (field && !fields.includes(field)) throw new TypeError("Unsupported Action receipt operation")
       const required = field ?? "input"
       const value = envelope[required]
-      if (fields.some(name => name in body && !Object.hasOwn(envelope, name)) || (field && keys.length !== 1)
+      if (actionReceiptFields.some(name => name in body && !Object.hasOwn(envelope, name)) || (field && keys.length !== 1)
           || !keys.includes(required) || !value || typeof value !== "object" || Array.isArray(value)) {
         throw new TypeError("Receipt lookup takes only the original command")
       }
-      const target = field ? { ...route, mutating: false, requiresExistingKey: true } : route
+      const target = field ? { ...route, mutating: field === "settleReceipt", requiresExistingKey: true } : route
       return this.#transport.call({ ...target, keptBodyFields: [required] }, { ...options, body: envelope })
     }
     return this.#transport.call(route, options)

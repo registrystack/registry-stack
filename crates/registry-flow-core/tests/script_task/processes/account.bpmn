@@ -1,0 +1,41 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:attendance">
+  <process id="account" isExecutable="true">
+    <startEvent id="attendance">
+      <extensionElements><flow:request ref="office.report"/></extensionElements>
+    </startEvent>
+    <task id="leave">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="days" from="attendance.excused"/>
+          <flow:project name="days" from="days"/>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <scriptTask id="credit" scriptFormat="rhai">
+      <extensionElements>
+        <flow:script ref="credit_days">
+          <flow:input name="attended" from="attendance.days"/>
+          <flow:input name="excused" from="leave.days"/>
+        </flow:script>
+      </extensionElements>
+    </scriptTask>
+    <intermediateCatchEvent id="pause">
+      <timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <task id="record">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="credited" from="credit.credited"/>
+          <flow:project name="days" from="credited"/>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <endEvent id="done"/>
+    <sequenceFlow id="entered" sourceRef="attendance" targetRef="leave"/>
+    <sequenceFlow id="mapped" sourceRef="leave" targetRef="credit"/>
+    <sequenceFlow id="calculated" sourceRef="credit" targetRef="pause"/>
+    <sequenceFlow id="elapsed" sourceRef="pause" targetRef="record"/>
+    <sequenceFlow id="finished" sourceRef="record" targetRef="done"/>
+  </process>
+</definitions>

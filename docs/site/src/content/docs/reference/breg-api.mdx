@@ -70,6 +70,15 @@ A batch Get answers at most 8 MiB. BReg refuses a larger answer as a whole with 
 `/health` and `/ready` also answer `HEAD`.
 Successful `GET /v1/registry` responses carry `Registry-Engine-Version` (omitted on concealed `404`).
 
+Before using a Proposal operation, check the response to `GET /v1/registry` with the caller's access profile.
+An authenticated caller with a visible Proposal Get can receive `Registry-Proposal-Status: submission-v1` to observe a specific submission.
+A caller who can start a Proposal or use one of its transitions can receive `Registry-Proposal-Settlement: by-key-v1` for recovery using the original request key.
+The Rust client requires a single matching header for each capability.
+Check the grant for the selected Action or Proposal separately. A missing header leaves that capability unavailable.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs, registry_metadata();
+    crates/registry-breg-client/src/response.rs, supports_proposal_settlement(), supports_proposal_observation(). */}
+
 <ApiReferenceTable id="routes" />
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, route_set(), probe_routes(), record_schema(), registry_metadata();
@@ -219,14 +228,15 @@ Send `Idempotency-Key` (1 to 256 visible ASCII bytes, `0x21` to `0x7E`) on direc
 - Scoped per verified issuer and principal.
 - Binding covers route, method, target, body, the Record type contract or Action revision, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`. A package activation that leaves the contract unchanged keeps replays working. For an Action call and a Proposal Start, so does one that only adds an optional field nothing reads. Each replay checks the caller's current access first.
 - An `ETag` in a replayed response belongs to the activation that first returned it. After an activation, read the Record again before a conditional write.
-- Only committed successes spend a key. Fix a refused request and retry with the same key.
-- Exact replays return the held response for `retention.receiptRetentionDays` (default 7 days), then answer `410 idempotency.expired` without re-executing (the original write committed: read the record instead).
+- A committed write or [confirmed prevention](#prevent-a-late-first-write) spends a key. A refused first attempt leaves it open.
+- BReg holds the response for `retention.receiptRetentionDays` (default 7 days). After that an exact retry returns `410 idempotency.expired` without executing. If you settled the key, expiry alone cannot tell you whether the Action committed or was prevented.
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, create_dispatch(), batch_dispatch(), patch_dispatch(), tombstone_dispatch(), precondition_required(), required_idempotency_key();
     crates/registry-breg/src/generated_ddl.rs, record_reference_lifecycle;
     crates/registry-breg/src/problem_location.rs, batch item members operation, recordId, ifMatch, patch;
     crates/registry-breg/src/artifacts.rs, batch_response_schema;
     crates/registry-breg/src/idempotency.rs, MAX_IDEMPOTENCY_KEY_BYTES, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller and PartyBinding;
+    crates/registry-breg/tests/postgres_immediate_actions.rs settle_by_key_serializes_with_invocation_without_creating_an_application();
     crates/registry-breg/tests/postgres_reference_integrity.rs, active_references_refuse_tombstones_and_preserve_retained_links();
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_http_mutations_are_guarded_and_exactly_replayable,
     real_postgres_retry_after_receipt_horizon_is_refused_and_the_sweep_keeps_the_key_spent. */}
@@ -359,6 +369,41 @@ If an older server refuses the wrapper, do not fall back to sending the unwrappe
     crates/registry-breg/tests/postgres_immediate_actions.rs, receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure();
     crates/registry-breg/tests/postgres_field_rules.rs, receipt_lookup_finds_an_effect_whose_date_rule_no_longer_holds(). */}
 
+### Prevent a late first write
+
+After cancellation, a delayed invocation could still arrive. `lookupReceipt` and
+`observeReceipt` leave the key open if they find no receipt. Even
+`409 action.receipt-absent` from `observeReceipt` describes only the instant of the check.
+
+To settle the attempt, check that `GET /v1/registry` returns the response header
+`Registry-Action-Settlement: by-key-v1` and that the immediate Action advertises
+`immediateBinding.receiptLookup: true`. This requires an Action without attachments.
+Keep the original caller, profile, `Idempotency-Key`, inputs and preconditions.
+Send the same POST with the entire original command inside a single `settleReceipt`
+member, for example `{"settleReceipt":{"input":{"code":"A1"}}}`.
+
+**Settlement permanently spends the key.** BReg serialises settlement with Invoke
+under that caller's key. There are two successful replies.
+
+- The original Action receipt means the write committed. BReg checks current
+  permissions before releasing it. Settlement leaves every committed effect in place.
+- `{"settlement":"prevented"}` means BReg closed the key before a write committed.
+  It creates no Action application. A later Invoke under that key returns
+  `409 idempotency.key-reused` while the reply is retained. Expiry leaves the key spent.
+
+If the reply is lost, repeat only the same settlement. An unsupported server,
+refusal, conflicting request, expired receipt or unreadable response leaves the
+outcome unresolved. Keep the protected attempt for reconciliation. Never send
+the unwrapped command or switch keys to recover it.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs registry_metadata();
+    crates/registry-breg/src/model.rs supports_receipt_lookup();
+    crates/registry-breg/src/artifacts.rs immediate_binding();
+    crates/registry-breg/src/api/actions.rs parse_body();
+    crates/registry-breg/src/mutation/action.rs load_action_answer(), recover_action_receipt(), authorize_stored_action_results();
+    crates/registry-breg/tests/postgres_immediate_actions.rs settle_by_key_serializes_with_invocation_without_creating_an_application();
+    crates/registry-breg-client/src/actions.rs settle_action_receipt(). */}
+
 ## Registry metadata
 
 `GET /v1/registry?accessProfile=<profile>` returns `metadataVersion: "2"` filtered to the caller and profile.
@@ -372,6 +417,14 @@ Discovery grants no authority: discard cached metadata, ETags, and cursors when 
 ### Actions in metadata
 
 Each Action descriptor fixes `mode` (`immediate` or `proposal`), compiled input JSON Schemas, `requiredConditionKeys`, `attachments` summaries (slot metadata only, never bytes or links), `subject` (`input` and optional `field`), `writableInputs`, and visible `resultEffects`.
+For a fixed immediate Action, select a profile that can see every result effect to
+obtain `immediateBinding`. Its `approvalDigest` binds the approval guard, including
+the role set and any relationship IDs and limits, without disclosing the policy
+or private fields. Adding `answerGroups` changes the digest. Omitting it preserves
+the previous binding.
+
+{/* Evidence: crates/registry-breg/src/artifacts.rs immediate_binding(), action_metadata_entry(). */}
+
 An optional `continuesFrom` lists earlier register revisions, newest first, each with the `registryRevision` and the `revision` the Action had there. A call prepared under one of them, with that Action revision and the selected profile, means the same under the current register. A client that finds its saved revisions in neither place should hold the call.
 Proposal Actions also carry `execution.review` (`none` or `required`) and `execution.application` (`manual` or `automatic`), and `proposals.actions` lists every visible Proposal grant per `(actionId, accessProfile, party)` with `operations`, `readableInputs`, and `writableInputs` (profiles are never unioned).
 Treat absent or unknown `review`/`application` strings as unknown rather than guessing defaults.

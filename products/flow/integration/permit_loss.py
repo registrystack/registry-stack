@@ -32,7 +32,7 @@ def assert_recovery(observations, permit):
 
 
 @contextmanager
-def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=None):
+def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=None, work_reply=None):
     """Change only delivery of responses to the worker. Keep owner reads direct."""
     owner = loopback(service.origins["casework" if review_ack else "breg"])
     creates = ("/v1/review-requests", "/v1/review-requests/timed")
@@ -78,6 +78,10 @@ def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=
                 if len(cancellations) == 1:
                     self.close_connection = True
                     return
+            if (work_reply and self.command == "POST" and path.path == "/v1/review-submissions/work"
+                    and work_reply.after(self.headers.get("Idempotency-Key"), response.status, json.loads(data))):
+                self.close_connection = True
+                return
             if review_ack and path.path == "/v1/review-submissions/acceptance":
                 reply = json.loads(data) if response.status == 200 else {}
                 lookups.append((self.command, response.status, self.headers.get("Idempotency-Key"),

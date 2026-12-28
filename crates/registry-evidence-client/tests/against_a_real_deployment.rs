@@ -1242,8 +1242,22 @@ fn spec(
     subject_label: &str,
     subject_expectations: SubjectExpectations,
 ) -> EvidenceRequestSpec {
+    spec_for(
+        definitions,
+        REQUIREMENT,
+        subject_label,
+        subject_expectations,
+    )
+}
+
+fn spec_for(
+    definitions: &EvidenceDefinitionsDocument,
+    requirement: &str,
+    subject_label: &str,
+    subject_expectations: SubjectExpectations,
+) -> EvidenceRequestSpec {
     let definition = definitions
-        .definition(REQUIREMENT)
+        .definition(requirement)
         .expect("the requester is entitled to the fixture requirement");
     EvidenceRequestSpec {
         response_format: registry_evidence_client::EvidenceResponseFormat::SignedJws,
@@ -1523,6 +1537,7 @@ async fn start_trusting_with_request_burst_and_jwks(
         request_burst,
         None,
         None,
+        |root| copy_tree(&fixture_root(), root),
     )
     .await
 }
@@ -1564,6 +1579,7 @@ async fn start_task_grant_deployment_pairing(
         request_burst,
         Some(authority.issuer()),
         paired_authority,
+        |root| copy_tree(&fixture_root(), root),
     )
     .await
 }
@@ -1575,6 +1591,7 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
     request_burst: u32,
     task_authority: Option<&str>,
     paired_authority: Option<&str>,
+    stage: fn(&Path),
 ) -> Deployment {
     let source = MockServer::start().await;
     let auth_key = generate_key(AUTH_KEY_ID);
@@ -1622,7 +1639,7 @@ async fn start_trusting_with_request_burst_jwks_and_task_authority(
     fs::create_dir(&secret_root).expect("create the secret root");
     fs::set_permissions(&secret_root, fs::Permissions::from_mode(0o700))
         .expect("the secret root is owner-only");
-    copy_tree(&fixture_root(), &bundle_root);
+    stage(&bundle_root);
     let (signing_key, signing_public) = service_key();
     let signing_key_id = signing_public
         .kid
@@ -3422,5 +3439,157 @@ fn unseal(root: &Path) {
         } else {
             let _ = fs::set_permissions(&child, fs::Permissions::from_mode(0o644));
         }
+    }
+}
+
+const PRIVATE_RESIDENCE: &str = "urn:example:fixture:requirement:in-region:v1";
+
+/// Keep the acceptance fixture's signed adapter pack, selectors, validation
+/// and access checks. Publish only one mandatory Boolean from its known codes.
+fn stage_residence(root: &Path) {
+    copy_tree(&fixture_root().with_file_name("residence-region"), root);
+    let path = root.join("evidence.yaml");
+    let mut definition = fs::read_to_string(&path).unwrap();
+    replace_exact(
+        &mut definition,
+        "kind: information-requirement",
+        "kind: criterion",
+        1,
+    );
+    replace_exact(&mut definition, "type: controlled-code", "type: boolean", 1);
+    replace_exact(
+        &mut definition,
+        "constraints:
+          codelist: codelists/region-map.yaml
+          codelistVersion: 2026-01
+          maximumBytes: 32",
+        "constraints: {}",
+        1,
+    );
+    fs::write(path, definition.replace("residence-region", "in-region")).unwrap();
+    fs::remove_dir_all(root.join("codelists")).unwrap();
+    fs::remove_file(root.join("derivations/residence-region.rhai")).unwrap();
+    fs::write(
+        root.join("derivations/in-region.rhai"),
+        include_str!("../../../products/evidence/fixtures/private-operations/residence.rhai"),
+    )
+    .unwrap();
+    let cases = root.join("fixtures/cases.yaml");
+    let fixture = fs::read_to_string(&cases)
+        .unwrap()
+        .replace("residence-region", "in-region")
+        .replace("expectedValue: REGION-NORTH", "expectedValue: true")
+        .replace("expectedValue: REGION-SOUTH", "expectedValue: false");
+    fs::write(cases, fixture).unwrap();
+}
+
+async fn start_residence(answer: Value) -> Deployment {
+    start_trusting_with_request_burst_jwks_and_task_authority(
+        answer,
+        None,
+        None,
+        10,
+        None,
+        None,
+        stage_residence,
+    )
+    .await
+}
+
+/// A closed, independently pinned owner question may release either Boolean,
+/// never a first-use assertion, selector, or complete Evidence response.
+#[tokio::test]
+async fn operation_checks_preserve_negative_findings_and_bound_use() {
+    use registry_evidence_client::operations::{Limits, Outcome};
+    for (answer, expected) in [
+        (
+            json!({"total":1,"official_residence_code":"R-101"}),
+            Outcome::VerifiedTrue,
+        ),
+        (
+            json!({"total":1,"official_residence_code":"R-201"}),
+            Outcome::VerifiedFalse,
+        ),
+    ] {
+        let deployment = start_residence(answer).await;
+        let client = deployment.client(&deployment.token());
+        let definitions = client.discover().await.unwrap();
+        let initial = spec_for(
+            &definitions,
+            PRIVATE_RESIDENCE,
+            "pin-fixture",
+            SubjectExpectations::AcceptFirstUse,
+        );
+        let limits = Limits {
+            freshness_seconds: 60,
+            maximum_age_seconds: 90,
+        };
+        assert!(client.check_boolean(&initial, limits).await.is_err());
+        let verified = client
+            .request_and_verify(&client.prepare(initial).unwrap())
+            .await
+            .unwrap();
+        let pins = verified.pinned_subject_expectations();
+        let pinned = spec_for(
+            &definitions,
+            PRIVATE_RESIDENCE,
+            "pin-fixture",
+            SubjectExpectations::Pinned(pins.clone()),
+        );
+        let finding = client.check_boolean(&pinned, limits).await.unwrap();
+        assert_eq!(finding.outcome, expected);
+        let start = finding.verified_at.unwrap();
+        let end = finding.usable_until.unwrap();
+        assert!(end > start && end <= start + 60);
+        let mismatch = spec_for(
+            &definitions,
+            PRIVATE_RESIDENCE,
+            "other-fixture",
+            SubjectExpectations::Pinned(pins),
+        );
+        assert!(client.check_boolean(&mismatch, limits).await.is_err());
+        let mut stale = pinned.clone();
+        stale.configuration_revision = format!("sha256:{}", "1".repeat(64));
+        assert!(client.check_boolean(&stale, limits).await.is_err());
+        drop(deployment);
+        tokio::task::yield_now().await;
+        let absent = client.check_boolean(&pinned, limits).await.unwrap();
+        assert_eq!(absent.outcome, Outcome::Unavailable);
+        assert!(absent.verified_at.is_none() && absent.usable_until.is_none());
+    }
+}
+
+#[tokio::test]
+async fn operation_check_does_not_turn_no_match_into_false() {
+    use registry_evidence_client::operations::{Limits, Outcome};
+    for answer in [
+        unresolved_source_answer(),
+        json!({"total":2}),
+        json!({"total":1,"official_residence_code":"R-000"}),
+    ] {
+        let deployment = start_residence(answer).await;
+        let client = deployment.client(&deployment.token());
+        let definitions = client.discover().await.unwrap();
+        let pinned = spec_for(
+            &definitions,
+            PRIVATE_RESIDENCE,
+            "no-match",
+            SubjectExpectations::Pinned(vec![registry_evidence_client::ExpectedSubjectDocument {
+                role: "subject".into(),
+                binding: format!("urn:evidence:subject:v1_{}", "A".repeat(43)),
+            }]),
+        );
+        let finding = client
+            .check_boolean(
+                &pinned,
+                Limits {
+                    freshness_seconds: 60,
+                    maximum_age_seconds: 90,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(finding.outcome, Outcome::NotEstablished);
+        assert!(finding.verified_at.is_none() && finding.usable_until.is_none());
     }
 }

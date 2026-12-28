@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    db::{audit, intent, NEEDS_DEPLOYMENT},
+    db::{audit, intent},
     model::{digest, identity},
     *,
 };
+use chrono::{DateTime, Utc};
 use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditWriter};
 use serde_json::{json, Value};
 use std::{
@@ -21,10 +22,24 @@ pub struct Flow {
     pub(crate) db: Database,
     pub(crate) plans: Arc<HashMap<Uuid, Arc<dyn Plan>>>,
     pub(crate) owner: Arc<dyn Owner>,
-    active: Uuid,
+    pub(crate) active: Uuid,
     scopes: BTreeMap<String, String>,
     journal: AuditWriter,
     hasher: AuditKeyHasher,
+}
+
+/// One already authorized projection under a locked active package.
+/// A calendar start has a database observation time and no caller or hook.
+pub(crate) struct AuthorizedStart<'a> {
+    pub trigger: &'a str,
+    pub scoped: &'a str,
+    pub request: &'a str,
+    pub actor: &'a str,
+    pub role: &'a str,
+    pub input: &'a Value,
+    pub reference: Option<&'a Reference>,
+    pub producer: Option<admission::Producer>,
+    pub admitted_at: Option<DateTime<Utc>>,
 }
 
 impl Flow {
@@ -39,31 +54,15 @@ impl Flow {
         journal: AuditWriter,
         hasher: AuditKeyHasher,
     ) -> Result<Self> {
+        if !engine::supported(ENGINE_VERSION, current.interpreter_version()) {
+            return Err(Error::Incompatible);
+        }
         let active = db.verify(current.package(), database_id).await?;
         let scopes = ownership::read(&db, active, current.package()).await?;
-        let mut plans = HashMap::from([(active, current.clone())]);
-        let client = db.client().await?;
-        let open = client
-            .query(
-                &format!("SELECT DISTINCT p.activation_id,p.package,p.bindings,p.version,p.binding_revision,
-            p.institution,p.project,a.package_digest,r.engine_version,r.interpreter_version
-            FROM flow_runs r JOIN flow_packages p USING (activation_id)
-            JOIN flow_activations a USING (activation_id) WHERE {NEEDS_DEPLOYMENT}"),
-                &[],
-            )
-            .await?;
-        for row in open {
-            if row.get::<_, String>("engine_version") != ENGINE_VERSION
-                || row.get::<_, String>("interpreter_version") != INTERPRETER_VERSION
-            {
-                return Err(Error::Incompatible);
-            }
-            let plan = std::iter::once(&current)
-                .chain(&prior)
-                .find(|plan| db::matches_activation(plan.package(), &row))
-                .ok_or(Error::Incompatible)?;
-            plans.insert(row.get("activation_id"), plan.clone());
-        }
+        let mut client = db.client().await?;
+        let tx = client.transaction().await?;
+        let plans = db::upgrade::startup(&tx, active, current, &prior).await?;
+        tx.commit().await?;
         Ok(Self {
             db,
             plans: Arc::new(plans),
@@ -78,6 +77,10 @@ impl Flow {
     pub fn package(&self) -> &Package {
         self.plans[&self.active].package()
     }
+    pub(crate) fn interpreter_version(&self) -> &'static str {
+        self.plans[&self.active].interpreter_version()
+    }
+
     pub(crate) fn pseudonym(&self, class: &str, value: &str) -> Result<String> {
         let active = self.plans[&self.active].package();
         self.hasher
@@ -202,28 +205,109 @@ impl Flow {
         {
             return Err(Error::Conflict);
         }
+        if let (Some(admission::Producer::Hook { event }), Some(compiled)) =
+            (&producer, current.execution())
+        {
+            if event.event_type == "proposal.submitted" {
+                use crate::worker::execution::proposal::{self, Correlation};
+                let process = &compiled.processes[trigger];
+                let (alias, _) = process.steps[&process.start]
+                    .reference
+                    .split_once('.')
+                    .ok_or(Error::Incompatible)?;
+                let provider = &compiled.contracts[alias];
+                let mut purposes = provider
+                    .operations
+                    .values()
+                    .flatten()
+                    .filter(|op| {
+                        proposal::selected(op)
+                            && op.settings.get("action") == event.action_id.as_ref()
+                    })
+                    .map(|op| op.purpose.as_str());
+                if let Some(purpose) = purposes.next() {
+                    if purposes.any(|p| p != purpose) {
+                        return Err(Error::Incompatible);
+                    }
+                    match proposal::correlate(&tx, p, event, &provider.provider, purpose, &scoped)
+                        .await?
+                    {
+                        Correlation::None => {}
+                        Correlation::Pending => {
+                            tx.commit().await?;
+                            return Err(Error::Unavailable);
+                        }
+                        Correlation::Proven(accepted) => {
+                            tx.commit().await?;
+                            return Ok(accepted);
+                        }
+                    }
+                }
+            }
+        }
+        let accepted = self
+            .insert_run(
+                &tx,
+                AuthorizedStart {
+                    trigger,
+                    scoped: &scoped,
+                    request: &request,
+                    actor: &actor,
+                    role: &caller.role,
+                    input: &input,
+                    reference,
+                    producer,
+                    admitted_at: None,
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(accepted)
+    }
+
+    pub(crate) async fn insert_run(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        start: AuthorizedStart<'_>,
+    ) -> Result<Admission> {
+        let AuthorizedStart {
+            trigger,
+            scoped,
+            request,
+            actor,
+            role,
+            input,
+            reference,
+            producer,
+            admitted_at,
+        } = start;
+        let current = &self.plans[&self.active];
+        let p = current.package();
         if let Some(origin) = &producer {
-            origin.protect(&input, &mut json!({}), current.uses_legacy_document_start())?;
+            origin.protect(input, &mut json!({}), current.uses_legacy_document_start())?;
         }
         let producer = producer.map(serde_json::to_value).transpose()?;
-        let input_digest = admission::protected_digest(&input, producer.as_ref())?;
+        let input_digest = admission::protected_digest(input, producer.as_ref())?;
         let reference = reference.map(|r| self.reference_key(r)).transpose()?;
         let run = Uuid::new_v4();
         let receipt = Uuid::new_v4();
         tx.execute("INSERT INTO flow_runs (run_id,admission_key,request_digest,admission_receipt,
-            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest,producer)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",&[&run,&scoped,&request,&receipt,&self.active,
-            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&INTERPRETER_VERSION,&input_digest,&producer]).await?;
-        intent(&tx, run, "start:1").await?;
+            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest,producer,admitted_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::timestamptz,clock_timestamp()))",
+            &[&run,&scoped,&request,&receipt,&self.active,&trigger,&actor,&reference,input,&ENGINE_VERSION,
+              &current.interpreter_version(),&input_digest,&producer,&admitted_at]).await?;
+        if let Some(compiled) = current.execution() {
+            worker::execution::admit(tx, run, compiled, trigger, input).await?;
+        }
+        intent(tx, run, "start:1").await?;
         audit(
-            &tx,
+            tx,
             run,
             "admitted",
-            &actor,
-            json!({"version":p.version,"role":caller.role}),
+            actor,
+            json!({"version":p.version,"role":role}),
         )
         .await?;
-        tx.commit().await?;
         Ok(admission(run, receipt, p.version.clone()))
     }
 
@@ -251,15 +335,56 @@ impl Flow {
     pub async fn status(&self, caller: &Principal, run: Uuid) -> Result<Status> {
         let actor = self.pseudonym("principal", &caller.subject)?;
         self.before("status", &actor).await?;
+        let inspect = caller.require(Permission::ReadAll).is_ok();
         let row = self
             .db
             .client()
             .await?
-            .query_opt(&format!("{SELECT} WHERE r.run_id=$1"), &[&run])
+            .query_opt(&format!("{} WHERE r.run_id=$1", select(inspect)), &[&run])
             .await?
             .ok_or(Error::Missing)?;
         self.visible(caller, &actor, &row)?;
-        Ok(visible_status(&row, caller))
+        let mut result = visible_status(&row, caller);
+        if inspect && row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2 {
+            result.occurrences = Some(self.occurrences(&row, caller)?);
+        }
+        Ok(result)
+    }
+
+    fn occurrences(&self, row: &Row, caller: &Principal) -> Result<OccurrenceSummary> {
+        let run: Uuid = row.get("run_id");
+        let plan = self
+            .plans
+            .get(&row.get::<_, Uuid>("activation_id"))
+            .and_then(|p| p.execution());
+        let effects: Vec<EffectView> = serde_json::from_value(row.get("effects"))?;
+        let mut summary = OccurrenceSummary::default();
+        for effect in effects {
+            // Return a name only from this activation's checked definition.
+            // After erasure, the correlation and disposition remain available.
+            let step = plan.and_then(|p| {
+                let process = p.processes.get(effect.procedure.as_ref()?)?;
+                let step = process.steps.get(effect.local.as_ref()?)?;
+                (effect.operation.as_ref()? == &step.reference).then(|| step.id.clone())
+            });
+            let correlation =
+                self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
+            let entry = OccurrenceStatus {
+                step,
+                state: effect.state,
+                disposition: effect.disposition,
+                next_action: effect.next_action(row, caller),
+                cutoff: effect.disposition.is_none().then_some(effect.cutoff),
+            };
+            *summary.by_state.entry(entry.state).or_default() += 1;
+            if let Some(disposition) = entry.disposition {
+                *summary.by_disposition.entry(disposition).or_default() += 1;
+            }
+            if summary.details.insert(correlation, entry).is_some() {
+                return Err(Error::Conflict);
+            }
+        }
+        Ok(summary)
     }
 
     pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
@@ -270,7 +395,10 @@ impl Flow {
             .client()
             .await?
             .query(
-                &format!("{SELECT} WHERE r.reference_key=$1 ORDER BY r.admitted_at"),
+                &format!(
+                    "{} WHERE r.reference_key=$1 ORDER BY r.admitted_at",
+                    select(false)
+                ),
                 &[&self.reference_key(reference)?],
             )
             .await?;
@@ -306,6 +434,18 @@ impl Flow {
                 .await?
                 == 1
         {
+            // The verified hint advances an eligible lookup only. The run
+            // lock and signal identity make duplicate hints inert. Never
+            // shorten a retry, reset a cutoff or bypass an operator hold.
+            tx.execute(
+                "UPDATE flow_effects SET next_check=clock_timestamp()
+                WHERE run_id=$1 AND occurrence_id IS NOT NULL
+                AND (phase='accepted' OR (phase='reserved' AND kind='read'))
+                AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL
+                AND recovery_until>clock_timestamp() AND reason IS NULL",
+                &[&run],
+            )
+            .await?;
             intent(
                 &tx,
                 run,
@@ -318,6 +458,67 @@ impl Flow {
         Ok(())
     }
 
+    /// The run lock serializes this decision with both dispatch and a late owner reply.
+    /// Preserve the original reservation and never feed a report to the evaluator.
+    async fn record_exception(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        row: &Row,
+        caller: &Principal,
+        report: &OfficerReport,
+    ) -> Result<()> {
+        use registry_flow_core::{Activity, Method, Protection, Settlement};
+        let run: Uuid = row.get("run_id");
+        let plan = self
+            .plans
+            .get(&row.get::<_, Uuid>("activation_id"))
+            .ok_or(Error::Incompatible)?;
+        for effect in tx
+            .query(
+                "SELECT * FROM flow_effects WHERE run_id=$1 AND occurrence_id IS NOT NULL
+             AND kind='other' AND phase IN ('unknown','reserved')
+             AND first_handed_at IS NOT NULL AND attempts=1 AND acceptance IS NULL
+             AND evidence IS NULL AND disposition IS NULL FOR UPDATE",
+                &[&run],
+            )
+            .await?
+        {
+            let key: &str = effect.get("step");
+            if self.pseudonym("occurrence-status-v1", &format!("{run}/{key}"))?
+                != report.occurrence.as_str()
+            {
+                continue;
+            }
+            let request = worker::execution::checked_request(&effect, run)?;
+            let op = request.selected(plan.as_ref()).ok_or(Error::Incompatible)?;
+            if !matches!(op.activity, Activity::HttpRequest | Activity::CallExternal)
+                || op.recovery.method != Method::Reconcile
+                || op.recovery.protection != Protection::None
+                || op.recovery.settlement != Some(Settlement::Manual)
+                || op.recovery.maximum_attempts.get() != 1
+                || request.binding_revision != plan.package().binding_revision()?
+                || self.owner.reconciliation_role(&request) != Some(caller.role.as_str())
+            {
+                return Err(Error::Denied);
+            }
+            let n = tx
+                .execute(
+                    "UPDATE flow_effects e SET phase='closed',disposition='unverified',
+                evidence=$3,reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1
+                WHERE run_id=$1 AND step=$2 AND recovery_until <= clock_timestamp()
+                AND (leased_until IS NULL OR leased_until <= clock_timestamp())
+                AND NOT EXISTS (SELECT 1 FROM flow_effect_conflicts c
+                                WHERE c.run_id=e.run_id AND c.step=e.step)",
+                    &[&run, &key, &serde_json::to_value(report)?],
+                )
+                .await?;
+            if n == 1 {
+                return Ok(());
+            }
+        }
+        Err(Error::Conflict)
+    }
+
     pub async fn command(
         &self,
         caller: &Principal,
@@ -327,8 +528,11 @@ impl Flow {
         caller.require(match command.action {
             Action::Withdraw => Permission::Withdraw,
             Action::Cancel => Permission::Cancel,
-            Action::Reconcile => Permission::Reconcile,
+            Action::Reconcile | Action::CloseUnverified => Permission::Reconcile,
         })?;
+        if (command.action == Action::CloseUnverified) != command.report.is_some() {
+            return Err(Error::Invalid);
+        }
         if !matches!(
             command.reason_code.as_str(),
             "requested" | "incident" | "receiver-recovered" | "superseded"
@@ -346,7 +550,7 @@ impl Flow {
         loop {
             let mut client = self.db.client().await?;
             let tx = client.transaction().await?;
-            let select = format!("{SELECT} WHERE r.run_id=$1 FOR UPDATE OF r");
+            let select = format!("{} WHERE r.run_id=$1 FOR UPDATE OF r", select(false));
             let row = tx
                 .query_opt(&select, &[&run])
                 .await?
@@ -363,7 +567,14 @@ impl Flow {
                 if repeat.get::<_, String>(0) != hash {
                     return Err(Error::Conflict);
                 }
-                return Ok(disclose(serde_json::from_value(repeat.get(1))?, caller));
+                let mut saved: Status = serde_json::from_value(repeat.get(1))?;
+                // Earlier v2 command receipts could include an internal
+                // occurrence address. Reapply today's disclosure boundary.
+                saved.occurrences = None;
+                if row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION {
+                    saved.last_confirmed_step = None;
+                }
+                return Ok(disclose(saved, caller));
             }
             let before = status(&row);
             let mut generation: i64 = row.get("generation");
@@ -371,7 +582,18 @@ impl Flow {
                 Action::Withdraw => "withdraw",
                 Action::Cancel => "cancel",
                 Action::Reconcile => "reconcile",
+                Action::CloseUnverified => "close-unverified",
             };
+            if let Some(report) = &command.report {
+                if before.receipt.is_some()
+                    || before.revision != command.expected_revision
+                    || row.get::<_, bool>("upgrade_hold")
+                    || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
+                {
+                    return Err(Error::Conflict);
+                }
+                self.record_exception(&tx, &row, caller, report).await?;
+            }
             if before.state == "cancelled"
                 && before.reason.as_deref() == Some("delivery-unknown")
                 && command.action == Action::Reconcile
@@ -394,13 +616,27 @@ impl Flow {
                 if before.revision != command.expected_revision {
                     return Err(Error::Conflict);
                 }
+                let held = row.get::<_, bool>("upgrade_hold");
+                if held {
+                    db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
+                        .await?;
+                }
+                let v2 = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2;
+                let interrupted_v2 = v2 && row.get::<_, bool>("interrupted");
                 // A wake cannot reach an interrupted orchestration. Fence it
                 // and enqueue the replacement start in this same transaction.
-                let start = row.get::<_, bool>("interrupted");
+                let start = row.get::<_, bool>("interrupted")
+                    && (command.action == Action::Reconcile || !v2 && !held);
                 if start {
                     generation += 1;
                 }
                 match command.action {
+                    Action::CloseUnverified => {
+                        tx.execute("UPDATE flow_runs SET stopping=coalesce(stopping,'cancel'),
+                            revision=revision+1, state=CASE WHEN interrupted THEN 'blocked' ELSE 'waiting' END,
+                            reason='withdrawal-pending' WHERE run_id=$1",&[&run]).await?;
+                    }
+                    Action::Cancel if held => {}
                     Action::Reconcile => {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
                             return Err(Error::Conflict);
@@ -411,7 +647,25 @@ impl Flow {
                         WHERE run_id=$1",&[&run,&generation,&start]).await?;
                     }
                     Action::Cancel | Action::Withdraw => {
-                        if command.action == Action::Cancel
+                        // The checked end and its output may already have been
+                        // committed by the preceding activity. A stop cannot
+                        // relabel that result between advance and finalize.
+                        if v2
+                            && tx
+                                .query_opt(
+                                    "SELECT 1 FROM flow_execution WHERE run_id=$1
+                                     AND state #>> '{progress,end}' IS NOT NULL",
+                                    &[&run],
+                                )
+                                .await?
+                                .is_some()
+                        {
+                            return Err(Error::Conflict);
+                        }
+                        let legacy =
+                            row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION;
+                        if legacy
+                            && command.action == Action::Cancel
                             && before.state != "blocked"
                             && !row.get::<_, bool>("closed")
                         {
@@ -429,7 +683,7 @@ impl Flow {
                             )
                             .await?
                             .is_some();
-                        if irrevocable {
+                        if legacy && irrevocable {
                             if start {
                                 // Only reconciliation may restart a possible
                                 // issuance if no stop can safely be recorded.
@@ -451,6 +705,18 @@ impl Flow {
                                 wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
                                 WHERE run_id=$1", &[&run]).await?;
                             }
+                        } else if interrupted_v2 {
+                            // A stopped, interrupted generation cannot consume
+                            // a wake. Keep the existing block visible until an
+                            // authorized reconcile starts its successor.
+                            tx.execute(
+                                "UPDATE flow_runs SET stopping=$2,revision=revision+1,
+                                 state=CASE WHEN $3 THEN 'blocked' ELSE 'waiting' END,
+                                 reason=CASE WHEN $3 THEN reason ELSE 'withdrawal-pending' END
+                                 WHERE run_id=$1",
+                                &[&run, &action, &interrupted_v2],
+                            )
+                            .await?;
                         } else {
                             let pending: Option<String> = row.get("stopping");
                             // Only an authorised operator may escalate a stalled
@@ -478,12 +744,14 @@ impl Flow {
                         }
                     }
                 }
-                let part = if start {
-                    format!("start:{generation}")
-                } else {
-                    format!("wake:{generation}:{}", Uuid::new_v4())
-                };
-                intent(&tx, run, &part).await?;
+                if start || (!held && !interrupted_v2) {
+                    let part = if start {
+                        format!("start:{generation}")
+                    } else {
+                        format!("wake:{generation}:{}", Uuid::new_v4())
+                    };
+                    intent(&tx, run, &part).await?;
+                }
             }
             let result = status(&tx.query_one(&select, &[&run]).await?);
             tx.execute(
@@ -504,7 +772,11 @@ impl Flow {
                 run,
                 action,
                 &actor,
-                json!({"reasonCode":command.reason_code}),
+                if let Some(report) = &command.report {
+                    json!({"reasonCode":command.reason_code, "report": report})
+                } else {
+                    json!({"reasonCode":command.reason_code})
+                },
             )
             .await?;
             tx.commit().await?;
@@ -513,7 +785,7 @@ impl Flow {
     }
 }
 
-fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
+pub(crate) fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
     Admission {
         run,
         receipt,
@@ -522,12 +794,85 @@ fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
     }
 }
 
-const SELECT:&str="SELECT r.run_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
+#[derive(serde::Deserialize)]
+struct EffectView {
+    key: String,
+    state: OccurrenceState,
+    disposition: Option<OccurrenceDisposition>,
+    procedure: Option<String>,
+    local: Option<String>,
+    operation: Option<String>,
+    human: bool,
+    read_only: bool,
+    held: bool,
+    handed: bool,
+    cutoff: chrono::DateTime<chrono::Utc>,
+}
+
+impl EffectView {
+    fn next_action(&self, row: &Row, caller: &Principal) -> Option<OccurrenceAction> {
+        use OccurrenceAction::*;
+        if self.disposition.is_some() {
+            return None;
+        }
+        if row.get::<_, bool>("upgrade_hold") {
+            return Some(AwaitRestore);
+        }
+        if row.get::<_, bool>("interrupted") || self.held {
+            return Some(if caller.require(Permission::Reconcile).is_ok() {
+                Reconcile
+            } else {
+                AwaitOperator
+            });
+        }
+        if row.get::<_, Option<&str>>("stopping").is_some() {
+            return Some(if !self.handed || self.read_only {
+                AwaitStop
+            } else if self.human {
+                AwaitClosure
+            } else {
+                AwaitLookup
+            });
+        }
+        Some(match self.state {
+            OccurrenceState::Unsent | OccurrenceState::Retryable => AwaitDispatch,
+            OccurrenceState::Unknown => AwaitLookup,
+            OccurrenceState::Accepted if self.human => AwaitOffice,
+            _ => AwaitOwner,
+        })
+    }
+}
+
+fn select(inspect: bool) -> String {
+    // A single statement reads the run and its effects at one revision. Keep
+    // lists, command receipts and ordinary caller responses compact. Never
+    // project input, item path, evidence, operation key or owner acceptance.
+    let effects = if inspect {
+        ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'key',e.step,'state',e.phase,'disposition',e.disposition,
+            'procedure',e.request #>> '{protected,procedure}',
+            'local',e.request #>> '{protected,step}','operation',e.request ->> 'operation',
+            'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
+            'handed',e.first_handed_at IS NOT NULL,
+            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','unknown'),
+            'cutoff',e.recovery_until)), '[]'::jsonb)
+            FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
+    } else {
+        ""
+    };
+    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
-    r.stopping,p.version,p.closed,r.output,
+    r.stopping,p.version,p.closed,r.output,r.interpreter_version,
+    ({}) AS upgrade_hold,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
-    (SELECT kind FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed') LIMIT 1) AS pending
-    FROM flow_runs r JOIN flow_packages p USING (activation_id)";
+    (SELECT CASE WHEN r.interpreter_version='{INTERPRETER_VERSION_V2}'
+            THEN CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
+                 WHEN count(*)>0 THEN 'owner' END
+            WHEN bool_or(kind IN ('review','answer')) THEN 'review' ELSE min(kind) END
+        FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')) AS pending
+    {effects}
+    FROM flow_runs r JOIN flow_packages p USING (activation_id)",db::upgrade::HELD)
+}
 
 fn visible_status(row: &Row, caller: &Principal) -> Status {
     let mut result = status(row);
@@ -560,8 +905,13 @@ fn disclose(mut result: Status, caller: &Principal) -> Status {
 
 fn status(row: &Row) -> Status {
     let state: String = row.get("state");
+    let timer = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2
+        && row.get::<_, Option<&str>>("pending").is_none()
+        && row.get::<_, Option<&str>>("stopping").is_none();
     let next_action = match state.as_str() {
+        "blocked" if row.get::<_, bool>("upgrade_hold") => Some("operator-restore".to_owned()),
         "blocked" => Some("operator-reconcile".to_owned()),
+        "waiting" if timer => Some("await-time".to_owned()),
         "waiting" => Some("await-owner".to_owned()),
         _ => None,
     };
@@ -569,7 +919,9 @@ fn status(row: &Row) -> Status {
         run: row.get("run_id"),
         status_link: format!("/v1/runs/{}", row.get::<_, Uuid>("run_id")),
         output: None,
+        occurrences: None,
         waiting_for: match state.as_str() {
+            "waiting" if timer => Some("timer".into()),
             "waiting" => Some(
                 match row.get::<_, Option<String>>("pending").as_deref() {
                     Some("review" | "answer") => "office",
@@ -586,7 +938,11 @@ fn status(row: &Row) -> Status {
         state,
         reason: row.get("reason"),
         outcome: row.get("outcome"),
-        last_confirmed_step: row.get("last_step"),
+        last_confirmed_step: if row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {
+            row.get("last_step")
+        } else {
+            None
+        },
         admitted_at: row.get("admitted_at"),
         checked_at: row.get("checked_at"),
         check_expected_at: row.get("check_expected_at"),

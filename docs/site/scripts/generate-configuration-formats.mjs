@@ -208,6 +208,29 @@ function formatRow(entry) {
   };
 }
 
+// Keep existing links to the primary version. Other supported envelopes get
+// their own header, schema and check anchor under the same product.
+function versionRows(entry) {
+  const primary = formatRow(entry);
+  const seen = new Set([primary.apiVersion]);
+  const rows = [primary];
+  for (const { current, schema } of entry.additionalVersions ?? []) {
+    const additional = formatRow({ ...entry, current, schema });
+    const { apiVersion, kind, schemaId, schemaPath } = additional;
+    const prefix = `id.registrystack.org/formats/${entry.id}/`;
+    if (!apiVersion?.startsWith(prefix) || kind !== primary.kind || !schemaId || !schemaPath) {
+      throw new Error(`${SOURCE} format ${entry.id} has an invalid additional header or schema`);
+    }
+    if (seen.has(apiVersion)) {
+      throw new Error(`${SOURCE} format ${entry.id} has duplicate apiVersion ${apiVersion}`);
+    }
+    seen.add(apiVersion);
+    const version = apiVersion.slice(prefix.length);
+    rows.push({ ...additional, id: `${entry.id}@${version}`, title: `${entry.title} (${version})` });
+  }
+  return rows;
+}
+
 export async function buildConfigurationFormats(repoRoot = defaultRepoRoot) {
   const registry = parse(await readFile(resolve(repoRoot, SOURCE), 'utf8'));
   if (!Array.isArray(registry?.formats) || registry.formats.length === 0) {
@@ -231,7 +254,7 @@ export async function buildConfigurationFormats(repoRoot = defaultRepoRoot) {
     ...product,
     formats: registry.formats
       .filter((entry) => entry.product === product.id && AUDIENCES.includes(entry.audience))
-      .map(formatRow),
+      .flatMap(versionRows),
   })).filter((product) => product.formats.length > 0);
   return {
     format_version: FORMAT_VERSION,

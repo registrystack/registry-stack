@@ -30,7 +30,10 @@ test('publishes every authored and operator format and no generated one', async 
   const document = await buildConfigurationFormats();
   const expected = formats
     .filter((entry) => entry.audience === 'authored' || entry.audience === 'operator')
-    .map((entry) => entry.id)
+    .flatMap((entry) => [
+      entry.id,
+      ...(entry.additionalVersions ?? []).map(({ current }) => `${entry.id}@${current.apiVersion.split('/').at(-1)}`),
+    ])
     .sort();
   assert.deepEqual([...rows(document).keys()].sort(), expected);
   assert.ok(formats.some((entry) => entry.audience === 'generated'), 'the registry lists generated formats');
@@ -122,12 +125,34 @@ test('lists experimental Registry Flow files for operators and authors without g
   assert.ok(flow.references.some((link) => link.page === 'start/flow'));
   assert.deepEqual(flow.formats.map(({ id, audience, stability }) => [id, audience, stability]), [
     ['flow/installation', 'operator', 'experimental'],
+    ['flow/installation@v1alpha2', 'operator', 'experimental'],
     ['flow/runtime', 'operator', 'experimental'],
     ['flow/project', 'authored', 'experimental'],
+    ['flow/project@v1alpha2', 'authored', 'experimental'],
     ['flow/provider', 'authored', 'experimental'],
+    ['flow/provider@v1alpha2', 'authored', 'experimental'],
     ['flow/mapping', 'authored', 'experimental'],
+    ['flow/mapping@v1alpha2', 'authored', 'experimental'],
     ['flow/example', 'authored', 'experimental'],
+    ['flow/example@v1alpha2', 'authored', 'experimental'],
   ]);
+  for (const name of ['project', 'provider', 'mapping', 'example']) {
+    const first = flow.formats.find(({ id }) => id === `flow/${name}`);
+    const next = flow.formats.find(({ id }) => id === `flow/${name}@v1alpha2`);
+    assert.equal(first.apiVersion, `id.registrystack.org/formats/flow/${name}/v1alpha1`);
+    assert.equal(next.apiVersion, `id.registrystack.org/formats/flow/${name}/v1alpha2`);
+    assert.equal(next.kind, first.kind);
+    assert.deepEqual(next.files, first.files);
+    assert.equal(next.check, name === 'mapping'
+      ? 'flow export <file> --owner-report <report> --output <output>'
+      : 'flow check <project>');
+    for (const profile of [first, next]) {
+      const schema = JSON.parse(await readFile(new URL(profile.schemaPath, repoRoot), 'utf8'));
+      assert.equal(profile.schemaId, schema.$id);
+      assert.equal(profile.apiVersion, schema.properties.apiVersion.const);
+      assert.equal(profile.kind, schema.properties.kind.const);
+    }
+  }
 });
 
 test('keeps Coordinator checks available without promising its formats at 1.0', async () => {
@@ -229,7 +254,7 @@ async function withRegistry(text, action) {
   }
 }
 
-const entry = (fields) => [
+const entry = (fields, current = 'none') => [
   'formats:',
   '  - id: breg/mcp-runtime',
   '    product: breg',
@@ -255,7 +280,7 @@ const entry = (fields) => [
   '    title: Example',
   '    files: [example.yaml]',
   '    syntax: yaml',
-  '    current: none',
+  `    current: ${current}`,
   '    schema: none',
   '    check: none',
   ...fields.map((field) => `    ${field}`),
@@ -273,6 +298,17 @@ test('reads a registry entry that records none for its header and schema', async
   assert.equal(format.schemaId, null);
   assert.equal(format.schemaPath, null);
   assert.equal(format.check, null);
+});
+
+test('refuses duplicate versions to keep check links unique', async () => {
+  const header = '{kind: PlatformExample, apiVersion: id.registrystack.org/formats/example/format/v1}';
+  const second = [
+    'additionalVersions:',
+    `  - current: ${header}`,
+    '    schema: {id: https://example.com/v1, path: schema-v1.json}',
+  ];
+  const source = entry(['product: platform', 'audience: authored', 'stability: promised', ...second], header);
+  await withRegistry(source, (root) => assert.rejects(buildConfigurationFormats(root), /duplicate apiVersion/));
 });
 
 test('refuses a format of a product the site does not name', async () => {

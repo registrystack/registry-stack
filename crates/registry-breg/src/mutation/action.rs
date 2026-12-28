@@ -1853,6 +1853,7 @@ impl MutationTransaction {
                 binding,
                 route_id,
                 correlation,
+                ActionIntent::Invoke,
             )
             .await?
         {
@@ -2492,6 +2493,15 @@ impl MutationTransaction {
         )
         .await?;
 
+        // Every native revision writer holds the same history head through
+        // commit. A separate READ COMMITTED statement after allocation sees
+        // all preceding commits, including insertions without an old row to lock.
+        if let Some(proof) = decision {
+            proof
+                .verify_membership(&mut transaction, registry, claims.access_profile())
+                .await?;
+        }
+
         let held = action_held_response(
             action,
             claims,
@@ -2658,6 +2668,7 @@ impl MutationTransaction {
         binding: &crate::idempotency::ResolvedIdempotencyBinding,
         route_id: &str,
         correlation: &RequestCorrelation,
+        intent: ActionIntent,
     ) -> Result<Option<(MutationOutcome, AuditEntry)>, MutationError> {
         let stored = self
             .load_action_answer(
@@ -2675,6 +2686,68 @@ impl MutationTransaction {
                 },
             )
             .await?;
+        // load_action_answer has locked the caller's key, including when
+        // absent. A settlement winner spends it in this same transaction.
+        // The closed marker has no applicationId, including for Actions
+        // whose real receipt happens to expose zero results.
+        let prevented = stored
+            .as_ref()
+            .is_some_and(|row| row.response.body() == br#"{"settlement":"prevented"}"#);
+        if prevented && intent != ActionIntent::SettleReceipt {
+            return Err(MutationError::IdempotencyConflict);
+        }
+        if intent == ActionIntent::SettleReceipt && (stored.is_none() || prevented) {
+            let response = HeldResponse::from_json(
+                200,
+                &json!({"settlement":"prevented"}),
+                BTreeMap::from([(
+                    PermittedResponseHeader::ContentType,
+                    b"application/json".to_vec(),
+                )]),
+            )?;
+            let metadata = StoredResultMetadata::ImmediateAction { result_count: 0 };
+            // Never interpret damaged or inconsistent application evidence
+            // as proof that no business write took effect.
+            if stored.as_ref().is_some_and(|row| row.response!=response || row.metadata!=metadata)
+                || guarded.transaction().query_opt(
+                    "SELECT 1 FROM registry_internal.registry_immediate_action_applications WHERE key_reference=$1",
+                    &[&binding.key_reference]).await.map_err(map_database_error)?.is_some() {
+                return Err(MutationError::Unavailable);
+            }
+            if stored.is_none() {
+                insert_result(guarded.transaction(), binding, &metadata, &response).await?;
+            }
+            let entry = terminal_entry(
+                self.audit.profile(),
+                TerminalAudit {
+                    context: claims.audit_context().cloned(),
+                    outcome: TerminalAuditOutcome::Returned,
+                    method: HttpMethod::Post,
+                    operation_id: route_id.to_owned(),
+                    entity_id: None,
+                    action_id: Some(action.id.clone()),
+                    package_revision: self.expected.activation_id.clone(),
+                    selected_access_profile: claims.access_profile().to_owned(),
+                    purpose_present: claims.purpose().is_some(),
+                    principal_reference: Some(binding.principal_reference.clone()),
+                    record_reference: None,
+                    record_revision: None,
+                    result_count: Some(0),
+                    field_set_reference: None,
+                    acting_for: claims.acting_for(),
+                    memberships: Vec::new(),
+                    hierarchy_move: None,
+                    correlation: correlation.clone(),
+                },
+            )?;
+            return Ok(Some((
+                MutationOutcome {
+                    response,
+                    replayed: prevented,
+                },
+                entry,
+            )));
+        }
         if let Some(stored) = stored {
             let StoredResultMetadata::ImmediateAction { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
@@ -5040,6 +5113,7 @@ impl MutationTransaction {
                 &binding,
                 input.route_id,
                 input.correlation,
+                intent,
             )
             .await?
         {
@@ -5055,7 +5129,7 @@ impl MutationTransaction {
             check_current_action_grant(claims)?;
             return Ok(Err(outcome));
         }
-        if intent == ActionIntent::LookupReceipt {
+        if intent != ActionIntent::Invoke {
             // Absence at this instant never authorizes a first execution.
             check_current_action_grant(claims)?;
             return Err(MutationError::ActionReceiptAbsent);

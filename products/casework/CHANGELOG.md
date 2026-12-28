@@ -9,6 +9,16 @@
 - Fixed: the Node.js client refuses a revision that is not a whole number, as
   `invalid-request` before any request. Before, it truncated the fraction, so
   `2.5` was sent as revision 2 and `NaN` as revision 0.
+
+- A submitted approval can use `answerRoles` with exact answer policy pins,
+  relationship membership and bounded revisits. Apply migration 0215 and
+  configure the independent `groupSources` reader before using the capability.
+  Existing closures keep their original format and digest.
+
+- The new work submission route accepts independent first rounds on the
+  same case and policy. Apply migration 0214 and allow time to rebuild the
+  subject and reservation indexes. Work IDs and their original creation
+  keys stay reserved after erasure. Use fresh opaque values.
 - `GET /v1/review-submissions/acceptance` now reports a missing or invalid
   `Idempotency-Key` as `idempotency.key-invalid` instead of `request.invalid`.
   The status remains HTTP 400. Recover a submission with its original key
@@ -45,6 +55,10 @@
   identifies one person, and an `unrestricted` that not every reviewer needs.
 - `caseworkctl provider add` keeps the `rowBoundaries` of a Record grant that the
   reviewer's profile already has.
+- Producers can withdraw by original creation key and digest after a lost
+  acceptance. Apply migration 0213 with `caseworkctl apply --runtime-config FILE`
+  and restart every serving replica before relying on the new close capability.
+  A closed key stays reserved. Keep opaque keys free of personal data.
 - `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
   warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
   its initiator and officers can sign in at another address than the producer's

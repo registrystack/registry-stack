@@ -951,6 +951,31 @@ class RustGateInventoryTest(unittest.TestCase):
             "delivery test --locked -p registry-flow-delivery --features postgres-test "
             "--test owner_delivery --test postgres_handoff",
         ])
+        # Check each PostgreSQL unit test against its source name and a
+        # distinct ledger, independently of the list in the shell runner.
+        from rust_tests import read_crate
+
+        root = Path(__file__).resolve().parents[2]
+        ledger_tests = sorted(
+            test.path for test in read_crate(root, root / "crates/registry-flow")
+            if test.kind == "lib" and test.ignored is None
+            and any("postgres-test" in condition for condition in test.conditions)
+        )
+        runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
+        for index, name in enumerate(ledger_tests):
+            expected.append(f"createdb -U postgres ledger_{index}")
+            expected.append(f"ledger_{index} {runtime} --lib {name} -- --exact")
+        for target in ("postgres_upgrade", "postgres_replay"):
+            expected.append(f"createdb -U postgres {target}")
+            expected.append(f"{target} {runtime} --test {target}")
+        expected.extend([
+            "createdb -U postgres assessment",
+            "createdb -U postgres library",
+            "createdb -U postgres handover",
+            f"assessment {runtime} --test hosted_procedures",
+            "createdb -U postgres replay_current",
+            f"replay_current {runtime} --lib engine::replay_capture::current_writer -- --ignored --exact",
+        ])
         self.assertEqual(result.stderr.splitlines(), expected)
         # Cargo succeeds when a stale exact filter selects zero tests.
         empty = trace.replace("1 passed", "0 passed")
@@ -2223,7 +2248,7 @@ class CiChangesTest(unittest.TestCase):
             (
                 "sparse",
                 ("crates/registry-evidence/src/source.rs",),
-                {"casework", "developer-tools", "discovery", "evidence"},
+                {"casework", "developer-tools", "discovery", "evidence", "flow"},
             ),
         ):
             with self.subTest(selection=name):
@@ -2277,6 +2302,7 @@ class CiChangesTest(unittest.TestCase):
                 "developer-tools",
                 "discovery",
                 "evidence",
+                "flow",
                 "stack-client",
             },
         )
@@ -4723,7 +4749,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("registry-evidence", outputs["rust_packages"])
         self.assertEqual(
             {entry["name"] for entry in rust_shards(outputs)},
-            {"casework", "developer-tools", "discovery", "evidence"},
+            {"casework", "developer-tools", "discovery", "evidence", "flow"},
         )
 
         # A products/evidence path belongs to no crate directory, so it seeds
@@ -4749,6 +4775,7 @@ class CiChangesTest(unittest.TestCase):
                         "coordinator",
                         "discovery",
                         "evidence",
+                        "flow",
                         "developer-tools",
                         "stack-client",
                     },
@@ -8033,6 +8060,7 @@ class LockfileSelectionTest(unittest.TestCase):
                     "registry-evidence",
                     "registry-evidence-authoring",
                     "registry-evidencectl",
+                    "registry-flow-core",
                     "registry-messaging",
                     "registry-platform-hooks",
                     "registry-platform-script",
@@ -8533,8 +8561,14 @@ class ProductFileReadersTest(unittest.TestCase):
                 affected = self.workspace.affected_packages(readers)
                 selected = set(outputs["rust_packages"])
                 self.assertLessEqual(affected, selected)
-                # The installer runs with the binaries it installs.
-                self.assertLessEqual(selected - affected, {"registry-rstack"})
+                if path == "products/identity/thunderid/branding/branding.json":
+                    # A change to the Evidence client runs the Flow host
+                    # through the delivery shard of the root workspace.
+                    self.assertIn("registry-evidence-client", affected)
+                    self.assertEqual(selected - affected, {"registry-flow-delivery"})
+                else:
+                    # The installer runs with the binaries it installs.
+                    self.assertLessEqual(selected - affected, {"registry-rstack"})
                 self.assertLess(len(selected), 30)
                 for gate in gates:
                     self.assertTrue(outputs[gate], gate)

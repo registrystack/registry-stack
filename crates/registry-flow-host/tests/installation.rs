@@ -261,6 +261,21 @@ fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
     assert!(parse(&export, json!([variant])).is_err());
     export["operations"]["notify"][0]["outputs"]["status"]["codes"] = json!(["acknowledged"]);
     assert!(parse(&export, json!([variant])).is_ok());
+    // An operator file cannot turn the existing notification protocol into
+    // an owner that can atomically prevent a late commit.
+    let mut extended = export.clone();
+    extended["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+    extended
+        .as_object_mut()
+        .unwrap()
+        .remove("capabilityVersion");
+    extended["operations"]["notify"][0]["recovery"]["settlement"] = json!("by-key");
+    let bytes = serde_json::to_vec(&extended).unwrap();
+    assert!(decode_export(&bytes, "partner.local_office", &sha256_uri(&bytes)).is_ok());
+    assert!(
+        parse(&extended, json!([variant])).is_err(),
+        "an unsupported settlement must fail before dispatch"
+    );
     for variants in [
         json!([]),
         json!([variant, variant]),
@@ -270,4 +285,29 @@ fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
     }
     export["operations"]["notify"][0]["inputs"]["extra"] = json!({"type":"reference"});
     assert!(parse(&export, json!([variant])).is_err());
+}
+
+#[test]
+fn the_host_accepts_work_with_settlement_and_rejects_undeclared_legacy_extensions() {
+    let contract = include_bytes!(
+        "../../../products/flow/examples/renewal/contracts/providers/casework.licensing.json"
+    );
+    let mut doc: Value = serde_json::from_slice(contract).unwrap();
+    let decode = |doc: &Value| {
+        let bytes = serde_json::to_vec(doc).unwrap();
+        decode_export(&bytes, "casework.licensing", &sha256_uri(&bytes))
+    };
+    let recovery = &mut doc["operations"]["review"][0]["recovery"];
+    recovery["settlement"] = json!("by-key");
+    recovery["reconciliationIntervalSeconds"] = json!(30);
+    assert!(decode(&doc).is_err(), "v1 must not claim work ID support");
+    doc.as_object_mut().unwrap().remove("capabilityVersion");
+    doc["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+    let export = decode(&doc).unwrap();
+    assert!(export.operations["review"][0].recovery.settlement.is_some());
+    doc["operations"]["review"][0]["recovery"]
+        .as_object_mut()
+        .unwrap()
+        .remove("settlement");
+    assert!(decode(&doc).is_err());
 }
