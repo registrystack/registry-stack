@@ -117,7 +117,7 @@ impl Evidence {
         let wallet = matches!(op.activity, RequestPresentation | OfferCredential);
         let status = op.activity == CheckCredentialStatus;
         if op.settings.len() != 1
-            || op.settings.get("profile").map(String::as_str) != Some(self.profile.as_str())
+            || op.settings.get("evidence").map(String::as_str) != Some(self.profile.as_str())
             || op.purpose != self.purpose
             || op.native.is_some()
             || op.http.is_some()

@@ -189,7 +189,7 @@ impl RelyingParty {
             || r.deadline_seconds.is_some()
             || r.call
                 != json!({"step":self.step,"operation":self.operation,
-                "profile":self.config.selection.profile,"values":{}})
+                "evidence":self.config.selection.profile,"values":{}})
         {
             return Err(Error::Denied);
         }
