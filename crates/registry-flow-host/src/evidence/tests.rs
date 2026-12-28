@@ -307,6 +307,20 @@ fn the_operator_pins_the_selected_question_and_trust_without_credentials() {
     assert!(check_contract(&approved, op, "evidence.other").is_err());
     let original = pin(&approved).unwrap();
     for (path, value) in [
+        ("/read/selectors/given_name/output", "applicant"),
+        ("/read/bindingField/output", "filing"),
+        ("/read/selectors/given_name/field", "family"),
+        ("/read/bindingField/field", "given"),
+    ] {
+        let mut bad = site.clone();
+        *bad.pointer_mut(path).unwrap() = json!(value);
+        let invalid: Config = serde_json::from_value(bad).unwrap();
+        assert!(
+            check_contract(&invalid, op, "evidence.authority").is_err(),
+            "{path}"
+        );
+    }
+    for (path, value) in [
         ("/selection/issuer", json!("urn:other")),
         ("/selection/verifier", json!("other")),
         ("/selection/audience", json!("urn:other")),
@@ -567,6 +581,17 @@ async fn native_evidence() {
         Utc::now(),
     )
     .unwrap();
+    if case == "true" {
+        let mut distrusted = site.clone();
+        distrusted["revokedKeyIds"] = json!([f["kid"]]);
+        let revoked = build(&distrusted, "token").unwrap();
+        let (mut original, _) = make_request(&p, &f);
+        original.protected["prepared"] = revoked.prepare(&original).await.unwrap().unwrap();
+        assert!(matches!(
+            revoked.observe(&original, Mode::Dispatch, None).await,
+            Observation::Invalid
+        ));
+    }
     let mut wrong = f.clone();
     wrong["subject"] = json!(format!("urn:evidence:subject:v1_{}", "A".repeat(43)));
     let (mut wrong, _) = make_request(&p, &wrong);
