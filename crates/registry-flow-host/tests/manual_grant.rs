@@ -104,8 +104,10 @@ roles:
             .unwrap()
             .catalogue(&roles, |_| Ok(WRITE.to_vec()))
     };
-    grant(&mut install)["reconciliationRole"] = json!("unassigned");
-    assert!(matches!(catalogue(&install), Err(Error::Incompatible)));
+    for ineligible in ["unassigned", "http-worker"] {
+        grant(&mut install)["reconciliationRole"] = json!(ineligible);
+        assert!(matches!(catalogue(&install), Err(Error::Incompatible)));
+    }
     grant(&mut install)["reconciliationRole"] = json!("flow-operator");
     let result = catalogue(&install).unwrap();
     assert_eq!(
