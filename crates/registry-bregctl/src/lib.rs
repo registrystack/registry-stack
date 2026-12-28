@@ -6465,7 +6465,7 @@ fn field_encryption_erase_history_failure(
 fn hook_sample(args: &HookSampleArgs) -> Result<HookSampleSuccessReport, FailureReport> {
     let compiled = compile(&args.project, ProfileArg::Authoring, "hook sample")?;
     let outcome = hook_lifecycle::sample(&compiled, &args.event).map_err(|error| match error {
-        HookLifecycleError::Event => unavailable_hook_event(&compiled),
+        HookLifecycleError::Event => unavailable_hook_event(&compiled, &args.event),
         error => hook_lifecycle_failure("hook sample", error),
     })?;
     Ok(HookSampleSuccessReport {
@@ -6545,9 +6545,17 @@ fn hook_discard(
 }
 
 /// Name the authored event ids this project delivers, so an adopter selects one
-/// without reading the project again. The selection an adopter typed is not
-/// rendered back.
-fn unavailable_hook_event(compiled: &CompiledRegistry) -> FailureReport {
+/// without reading the project again. A selection that matches no hook is not
+/// rendered back. Hook ids of statistical datasets are unique within one dataset
+/// only, so a hook id that names several deliveries is answered with their ids.
+fn unavailable_hook_event(compiled: &CompiledRegistry, selected: &str) -> FailureReport {
+    let shared: Vec<&str> = compiled
+        .event_deliveries()
+        .deliveries
+        .iter()
+        .filter(|delivery| delivery.event_id == selected)
+        .map(|delivery| delivery.id.as_str())
+        .collect();
     let mut authored: Vec<&str> = compiled
         .event_deliveries()
         .deliveries
@@ -6556,7 +6564,12 @@ fn unavailable_hook_event(compiled: &CompiledRegistry) -> FailureReport {
         .collect();
     authored.sort_unstable();
     authored.dedup();
-    let message = if authored.is_empty() {
+    let message = if shared.len() > 1 {
+        format!(
+            "more than one delivery uses the hook id {selected}; select one by its delivery id: {}",
+            shared.join(", ")
+        )
+    } else if authored.is_empty() {
         "this project authors no hook delivery, so there is no event to sample".to_owned()
     } else {
         format!(
