@@ -80,7 +80,10 @@ row and the exact acknowledgement through the recipient API.
 
 The replay variant captures real signed deliveries instead. It refuses a
 modified body, resends the original and redelivered bytes, and checks one
-admission receipt. The terminal receipt is separate.
+admission receipt. After completion, it resends the original event once
+more. Both the admission receipt and the separate terminal receipt must
+stay the same. The move exercise then checks that the recipient still has
+exactly one row.
 
 The untimed permit exercise uses distinct submission, inspection, review and
 issue credentials. It checks both fee bands, missing and unlisted levels,

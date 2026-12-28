@@ -7,11 +7,11 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs
 
-from admission import check_admission, check_single_run
+from admission import check_admission
 from delivery_loss import DOCUMENTS, MESSAGING, Evidence, transport
 from issuance_owners import PROJECTION
 from receiver import wait_for
-from services import Capture, exchange
+from services import Capture
 
 REGISTER = {
     ("GET", r"/v1/registry"): "metadata-read",
@@ -50,17 +50,6 @@ def admit(service, host, event_id, reference):
     return check_admission(service, host.origin, host.headers, host.hook["objectType"])
 
 
-def replay(service, host, reference, admission):
-    """Replay the same genuine event across a host restart, without changing its signature."""
-    path, body, original = service.events[0]
-    headers = {key: original[key] for key in ("Content-Type", "webhook-id",
-                                              "webhook-timestamp", "webhook-signature")}
-    receipt = exchange(host.origin, path, headers=headers, method="POST", body=body, expected=(202,))[1]
-    assert receipt == admission
-    check_single_run(admission, host.status(admission), host.lookup(reference))
-    print("Signed replay preserved one admission through restart", flush=True)
-
-
 class Observations(Evidence):
     def __init__(self, stack, config, loss):
         super().__init__()
@@ -73,6 +62,8 @@ class Observations(Evidence):
         self.recovered = []
         self.access = []
         self.checked_at_send = []
+        self.allow_revocation = False
+        self.revoked = []
         stack.callback(self.summary)
         for alias, routes in (("register", REGISTER), ("press", RENDER),
                               ("custody", DOCUMENTS), ("outbox", MESSAGING)):
@@ -120,8 +111,13 @@ class Observations(Evidence):
                                  set(data["data"])))
         elif tag == "access-read":
             view, = json.loads(reply)["items"]
-            assert view["state"] == "active"
-            self.access.append((view["id"], view["documentId"], view["versionId"]))
+            entry = (view["id"], view["documentId"], view["versionId"])
+            if self.allow_revocation and view["state"] == "revoked":
+                assert self.checked_at_send and entry == self.grants[1]
+                self.revoked.append(entry)
+            else:
+                assert view["state"] == "active"
+                self.access.append(entry)
         elif tag == "send":
             self.checked_at_send.append(self.access.copy())
         elif tag in ("grant", "grant-read"):

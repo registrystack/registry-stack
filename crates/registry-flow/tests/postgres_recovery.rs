@@ -260,6 +260,7 @@ fn principal() -> Principal {
             Permission::Start,
             Permission::Reconcile,
             Permission::Withdraw,
+            Permission::Cancel,
             Permission::Wake,
         ],
     }
@@ -638,6 +639,19 @@ async fn durable_admission_wait_recovery_and_finalization() {
     // Stop delivery of all scheduled checks. Silence for less than the
     // installation margin must never choose the timer branch.
     receiver.0.lock().unwrap().ready = false;
+    let mut stops = vec![];
+    for (case, action, outcome) in [
+        ("withdraw-overdue", Action::Withdraw, "withdrawn"),
+        ("cancel-overdue", Action::Cancel, "cancelled"),
+    ] {
+        let run = flow
+            .admit(&user, "replacement", case, submission(case), None)
+            .await
+            .unwrap();
+        let pending = wait(&flow, &engine, run.run, "waiting").await;
+        assert!(pending.check_expected_at.is_some());
+        stops.push((run.run, action, outcome));
+    }
     let overdue = flow
         .admit(&user, "replacement", "overdue", submission("overdue"), None)
         .await
@@ -648,7 +662,27 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let before = receiver.0.lock().unwrap().reviews;
     assert_eq!(engine.sweep().await.unwrap().interrupted, 0);
     tokio::time::sleep(delay + Duration::from_secs(2)).await;
-    assert_eq!(engine.sweep().await.unwrap().interrupted, 1);
+    assert_eq!(engine.sweep().await.unwrap().interrupted, 3);
+    for &(run, action, _) in &stops {
+        let blocked = flow.status(&user, run).await.unwrap();
+        assert_eq!(blocked.reason.as_deref(), Some("execution-interrupted"));
+        let stop = command(action, &blocked);
+        let receipt = flow.command(&user, run, &stop).await.unwrap();
+        assert_eq!(receipt.state, "waiting");
+        assert_eq!(
+            flow.command(&user, run, &stop).await.unwrap().revision,
+            receipt.revision
+        );
+        let row = inspect
+            .query_one(
+                "SELECT generation,interrupted FROM registry_flow.flow_runs WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i64>(0), 2);
+        assert!(!row.get::<_, bool>(1));
+    }
     let interrupted = flow.status(&user, overdue.run).await.unwrap();
     assert_eq!(interrupted.reason.as_deref(), Some("execution-interrupted"));
     assert!(interrupted.outcome.is_none());
@@ -666,6 +700,12 @@ async fn durable_admission_wait_recovery_and_finalization() {
     .unwrap();
     receiver.0.lock().unwrap().ready = true;
     let engine = Engine::start(flow.clone(), delay).await.unwrap();
+    for (run, _, outcome) in stops {
+        let ended = wait(&flow, &engine, run, "cancelled").await;
+        assert_eq!(ended.outcome.as_deref(), Some(outcome));
+        assert!(ended.receipt.is_some());
+    }
+    assert_eq!(receiver.0.lock().unwrap().closures, 3);
     assert_eq!(
         wait(&flow, &engine, overdue.run, "completed")
             .await
@@ -860,6 +900,15 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let status = flow.status(&user, lost.run).await.unwrap();
     assert_eq!(status.reason.as_deref(), Some("execution-interrupted"));
     assert!(status.receipt.is_none());
+    // Neither stop command can retire an exclusive effect whose owner
+    // committed before interruption but whose receipt is still missing.
+    for action in [Action::Cancel, Action::Withdraw] {
+        assert!(matches!(
+            flow.command(&user, lost.run, &command(action, &status))
+                .await,
+            Err(Error::Conflict)
+        ));
+    }
     let recover = command(Action::Reconcile, &status);
     flow.command(&user, lost.run, &recover).await.unwrap();
     let done = wait(&flow, &engine, lost.run, "completed").await;

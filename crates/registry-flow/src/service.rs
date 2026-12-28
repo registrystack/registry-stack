@@ -394,17 +394,16 @@ impl Flow {
                 if before.revision != command.expected_revision {
                     return Err(Error::Conflict);
                 }
-                let mut start = false;
+                // A wake cannot reach an interrupted orchestration. Fence it
+                // and enqueue the replacement start in this same transaction.
+                let start = row.get::<_, bool>("interrupted");
+                if start {
+                    generation += 1;
+                }
                 match command.action {
                     Action::Reconcile => {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
                             return Err(Error::Conflict);
-                        }
-                        if row.get::<_, bool>("interrupted") {
-                            // Fencing and a new durable start are one commit. A
-                            // prior reservation always enters recovery via lookup.
-                            generation += 1;
-                            start = true;
                         }
                         tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
                         started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
@@ -418,15 +417,24 @@ impl Flow {
                         {
                             return Err(Error::Conflict);
                         }
+                        // Withdrawal cannot undo an issued decision. An operator
+                        // can stop remaining work after a confirmed write, but
+                        // cannot abandon a write whose result is still unknown.
                         let irrevocable = tx
                             .query_opt(
                                 "SELECT 1 FROM flow_effects WHERE run_id=$1
-                        AND kind='exclusive' AND phase <> 'unsent' LIMIT 1",
-                                &[&run],
+                        AND kind='exclusive' AND phase <> 'unsent'
+                        AND NOT ($2 AND phase='confirmed') LIMIT 1",
+                                &[&run, &(command.action == Action::Cancel)],
                             )
                             .await?
                             .is_some();
                         if irrevocable {
+                            if start {
+                                // Only reconciliation may restart a possible
+                                // issuance if no stop can safely be recorded.
+                                return Err(Error::Conflict);
+                            }
                             // A potentially committed issue wins against withdrawal.
                             // Invalidate a candidate replay still checking authority
                             // and query the original receipt again on this wake.
@@ -443,13 +451,30 @@ impl Flow {
                                 wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
                                 WHERE run_id=$1", &[&run]).await?;
                             }
-                        } else if row.get::<_, Option<String>>("stopping").is_none() {
-                            tx.execute(
+                        } else {
+                            let pending: Option<String> = row.get("stopping");
+                            // Only an authorised operator may escalate a stalled
+                            // withdrawal to a cancellation. A subsequent withdrawal
+                            // cannot undo that choice.
+                            let escalate = pending.as_deref() == Some("withdraw")
+                                && command.action == Action::Cancel;
+                            if start || pending.is_none() || escalate {
+                                let stop = if escalate {
+                                    action
+                                } else {
+                                    pending.as_deref().unwrap_or(action)
+                                };
+                                tx.execute(
                                 "UPDATE flow_runs SET stopping=$2,revision=revision+1,
+                            generation=$3,interrupted=false,
+                            started_at=CASE WHEN $4 THEN NULL ELSE started_at END,
+                            check_expected_at=CASE WHEN $4 THEN NULL ELSE check_expected_at END,
+                            wait_revision=CASE WHEN NOT $4 AND wait_revision=revision THEN revision+1 END,
                             state='waiting',reason='withdrawal-pending' WHERE run_id=$1",
-                                &[&run, &action],
-                            )
-                            .await?;
+                                &[&run, &stop, &generation, &start],
+                                )
+                                .await?;
+                            }
                         }
                     }
                 }

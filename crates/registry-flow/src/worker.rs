@@ -454,10 +454,9 @@ impl Flow {
                 .transpose()?;
             let settling_notification =
                 stopping.as_deref() == Some("cancel") && binding.kind == Kind::Notification;
-            if !settling_notification
-                && a.acceptance
-                    .as_ref()
-                    .is_some_and(|x| now >= x.available_until)
+            if a.acceptance
+                .as_ref()
+                .is_some_and(|x| evidence_expired(binding.kind, x, now))
             {
                 return block(tx, ticket, "evidence-expired").await;
             }
@@ -646,25 +645,19 @@ impl Flow {
         let mut delay = a.binding.retry_delay_seconds * 1000;
         let mut confirmed = None;
         let mut closed = false;
+        let final_lookup = row.get::<_, Option<String>>("stopping").as_deref() == Some("cancel")
+            && a.binding.kind == Kind::Notification
+            && a.mode == Mode::Lookup
+            && now >= a.recovery_until
+            && matches!(
+                observation,
+                Observation::Unknown
+                    | Observation::Pending
+                    | Observation::NoReceipt
+                    | Observation::Accepted(_)
+            );
         match observation {
-            Observation::Unknown | Observation::Pending | Observation::NoReceipt
-                if row.get::<_, Option<String>>("stopping").as_deref() == Some("cancel")
-                    && a.binding.kind == Kind::Notification
-                    && a.mode == Mode::Lookup
-                    && now >= a.recovery_until =>
-            {
-                // An operator cancellation may retire an unknowable delivery
-                // only after a final authorized lookup at the recovery bound.
-                tx.execute(
-                    "UPDATE flow_effects SET phase='unknown' WHERE run_id=$1 AND step=$2",
-                    &[&run, &step],
-                )
-                .await?;
-                tx.execute("UPDATE flow_runs SET reason='delivery-unknown',revision=revision+1 WHERE run_id=$1",
-                    &[&run]).await?;
-                audit(&tx, run, "delivery-unknown", "worker", json!({"step":step})).await?;
-                return commit(tx, ticket, Turn::Finalize).await;
-            }
+            Observation::Unknown | Observation::NoReceipt if final_lookup => {}
             Observation::Accepted(acceptance) => {
                 let expected_due = a
                     .request
@@ -672,7 +665,7 @@ impl Flow {
                     .and_then(chrono::Duration::try_seconds)
                     .and_then(|d| acceptance.created_at.checked_add_signed(d));
                 if !acceptance.binding.is_object()
-                    || acceptance.available_until <= now
+                    || evidence_expired(a.binding.kind, &acceptance, now)
                     || acceptance.due_at != expected_due
                     || (a.request.deadline_seconds.is_some() && expected_due.is_none())
                     || expected_due.is_some_and(|d| d >= acceptance.available_until)
@@ -848,6 +841,20 @@ impl Flow {
             Observation::Denied => return block(tx, ticket, "authority-denied").await,
             _ => return block(tx, ticket, "invalid-evidence").await,
         }
+        if final_lookup {
+            // Acceptance can first arrive on this last authorised lookup.
+            // Retain its validated binding for later receipt reconciliation.
+            // Acceptance alone says nothing about terminal delivery.
+            tx.execute(
+                "UPDATE flow_effects SET phase='unknown' WHERE run_id=$1 AND step=$2",
+                &[&run, &step],
+            )
+            .await?;
+            tx.execute("UPDATE flow_runs SET reason='delivery-unknown',revision=revision+1 WHERE run_id=$1",
+                &[&run]).await?;
+            audit(&tx, run, "delivery-unknown", "worker", json!({"step":step})).await?;
+            return commit(tx, ticket, Turn::Finalize).await;
+        }
         if let Some((evidence, output)) = confirmed {
             let phase = if closed { "closed" } else { "confirmed" };
             tx.execute("UPDATE flow_effects SET phase=$3,evidence=$4,output=$5,confirmed_at=clock_timestamp()
@@ -896,6 +903,27 @@ impl Flow {
             },
         )
         .await
+    }
+}
+
+fn evidence_expired(kind: Kind, acceptance: &Acceptance, now: DateTime<Utc>) -> bool {
+    // Messaging's expiresAt limits sending. Only an owner lookup can
+    // establish the outcome, still subject to the original recovery window.
+    kind != Kind::Notification && now >= acceptance.available_until
+}
+
+#[test]
+fn send_deadline_does_not_expire_notification_evidence() {
+    let now = Utc::now();
+    let receipt = Acceptance {
+        binding: json!({}),
+        created_at: now - chrono::Duration::minutes(1),
+        due_at: None,
+        available_until: now,
+    };
+    assert!(!evidence_expired(Kind::Notification, &receipt, now));
+    for kind in [Kind::Review, Kind::Answer] {
+        assert!(evidence_expired(kind, &receipt, now));
     }
 }
 

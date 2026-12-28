@@ -132,7 +132,7 @@ def callback(service, server, status):
              method="POST", body=payload, expected=(200, 202, 204))
 
 
-def verify(service, host, admission, server):
+def verify(service, host, admission, server, *, licence=False):
     scenario = server.scenario
     [(msg, content)] = wait_for(lambda: server.requests, 60)
 
@@ -145,8 +145,9 @@ def verify(service, host, admission, server):
         assert host.status(admission)["state"] in ("running", "waiting", "blocked")
     elif scenario == "late-revoked":
         wait_for(lambda: state() == "submitted", 30)
-        assert content.startswith("Reminder ")
-        doc = content.split()[1]
+        prefix = "Licence ready " if licence else "Reminder "
+        assert content.startswith(prefix)
+        doc = content.removeprefix(prefix).split()[0]
         path = "/v1/documents/" + doc + "/grants"
         [grant] = service.request("documents", path, "documents-reader")[1]["items"]
         assert grant["state"] == "active"

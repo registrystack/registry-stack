@@ -62,7 +62,22 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref se
 
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
-For an exhausted notification, `cancel` requires a blocked item or a retired definition. After one last authorized receipt lookup, a still-uncertain delivery retains the reason `delivery-unknown` and its original operation identity. Use `reconcile` on that cancelled run with fresh operator authority. An authenticated receipt changes the reason to `delivery-accounted`. The original cancellation receipt remains and no new send occurs. This exception applies only to notifications.
+An authorised `cancel` stops remaining work on a blocked run or a retired definition.
+If the register already confirmed a write, that write stands. The cancellation
+receipt confirms the run stopped. Check the original register receipt before
+arranging any correction. If the result of a reserved register write is
+unknown, reconcile it with the register first. A caller's `withdraw` cannot
+reverse issuance or abandon an uncertain write.
+
+An operator can cancel a blocked withdrawal using the latest revision and a new command UUID.
+An interrupted run fences the old worker generation for either stop command.
+For a notification, the send deadline alone cannot establish what happened.
+After one last authorised lookup at the recovery limit, a still-uncertain
+delivery retains the reason `delivery-unknown` and its original operation
+identity. Use `reconcile` on that cancelled run with fresh operator authority.
+An authenticated receipt can change the reason to `delivery-accounted`.
+The original cancellation receipt remains and no new send occurs.
+This exception applies only to notifications.
 
 ### Delivery after document access ended
 
@@ -147,3 +162,4 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
 | Recovery | A failed execution cannot authorize more dispatches. Recovery uses the same run and identities. | Provider poison, overdue wait and snapshot tests |
+| Cancellation | A confirmed register write stands. An unknown write requires reconciliation. Only an authorised operator may retire an unresolved notification after a final lookup at the recovery limit. | Interrupted stop, late acceptance and hosted issuance with revoked access |
