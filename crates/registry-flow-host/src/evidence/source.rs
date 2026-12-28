@@ -138,6 +138,35 @@ impl Source {
                 return Err(Error::Incompatible);
             }
         }
+        // A verified boolean alone carries no credential. Limit status
+        // checks to the exact approved wallet producer and its original read.
+        if let Some(role) = &selection.credential {
+            let [_, _, proof] = step.evidence_sources() else {
+                return Err(Error::Incompatible);
+            };
+            let (site, field) = proof.split_once('.').ok_or(Error::Incompatible)?;
+            let previous = process.steps.get(site).ok_or(Error::Incompatible)?;
+            let issued = plan.operation(previous).ok_or(Error::Incompatible)?;
+            let policy = issued.evidence.as_ref().ok_or(Error::Incompatible)?;
+            let expected = plan
+                .operation(step)
+                .and_then(|op| op.requires.get(2))
+                .ok_or(Error::Incompatible)?;
+            if field != "status"
+                || step.roles.get(role.as_str()) != Some(proof)
+                || expected.provider.as_deref() != Some(cfg.provider.as_str())
+                || previous.evidence_sources() != &step.evidence_sources()[..2]
+                || policy.issuer != selection.issuer
+                || policy.audience != selection.audience
+                || !matches!(
+                    (issued.activity, expected.code.as_ref().map(LocalId::as_str)),
+                    (Activity::RequestPresentation, Some("verified"))
+                        | (Activity::OfferCredential, Some("issued"))
+                )
+            {
+                return Err(Error::Incompatible);
+            }
+        }
         Ok(Self {
             step: id.into(),
             operation: producer.reference.clone(),
