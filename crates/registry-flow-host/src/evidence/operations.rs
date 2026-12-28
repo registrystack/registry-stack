@@ -57,8 +57,7 @@ impl Profile {
             || wallet
                 && (op.recovery.settlement != Some(Settlement::ByKey)
                     || s.status_policy != StatusPolicy::NotChecked)
-            || self.horizon()?.timestamp() - Utc::now().timestamp()
-                < i64::from(op.recovery.window_seconds.get())
+            || self.horizon().is_err()
             || !c.read.operation_fields(op)
         {
             return Err(Error::Incompatible);
@@ -154,8 +153,13 @@ impl Profile {
         }
         let exchange = match mode {
             Mode::Dispatch if saved.is_none() => {
-                if available_until.timestamp() - Utc::now().timestamp()
-                    < owner.binding.recovery_seconds
+                // Late restarts can still observe or prevent on the old key.
+                // A new send requires the full promised receipt lifetime.
+                if (available_until - Utc::now()).num_seconds()
+                    < owner
+                        .binding
+                        .receipt_seconds
+                        .max(owner.binding.recovery_seconds)
                 {
                     return Err(Error::Denied);
                 }
