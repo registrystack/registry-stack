@@ -157,8 +157,10 @@ POSTGRES_TEST_COMMANDS = (
 )
 POSTGRES_TLS_ENTRYPOINT = PRODUCT_ROOT / "scripts/test-postgres-tls.sh"
 POSTGRES_TLS_TEST_COMMANDS = [
-    "cargo test --locked -p registry-breg --features postgres-tls-test --lib postgres::cancellation::tests:: "
-    '| tee "$cancellation_log"',
+    (
+        "cargo test --locked -p registry-breg --features postgres-tls-test --lib postgres::cancellation::tests:: "
+        '| tee "$cancellation_log"'
+    ),
     "cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls",
 ]
 CI_WORKFLOW = REPOSITORY_ROOT / ".github/workflows/ci.yml"

@@ -7581,7 +7581,7 @@ on:
         # One package set and feature set for each command builds the tools once.
         self.assertIn(
             f"registry_tools=( -p {' -p '.join(registry_tools)} "
-            f"--features {','.join(f'{tool}/postgres-test' for tool in registry_tools)} )",
+            f"--features \"{','.join(f'{tool}/postgres-test' for tool in registry_tools)}\" )",
             lanes.group(2),
         )
         packages = {
