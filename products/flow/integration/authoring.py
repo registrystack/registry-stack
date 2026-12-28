@@ -246,6 +246,8 @@ class Walkthrough:
             for path in (offered / "examples").glob("*.json"):
                 edit(path, "/example/v1alpha1", "/example/v1alpha2")
         with manifest.open("a", encoding="utf-8") as file:
+            if version == "v1alpha1" and provider.get("capabilityVersion") == 2:
+                file.write("\ncapabilityVersion: 2\n")
             file.write(f"\nconnections:\n  offered: {name}\n")
         report, _ = self.pair("public-export", "inspect offered")
         self.require("public-export", name in json.dumps(report), "export unavailable for discovery")

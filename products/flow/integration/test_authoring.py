@@ -16,7 +16,7 @@ FLOW_DIR = os.environ.get("FLOW_BIN_DIR")
 
 
 class InstalledAuthoring(unittest.TestCase):
-    def invoke(self, binary):
+    def invoke(self, binary, *options):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = root / DRIVER.name
@@ -24,7 +24,7 @@ class InstalledAuthoring(unittest.TestCase):
             outer = root / "outside"
             outer.mkdir()
             result = subprocess.run(
-                [sys.executable, "-IB", script, binary],
+                [sys.executable, "-IB", script, binary, *options],
                 cwd=root,
                 env={"HOME": str(outer), "FLOW_PRIVATE_TEST": "private-canary"},
                 capture_output=True,
@@ -51,6 +51,14 @@ class InstalledAuthoring(unittest.TestCase):
         self.assertIn("flow inspect permits --at permit_issue review --scaffold offices.review",
                       {r["command"] for r in report["runs"]})
         self.assertEqual(report["optional"], {"export": "omitted", "target": "omitted"})
+
+    @unittest.skipUnless(FLOW_DIR, "Set FLOW_BIN_DIR to run the installed CLI")
+    def test_renewal_export_discovers_declared_capabilities(self):
+        source = DRIVER.parents[1] / "examples/renewal/contracts/providers/breg.licensing.json"
+        code, report = self.invoke((Path(FLOW_DIR) / "flow").resolve(), "--export", source)
+        self.assertEqual(code, 0, report["failures"])
+        self.assertTrue(report["ok"])
+        self.assertIn("flow inspect offered", {r["command"] for r in report["runs"]})
 
 
 class EvidenceTests(unittest.TestCase):
