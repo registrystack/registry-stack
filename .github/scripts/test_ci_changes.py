@@ -883,6 +883,54 @@ class RustGateInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "Manifest profile validation"):
             self.assert_inventory(self.workflow)
 
+    def test_flow_carry_runs_alone_on_fresh_databases(self) -> None:
+        runner = "products/flow/scripts/test-host-carry.sh"
+        steps = self.workflow["jobs"]["rust-tests"]["steps"]
+        self.assertEqual(
+            [step.get("if") for step in steps if runner in step.get("run", "").splitlines()],
+            ["matrix.name == 'flow'"],
+        )
+        # Exercise the runner's database and test selection without starting Docker.
+        trace = r"""
+            docker() {
+                case "$1" in
+                    run) echo fixture ;;
+                    port) echo 127.0.0.1:12345 ;;
+                    exec) if [[ "$3" != pg_isready ]]; then echo "${*:3}" >&2; fi ;;
+                esac
+            }
+            cargo() {
+                echo "${FLOW_TEST_DATABASE_URL##*/} $*" >&2
+                echo "test result: ok. 1 passed; 0 failed"
+            }
+        """
+        script = (Path(__file__).resolve().parents[2] / runner).read_text(encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", trace + script], text=True, capture_output=True, check=True
+        )
+        expected = []
+        for database, test in (
+            ("endpoint", "changed_endpoint_must_not_strand_a_prior_run"),
+            ("projection", "changed_projection_must_not_strand_a_prior_run"),
+            ("original", "open_runs_require_the_original_installation"),
+            ("repeatable", "activation_rechecks_admission_under_repeatable_read"),
+        ):
+            expected.append(f"createdb -U postgres {database}")
+            if database == "repeatable":
+                expected.append(
+                    "psql -U postgres -v ON_ERROR_STOP=1 -c ALTER DATABASE repeatable "
+                    "SET default_transaction_isolation = 'repeatable read'"
+                )
+            expected.append(
+                f"{database} test --locked --manifest-path crates/registry-flow/Cargo.toml "
+                f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
+            )
+        self.assertEqual(result.stderr.splitlines(), expected)
+        # Cargo succeeds when a stale exact filter selects zero tests.
+        empty = trace.replace("1 passed", "0 passed")
+        result = subprocess.run(["bash", "-c", empty + script], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+
     def test_two_shell_commands_do_not_count_as_one(self) -> None:
         self.step("format")["run"] = "cargo fmt\n--check\n"
         with self.assertRaisesRegex(AssertionError, "Format"):

@@ -152,7 +152,9 @@ Run the installed host carry tests separately, each on a fresh loopback database
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --lib "bootstrap::carry::$TEST_NAME" -- --ignored --exact
 ```
 
-Repeat `open_runs_require_the_original_installation` on a fresh database with `default_transaction_isolation` set to `repeatable read` to check that activation takes its snapshot after waiting for admissions.
+On a fresh database with `default_transaction_isolation` set to `repeatable read`, set `TEST_NAME` to `activation_rechecks_admission_under_repeatable_read`. This test verifies that activation sees the newly admitted run after waiting for it, leaves it open and keeps the original installation active. It stops before the worker starts.
+
+To exercise the full worker at the same isolation level, repeat `open_runs_require_the_original_installation` on another fresh repeatable-read database. Concurrent worker polling can produce PostgreSQL serialization warnings during this run.
 
 For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. To exercise TLS and restore in the HTTP test, also set `FLOW_TEST_CA` and `FLOW_TEST_RESTORE_URL` to the CA file and another empty database respectively. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test. Set `FLOW_TEST_RETENTION=1` on the notification test to exercise two real 60-second retention periods.
 

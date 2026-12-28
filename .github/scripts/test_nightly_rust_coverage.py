@@ -49,6 +49,7 @@ class NightlyCoverageTests(unittest.TestCase):
             "platform": "platform",
             "mcp": "mcp",
             "manifest": "manifest-unit",
+            "flow": "flow",
             "breg": "breg",
             "casework": "casework",
             "scheduling": "scheduling",
