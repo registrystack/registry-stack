@@ -216,3 +216,23 @@ fn the_evidence_schema_closes_the_question_without_inline_material() {
         assert!(schema["properties"].get(field).is_none());
     }
 }
+
+#[test]
+fn status_may_use_a_distinct_private_reference_in_the_original_confirmed_filing() {
+    let mut op = operation("check-credential-status");
+    op["evidence"]["credential"] = json!("record");
+    op["requires"][2] =
+        json!({"group":"record","provider":"breg.source","operation":"read","field":"asset"});
+    assert!(valid(op.clone(), 2));
+    for (field, value) in [
+        ("provider", "breg.other"),
+        ("operation", "proposed"),
+        ("field", "applicant"),
+        ("field", "filing"),
+        ("group", "other"),
+    ] {
+        let mut bad = op.clone();
+        bad["requires"][2][field] = json!(value);
+        assert!(!valid(bad, 2), "{field}");
+    }
+}

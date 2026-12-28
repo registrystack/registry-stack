@@ -669,3 +669,64 @@ async fn native_evidence() {
         Observation::Invalid
     ));
 }
+
+fn private_config(kind: &str, until: &str, status: &str) -> Value {
+    let mut site = config(&fixture());
+    site["selection"]["issuer"] = json!("https://provider.example.org");
+    site["selection"]["audience"] = json!("urn:example:relying-party");
+    site["selection"]["maximumAgeSeconds"] = json!(180);
+    site["owner"] = site["selection"]["issuer"].clone();
+    site["question"] = json!("urn:example:requirement:holder-bound");
+    site["questionDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    site["read"]["bindingField"] = json!({"output":"binding","field":"subjectBinding"});
+    site["read"]["selectors"] = json!({"filingRef":{"output":"given","field":"given"}});
+    site["operations"] = json!({"purpose":"urn:example:purpose:demonstration",
+        "generation":digest(&json!("test-v1")).unwrap(),
+        "availableUntil":Utc::now().timestamp()+1800});
+    if kind == "status" {
+        site["selection"]["credential"] = json!("record");
+        site["selection"]["statusPolicy"] = json!(status);
+        site["read"]["selectors"]["credentialRef"] = json!({"output":"family","field":"family"});
+    } else {
+        for key in ["selection", "operations"] {
+            site[key]["channel"] = json!("portal");
+            site[key]["expirySeconds"] = json!(300);
+        }
+        if kind == "offer" {
+            site["selection"]["until"] = json!(until);
+        }
+    }
+    site
+}
+
+#[test]
+fn operations_require_exact_grants_and_a_separate_authenticated_participant() {
+    let approved = private_config("offer", "issued", "required");
+    let site: Config = serde_json::from_value(approved.clone()).unwrap();
+    let mut op = plan(&config(&fixture())).contracts["verifier"].operations["check"][0].clone();
+    let mut raw = serde_json::to_value(&op).unwrap();
+    raw["activity"] = json!("offer-credential");
+    raw["evidence"] = approved["selection"].clone();
+    raw["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"business-key",
+        "maximumAttempts":2,"retryDelaySeconds":2,"windowSeconds":600,"evidenceSeconds":900,
+        "reconciliationIntervalSeconds":5});
+    raw["outputs"] =
+        json!({"status":{"type":"code","basis":"confirmed","codes":["issued","offer-expired"]}});
+    op = serde_json::from_value(raw.clone()).unwrap();
+    check_contract(&site, &op, "evidence.authority").unwrap();
+    assert_eq!(scopes(&op), &["evidence:operate"]);
+    for (key, value) in [
+        ("channel", json!("other")),
+        ("expirySeconds", json!(301)),
+        ("availableUntil", json!(1)),
+    ] {
+        let mut wrong = approved.clone();
+        wrong["operations"][key] = value;
+        let config: Config = serde_json::from_value(wrong).unwrap();
+        assert!(check_contract(&config, &op, "evidence.authority").is_err());
+    }
+    raw["recovery"]["settlement"] = json!("after-cutoff");
+    raw["recovery"]["protection"] = json!("acceptance-deadline");
+    let unsupported: Operation = serde_json::from_value(raw).unwrap();
+    assert!(check_contract(&site, &unsupported, "evidence.authority").is_err());
+}
