@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Explicit statistical release mutations through the maintained HTTP client.
 
-use std::path::Path;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 
 use registry_breg::statistics::{ReleaseStatus, ReleaseVersionHeader, WithdrawalReason};
 use registry_breg_client::{
     BRegIdempotencyKey, BRegReleaseStatus, BRegWithdrawalReason, BaseRegistryClient,
-    BaseRegistryClientConfig, BaseRegistryClientError, BearerToken,
+    BaseRegistryClientConfig, BaseRegistryClientError, BearerToken, TokenError, TokenProvider,
 };
 use reqwest::Url;
 
@@ -45,6 +48,36 @@ pub(crate) struct StatisticsWithdrawRequest<'a> {
     pub idempotency_key: &'a str,
 }
 
+impl From<BaseRegistryClientError> for StatisticsLifecycleError {
+    fn from(error: BaseRegistryClientError) -> Self {
+        match error {
+            BaseRegistryClientError::Token(_) => Self::Token,
+            error => Self::Client(error),
+        }
+    }
+}
+
+/// The access-token file, opened when the client sends a request. The client
+/// checks the request first, so a malformed one leaves the file unread.
+struct TokenFile(PathBuf);
+
+impl TokenProvider for TokenFile {
+    // The signature `#[async_trait]` gives this method.
+    fn bearer_token<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> Pin<Box<dyn Future<Output = Result<BearerToken, TokenError>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let token = read_access_token(&self.0)
+            // new-code: allow(discarded-cause): the only cause is the unreadable token file, and this refusal says so
+            .map_err(|_| TokenError::Unavailable)
+            .and_then(BearerToken::new);
+        Box::pin(std::future::ready(token))
+    }
+}
+
 pub(crate) fn publish(
     posture: registry_platform_config::DeclaredPosture,
     request: StatisticsPublishRequest<'_>,
@@ -61,7 +94,7 @@ pub(crate) fn publish(
             request.profile,
             &key,
         ))
-        .map_err(StatisticsLifecycleError::Client)?;
+        .map_err(StatisticsLifecycleError::from)?;
     decode_publish_header(
         response.value.as_bytes(),
         request.dataset,
@@ -87,7 +120,7 @@ pub(crate) fn withdraw(
             request.profile,
             &key,
         ))
-        .map_err(StatisticsLifecycleError::Client)?;
+        .map_err(StatisticsLifecycleError::from)?;
     decode_withdraw_header(
         response.value.as_bytes(),
         request.dataset,
@@ -104,16 +137,14 @@ fn client_and_runtime(
 ) -> Result<(BaseRegistryClient, tokio::runtime::Runtime), StatisticsLifecycleError> {
     let base_url = Url::parse(breg_url).map_err(|_| StatisticsLifecycleError::BRegUrl)?;
     let config = BaseRegistryClientConfig::new(base_url, crate::peer_policy(posture))
-        .with_user_agent(STATISTICS_USER_AGENT);
+        .with_user_agent(STATISTICS_USER_AGENT)
+        .with_token_provider(Arc::new(TokenFile(access_token_file.to_owned())));
     let client = BaseRegistryClient::new(config).map_err(|_| StatisticsLifecycleError::BRegUrl)?;
-    let token =
-        read_access_token(access_token_file).map_err(|_| StatisticsLifecycleError::Token)?;
-    let token = BearerToken::new(token).map_err(|_| StatisticsLifecycleError::Token)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| StatisticsLifecycleError::Runtime)?;
-    Ok((client.with_bearer_token(token), runtime))
+    Ok((client, runtime))
 }
 
 fn decode_header(bytes: &[u8]) -> Result<ReleaseVersionHeader, StatisticsLifecycleError> {
@@ -309,5 +340,88 @@ mod tests {
                 Err(StatisticsLifecycleError::Response)
             ));
         }
+    }
+
+    /// A malformed selector is refused before the token file is opened and
+    /// before anything reaches BReg.
+    #[test]
+    fn selectors_are_checked_before_the_token_file_and_the_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let breg_url = format!("http://{}", listener.local_addr().unwrap());
+        let directory = tempfile::tempdir().unwrap();
+        let absent = directory.path().join("absent-token");
+        let posture = registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Development,
+            source: registry_platform_config::PostureSource::Flag,
+        };
+        let publish = |dataset: &str, period: &str, profile: &str| {
+            publish(
+                posture,
+                StatisticsPublishRequest {
+                    breg_url: &breg_url,
+                    access_token_file: &absent,
+                    dataset,
+                    period,
+                    status: BRegReleaseStatus::Final,
+                    profile,
+                    idempotency_key: "release-1",
+                },
+            )
+            .unwrap_err()
+        };
+        let withdraw = |dataset: &str, period: &str, version: u64, profile: &str| {
+            withdraw(
+                posture,
+                StatisticsWithdrawRequest {
+                    breg_url: &breg_url,
+                    access_token_file: &absent,
+                    dataset,
+                    period,
+                    version,
+                    reason: BRegWithdrawalReason::ComputationError,
+                    profile,
+                    idempotency_key: "release-1",
+                },
+            )
+            .unwrap_err()
+        };
+        for (dataset, period, profile) in [
+            ("Not a dataset", "2025-01", "publisher"),
+            ("births", "2025/01", "publisher"),
+            ("births", "2025-01", ""),
+        ] {
+            for error in [
+                publish(dataset, period, profile),
+                withdraw(dataset, period, 1, profile),
+            ] {
+                assert!(
+                    matches!(error, StatisticsLifecycleError::Client(_)),
+                    "{dataset} {period} {profile}: {error:?}"
+                );
+            }
+        }
+        for version in [0, i64::MAX as u64 + 1] {
+            let error = withdraw("births", "2025-01", version, "publisher");
+            assert!(
+                matches!(error, StatisticsLifecycleError::Client(_)),
+                "{version}: {error:?}"
+            );
+        }
+        // Well-formed selectors get as far as the absent token file.
+        for error in [
+            publish("births", "2025-01", "publisher"),
+            withdraw("births", "2025-01", 1, "publisher"),
+        ] {
+            assert!(
+                matches!(error, StatisticsLifecycleError::Token),
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "nothing connected"
+        );
     }
 }
