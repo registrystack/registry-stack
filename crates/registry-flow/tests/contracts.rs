@@ -179,3 +179,31 @@ fn authenticated_wake_only_accepts_a_delivery_identifier() {
     assert_eq!(schema["properties"]["eventId"]["format"], "uuid");
     assert_eq!(schema["required"], serde_json::json!(["eventId"]));
 }
+
+#[test]
+fn operator_calendar_history_has_a_bounded_date_cursor_and_no_run_payload() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let path = &api["paths"]["/v1/schedules/history"]["post"];
+    assert_eq!(path["operationId"], "scheduleHistory");
+    let schemas = &api["components"]["schemas"];
+    let request = &schemas["ScheduleQuery"];
+    assert_eq!(request["additionalProperties"], false);
+    assert_eq!(request["required"], serde_json::json!(["scheduleId"]));
+    let slots = &schemas["ScheduleHistory"]["properties"]["slots"];
+    assert_eq!(slots["maxItems"], 64);
+    let slot = &schemas["HistorySlot"]["properties"];
+    for field in [
+        "localDate",
+        "offsetSeconds",
+        "outcome",
+        "blockingRun",
+        "nextAction",
+    ] {
+        assert!(slot.get(field).is_some(), "{field}");
+    }
+    for field in ["input", "output", "receipt", "subject"] {
+        assert!(slot.get(field).is_none());
+    }
+}
