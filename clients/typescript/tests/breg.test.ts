@@ -142,6 +142,74 @@ test('BReg looks up the original command as a read on the same Action route', as
   ])
 })
 
+test('BReg classifies Action calls by the fields with JSON values', async () => {
+  const command = { input, preconditions: { contactId: { ifMatch: '"revision-1"' } } }
+  const requests: unknown[] = []
+  const client = make(Client, {
+    baseUrl: 'https://registry.example.org',
+    writeIdempotencyKey: () => 'new-write',
+    fetch: async (_url, request, operation) => {
+      requests.push([operation?.mutating, new Headers(request?.headers).get('idempotency-key'),
+        JSON.parse(String(request?.body))])
+      return json({ action: 'update-contact-email', applicationId: id,
+        results: { 'contact-email': { recordType: 'contact', recordId: id, revision: 2 } } })
+    },
+  })
+  const operation = 'actions.update-contact-email.invoke'
+  await client.call(operation, { body: { ...command, observeReceipt: undefined, lookupReceipt: undefined } })
+  await client.call(operation, { body: { lookupReceipt: undefined, observeReceipt: command, input: undefined }, idempotencyKey: 'original' })
+  await client.call(operation, { body: { observeReceipt: undefined, lookupReceipt: command }, idempotencyKey: 'original' })
+  assert.deepEqual(requests, [
+    [true, 'new-write', command],
+    [false, 'original', { observeReceipt: command }],
+    [false, 'original', { lookupReceipt: command }],
+  ])
+})
+
+test('BReg refuses missing receipt commands before acquiring a token or choosing a write key', async () => {
+  const calls: string[] = []
+  const client = make(Client, {
+    baseUrl: 'https://registry.example.org',
+    token: () => { calls.push('token'); return 'fixture' },
+    writeIdempotencyKey: () => { calls.push('write'); return 'new-write' },
+    fetch: async () => { calls.push('fetch'); return new Response(null, { status: 503 }) },
+  })
+  for (const field of ['lookupReceipt', 'observeReceipt']) {
+    for (const body of [
+      { [field]: undefined },
+      { [field]: undefined, input: undefined },
+      { [field]: undefined, input: null },
+      { [field]: undefined, input: { toJSON: () => undefined } },
+      { [field]: null, input },
+      { [field]: { toJSON: () => undefined } },
+      Object.defineProperty({ input }, field, { value: { input } }),
+      Object.create({ [field]: { input } }, { input: { value: input, enumerable: true } }),
+    ]) {
+      await assert.rejects(client.call('actions.update-contact-email.invoke', { body, idempotencyKey: 'original' }), TypeError)
+    }
+  }
+  assert.deepEqual(calls, [])
+})
+
+test('BReg preserves a receipt-absent observation without retrying the Action', async () => {
+  let requests = 0
+  const client = make(Client, {
+    baseUrl: 'https://registry.example.org',
+    fetch: async () => {
+      requests++
+      return new Response(JSON.stringify({
+        code: 'action.receipt-absent', type: 'https://id.registrystack.org/problems/registry-breg/action/receipt-absent',
+        title: 'Conflict', status: 409, detail: 'No receipt was held.', traceId: '1'.repeat(32),
+      }), { status: 409, headers: { 'Content-Type': 'application/problem+json' } })
+    },
+  })
+  const command = { input, preconditions: { contactId: { ifMatch: '"revision-1"' } } }
+  await assert.rejects(client.call('actions.update-contact-email.invoke', {
+    body: { observeReceipt: command }, idempotencyKey: 'original',
+  }), { status: 409, kind: 'refused', code: 'action.receipt-absent', outcomeUnknown: false })
+  assert.equal(requests, 1)
+})
+
 test('the static BReg client permits observation but refuses unadvertised settlement before dispatch', async () => {
   const operation = 'actions.update-contact-email.invoke'
   const command = { input, preconditions: { contactId: { ifMatch: '"revision-1"' } } }
@@ -223,6 +291,14 @@ test('BReg distinguishes receipt observation from settlement and never chooses a
   }))
   const observe = { observeReceipt: command }
   const settle = { settleReceipt: command }
+  for (const body of [
+    { settleReceipt: undefined }, { settleReceipt: null }, { settleReceipt: [] },
+    { settleReceipt: { toJSON: () => undefined } },
+    Object.defineProperty({ input }, 'settleReceipt', { value: command }),
+    Object.create(settle, { input: { value: input, enumerable: true } }),
+  ]) {
+    await assert.rejects(client.call(operation, { body, idempotencyKey: 'chosen' }), TypeError)
+  }
   for (const body of [observe, settle]) {
     await assert.rejects(client.call(operation, { body }), /original idempotency key/u)
     await assert.rejects(client.call(operation,
@@ -231,9 +307,9 @@ test('BReg distinguishes receipt observation from settlement and never chooses a
   assert.equal(tokens, 0)
   assert.deepEqual(sent, [])
   const original = { query: { accessProfile: 'directory-editor' }, idempotencyKey: 'chosen' }
-  await assert.rejects(client.call(operation, { ...original, body: observe }),
+  await assert.rejects(client.call(operation, { ...original, body: { ...observe, settleReceipt: undefined } }),
     { status: 409, code: 'action.receipt-absent', outcomeUnknown: false })
-  await assert.rejects(client.call(operation, { ...original, body: settle }),
+  await assert.rejects(client.call(operation, { ...original, body: { ...settle, observeReceipt: undefined } }),
     { kind: 'unreachable', outcomeUnknown: true, idempotencyKey: 'chosen' })
   assert.deepEqual(sent, [[false, 'chosen', observe], [true, 'chosen', settle]])
   const result = await client.call(operation, { ...original, body: settle })

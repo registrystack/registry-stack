@@ -392,6 +392,10 @@ client.invoke('update-contact-email', input, { preconditions: { anotherId: { ifM
 client.call('actions.update-contact-email.invoke', { body: command })
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command }, idempotencyKey: 'original' })
 client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error an observation also requires the original key
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command } })
+// @ts-expect-error an observation cannot also look up a receipt
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, lookupReceipt: command }, idempotencyKey: 'original' })
 // @ts-expect-error the project contract does not advertise settlement
 client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
 // @ts-expect-error a receipt lookup requires the original key
@@ -400,6 +404,22 @@ client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: comm
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: { input } }, idempotencyKey: 'original' })
 // @ts-expect-error a lookup cannot also invoke the Action
 client.call('actions.update-contact-email.invoke', { body: { ...command, lookupReceipt: command }, idempotencyKey: 'original' })
+`)
+})
+
+test('a lookup-only Action does not acquire an observation operation', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
+  const action = source.paths['/v1/actions/update-contact-email'].post
+  action.requestBody.content['application/json'].schema.oneOf.pop()
+  checkGeneratedTypes(JSON.stringify(source), `
+declare const client: Client
+const input = { contactId: 'contact', email: 'alice@example.org' }
+const command = { input, preconditions: { contactId: { ifMatch: 'condition' } } }
+client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error this Action supports only lookup
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error this Action does not advertise settlement either
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
 `)
 })
 
@@ -438,6 +458,17 @@ test('a BReg receipt lookup must wrap the same command under a required key', ()
   observe.properties.observeReceipt = original
   action.parameters = action.parameters.filter((entry: { name: string }) => entry.name.toLowerCase() !== 'idempotency-key')
   assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup needs a required Idempotency-Key/u)
+})
+
+test('a BReg settlement must wrap exactly the original Action command once', () => {
+  const source = JSON.parse(settlementSource())
+  const branches = source.paths['/v1/actions/update-contact-email'].post.requestBody.content['application/json'].schema.oneOf
+  const settle = branches.find((branch: { properties?: { settleReceipt?: unknown } }) => branch.properties?.settleReceipt)
+  branches.push(settle)
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt/u)
+  branches.pop()
+  settle.properties.settleReceipt = { type: 'string' }
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup must wrap the Action command/u)
 })
 
 test('availability requires the selected reference to be non-null and allows other references to be null', () => {

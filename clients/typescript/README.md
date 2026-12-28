@@ -782,6 +782,16 @@ An observation can return 409 `action.receipt-absent` while the original
 write is still in flight. A read's `outcomeUnknown: false` describes the read
 alone. The write may still commit.
 
+The static minimal and facility clients support lookup and observation.
+For settlement, check that the Action advertises `settleReceipt` in the
+selected profile's live `GET /openapi.json`. Generate the register module
+from that document with [`generate.ts --breg`](#generate-build-and-test).
+
+Use `body: { settleReceipt: command }` only when authorized to prevent a first
+write. Settlement spends the original key and returns the committed receipt
+or `{ settlement: 'prevented' }`. If its outcome is unknown, repeat that
+exact settlement with the same key.
+
 An exact replay of a BReg write returns its retained receipt. A changed
 request under the same key receives 409 `idempotency.key-reused`. Use a new
 key if you recompute the input and start a new write.
@@ -910,22 +920,6 @@ remains a refusal.
 `invoke` takes Actions that apply at once. Use `proposals.start` to start a
 Proposal Action. If an untyped caller passes a reviewed Action
 to `invoke`, it gets a fixed message pointing to proposals before dispatch.
-
-For an immediate Action that supports receipt lookup, use `call` on its
-original operation with the same access profile, command, target conditions
-and `idempotencyKey`. Use `{ observeReceipt: command }` to check the current
-receipt. An absent receipt leaves the original command open.
-
-The static minimal and facility clients support `lookupReceipt` and
-`observeReceipt`. For settlement, check that the Action advertises
-`settleReceipt` in the caller's live `GET /openapi.json` for the selected
-profile. Generate the register module from that document with
-[`generate.ts --breg`](#generate-build-and-test).
-
-Use `{ settleReceipt: command }` only when authorized to prevent a first write.
-This spends the key and returns either the committed receipt or
-`{ settlement: 'prevented' }`. If the result is unknown, repeat that exact
-settlement and keep the original key.
 
 ```ts
 const input = { contactId, email: 'alice@example.org' }
