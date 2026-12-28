@@ -36,6 +36,7 @@ from ci_changes import (
     BREG_CONTRACTS_LANES,
     BREG_POSTGRES_SHARDS,
     JOURNEY_BINARY_CONSUMERS,
+    BREG_ENGINE_LANE,
     BREG_REVIEW_LANES,
     BREG_TUTORIAL_INPUTS,
     CASEWORK_TUTORIAL_INPUTS,
@@ -2051,6 +2052,30 @@ class CiChangesTest(unittest.TestCase):
                         for run in row["runs"] if "registry-breg" in run["packages"]
                     ]
                     self.assertEqual([features.split(",")], owners)
+
+    def test_the_engine_tests_run_once_wherever_the_breg_lanes_do(self) -> None:
+        # The lane runs what the Rust job runs for the package on its own.
+        (step,) = (
+            step for step in self.workflow_jobs["breg-contracts"]["steps"]
+            if BREG_ENGINE_LANE in str(step.get("if"))
+        )
+        self.assertEqual(f"matrix.lane == '{BREG_ENGINE_LANE}'", step["if"])
+        ((run,),) = (row["runs"] for row in rust_test_matrix(("registry-breg",)))
+        self.assertEqual(test_commands(run, False, self.metadata), [shlex.split(step["run"])])
+        self.assertNotIn(BREG_ENGINE_LANE, BREG_CONTRACTS_LANES)
+        owners = set()
+        paths = [f"crates/{package}/src/lib.rs" for package in sorted(self.workspace.package_names)]
+        for path in (*paths, "products/registry-record/fixtures/cross-product/semantic-gold.json"):
+            for pull_request in (True, False):
+                with self.subTest(path=path, pull_request=pull_request):
+                    outputs = classify(self.workspace, (path,), pull_request=pull_request)
+                    lane = BREG_ENGINE_LANE in outputs["breg_contracts_lanes"]
+                    if not outputs["breg_contracts"]:
+                        self.assertFalse(lane)
+                        continue
+                    self.assertNotEqual(lane, "registry-breg" in outputs["rust_packages"])
+                    owners.add(lane)
+        self.assertEqual({True, False}, owners)
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (

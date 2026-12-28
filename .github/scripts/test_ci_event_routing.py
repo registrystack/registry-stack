@@ -3,23 +3,27 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import textwrap
 from typing import Any
 import unittest
+from unittest import mock
 import zipfile
 
 from ci_changes import (
-    BREG_CONTRACTS_LANES, BREG_REVIEW_LANES, RSTACK_DEV_HOST_PACKAGES, RUST_TEST_PARTS, Workspace, classify,
+    BREG_CONTRACTS_LANES, BREG_ENGINE_LANE, BREG_REVIEW_LANES, RSTACK_DEV_HOST_PACKAGES,
+    RUST_TEST_PARTS, Workspace, classify,
 )
 from ci_event_routing import route, select_event, selection_outputs, write_record
 from ci_evidence import (
-    EvidenceError, collect, collect_queue_runs, proofs, queue_chain,
+    MAX_AGE, TIME_FORMAT, EvidenceError, collect, collect_queue_runs, proofs, queue_chain,
 )
 from ci_workflow import Workflow
 
@@ -721,6 +725,11 @@ class ReusedRunTest(RoutingRepository):
         subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
         self.git("remote", "add", "origin", str(self.origin))
         self.runs: list[dict[str, Any]] = []
+        # Each run starts at this moment, until a test moves it.
+        self.clock = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        clock = mock.patch("ci_evidence.now", lambda: self.clock)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.records: dict[int, Any] = {}
         self.artifacts: dict[int, dict[str, Any]] = {}
         self.jobs: dict[int, list[tuple[str, str]]] = {}
@@ -809,7 +818,7 @@ class ReusedRunTest(RoutingRepository):
         self.runs.append({
             "id": run_id, "path": CI_YML, "event": "pull_request", "head_sha": head,
             "head_branch": "topic", "head_repository": {"id": 5}, "status": "completed",
-            "conclusion": conclusion,
+            "conclusion": conclusion, "created_at": self.clock.strftime(TIME_FORMAT),
         })
         if self.record is not None:
             self.records[run_id] = self.record
@@ -848,7 +857,7 @@ class ReusedRunTest(RoutingRepository):
         self.assertEqual({"include": []}, queued["rust_matrix"])
         # The queue's own record names nothing it did not run.
         self.assertEqual([], self.record["executes"])
-        self.assertEqual(sorted(supplied[1]), self.record["inherits"])
+        self.assertEqual(sorted(supplied[1]), sorted(self.record["inherits"]))
 
     def test_the_queue_adds_the_heavy_tier_to_an_ordinary_review(self) -> None:
         head = self.push_topic({BREG: "change\n"})
@@ -917,6 +926,37 @@ class ReusedRunTest(RoutingRepository):
         self.assertEqual(list(BREG_CONTRACTS_LANES), queued["breg_contracts_lanes"])
         self.assertFalse(queued["docs"])
 
+    def test_passing_work_on_does_not_renew_it(self) -> None:
+        start = self.clock
+        tests = "rust-tests[registry-breg]"
+        self.review(self.push_topic({BREG: "change\n"}), 1)
+        self.clock = start + timedelta(days=4)
+        self.review(self.push_topic({DOCS: "one\n"}), 2)
+        # The second run did the docs itself, and names when the first one ran.
+        self.assertEqual(start.strftime(TIME_FORMAT), self.records[2]["inherits"][tests])
+        self.assertIn("docs", self.records[2]["executes"])
+        self.clock = start + MAX_AGE
+        kept, supplied = self.run_event(*self.next_review({RENDER: "one\n"}))
+        self.assertIn(tests, supplied[2])
+        self.assertEqual(start.strftime(TIME_FORMAT), self.record["inherits"][tests])
+        self.clock += timedelta(seconds=1)
+        repeated, supplied = self.run_event(*self.next_review({RENDER: "two\n"}))
+        self.assertIn("registry-breg", repeated["rust_packages"])
+        self.assertTrue(repeated["breg_contracts"])
+        # Its own work is three days old, so it still stands.
+        self.assertEqual({"docs"}, set(supplied[2]) & {"docs", tests})
+        self.assertFalse(repeated["docs"])
+
+    def next_review(self, files: dict[str, str]) -> tuple[str, dict[str, Any], str]:
+        head = self.push_topic(files)
+        return "pull_request", self.pull_request(head), self.merge(head)
+
+    def test_the_record_expires_with_the_work_it_names(self) -> None:
+        [days] = re.findall(
+            r"name: ci-selection\n(?: {10}.*\n)*? {10}retention-days: (\d+)\n", WORKFLOW_TEXT
+        )
+        self.assertEqual(MAX_AGE, timedelta(days=int(days)))
+
     def test_evidence_that_does_not_match_is_refused(self) -> None:
         head = self.push_topic({BREG: "change\n"})
         self.review(head, 1, "ci:full")
@@ -937,7 +977,10 @@ class ReusedRunTest(RoutingRepository):
             "another artifact": ({}, {}, {"name": "ci-binaries"}),
             "artifact of another run": ({}, {}, {"workflow_run": {"id": 2}}),
             "too large": ({}, {}, {"size_in_bytes": 1 << 30}),
-            "unknown schema": ({}, {"schema": "registry-stack-ci-selection/v2"}, {}),
+            "unknown schema": ({}, {"schema": "registry-stack-ci-selection/v1"}, {}),
+            "no start": ({"created_at": None}, {}, {}),
+            "malformed start": ({"created_at": "yesterday"}, {}, {}),
+            "too old": ({"created_at": "2026-01-01T00:00:00Z"}, {}, {}),
             "record of another run": ({}, {"run_id": 2}, {}),
             "record of another pull request": ({}, {"pull_request": 13}, {}),
             "record of the queue": ({}, {"event": "merge_group"}, {}),
@@ -949,6 +992,9 @@ class ReusedRunTest(RoutingRepository):
             "no work": ({}, {"executes": None}, {}),
             "malformed work": ({}, {"executes": [1]}, {}),
             "malformed inheritance": ({}, {"inherits": "all"}, {}),
+            "inheritance without times": ({}, {"inherits": ["docs"]}, {}),
+            "inheritance without a time": ({}, {"inherits": {"docs": None}}, {}),
+            "inheritance from the future": ({}, {"inherits": {"docs": "2099-01-01T00:00:00Z"}}, {}),
             "renamed work": ({}, {"executes": ["old-name", "old-name[lane]"]}, {}),
         }
         for reason, (run_change, record_change, artifact_change) in refused.items():
@@ -1125,7 +1171,9 @@ class ReusedRunTest(RoutingRepository):
             "runs": [{
                 "run_id": 1, "head": head, "record": self.records[1],
                 "conclusion": "failure", "jobs": self.jobs[1],
+                "created_at": self.runs[0]["created_at"],
             }],
+            "collected_at": self.clock.strftime(TIME_FORMAT),
         }
         self.assertEqual([], proofs(self.repo, evidence, "merge_group", self.base))
         evidence["event"] = "pull_request"
@@ -1219,6 +1267,25 @@ class ReusedRunTest(RoutingRepository):
         head = self.push_topic({"crates/registry-casework/src/lib.rs": "change\n"})
         self.assertTrue(self.review(head, 3)[0]["casework_postgres"])
 
+    def test_a_change_beside_the_engine_runs_its_tests_again(self) -> None:
+        casework = "crates/registry-casework/src/lib.rs"
+        outputs, _ = self.review(self.push_topic({casework: "change\n"}), 1)
+        self.assertNotIn("registry-breg", outputs["rust_packages"])
+        self.assertIn(BREG_ENGINE_LANE, outputs["breg_contracts_lanes"])
+        # With the engine in the same pull request, its Rust job has this work.
+        outputs, _ = self.review(self.push_topic({BREG: "change\n"}), 2)
+        self.assertIn("registry-breg", outputs["rust_packages"])
+        self.assertNotIn(BREG_ENGINE_LANE, outputs["breg_contracts_lanes"])
+        outputs, _ = self.review(self.push_topic({casework: "again\n"}), 3)
+        self.assertIn("registry-breg", outputs["rust_packages"])
+
+    def test_a_ci_edit_of_the_breg_lanes_runs_each_of_them(self) -> None:
+        outputs, _ = self.review(self.push_topic({CI_YML: edit_job("breg-contracts")}), 1)
+        self.assertNotIn("registry-breg", outputs["rust_packages"])
+        self.assertEqual(
+            [*BREG_CONTRACTS_LANES, BREG_ENGINE_LANE], outputs["breg_contracts_lanes"]
+        )
+
     def test_a_ci_edit_runs_the_tests_that_check_its_shape(self) -> None:
         for number, (job, expected) in enumerate((
             ("breg-postgres-18", {"breg_contracts", "breg_postgres_18"}),
@@ -1267,7 +1334,9 @@ class ReusedRunTest(RoutingRepository):
             "event": "merge_group", "pull_request": 12, "head": head,
             "runs": [{
                 "run_id": 1, "head": head, "record": self.records[1], "conclusion": "success",
+                "created_at": self.runs[0]["created_at"],
             }],
+            "collected_at": self.clock.strftime(TIME_FORMAT),
         }
         for name, event in (
             ("push", {"before": self.base}),
@@ -1296,6 +1365,8 @@ class ReusedRunTest(RoutingRepository):
     # --- The workflow --------------------------------------------------------
 
     def test_the_workflow_steps_carry_the_evidence(self) -> None:
+        # The steps below read the real clock.
+        self.clock = datetime.now(timezone.utc)
         changes = WORKFLOW.jobs["changes"].text
         self.assertIn("    permissions:\n      actions: read\n      contents: read\n    outputs:\n", changes)
         find = changes.split("      - name: Find the earlier runs of this change\n", 1)[1]
