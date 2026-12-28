@@ -635,10 +635,18 @@ impl Flow {
                             )
                             .await?;
                         }
-                        tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
+                        // A v2 command already marked its entire eligible set,
+                        // including when every check coalesced with a live lease.
+                        // Reserve the legacy signal for unmaterialized commands.
+                        let reason = if v2 { "rechecking" } else { "reconciling" };
+                        tx.execute(
+                            "UPDATE flow_runs SET generation=$2,interrupted=false,
                         started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
-                        check_expected_at=NULL,wait_revision=NULL,state='running',reason='reconciling'
-                        WHERE run_id=$1",&[&run,&generation,&start]).await?;
+                        check_expected_at=NULL,wait_revision=NULL,state='running',reason=$4
+                        WHERE run_id=$1",
+                            &[&run, &generation, &start, &reason],
+                        )
+                        .await?;
                     }
                     Action::Cancel | Action::Withdraw => {
                         // The checked end and its output may already have been
@@ -853,14 +861,16 @@ fn select(inspect: bool) -> String {
             'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
             'handed',e.first_handed_at IS NOT NULL,
             'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','recheck')
-                AND (e.reason <> 'unknown' OR e.next_check IS NULL),
-            'rechecking',e.reason IS NOT DISTINCT FROM 'recheck',
+                AND e.reason NOT LIKE 'recheck:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
+            'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {
         ""
     };
-    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
+    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,
+    CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
+    r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.stopping,p.version,p.closed,r.output,r.interpreter_version,
     ({}) AS upgrade_hold,

@@ -47,6 +47,21 @@ def occurrence_sms(root):
     return journey
 
 
+def restart_after_loss(worker, next_worker, evidence, gateway, service):
+    wait_for(lambda: evidence.counts()["report-read"] >= 1, 60)
+    if evidence.hold_reports:
+        # Keep polling on schedule while the relay withholds reports. Only
+        # the original send deadline should elapse during this wait.
+        [(msg, _)] = wait_for(lambda: gateway.requests, 60)
+        expires = datetime.fromisoformat(delivery.message(service, msg)["expiresAt"])
+        wait_for(lambda: datetime.now(timezone.utc) >= expires, 65)
+    worker.close()
+    reports_before_restart = evidence.counts()["report-read"]
+    evidence.hold_reports = False
+    worker.enter_context(next_worker)
+    return reports_before_restart
+
+
 def exercise(args, case, *, occurrences=False):
     if not __debug__:
         raise RuntimeError("tests require Python assertions")
@@ -96,17 +111,8 @@ def exercise(args, case, *, occurrences=False):
 
         def restart():
             nonlocal reports_before_restart
-            wait_for(lambda: evidence.counts()["report-read"] >= 1, 60)
-            worker.close()
-            reports_before_restart = evidence.counts()["report-read"]
-            if occurrences:
-                # The worker lost both the send reply and the first report.
-                # Hold the restart until the original send permission has ended.
-                [(msg, _)] = wait_for(lambda: gateway.requests, 60)
-                expires = datetime.fromisoformat(delivery.message(service, msg)["expiresAt"])
-                wait_for(lambda: datetime.now(timezone.utc) >= expires, 65)
-                evidence.hold_reports = False
-            worker.enter_context(hosted.serving(host.command, env, host.origin))
+            reports_before_restart = restart_after_loss(
+                worker, hosted.serving(host.command, env, host.origin), evidence, gateway, service)
 
         def observe(admission):
             [(msg, text)] = wait_for(lambda: gateway.requests, 60)

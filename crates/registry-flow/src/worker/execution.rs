@@ -348,8 +348,9 @@ async fn historical_acceptance(
     a: &Attempt,
     observation: &Observation,
     now: DateTime<Utc>,
+    stopping: bool,
 ) -> Result<Option<Acceptance>> {
-    if a.mode != Mode::Lookup
+    if !(a.mode == Mode::Lookup || stopping && a.mode == Mode::Close)
         || a.binding.kind != Kind::Notification
         || a.request.call["evidence"] != "delivered"
         || a.acceptance.is_some()
@@ -415,8 +416,20 @@ fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
     changed
 }
 
+// Stamp a pending check when its first lease is claimed. A takeover keeps
+// the original stamp. After a refusal, a new check necessarily starts at
+// or after the refused lease's epoch.
+fn recheck_epoch(effect: &Row) -> Option<i64> {
+    effect
+        .get::<_, Option<&str>>("reason")?
+        .strip_prefix("recheck:")?
+        .parse::<i64>()
+        .ok()
+        .filter(|epoch| *epoch >= 0 && *epoch <= effect.get::<_, i64>("lease_epoch"))
+}
+
 fn marked(effect: &Row) -> bool {
-    effect.get::<_, Option<&str>>("reason") == Some("recheck")
+    effect.get::<_, Option<&str>>("reason") == Some("recheck") || recheck_epoch(effect).is_some()
 }
 
 // The execution keeps the actual hold reasons. The effect carries one
@@ -434,11 +447,13 @@ pub(crate) async fn mark_rechecks(
     let rows = tx.query(
         "SELECT *, recovery_until<=clock_timestamp() AS expired FROM flow_effects e
          WHERE run_id=$1 AND occurrence_id IS NOT NULL AND disposition IS NULL
-           AND reason IS DISTINCT FROM 'recheck'
            AND NOT EXISTS (SELECT 1 FROM flow_effect_conflicts c WHERE c.run_id=$1 AND c.step=e.step)",
         &[&run],
     ).await?;
     for e in rows {
+        if marked(&e) {
+            continue;
+        }
         let request = checked_request(&e, run)?;
         let key = &request.step;
         let op = request.selected(plan).ok_or(Error::Incompatible)?;
@@ -693,7 +708,8 @@ impl Flow {
             let pending: bool = tx
                 .query_one(
                     "UPDATE flow_runs SET reason=NULL WHERE run_id=$1 RETURNING
-                 NOT EXISTS (SELECT 1 FROM flow_effects WHERE run_id=$1 AND reason='recheck')
+                 NOT EXISTS (SELECT 1 FROM flow_effects WHERE run_id=$1
+                     AND (reason='recheck' OR reason LIKE 'recheck:%'))
                  AND EXISTS (SELECT 1 FROM flow_commands WHERE run_id=$1
                      AND command='reconcile' AND result @> $2::jsonb)",
                     &[&run, &receipt],
@@ -1012,8 +1028,13 @@ impl Flow {
             + chrono::Duration::from_std(policy.attempt_timeout)
                 .map_err(|_attempt_timeout_overflow| Error::Invalid)?
                 * 4;
-        tx.execute("UPDATE flow_effects SET lease_epoch=lease_epoch+1,leased_until=$3 WHERE run_id=$1 AND step=$2",
-            &[&run,&key,&lease_until]).await?;
+        tx.execute(
+            "UPDATE flow_effects SET lease_epoch=lease_epoch+1,leased_until=$3,
+            reason=CASE WHEN reason='recheck' THEN 'recheck:' || lease_epoch ELSE reason END
+            WHERE run_id=$1 AND step=$2",
+            &[&run, &key, &lease_until],
+        )
+        .await?;
         tx.commit().await?;
         let actor = self.pseudonym("service", &request.service_role)?;
         let permitted = async {
@@ -1106,9 +1127,9 @@ impl Flow {
             }
             tx.execute(
                 "UPDATE flow_effects SET leased_until=NULL,
-                reason=CASE WHEN reason='recheck' THEN NULL ELSE reason END,
+                reason=CASE WHEN $3 THEN NULL ELSE reason END,
                 next_check=coalesce(next_check,clock_timestamp()) WHERE run_id=$1 AND step=$2",
-                &[&run, &key],
+                &[&run, &key, &recheck],
             )
             .await?;
             return commit(tx, ticket, Turn::Continue).await;
@@ -1340,13 +1361,36 @@ impl Flow {
             _ => observation,
         };
         let recheck = marked(&e);
+        // A matching positive observation can arrive before the identical
+        // takeover reply. It can resolve only the check that authorized it.
+        // The ordinary stale-negative and conflict fences above still apply.
+        let same_check = recheck
+            && (!stale
+                || recheck_epoch(&e).is_some_and(|epoch| a.revision > epoch)
+                    && fence(&row, ticket).is_none()
+                    && a.acceptance == saved_acceptance
+                    && matches!(a.mode, Mode::Lookup | Mode::Close));
         let mut acceptance = saved_acceptance;
-        if recheck && !stale
+        if same_check
+            || stale
             || a.binding.kind == Kind::Notification
             || matches!(observation, Observation::Accepted(_))
         {
             let mut state = load(&tx, run).await?;
-            let mut changed = recheck && !stale && clear_access_hold(&mut state, key);
+            // An earlier lookup cannot settle a later access refusal, even
+            // after another command. Consuming the effect here would also
+            // prevent that command from making its own authorized check.
+            if stale
+                && !same_check
+                && matches!(a.mode, Mode::Lookup | Mode::Close)
+                && state
+                    .holds
+                    .get(key)
+                    .is_some_and(|h| h.iter().any(|r| access_hold(r)))
+            {
+                return acknowledge(tx, ticket, &row).await;
+            }
+            let mut changed = same_check && clear_access_hold(&mut state, key);
             if let Some(reasons) = state.holds.get_mut(key) {
                 if reasons.contains("acceptance-mismatch")
                     && matches!(
@@ -1363,7 +1407,8 @@ impl Flow {
                     if !recheck || operation.activity != registry_flow_core::Activity::SendMessage {
                         return hold(tx, ticket, key, "acceptance-mismatch").await;
                     }
-                    let Some(value) = historical_acceptance(&tx, &a, &observation, now).await?
+                    let Some(value) =
+                        historical_acceptance(&tx, &a, &observation, now, stopping).await?
                     else {
                         return hold(tx, ticket, key, "acceptance-mismatch").await;
                     };

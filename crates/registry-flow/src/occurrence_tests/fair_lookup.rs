@@ -655,7 +655,7 @@ async fn interrupted_recheck_keeps_the_sibling_fenced_until_pending_is_recorded(
     assert_eq!(
         db.execute(
             "UPDATE flow_effects SET leased_until=clock_timestamp(),next_check=clock_timestamp()
-       WHERE run_id=$1 AND leased_until IS NOT NULL AND reason='recheck'",
+       WHERE run_id=$1 AND leased_until IS NOT NULL AND reason LIKE 'recheck:%'",
             &[&run]
         )
         .await

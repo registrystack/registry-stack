@@ -10,6 +10,8 @@ struct Office {
     lost: bool,
     unsent: bool,
     pause: Option<Mode>,
+    denied: std::sync::atomic::AtomicBool,
+    refuse_reply: std::sync::atomic::AtomicBool,
     in_flight: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -25,7 +27,7 @@ impl Office {
 #[async_trait]
 impl Owner for Office {
     async fn permits(&self, _: &Invocation) -> bool {
-        true
+        !self.denied.load(Ordering::SeqCst)
     }
 
     async fn observe(
@@ -72,6 +74,9 @@ impl Owner for Office {
         if self.pause == Some(mode) {
             self.in_flight.notify_one();
             self.release.notified().await;
+            if self.refuse_reply.load(Ordering::SeqCst) {
+                return Observation::Denied;
+            }
         }
         result
     }
@@ -567,6 +572,7 @@ struct DeliveryReports {
     delivered: std::sync::atomic::AtomicBool,
     next: Mutex<Option<Observation>>,
     unavailable: std::sync::atomic::AtomicBool,
+    closing: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -618,7 +624,14 @@ impl Owner for DeliveryReports {
             return Observation::Unknown;
         }
         let (original, receipt) = sent.as_ref().unwrap();
-        assert_eq!(mode, Mode::Lookup);
+        assert_eq!(
+            mode,
+            if self.closing.load(Ordering::SeqCst) {
+                Mode::Close
+            } else {
+                Mode::Lookup
+            }
+        );
         assert_eq!(original, &digest(&json!(request)).unwrap());
         assert!(Utc::now() >= receipt.available_until);
         assert!(saved.is_none_or(|s| s == receipt));
@@ -813,10 +826,7 @@ async fn busy_lookup_keeps_its_recheck_across_a_lease_loss() {
 
 #[tokio::test]
 async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline() {
-    let owner = Arc::new(DeliveryReports::default());
-    let (flow, caller, _dir) = notification_fixture(owner.clone()).await;
-    let db = flow.db.protected_session().await.unwrap();
-    for case in [
+    notification_history(&[
         "ambiguous",
         "unproven",
         "wrong-acceptance",
@@ -828,7 +838,30 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
         "unavailable",
         "conflict",
         "expired",
-    ] {
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn stopped_notification_settles_historical_send_expiry_by_original_key() {
+    notification_history(&[
+        "stop-unproven",
+        "stop-wrong-acceptance",
+        "stop-wrong-trace",
+        "stop-wrong-message",
+        "stop-bad-window",
+        "stop-early-mismatch",
+        "stop-reported",
+        "stop-pending",
+    ])
+    .await;
+}
+
+async fn notification_history(cases: &[&str]) {
+    let owner = Arc::new(DeliveryReports::default());
+    let (flow, caller, _dir) = notification_fixture(owner.clone()).await;
+    let db = flow.db.protected_session().await.unwrap();
+    for &case in cases {
         owner.sent.lock().unwrap().take();
         let run = flow
             .admit(&caller, "accept", case, json!({"finding":"blocked"}), None)
@@ -869,6 +902,8 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
         )
         .await
         .unwrap();
+        let stopping = case.starts_with("stop-");
+        let case = case.strip_prefix("stop-").unwrap_or(case);
         let when = if matches!(case, "ambiguous" | "early-mismatch") {
             receipt.created_at
         } else {
@@ -906,12 +941,84 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
             other.binding["trace"]["key"] = json!("another-operation");
             *owner.next.lock().unwrap() = Some(Observation::Accepted(other));
         }
+        if stopping {
+            command(&flow, &caller, run, Action::Cancel).await;
+            owner.closing.store(true, Ordering::SeqCst);
+        }
         owner
             .unavailable
             .store(case == "unavailable", Ordering::SeqCst);
         command(&flow, &caller, run, Action::Reconcile).await;
         assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
         let next = step(&flow, run, 4, false).await;
+        if stopping {
+            let effect = || async {
+                db.query_one(
+                    "SELECT attempts,acceptance,reason,disposition FROM flow_effects WHERE run_id=$1",
+                    &[&run],
+                ).await.unwrap()
+            };
+            let row = effect().await;
+            assert_eq!(row.get::<_, i16>(0), 1);
+            if !matches!(case, "reported" | "pending") {
+                assert_eq!(row.get::<_, Option<&str>>(2), Some("acceptance-mismatch"));
+                assert!(row.get::<_, Option<Value>>(1).is_none());
+                assert!(row.get::<_, Option<&str>>(3).is_none());
+                assert!(matches!(next, Turn::Blocked | Turn::Wait(_)));
+                continue;
+            }
+            assert_eq!(
+                row.get::<_, Option<Value>>(1),
+                Some(json!(receipt)),
+                "{case}"
+            );
+            let finish = if case == "pending" {
+                assert!(matches!(next, Turn::Wait(_)));
+                assert_eq!(row.get::<_, Option<&str>>(2), Some("settling"));
+                let due = || async {
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE flow_effects SET next_check=clock_timestamp()
+                        WHERE run_id=$1 AND phase='accepted' AND reason='settling'",
+                            &[&run]
+                        )
+                        .await
+                        .unwrap(),
+                        1
+                    );
+                };
+                due().await;
+                assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+                assert!(matches!(step(&flow, run, 6, false).await, Turn::Wait(_)));
+                assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
+                due().await;
+                owner.delivered.store(true, Ordering::SeqCst);
+                assert!(matches!(step(&flow, run, 7, false).await, Turn::Continue));
+                assert!(matches!(step(&flow, run, 8, false).await, Turn::Finalize));
+                9
+            } else {
+                assert!(matches!(next, Turn::Finalize));
+                5
+            };
+            assert!(matches!(
+                step(&flow, run, finish, true).await,
+                Turn::Done(_)
+            ));
+            assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
+            let row = effect().await;
+            assert_eq!(row.get::<_, i16>(0), 1);
+            assert_eq!(row.get::<_, Option<&str>>(3), Some("committed"));
+            let state: registry_flow_core::Execution = serde_json::from_value(
+                db.query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+                    .await
+                    .unwrap()
+                    .get(0),
+            )
+            .unwrap();
+            assert!(state.stopping);
+            assert_eq!(state.progress.calls.len(), 1);
+            continue;
+        }
         if case == "reported" {
             assert!(
                 matches!(next, Turn::Finalize),
@@ -1055,6 +1162,12 @@ async fn legacy_reconcile_requires_the_current_command_receipt_and_runs_once() {
     let receipt = flow.command(&caller, run, &command).await.unwrap();
     // The prior writer stored a run-level acknowledgement and no per-effect mark.
     let legacy = || async {
+        db.execute(
+            "UPDATE flow_runs SET reason='reconciling' WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
         assert_eq!(db.execute(
             "UPDATE flow_effects SET reason='authority-denied' WHERE run_id=$1 AND reason='recheck'",
             &[&run],
@@ -1095,4 +1208,200 @@ async fn legacy_reconcile_requires_the_current_command_receipt_and_runs_once() {
     let calls = owner.calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1].1, Mode::Lookup);
+}
+
+async fn held_office(flow: &Flow, caller: &Principal, owner: &Office, name: &str) -> Uuid {
+    owner.calls.lock().unwrap().clear();
+    owner.denied.store(false, Ordering::SeqCst);
+    let run = flow
+        .admit(caller, "accept", name, json!({"finding":"blocked"}), None)
+        .await
+        .unwrap()
+        .run;
+    for i in [1, 2] {
+        assert!(matches!(step(flow, run, i, false).await, Turn::Continue));
+    }
+    owner.denied.store(true, Ordering::SeqCst);
+    assert!(matches!(step(flow, run, 3, false).await, Turn::Continue));
+    assert!(matches!(step(flow, run, 4, false).await, Turn::Wait(_)));
+    assert_eq!(
+        flow.status(caller, run).await.unwrap().reason.as_deref(),
+        Some("authority-denied")
+    );
+    owner.denied.store(false, Ordering::SeqCst);
+    command(flow, caller, run, Action::Reconcile).await;
+    run
+}
+
+#[tokio::test]
+async fn same_recheck_survives_lease_takeover_without_clearing_a_new_denial() {
+    let owner = Arc::new(Office {
+        pause: Some(Mode::Lookup),
+        ..Default::default()
+    });
+    let (flow, caller, _dir) = customer_fixture(owner.clone(), true, recovery::project(true)).await;
+    let db = flow.db.protected_session().await.unwrap();
+    for order in [
+        "newer-denied-rearmed",
+        "newer-denied",
+        "newer-first",
+        "older-first",
+    ] {
+        let run = held_office(&flow, &caller, &owner, order).await;
+        let prior = step(&flow, run, 5, false);
+        tokio::pin!(prior);
+        tokio::select! {
+            _=expire_lease(&flow,run,&owner)=>{},
+            _=&mut prior=>panic!("expected a paused original lookup"),
+        }
+        let current = step(&flow, run, 6, false);
+        tokio::pin!(current);
+        if order.starts_with("newer-denied") {
+            owner.denied.store(true, Ordering::SeqCst);
+            assert!(matches!(current.await, Turn::Continue));
+            let rearmed = order == "newer-denied-rearmed";
+            if rearmed {
+                command(&flow, &caller, run, Action::Reconcile).await;
+            }
+            owner.release.notify_waiters();
+            assert!(matches!(prior.await, Turn::Continue));
+            assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
+            if !rearmed {
+                assert!(matches!(step(&flow, run, 7, false).await, Turn::Wait(_)));
+                let held = flow.status(&caller, run).await.unwrap();
+                assert_eq!(held.reason.as_deref(), Some("authority-denied"));
+                command(&flow, &caller, run, Action::Reconcile).await;
+            }
+            // A reply from before the denial cannot consume the new command.
+            // Only its own authorized lookup can now resolve the hold.
+            owner.denied.store(false, Ordering::SeqCst);
+            let authorized = step(&flow, run, 8, false);
+            tokio::pin!(authorized);
+            tokio::select! {
+                _ = owner.in_flight.notified() => {},
+                _ = &mut authorized => panic!("missing authorized recheck for {order}"),
+            }
+            owner.release.notify_one();
+            assert!(matches!(authorized.await, Turn::Continue));
+            assert_eq!(
+                owner.modes(),
+                [
+                    (Mode::Dispatch, false),
+                    (Mode::Lookup, true),
+                    (Mode::Lookup, true),
+                ]
+            );
+            assert!(matches!(step(&flow, run, 9, false).await, Turn::Finalize));
+            continue;
+        }
+        tokio::select! {
+            _=owner.in_flight.notified()=>{},
+            _=&mut current=>panic!("expected a paused takeover lookup"),
+        }
+        // Both authorized lookups have the identical completed review.
+        owner.release.notify_waiters();
+        let (first, second) = if order == "newer-first" {
+            (current.await, prior.await)
+        } else {
+            (prior.await, current.await)
+        };
+        assert!(matches!((first, second), (Turn::Continue, Turn::Continue)));
+        assert!(
+            matches!(step(&flow, run, 7, false).await, Turn::Finalize),
+            "{order}"
+        );
+        assert!(matches!(step(&flow, run, 8, true).await, Turn::Done(_)));
+        assert_eq!(
+            owner.modes(),
+            [
+                (Mode::Dispatch, false),
+                (Mode::Lookup, true),
+                (Mode::Lookup, true)
+            ]
+        );
+        let count:i64=db.query_one(
+            "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action='owner-confirmed'",
+            &[&run],
+        ).await.unwrap().get(0);
+        assert_eq!(count, 1);
+    }
+}
+
+#[tokio::test]
+async fn overlapping_commands_do_not_resurrect_a_consumed_recheck() {
+    let owner = Arc::new(Office {
+        pause: Some(Mode::Lookup),
+        ..Default::default()
+    });
+    let (flow, mut caller, dir) =
+        customer_fixture(owner.clone(), true, recovery::project(true)).await;
+    caller.permissions.push(Permission::Wake);
+    let run = held_office(&flow, &caller, &owner, "overlap").await;
+    let db = flow.db.protected_session().await.unwrap();
+    let pending = step(&flow, run, 5, false);
+    tokio::pin!(pending);
+    tokio::select! {
+        _=owner.in_flight.notified()=>{},
+        _=&mut pending=>panic!("expected a paused recheck"),
+    }
+    let again = Command {
+        command_id: Uuid::new_v4(),
+        expected_revision: flow.status(&caller, run).await.unwrap().revision,
+        action: Action::Reconcile,
+        reason_code: "incident".into(),
+        report: None,
+    };
+    let receipt = flow.command(&caller, run, &again).await.unwrap();
+    owner.refuse_reply.store(true, Ordering::SeqCst);
+    owner.denied.store(true, Ordering::SeqCst);
+    owner.release.notify_one();
+    assert!(matches!(pending.await, Turn::Continue));
+    let held = || async {
+        db.query_one(
+            "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action='held'",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+    };
+    let count = held().await;
+    assert_eq!(count, 2);
+    // Reopen on the same activation and ledger before replaying the receipt.
+    let journal = AuditWriter::open(
+        AuditDestination::File(FileDestination::new(dir.path().join("resumed")).unwrap()),
+        Posture::Development,
+    )
+    .await
+    .unwrap();
+    let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
+        .unwrap()
+        .key_hasher();
+    let flow = Flow::open(
+        flow.db.clone(),
+        "fixture",
+        flow.plans[&flow.active].clone(),
+        vec![],
+        owner.clone(),
+        journal,
+        keys,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        json!(receipt),
+        json!(flow.command(&caller, run, &again).await.unwrap())
+    );
+    let wake = || flow.wake(&caller, run, "same-event");
+    tokio::try_join!(wake(), wake()).unwrap();
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+    for i in [6, 7] {
+        let next = step(&flow, run, i, false).await;
+        assert_eq!(held().await, count, "a coalesced mark was claimed twice");
+        assert!(matches!(next, Turn::Wait(_)));
+    }
+    assert_eq!(
+        owner.modes(),
+        [(Mode::Dispatch, false), (Mode::Lookup, true)]
+    );
 }
