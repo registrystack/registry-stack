@@ -383,3 +383,57 @@ fn ambiguous_problems_never_become_a_business_result() {
         Some(receipt::Refusal::Refused)
     ));
 }
+
+#[test]
+fn the_owner_must_confirm_the_disposition_for_this_version() {
+    let choice = Wait {
+        until: Until::AskOrResolution,
+        ..selection()
+    };
+    let selected = |name| Resolution::Done(name, None);
+    let resolve = |candidate, proof: &Value| wait::reconcile(choice, candidate, proof);
+    let ask = || Resolution::Done("ask-open", Some(ASK.into()));
+    assert!(resolve(ask(), &json!({"disposition":"ask-open","askId":ID})).is_err());
+    assert_eq!(
+        resolve(ask(), &json!({"disposition":"ask-open","askId":ASK})).unwrap(),
+        ask()
+    );
+    assert!(resolve(selected("applied"), &json!({"disposition":"pending"})).is_err());
+    assert!(resolve(
+        selected("ready-to-apply"),
+        &json!({"disposition":"approved"})
+    )
+    .is_err());
+    assert_eq!(
+        resolve(
+            selected("changes-requested"),
+            &json!({"disposition":"changes-requested"})
+        )
+        .unwrap(),
+        selected("changes-requested")
+    );
+    assert_eq!(
+        resolve(Resolution::Pending, &json!({"disposition":"blocked"})).unwrap(),
+        Resolution::Blocked
+    );
+    assert_eq!(
+        resolve(
+            Resolution::Pending,
+            &json!({"disposition":"handoff-refused"})
+        )
+        .unwrap(),
+        Resolution::HandoffRefused
+    );
+    assert_eq!(
+        wait::reconcile(
+            Wait {
+                until: Until::Settlement,
+                ..choice
+            },
+            Resolution::Pending,
+            &json!({"disposition":"ready-to-apply"})
+        )
+        .unwrap(),
+        Resolution::Pending
+    );
+}
