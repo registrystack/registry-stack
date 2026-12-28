@@ -4197,8 +4197,17 @@ async fn discovery_document_openapi_matches_static_runtime_and_live_responses() 
     let (_registry, harness, static_openapi, runtime_openapi) =
         load_static_and_runtime_openapi(true).await;
 
+    // Only a running engine can advertise settlement. Keep the static
+    // artifact free of that promise and compare every other field exactly.
+    let mut expected = static_openapi.clone();
+    let headers = &mut expected["paths"]["/v1/registry"]["get"]["responses"]["200"]["headers"];
+    assert!(headers.get("Registry-Action-Settlement").is_none());
+    headers["Registry-Action-Settlement"] = json!({
+        "description": "Immediate Actions with receipt lookup support settleReceipt under the original key.",
+        "schema": {"type": "string", "const": "by-key-v1"}
+    });
     assert_openapi_static_runtime_parity(
-        &static_openapi,
+        &expected,
         &runtime_openapi,
         &[
             "/openapi.json",
@@ -4262,6 +4271,14 @@ async fn discovery_document_openapi_matches_static_runtime_and_live_responses() 
                 .and_then(|value| value.to_str().ok()),
             Some(registry_platform_buildinfo::DISPLAY_VERSION),
             "{uri} engine version header"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("registry-action-settlement")
+                .and_then(|v| v.to_str().ok()),
+            Some("by-key-v1"),
+            "{uri} settlement header"
         );
         assert_response_schema(response, StatusCode::OK, &registry_200, uri).await;
     }
