@@ -3474,6 +3474,32 @@ mod tests {
         value
     }
 
+    #[test]
+    fn prepared_receipt_cannot_redirect_a_saved_command_or_change_the_version() {
+        let client = client("https://registry.example/");
+        let attempt = client
+            .prepare_proposal(
+                &proposal(&client, document()),
+                "apply",
+                json!({"submissionVersion":1,"effectDigest":REVISION}),
+                &BRegIdempotencyKey::parse("original-key").unwrap(),
+            )
+            .unwrap();
+        for (field, replacement) in [
+            ("/link/path", json!("/v1/records/private")),
+            ("/link/method", json!("GET")),
+            ("/submission_version", json!(2)),
+            ("/link/availability/available", json!(false)),
+        ] {
+            let mut value: Value = serde_json::from_slice(attempt.as_bytes()).unwrap();
+            *value.pointer_mut(field).unwrap() = replacement;
+            assert!(
+                BRegPreparedProposal::from_slice(&serde_json::to_vec(&value).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn transition_receipts_refuse_the_unchanged_proposal() {
         let original = transition_document("submit", "draft", 1, 2);
