@@ -85,11 +85,10 @@ container image ship from v0.57.0.
 - **Registry Render:** renders a PDF from registry data to the same bytes every
   time, and can seal it with a PAdES signature.
   Docs: [Registry Render overview](https://docs.registrystack.org/dev/start/registry-render/).
-- **Registry Coordinator:** finite, reviewed workflows of calls to the other
-  products' APIs, kept across durable waits, outages, and restarts. Binaries,
-  installer, and the client namespace ship from v0.44.0; its container image is
-  held.
-  Docs: [Registry Coordinator overview](https://docs.registrystack.org/dev/start/coordinator/).
+- **Registry Coordinator** supports workflows in existing deployments.
+  Keep the [matching binaries and procedures](products/coordinator/README.md)
+  for open runs. The installer and client namespace ship from v0.44.0.
+  The container image is held.
 - **Registry Adapter:** a governed facade that exposes a standard registry API
   over a source an institution already operates, from reviewed, digest-pinned
   packs. Binaries and installer ship from v0.46.0.
@@ -116,7 +115,7 @@ Use the product-owned projects to inspect each component separately:
 | Base Registry Engine | [Minimal directory, reviewed change, and facility registry](products/breg/examples/README.md) |
 | Evidence Gateway | [Standalone HTTP assertions](products/evidence/examples/standalone/README.md) |
 | Registry Casework | [Standalone snapshot review](products/casework/examples/standalone-decision/casework.yaml) and [current-source review](products/casework/examples/canonical-review/README.md) |
-| Registry Coordinator | [Maintained flows](products/coordinator/README.md#start-from-a-maintained-project), including external directory and job examples |
+| Registry Flow (source preview) | [Check a permit decision](products/flow/README.md#check-a-project-offline) or [configure a question for an office](products/flow/owner-exports.md) |
 | Registry Scheduling | [Exact-time project](products/scheduling/examples/standalone-exact-time/) and [arrival-window project](products/scheduling/examples/standalone-arrival-window/), with [setup instructions](products/scheduling/README.md#start-from-an-authored-project) |
 | Registry Messaging | [Starter project](products/messaging/examples/starter/) and [local development instructions](products/messaging/README.md) |
 | Document Store | [Starter project](products/documents/examples/starter/) with three document policies and event hooks, in Beta from v0.57.0 ([product notes](products/documents/README.md)) |
@@ -124,14 +123,17 @@ Use the product-owned projects to inspect each component separately:
 | Registry Manifest | [Static publication examples](products/manifest/examples/README.md) |
 | Registry Render | [Receipt, certificate, and card bundles](products/render/bundles/), with [compile instructions](products/render/README.md#the-10-minute-path) |
 
-For combined projects, start with [BReg and Evidence](products/breg/evidence/README.md),
-[BReg and Casework review](products/casework/examples/canonical-review/README.md),
-or [BReg events and Coordinator](products/coordinator/examples/product-events/README.md).
-The [reviewed notice](products/coordinator/examples/reviewed-notice/README.md) combines
-BReg, Coordinator, Casework, and Messaging; the
-[deferred appointment](products/coordinator/examples/deferred-appointment/README.md)
-combines BReg, Coordinator, Casework, Scheduling, and Messaging. Each project keeps product authority and deployment
-configuration separate.
+For a combined service, try the [Flow renewal example](products/flow/examples/renewal/).
+The register supplies a filing, Casework records a decision and the register
+checks the approval before updating the licence. Follow the
+[local host guide](products/flow/README.md#run-a-local-permit-decision)
+and select `renewal` in place of `permits` in the last command.
+You can also try [BReg and Evidence](products/breg/evidence/README.md) or
+[BReg and Casework review](products/casework/examples/canonical-review/README.md).
+
+For an existing Coordinator installation, use its
+[maintained examples](products/coordinator/README.md#start-from-a-maintained-project)
+and the documentation for your release. Flow runs separately from source.
 
 ### Install a released build
 
