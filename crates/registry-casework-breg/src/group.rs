@@ -214,10 +214,11 @@ impl GroupReader {
         decision: &ReviewPolicyClosure,
     ) -> Result<GroupObservation, Error> {
         let cfg = &self.binding;
+        let formal = decision.formal_return();
         require(
             cfg.source.as_str() == subject.source
                 && cfg.record_type.as_str() == subject.subject_type
-                && !decision.answer_roles.is_empty(),
+                && (!decision.answer_roles.is_empty() || formal.is_some()),
         )?;
         let identity = member(&subject.id, &subject.version)?;
         let metadata = self
@@ -233,9 +234,17 @@ impl GroupReader {
         let (route, dataset) = metadata
             .record_surface(&subject.subject_type)
             .ok_or(Error::Denied)?;
-        let selected = cfg.selection();
+        let mut selected = cfg.selection();
         let root = cfg.operation(&metadata, None)?;
-        let descriptor = digest(&json!({"version":1,"fields":cfg.system()}))?;
+        let mut filing = json!({"version":1,"fields":cfg.system()});
+        // Formal returns require independent owner confirmation that the
+        // replacement field is set exclusively from the previous revision.
+        let replacement = formal.as_ref().map(|p| p.replacement_field.as_str());
+        if let Some(name) = replacement {
+            require(selected.insert(name))?;
+            filing["previousRevision"] = json!(name);
+        }
+        let descriptor = digest(&filing)?;
         let root_path = format!("/v1/records/{route}/{{record_id}}");
         require(
             root.path() == root_path
@@ -294,6 +303,15 @@ impl GroupReader {
                 .clone();
         }
         require(digest(&facts)? == subject.digest)?;
+        // The pointer is a filing control outside the business projection.
+        if let Some(name) = replacement {
+            facts[name] = row
+                .data
+                .domain_data
+                .get(name)
+                .ok_or(Error::Invalid)?
+                .clone();
+        }
         let mut relationships = BTreeMap::<String, Vec<ReviewMember>>::new();
         for role in decision.answer_roles.values() {
             let Some(name) = &role.relationship else {
