@@ -78,7 +78,12 @@ Start with the [runtime guide](../../crates/registry-flow/README.md),
 the [installation schema](generated/installation/installation.v1alpha1.schema.json)
 and the [disposable host example](integration/hosted.py).
 
-For an existing deployment, first follow the [upgrade procedure](../../crates/registry-flow/README.md#upgrading-an-installation).
+Before replacing an earlier preview, [check for breaking changes](CHANGELOG.md#unreleased).
+If the new host cannot load the prior package or reproduce its bindings,
+pause new admissions, finish open runs and reconcile outstanding deliveries
+on the active version. Keep its workers running until that work is complete.
+Verify the rebuilt package and the updated installation separately, then
+follow the [upgrade procedure](../../crates/registry-flow/README.md#upgrading-an-installation).
 Stop all writers and prevent restarts before running migrations.
 
 Use absolute configuration paths. Run `migrate`, inspect `plan`, then provide

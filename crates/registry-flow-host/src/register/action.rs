@@ -10,6 +10,15 @@ use registry_breg_client::{
 
 type Targets = BTreeMap<String, (String, u64)>;
 
+fn check_supporting(instant: bool, native: Option<&Value>, projected: &Value) -> Result<()> {
+    let native = native.ok_or(Error::Invalid)?;
+    if instant {
+        require(project_instant(native)? == *projected)
+    } else {
+        require(native == projected)
+    }
+}
+
 pub(super) struct Command {
     key: BRegIdempotencyKey,
     inputs: Map<String, Value>,
@@ -183,11 +192,12 @@ impl Action {
         Ok(binding)
     }
 
-    pub(super) async fn check_readers(&self, host: &Register) -> Result<()> {
+    pub(super) async fn check_readers(&self, host: &Register) -> Result<BTreeSet<&str>> {
+        let mut instants = BTreeSet::new();
         for (api, target) in &self.targets {
             let reader = host.readers.get(api.as_str()).ok_or(Error::Denied)?;
             let metadata = host.metadata(&reader.client, &reader.profile).await?;
-            read::permitted_fields(
+            let grant = read::permitted_fields(
                 &metadata,
                 &reader.profile,
                 target.route.as_str(),
@@ -196,8 +206,23 @@ impl Action {
                 false,
                 &BTreeSet::from([target.field.as_str()]),
             )?;
+            let field = grant
+                .fields()
+                .iter()
+                .find(|f| f.api_name() == target.field.as_str())
+                .ok_or(Error::Denied)?;
+            // Only a typed date-time was normalized by the original read.
+            if read::schema_matches(
+                &Field {
+                    kind: Type::Instant,
+                    ..Field::default()
+                },
+                field.schema(),
+            ) {
+                instants.insert(api.as_str());
+            }
         }
-        Ok(())
+        Ok(instants)
     }
 
     pub(super) fn command(&self, host: &Register, request: &Invocation) -> Result<Command> {
@@ -268,7 +293,7 @@ impl Action {
             );
             // After obtaining opaque conditions, verify each original, monotonic
             // revision. Movement thereafter is guarded atomically by the owner.
-            self.check_readers(host).await?;
+            let instants = self.check_readers(host).await?;
             for (api, target) in &self.targets {
                 let reader = host.readers.get(api.as_str()).ok_or(Error::Denied)?;
                 let (id, revision) = &command.targets[api.as_str()];
@@ -285,9 +310,12 @@ impl Action {
                         && row.meta.record_type_id == target.record_type.as_str()
                         && row.data.record_id == *id
                         && row.data.revision_id == revision.to_string()
-                        && row.data.domain_data.len() == 1
-                        && row.data.domain_data.get(target.field.as_str())
-                            == Some(&command.supporting[api.as_str()]),
+                        && row.data.domain_data.len() == 1,
+                )?;
+                check_supporting(
+                    instants.contains(api.as_str()),
+                    row.data.domain_data.get(target.field.as_str()),
+                    &command.supporting[api.as_str()],
                 )?;
             }
         }
@@ -425,5 +453,26 @@ impl Action {
                 _ => Observation::Invalid,
             }),
         }
+    }
+}
+
+#[test]
+fn supporting_instant_rechecks_the_projected_value_without_coercing_text() {
+    let fields: Fields = serde_json::from_value(json!({"when":{"type":"instant"}})).unwrap();
+    let native = json!("2030-01-05T00:01:02.012345+01:30");
+    let mut projection = json!({"when":native});
+    validate_projection(&fields, &mut projection).unwrap();
+    let projected = &projection["when"];
+    check_supporting(true, Some(&native), projected).unwrap();
+    check_supporting(false, Some(&native), &native).unwrap();
+    assert!(check_supporting(false, Some(&native), projected).is_err());
+    assert!(check_supporting(true, None, projected).is_err());
+    for invalid in [
+        json!("2030-01-05T00:01:02.012346+01:30"),
+        json!("2030-01-05T00:01:02.0123450001+01:30"),
+        json!("2030-01-05T00:01:02"),
+        Value::Null,
+    ] {
+        assert!(check_supporting(true, Some(&invalid), projected).is_err());
     }
 }

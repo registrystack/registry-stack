@@ -191,7 +191,9 @@ for multiple stores, denied access, partial uploads and migration.
 ### Grant access to one person
 
 For `grant-document-access` choose the policy, `selector`, `granteeKind`
-of `human` and `expiryHours` from 1 through 87600 in decimal whole hours.
+of `human` and `expiryHours` from 1 through 8760 in decimal whole hours.
+Choose a duration within the policy’s `maximumGrantExpiryHours`. Both
+`plan` and `apply` check this limit with Document Store for the proposed plan.
 The operator pins the directory and custodian. Map the application and
 the document and version from the same authorized ready result. An
 existing version needs a directory entry explicitly covering both IDs.
@@ -202,7 +204,9 @@ Only `active` yields the grant reference and expiry instant. Compare
 them with the permitted person, version and interval. A substituted
 reader, expired grant or revoked access cannot qualify. Read back the
 original receipt and current authorization after an interruption.
-A retry cannot extend the approved access period.
+A retry cannot extend the approved access period. If the limit falls,
+the worker can still check a saved grant on restart. Document Store
+applies the current policy to every new grant and issuance receipt lookup.
 
 ### Send a message
 
@@ -214,6 +218,12 @@ also requires the exact document and grant roles, custodian, policy and
 duration. The installed document notice requires delivery evidence
 and a reporting SMS transport so the worker can verify access again
 at delivery. A matching phone number cannot authorize another recipient.
+
+For a document notice, set `access.expiryHours` to the grant duration,
+at most 720 hours (30 days). Flow sends the original grant expiry as
+the message deadline, including on retry. Messaging requires the time
+remaining at acceptance to fit its configured `payloadRetentionDays`.
+If that period is shorter, choose a grant duration that fits it.
 
 Email, SMTP and SMS can report acceptance. A reporting SMS can instead
 wait for delivery. The acceptance path returns `accepted` and the

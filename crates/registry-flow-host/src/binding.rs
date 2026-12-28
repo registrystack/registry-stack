@@ -14,6 +14,8 @@ pub(crate) struct Context<'a> {
     pub token: Arc<dyn TokenProvider>,
     pub peer: PeerPolicy,
     pub database: Option<&'a Database>,
+    /// Only the current plan being proposed for activation.
+    pub proposed: bool,
     pub resolver: Arc<registry_platform_config::SecretResolver>,
     pub connections: &'a std::collections::BTreeMap<String, Connection>,
 }

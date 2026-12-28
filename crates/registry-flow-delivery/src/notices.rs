@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A notice submits once. Reconciliation reads the same request's receipt,
-//! then observes the owner's message by ID. No transport retry or second
-//! submission can be triggered by an unresolved receipt.
+//! A notice submits once. Reconciliation recovers a missing receipt for the
+//! same request, then observes the owner's message by ID. An unresolved
+//! receipt cannot trigger a transport retry or a second submission.
 //!
 //! A grant applies only to its original recipient and content version.
 //! Approval of a selector does not confer access on another reader sharing
@@ -272,6 +272,21 @@ pub struct Accepted {
 }
 
 impl Accepted {
+    // The status view masks the address. Recheck the original request
+    // binding, including its recipient, before using a journalled ID.
+    fn validate(&self, notice: &Notice<'_>) -> Result<(), Failure> {
+        if self.binding != notice.binding {
+            return Err(Failure::Binding);
+        }
+        if !valid_id(self.id())
+            || self.receipt.links != MessageLinks::for_message(self.id())
+            || self.status() != MessageStatus::Queued
+        {
+            return Err(Failure::InvalidEvidence);
+        }
+        Ok(())
+    }
+
     pub fn id(&self) -> &str {
         &self.receipt.id
     }
@@ -343,17 +358,12 @@ impl Sender {
             }
             Mode::Repeat => return Err(Failure::UnsafeRepeat),
         };
-        let receipt = answer.map_err(failure)?.value;
-        if !valid_id(&receipt.id)
-            || receipt.links != MessageLinks::for_message(&receipt.id)
-            || receipt.status != MessageStatus::Queued
-        {
-            return Err(Failure::InvalidEvidence);
-        }
-        Ok(Accepted {
+        let accepted = Accepted {
             binding: notice.binding.clone(),
-            receipt,
-        })
+            receipt: answer.map_err(failure)?.value,
+        };
+        accepted.validate(notice)?;
+        Ok(accepted)
     }
 
     /// Always preserve the owner's latest status independently of an
@@ -365,9 +375,10 @@ impl Sender {
         token: &BearerToken,
         access: Option<(&Store, &BearerToken)>,
     ) -> Result<Observation, Failure> {
-        if self.destination != notice.destination || accepted.binding != notice.binding {
+        if self.destination != notice.destination {
             return Err(Failure::Binding);
         }
+        accepted.validate(notice)?;
         let view = self
             .client
             .message(token, accepted.id())
@@ -455,6 +466,58 @@ fn failure(error: MessagingClientError) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_receipt_matches_the_exact_recipient_and_queued_message() {
+        let template = Template::new(
+            "mobile",
+            "reminder",
+            "1",
+            "en",
+            ResultKind::Independent,
+            Transport::SmsReports,
+            Evidence::Delivered,
+        )
+        .unwrap();
+        let message = |phone: &str| {
+            template
+                .message(
+                    Effect {
+                        institution: "city",
+                        run: "run-1",
+                        element: "notify",
+                        operation: "send",
+                        destination: "messaging.counter",
+                    },
+                    &format!("sha256:{}", "1".repeat(64)),
+                    &registry_messaging_client::Recipient::Phone(phone.into()),
+                    json!({"title":"Atlas"}),
+                    None,
+                )
+                .unwrap()
+        };
+        let notice = message("+15555550100");
+        let other = message("+15555550101");
+        assert_eq!(notice.key(), other.key());
+        let id = "b9798604-2861-4a82-bac3-b2a69ac054ea";
+        let mut saved = Accepted {
+            binding: notice.binding.clone(),
+            receipt: MessageReceipt {
+                id: id.into(),
+                status: MessageStatus::Queued,
+                links: MessageLinks::for_message(id),
+            },
+        };
+        assert_eq!(saved.validate(&notice), Ok(()));
+        assert_eq!(saved.validate(&other), Err(Failure::Binding));
+        saved.receipt.status = MessageStatus::Delivered;
+        assert_eq!(saved.validate(&notice), Err(Failure::InvalidEvidence));
+        saved.receipt.status = MessageStatus::Queued;
+        saved.receipt.links = MessageLinks::for_message("different");
+        assert_eq!(saved.validate(&notice), Err(Failure::InvalidEvidence));
+        saved.receipt.id = "different".into();
+        assert_eq!(saved.validate(&notice), Err(Failure::InvalidEvidence));
+    }
 
     #[test]
     fn a_grant_check_must_never_substitute_for_a_delivery_report() {

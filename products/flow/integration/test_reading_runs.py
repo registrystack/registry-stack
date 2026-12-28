@@ -67,8 +67,9 @@ class ReadingRun(unittest.TestCase):
         meta = dict(id="inventory", revision="test", actions=[dict(id="suggest", revision="definition")])
         bindings = suite.selections(meta)
         selectors = [entry["register"]["collection"]["request"] for entry in bindings["read"]]
-        self.assertEqual(selectors[0], dict(kind="query", snapshot=False, equals={}))
-        self.assertEqual(selectors[1], dict(kind="query", snapshot=True, equals={"label": "label"}))
+        self.assertEqual(selectors[0], dict(type="query", snapshot=False, equals={}))
+        self.assertEqual(selectors[1], dict(type="query", snapshot=True, equals={"label": "label"}))
+        self.assertEqual(selectors[2]["type"], "query")
         self.assertEqual(set(selectors[2]["equals"]), {"slotId", "units", "checked", "day", "grade"})
-        self.assertEqual(bindings["detail"][0]["register"]["proposal"]["request"]["kind"], "current")
+        self.assertEqual(bindings["detail"][0]["register"]["proposal"]["request"]["type"], "current")
         self.assertFalse({"revision", "filing"} & bindings["detail"][0]["register"]["proposal"]["request"].keys())

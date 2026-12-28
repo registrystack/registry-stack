@@ -9,9 +9,9 @@ python3 products/flow/integration/delivery_runs.py --project "$EMPTY_DIRECTORY" 
 
 Choose `letter`, `mail`, `sms`, `archive`, `grant` or `combined`. Each command emits a BPMN process, `flow.yaml` and only the selected source and owner contracts. The project, provider exports and installation declare `capabilityVersion: 2`. Review the provider bytes before pinning them. An installation grant selects one entry per exact settings tuple under `operations.<operation>.variants`. Each entry contains `settings` and `delivery`. Keep the endpoint, audience, role, access profile and credential reference on the operation or provider. Never put contact values or credentials into process data.
 
-Use the `configuration` function in `delivery_runs.py` as a worked example with the disposable owners. The settings use strings. The `delivery` object accepts these independent kinds.
+Use the `configuration` function in `delivery_runs.py` as a worked example with the disposable owners. The settings use strings. Set `delivery.type` in each variant to select the operation.
 
-| Kind | Settings | Installation details |
+| `delivery.type` | Settings | Installation details |
 | --- | --- | --- |
 | `render` | `documentType`, `template`, `version`, `locale` | Pin the active Render package digest. Map each permitted template field to one named input under `data`. Supply `issuedAt` separately. The Render document type selects the template. |
 | `store` | `policy`, `custodian` | Pin the policy id, version and digest. Bind the physical custodian and `contentRole` to an exact checked origin. For Casework set `fileField` and pass that result's exact version id as `content`. A repeated field requires a unique version match. Pass an application reference and optional label. |

@@ -7,9 +7,9 @@ use super::*;
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
-    schemars(rename = "RegisterConfig")
+    schemars(rename = "RegisterConfig", !remote)
 )]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(remote = "Self", deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
     pub(crate) source: LocalId,
     pub(crate) registry_revision: Digest,
@@ -18,6 +18,31 @@ pub struct Config {
     pub(crate) action: Option<Action>,
     pub(super) collection: Option<Collection>,
     pub(super) proposal: Option<Proposal>,
+}
+
+impl Config {
+    pub(super) fn has_one_operation(&self) -> bool {
+        usize::from(self.read.is_some())
+            + usize::from(self.action.is_some())
+            + usize::from(self.collection.is_some())
+            + usize::from(self.proposal.is_some())
+            == 1
+    }
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        let config = Self::deserialize(input)?;
+        if !config.has_one_operation() {
+            return Err(serde::de::Error::custom(
+                registry_platform_yaml::Invalid::expected(
+                    "exactly one register operation",
+                    "Choose one of read, action, collection or proposal.",
+                ),
+            ));
+        }
+        Ok(config)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -44,6 +69,7 @@ pub(crate) struct Read {
     /// Optional exact success code for the exported status field.
     pub status: Option<LocalId>,
     /// Flow output to public register field. No wildcard or implicit fields.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub fields: BTreeMap<ExternalId, ExternalId>,
     /// Only these fields carry proposed data. Omit for confirmed data only.
     #[serde(default)]
@@ -83,10 +109,13 @@ pub(crate) struct Action {
     pub name: LocalId,
     pub definition_revision: Digest,
     /// Public register input to Flow input.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub inputs: BTreeMap<ExternalId, ExternalId>,
     /// One target per condition, indexed by the public reference input.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub targets: BTreeMap<ExternalId, Target>,
     /// Exact permitted receipt, indexed by the register's effect identifiers.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::local_keys))]
     pub effects: BTreeMap<LocalId, Effect>,
     /// Omit only for a register action without an approval requirement.
     pub approval: Option<Approval>,
@@ -157,6 +186,7 @@ pub(crate) struct Approval {
     pub result_files: UniqueList<ExternalId>,
     /// Decision answer role to required proof group. Omit for no answers.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::local_keys))]
     pub answers: BTreeMap<LocalId, LocalId>,
 }
 
@@ -192,6 +222,7 @@ pub(crate) struct Collection {
     pub output: ExternalId,
     pub identity: ExternalId,
     pub version: ExternalId,
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub fields: BTreeMap<ExternalId, ExternalId>,
     pub page_size: BoundedU32<1, 100>,
     pub maximum_pages: BoundedU32<1, 100>,
@@ -204,10 +235,10 @@ pub(crate) struct Collection {
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
-    schemars(rename = "RegisterCollectionRequest")
+    schemars(rename = "RegisterCollectionRequest", !remote, tag = "type")
 )]
 #[serde(
-    tag = "kind",
+    remote = "Self",
     deny_unknown_fields,
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
@@ -220,6 +251,7 @@ pub(crate) enum CollectionRequest {
         /// When true every continuation must belong to one retained snapshot.
         snapshot: bool,
         /// Equality comparisons from public API fields to Flow input names.
+        #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
         equals: BTreeMap<ExternalId, ExternalId>,
     },
     Relationship {
@@ -230,6 +262,8 @@ pub(crate) enum CollectionRequest {
         from: ExternalId,
     },
 }
+
+registry_platform_yaml::tagged_union!(CollectionRequest);
 
 /// The target read is a separately authorized, revision-pinned check of
 /// trusted system fields. A proposed identifier alone conveys no identity.
@@ -274,10 +308,10 @@ pub(crate) struct Proposal {
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
-    schemars(rename = "RegisterProposalRequest")
+    schemars(rename = "RegisterProposalRequest", !remote, tag = "type")
 )]
 #[serde(
-    tag = "kind",
+    remote = "Self",
     deny_unknown_fields,
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
@@ -288,6 +322,7 @@ pub(crate) enum ProposalRequest {
         revision: Option<ExternalId>,
         version: ExternalId,
         state: ExternalId,
+        #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
         fields: BTreeMap<ExternalId, ExternalId>,
         filing: Option<Box<ProposalFiling>>,
     },
@@ -311,3 +346,5 @@ pub(crate) enum ProposalRequest {
         maximum_items: BoundedU32<1, 10000>,
     },
 }
+
+registry_platform_yaml::tagged_union!(ProposalRequest);

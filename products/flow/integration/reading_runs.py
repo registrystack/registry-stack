@@ -116,7 +116,7 @@ def selections(meta):
     typed["register"]["collection"].update(
         recordType="check", route="checks", identity="check", output="checks",
         fields={name: name for name in FILTERS},
-        request=dict(kind="query", snapshot=False, equals={name: name for name in FILTERS}))
+        request=dict(type="query", snapshot=False, equals={name: name for name in FILTERS}))
     current, retained = variants["proposal"], variants["retained"]
     del current["register"]["proposal"]["request"]["revision"]
     retained["register"]["proposal"]["request"].update(review="review", application="application")

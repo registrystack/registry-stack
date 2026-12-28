@@ -114,9 +114,9 @@ def configure(source, service, env):
         register = dict(source="registry", registryRevision=metadata["revision"], proposal=proposal)
         return dict(settings=dict(projection=name), register=register)
 
-    current = binding("proposal", dict(kind="current", proposalId="proposalId", version="version", state="state",
+    current = binding("proposal", dict(type="current", proposalId="proposalId", version="version", state="state",
                                        fields=dict(suggested="status", requestedRecord="subjectId")))
-    retained = binding("retained", dict(kind="retained", proposalId="proposalId", submissionVersion="version",
+    retained = binding("retained", dict(type="retained", proposalId="proposalId", submissionVersion="version",
                                         current="latest", effect="frozen", review="review", application="application"))
     providers = {}
     for alias, identity in read(source / "flow.yaml")["connections"].items():

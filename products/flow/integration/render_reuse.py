@@ -139,7 +139,18 @@ def exercise(args):
 
 def certificate_loss(args):
     """Reuse the original certificate installation, intercepting only its loopback transport."""
-    evidence = delivery_loss.Evidence()
+    class CertificateLoss(delivery_loss.Evidence):
+        lost_report = False
+
+        def drop_reply(self, tag, status, path, request, reply):
+            # The host has saved the queued message but the worker has
+            # not seen its first status. Force recovery from the journal.
+            if tag == "report-read" and status == 200 and not self.lost_report:
+                self.lost_report = True
+                return True
+            return super().drop_reply(tag, status, path, request, reply)
+
+    evidence = CertificateLoss()
     installation = hosted.installation
     options = argparse.Namespace(**vars(args), variant="documents", review_recovery=False,
                                  recovery=False, replay=False, expiry_clock=None, candidate=None,
@@ -166,6 +177,11 @@ def certificate_loss(args):
             assert certificate.begin(host, body, body["application"]) == admission
             assert evidence.interrupted.is_set()
             mutations(evidence.events, stored=1, issued=1)
+            counts = Counter(tag for tag, *_ in evidence.events)
+            assert counts["send-read"] == 1, counts
+            reads = [tag for tag, _, _, code in reversed(evidence.events) if code == 200]
+            assert evidence.lost_report and reads.count("report-read") >= 2
+            assert "access-read" in reads[:reads.index("report-read")]
             check_journal(host, admission["run"], resumed=True)
             [doc] = service.request("documents", "/v1/documents", "documents-reader")[1]["items"]
             [grant] = service.request("documents", "/v1/document-grants", "documents-staff")[1]["items"]

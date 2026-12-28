@@ -83,9 +83,9 @@ impl Config {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(rename = "DeliveryConfig"))]
+#[cfg_attr(feature = "schema", schemars(rename = "DeliveryConfig", !remote, tag = "type"))]
 #[serde(
-    tag = "kind",
+    remote = "Self",
     rename_all = "kebab-case",
     rename_all_fields = "camelCase",
     deny_unknown_fields
@@ -93,6 +93,7 @@ impl Config {
 pub enum Config {
     Render {
         package_digest: Digest,
+        #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
         data: Projection,
     },
     Store {
@@ -110,9 +111,29 @@ pub enum Config {
     Message {
         transport: Channel,
         directory: Directory,
+        #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
         data: Projection,
         access: Option<Access>,
     },
+}
+
+registry_platform_yaml::tagged_union!(Config);
+
+impl Config {
+    // The reviewed flow-delivery-v2 pin uses "kind" independently of the
+    // operator file's discriminator. Keep the complete serialized variant.
+    fn pin_value(&self) -> Result<Value> {
+        let Value::Object(entries) = Config::serialize(self, serde_json::value::Serializer)? else {
+            return Err(Error::Invalid);
+        };
+        let mut entries = entries.into_iter();
+        let (Some((kind, Value::Object(mut members))), None) = (entries.next(), entries.next())
+        else {
+            return Err(Error::Invalid);
+        };
+        members.insert("kind".into(), Value::String(kind));
+        Ok(Value::Object(members))
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -154,7 +175,9 @@ pub struct Access {
     document_role: LocalId,
     policy: Policy,
     custodian: ExternalId,
-    expiry_hours: BoundedU32<1, 87600>,
+    // The notice uses the grant expiry as its fixed Messaging deadline.
+    // Even the longest payload retention permits only 30 days at acceptance.
+    expiry_hours: BoundedU32<1, 720>,
 }
 
 struct Source {
@@ -190,6 +213,7 @@ enum Task {
         store: Store,
         directory: Directory,
         source: Option<Source>,
+        check_grant_terms: bool,
     },
     Message {
         sender: Sender,

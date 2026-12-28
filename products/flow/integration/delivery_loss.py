@@ -6,7 +6,7 @@ import http.client
 import re
 import threading
 from collections import Counter
-from contextlib import contextmanager, ExitStack
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -41,6 +41,10 @@ class Evidence:
 
     def drop_reply(self, tag, status, path, request, reply):
         return not tag.endswith("-read") and 200 <= status < 300
+
+    @staticmethod
+    def policy_reply(reply):
+        return reply
 
     def verify(self, case):
         stored = 2 if case == "combined" else int(case == "archive")
@@ -102,6 +106,8 @@ def transport(origin, routes, evidence):
                 self.close_connection = True
                 evidence.interrupted.set()
                 return
+            if tag == "policy-read" and result.status == 200:
+                reply = evidence.policy_reply(reply)
             self.send_response(result.status)
             for k, v in result.getheaders():
                 if k.lower() not in skip:

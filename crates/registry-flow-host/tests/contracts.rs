@@ -18,18 +18,6 @@ fn installation_schema_tracks_the_loader_and_shared_secret_types() {
         assert!(doc["$defs"][field].is_object());
     }
     assert_eq!(doc["additionalProperties"], false);
-    let choices = &doc["$defs"]["RegisterConfig"]["oneOf"];
-    assert_eq!(choices.as_array().unwrap().len(), 4);
-    for operation in ["read", "action", "collection", "proposal"] {
-        assert!(choices
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(
-                |branch| branch["required"] == serde_json::json!([operation])
-                    && branch["properties"][operation]["type"] == "object"
-            ));
-    }
     assert_eq!(
         doc["properties"]["hooks"]["propertyNames"]["$ref"],
         "#/$defs/LocalId"
@@ -38,10 +26,73 @@ fn installation_schema_tracks_the_loader_and_shared_secret_types() {
         doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"]["$ref"],
         "#/$defs/ExternalId"
     );
-    for (owner, mapping) in [("Permit", "answers"), ("Publication", "readers")] {
+    for (owner, mapping) in [
+        ("Permit", "answers"),
+        ("Publication", "readers"),
+        ("RegisterAction", "effects"),
+        ("RegisterApproval", "answers"),
+        ("HumanConfig", "answers"),
+        ("HumanConfig", "outcomes"),
+    ] {
         assert_eq!(
             doc["$defs"][owner]["properties"][mapping]["propertyNames"]["$ref"],
             "#/$defs/LocalId"
         );
     }
+    for (owner, mapping) in [
+        ("Variant", "settings"),
+        ("RegisterAction", "inputs"),
+        ("RegisterAction", "targets"),
+        ("RegisterCollection", "fields"),
+        ("RegisterRead", "fields"),
+        ("HumanConfig", "display"),
+        ("HumanConfig", "fileVersions"),
+        ("HumanConfig", "results"),
+        ("HumanConfig", "shownFiles"),
+    ] {
+        assert_eq!(
+            doc["$defs"][owner]["properties"][mapping]["propertyNames"]["$ref"],
+            "#/$defs/ExternalId"
+        );
+    }
+}
+
+#[test]
+fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
+    use serde_json::{json, Value};
+    let doc: Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+    for (name, choices) in [
+        (
+            "Variant",
+            [
+                ("register", "RegisterConfig"),
+                ("human", "HumanConfig"),
+                ("delivery", "DeliveryConfig"),
+                ("notification", "Notification"),
+            ],
+        ),
+        (
+            "RegisterConfig",
+            [
+                ("read", "RegisterRead"),
+                ("action", "RegisterAction"),
+                ("collection", "RegisterCollection"),
+                ("proposal", "RegisterProposal"),
+            ],
+        ),
+    ] {
+        let definition = &doc["$defs"][name];
+        // A second key must count even in e.g. {notification: {}, register: null}.
+        assert_eq!(
+            definition["oneOf"],
+            json!(choices.map(|(key, _)| json!({"required":[key]})))
+        );
+        for (key, target) in choices {
+            let property = &definition["properties"][key];
+            assert_eq!(property["$ref"], format!("#/$defs/{target}"));
+            assert!(property.get("anyOf").is_none());
+        }
+    }
+    assert!(doc["$defs"]["RegisterConfig"]["properties"]["read"]["description"].is_string());
 }

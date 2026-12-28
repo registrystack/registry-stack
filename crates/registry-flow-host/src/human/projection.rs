@@ -181,28 +181,31 @@ impl Config {
     pub(super) fn project<S: Copy + Into<TimedReviewResultStatus>>(
         &self,
         result: &ReviewResult<S>,
+        outputs: &registry_flow_core::Fields,
     ) -> Result<Value> {
         let status = result.status.into();
+        let mut output = json!({});
+        if let Some(name) = &self.completed_at {
+            output[name.as_str()] = json!(result.completed_at);
+        }
         let Some(outcome) = &result.outcome else {
-            return match status {
+            output["status"] = match status {
                 TimedReviewResultStatus::Review(ReviewResultStatus::Superseded) => {
-                    Ok(json!({"status":"superseded"}))
+                    json!("superseded")
                 }
                 TimedReviewResultStatus::Review(ReviewResultStatus::Cancelled) => {
-                    Ok(json!({"status":"cancelled"}))
+                    json!("cancelled")
                 }
-                _ => Err(Error::Invalid),
+                _ => return Err(Error::Invalid),
             };
+            return Ok(output);
         };
         let mapped = self
             .outcomes
             .get(&LocalId::new(outcome).map_err(|_| Error::Invalid)?)
             .ok_or(Error::Invalid)?;
         require(status == mapped.settlement.status())?;
-        let mut output = json!({"status":mapped.code});
-        if let Some(name) = &self.completed_at {
-            output[name.as_str()] = json!(result.completed_at)
-        }
+        output["status"] = json!(mapped.code);
         if let Some(name) = &self.outcome {
             output[name.as_str()] = json!(outcome)
         }
@@ -220,7 +223,12 @@ impl Config {
                 .as_ref()
                 .and_then(|v| v.get(property.as_str()))
             {
-                output[name.as_str()] = value.clone();
+                let field = outputs.get(name.as_str()).ok_or(Error::Incompatible)?;
+                output[name.as_str()] = if field.kind == Type::Instant {
+                    crate::register::project_instant(value)?
+                } else {
+                    value.clone()
+                };
             }
         }
         if let Some(data) = &result.result {

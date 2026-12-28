@@ -27,6 +27,11 @@ signed hook deliveries and staff decisions.
    producer and the `premises_inspection` policy. In this example a grant
    cannot apply the proposed renewal on behalf of Flow.
 
+In the installation, each operation variant selects its read with
+`register.proposal.request.type`. Use `current` for the active Proposal and
+`retained` for a specific submission. The inspection list uses
+`register.collection.request.type` set to `relationship`.
+
 The active Proposal revision is the workflow fence. A submission gets its own
 version and effect digest. The licence keeps its own Record revision. The
 original filing time and the first verified initiator accompany the Casework

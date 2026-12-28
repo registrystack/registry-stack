@@ -3,10 +3,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 from xml.etree import ElementTree
 
-from delivery_runs import (CASES, EMAIL, PHONE, build_project, read, DELIVERY_STATUSES,
+from delivery_runs import (CASES, EMAIL, PHONE, build_project, configuration, read, DELIVERY_STATUSES,
                            AGENT, ACCESS, LETTER, SUMMARY)
+from projects import write
 
 
 class DeliveryProjects(unittest.TestCase):
@@ -32,6 +34,24 @@ class DeliveryProjects(unittest.TestCase):
                     self.assertEqual(p.stem, provider["provider"])
                     self.assertNotIn(PHONE, p.read_text())
                     self.assertNotIn(EMAIL, p.read_text())
+
+    def test_installation_keeps_envelope_kind_and_selects_each_delivery_type(self):
+        root, journey = self.generate("combined")
+        origins = {name: f"https://{name}.example.test" for name in ("render", "documents", "messaging")}
+        service = Mock(source=root, origins=origins)
+        service.token.return_value = {"Authorization": "Bearer example"}
+        service.request.return_value = (200, {"bundleHash": "1" * 64})
+        write(root / "dev.yaml", dict(audiences=origins))
+        write(root / "documents/documents.yaml", dict(documentPolicies=dict(membership_letters=dict(version="1"))))
+        config, _ = configuration(service, root, {}, journey, None)
+        self.assertEqual(config["kind"], "FlowInstallation")
+        for alias, op, expected in (("press", "compose", "render"), ("custody", "archive", "store"),
+                                    ("custody", "release", "grant"), ("outbox", "deliver", "message")):
+            variants = config["providers"][alias]["operations"][op]["variants"]
+            self.assertTrue(variants)
+            for variant in variants:
+                self.assertEqual(variant["delivery"]["type"], expected)
+                self.assertNotIn("kind", variant["delivery"])
 
     def test_two_rendered_versions_and_grants_select_named_steps(self):
         root, j = self.generate("combined")

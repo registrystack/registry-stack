@@ -191,7 +191,7 @@ fn collection_config() -> Value {
         "recordType":"account","route":"accounts","dataset":"data",
         "identity":"id","version":"revision","output":"members","status":"loaded",
         "fields":{"end":"term"},"pageSize":1,"maximumPages":2,"maximumBytes":4096,
-        "maximumItems":2,"request":{"kind":"query","snapshot":true,"equals":{"term":"end"}}
+        "maximumItems":2,"request":{"type":"query","snapshot":true,"equals":{"term":"end"}}
     })
 }
 
@@ -297,7 +297,7 @@ fn proposal_pin(request: Value) -> Proposal {
 #[test]
 fn current_proposal_projects_only_the_named_proposed_values_and_a_real_revision() {
     let pin = proposal_pin(
-        json!({"kind":"current","proposalId":"id","version":"revision",
+        json!({"type":"current","proposalId":"id","version":"revision",
         "state":"state","fields":{"proposedTerm":"offered"}}),
     );
     let input = json!({"id":ID,"actionId":"alter_term","actionRevision":ContentDigest::for_bytes(b"compiled"),
@@ -325,7 +325,7 @@ fn current_proposal_projects_only_the_named_proposed_values_and_a_real_revision(
 #[test]
 fn exact_submission_never_substitutes_current_status_or_another_submission() {
     let pin = proposal_pin(
-        json!({"kind":"retained","proposalId":"id","submissionVersion":"wanted",
+        json!({"type":"retained","proposalId":"id","submissionVersion":"wanted",
         "review":"decision","effect":"frozen","current":"latest"}),
     );
     let digest = ContentDigest::for_bytes(b"frozen");

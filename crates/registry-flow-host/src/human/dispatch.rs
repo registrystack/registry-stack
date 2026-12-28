@@ -71,8 +71,21 @@ impl Office {
         })
     }
 
+    async fn admission_bearer(&self, body: &Body) -> Result<BearerToken> {
+        let policy = self.live().await?;
+        self.validate_display(&policy, body)?;
+        self.bearer().await
+    }
+
     async fn admit(&self, r: &Invocation, body: &Body, mode: Mode) -> Result<Observation> {
-        let bearer = self.bearer().await?;
+        // Only a new dispatch can prove it stopped before submission. A
+        // failed lookup cannot establish what happened to the original.
+        let bearer = match self.admission_bearer(body).await {
+            Err(Error::Unavailable) if mode == Mode::Dispatch => {
+                return Ok(Observation::NotDispatched)
+            }
+            other => other?,
+        };
         let auth = self.auth(&bearer);
         let key = &r.operation_key;
         let digest = body.digest(&self.config)?;
@@ -159,7 +172,7 @@ impl Office {
                 expired_at: result.completed_at,
             });
         }
-        let mut output = self.config.project(&result)?;
+        let mut output = self.config.project(&result, &self.operation.outputs)?;
         for (out, input) in &self.operation.correlates {
             output[out] = r.call["values"].get(input).ok_or(Error::Invalid)?.clone();
         }
@@ -231,8 +244,6 @@ impl Office {
             if mode == Mode::Close {
                 return Ok(Observation::Unknown);
             }
-            let policy = self.live().await?;
-            self.validate_display(&policy, &body)?;
             return self.admit(r, &body, mode).await;
         };
         let policy = self.live().await?;

@@ -134,7 +134,7 @@ def configuration(owners, store, project, env):
     raw = (project / "contracts/providers" / (IDENTITY + ".json")).read_bytes()
     env["REPORT_EXPORT"] = raw.decode()
     env["STORE_TOKEN"] = store.token("reader")["Authorization"].split(" ", 1)[1]
-    archive = dict(kind="store", policy=delivery.policy_binding(store, POLICY), custodian="office",
+    archive = dict(type="store", policy=delivery.policy_binding(store, POLICY), custodian="office",
                    contentRole="signed", fileField="report")
     grant = dict(hosted.grant(profile, worker, "STORE_TOKEN"), attemptTimeoutMilliseconds=60000,
                  variants=[dict(settings=SETTINGS, delivery=archive)])

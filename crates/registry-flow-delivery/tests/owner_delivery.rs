@@ -3,6 +3,8 @@
 //! Real owner applications with synthetic, already verified review inputs.
 //! The caller deliberately discards first responses and reconstructs the
 //! original invocations to test each owner's recovery contract.
+#[path = "support/grants.rs"]
+mod grants;
 #[path = "support/permits.rs"]
 mod permits;
 mod support;
@@ -194,7 +196,8 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
     })
     .await
     .unwrap();
-    assert!(matches!(invoke(Mode::Lookup).await, Ok(Status::Ready(_))));
+    let recovered = invoke(Mode::Lookup).await;
+    assert!(matches!(recovered, Ok(Status::Ready(_))));
     assert!(matches!(
         journal.load(&command, &content).await,
         Err(Failure::Expired)
@@ -212,6 +215,11 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
     assert!(uploads[0]["uploadId"].is_string());
     assert_eq!(uploads[1]["outcome"], "finalized");
     assert_eq!(uploads[1]["byteCount"], content.length());
+    // Reuse the recovered version and its isolated owner for the grant
+    // journey without opening another set of database pools.
+    if let Ok(Status::Ready(ready)) = recovered {
+        grants::check_grant_limits_and_revocation(&docs, &issuer, &ready).await;
+    }
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();

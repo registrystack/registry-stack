@@ -121,7 +121,7 @@ fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
         Some("development"),
         site.providers(Arc::new(Standalone))?,
     )?;
-    site.bind(&runtime, None)?;
+    site.bind(&runtime, None, false)?;
     Ok(runtime)
 }
 

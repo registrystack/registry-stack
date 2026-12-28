@@ -439,6 +439,22 @@ impl Hook {
     }
 }
 
+#[cfg(feature = "schema")]
+pub(crate) fn external_keys(schema: &mut schemars::Schema) {
+    schema.insert(
+        "propertyNames".into(),
+        serde_json::json!({"$ref":"#/$defs/ExternalId"}),
+    );
+}
+
+#[cfg(feature = "schema")]
+pub(crate) fn local_keys(schema: &mut schemars::Schema) {
+    schema.insert(
+        "propertyNames".into(),
+        serde_json::json!({"$ref":"#/$defs/LocalId"}),
+    );
+}
+
 /// Emit the envelope consumed by RuntimeConfigLoader and the typed fields it passes on.
 #[cfg(feature = "schema")]
 pub fn schema() -> serde_json::Result<Vec<u8>> {
@@ -463,8 +479,23 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
             ["read", "action", "collection", "proposal"],
         ),
     ] {
-        doc["$defs"][definition]["oneOf"] = json!(selectors
-            .map(|name| json!({"required":[name],"properties":{(name):{"type":"object"}}})));
+        // The loader permits omitted selectors but refuses explicit nulls.
+        // Keep the component reference and any description on each property.
+        let schema = &mut doc["$defs"][definition];
+        for name in selectors {
+            let property = schema["properties"][name]
+                .as_object_mut()
+                .expect("selector");
+            let alternatives = property.remove("anyOf").expect("optional selector");
+            let reference = alternatives
+                .as_array()
+                .expect("selector alternatives")
+                .iter()
+                .find_map(|branch| branch.get("$ref"))
+                .expect("component reference");
+            property.insert("$ref".into(), reference.clone());
+        }
+        schema["oneOf"] = json!(selectors.map(|name| json!({"required":[name]})));
     }
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
     doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =

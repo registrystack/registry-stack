@@ -291,11 +291,11 @@ def installation(service, path, env, *, historical=True):
     inspections = dict(recordType="inspection", route="inspections", dataset="licensing", status="loaded",
                        output="inspections", identity="inspection", version="version", fields=dict(finding="finding"),
                        maximumBytes=32768, maximumItems=LIMIT, pageSize=1, maximumPages=LIMIT,
-                       request=dict(kind="query", snapshot=False, equals=dict(licenceId="licence")))
+                       request=dict(type="query", snapshot=False, equals=dict(licenceId="licence")))
     add("history", "breg", "licensing_read", "read-worker", "read",
         [dict(settings=dict(projection="visits"), register=dict(owner, collection=inspections))])
     bundle = service.request("render", "/v1/document-types", "render-reader")[1]["bundleHash"]
-    render = dict(kind="render", packageDigest="sha256:" + bundle,
+    render = dict(type="render", packageDigest="sha256:" + bundle,
                   data=dict(name="name", address="address", inspections="inspections"))
     if historical:
         render["data"]["filedAt"] = "filedAt"

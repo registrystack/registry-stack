@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- BREAKING: Rebuild projects with a collection map and update the nested installation types before replacing an earlier Flow source preview.
+  Work on a copy. In affected installation variants, rename `kind` to `type`
+  inside `delivery`, `register.collection.request` and `register.proposal.request`.
+  Keep the top-level `kind: FlowInstallation`. The installation digest changes.
+  Check access durations against the owner's policy. Grants can last at most
+  8760 hours, or 720 hours when linked to a notice. Check the [message retention requirements](activities.md).
+  Run `flow-host --posture development --installation "$FLOW_INSTALLATION" check`.
+  For a collection map, reports and compiled plans now use `maximumItems`,
+  `maximumBytes` and the input key `$items`. Keep the original BPMN.
+  Run `flow test "$PROJECT"`, then `flow build "$PROJECT" --output "$NEW_PACKAGE"`
+  with a new directory. Review the package digest independently and run
+  `flow verify "$NEW_PACKAGE" --digest "$APPROVED_DIGEST"`.
+  Set `package.root` and `package.expectedDigest` in the runtime configuration
+  to the new path and approved digest.
+  Pause admissions, finish open runs and reconcile outstanding deliveries
+  on the active version before stopping its workers if a prior package
+  or binding is incompatible. Follow the [host upgrade steps](README.md#operate-a-development-host)
+  to migrate, review and approve a fresh plan before applying it.
+  Keep the old packages and receipts with their original digests.
 - Capability version 2 binds provider operations by checked activity,
   complete settings, producer and installed grants. The checker accepts
   bounded collections, local preparation and iteration. The host supports

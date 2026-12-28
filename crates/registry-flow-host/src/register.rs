@@ -146,13 +146,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     };
     let mut proofs = BTreeMap::new();
     let mut readers = BTreeMap::new();
-    require(
-        usize::from(config.read.is_some())
-            + usize::from(config.action.is_some())
-            + usize::from(config.collection.is_some())
-            + usize::from(config.proposal.is_some())
-            == 1,
-    )?;
+    require(config.has_one_operation())?;
     match (op.activity, &config.read, &config.action) {
         (Activity::ReadRecord, None, None) if op.recovery.method == Method::Read => {
             if let Some(proposal) = &config.proposal {
@@ -404,6 +398,25 @@ impl Register {
     }
 }
 
+/// Normalize owner date-times without changing the protected evidence.
+pub(crate) fn project_instant(value: &Value) -> Result<Value> {
+    let timestamp = value.as_str().ok_or(Error::Invalid)?;
+    // Chrono truncates digits beyond nanoseconds. Refuse lossy
+    // conversions instead of accepting a different instant.
+    if timestamp
+        .split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() > 9)
+    {
+        return Err(Error::Invalid);
+    }
+    let instant = chrono::DateTime::parse_from_rfc3339(timestamp).map_err(|_| Error::Invalid)?;
+    Ok(Value::String(
+        instant
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+    ))
+}
+
 /// BReg date-time fields may use a numeric offset. Canonicalize only
 /// typed, returned values. Preserve the native row for the subject digest,
 /// and keep Flow input validation strict for caller-provided values.
@@ -413,23 +426,7 @@ fn validate_projection(fields: &Fields, value: &mut Value) -> Result<()> {
             continue;
         };
         match field.kind {
-            Type::Instant => {
-                let timestamp = v.as_str().ok_or(Error::Invalid)?;
-                // Chrono truncates digits beyond nanoseconds. Refuse lossy
-                // conversions instead of accepting a different instant.
-                if timestamp.split_once('.').is_some_and(|(_, fraction)| {
-                    fraction.bytes().take_while(u8::is_ascii_digit).count() > 9
-                }) {
-                    return Err(Error::Invalid);
-                }
-                let instant =
-                    chrono::DateTime::parse_from_rfc3339(timestamp).map_err(|_| Error::Invalid)?;
-                *v = Value::String(
-                    instant
-                        .to_utc()
-                        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-                );
-            }
+            Type::Instant => *v = project_instant(v)?,
             Type::Collection => {
                 let items = field.items.as_ref().ok_or(Error::Incompatible)?;
                 for item in v.as_array_mut().ok_or(Error::Invalid)? {
@@ -462,7 +459,7 @@ impl Owner for Register {
     async fn preflight(&self) -> Result<()> {
         if let Some(action) = &self.config.action {
             action.grant(self).await?;
-            action.check_readers(self).await
+            action.check_readers(self).await.map(|_| ())
         } else {
             let meta = self.metadata(&self.client, &self.profile).await?;
             if let Some(proposal) = &self.config.proposal {

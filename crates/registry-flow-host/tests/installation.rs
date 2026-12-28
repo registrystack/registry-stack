@@ -241,11 +241,20 @@ fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
     let mut export: Value = serde_json::from_slice(PARTNER).unwrap();
     export["capabilityVersion"] = json!(2);
     let variant = json!({"settings":{}, "notification":{}});
-    let parse = |export: &Value, choices: Value| {
+    let configure = |export: &Value, choices: Value| {
         let mut document = document.clone();
         let data = serde_json::to_vec(export).unwrap();
         document["providers"]["receiver"]["expectedDigest"] = json!(sha256_uri(&data));
         document["providers"]["receiver"]["operations"]["notify"]["variants"] = choices;
+        (document, data)
+    };
+    let (missing, _) = configure(&export, json!([{"settings":{}}]));
+    let error = serde_json::from_value::<Installation>(missing)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("exactly one component"));
+    let parse = |export: &Value, choices: Value| {
+        let (document, data) = configure(export, choices);
         let config: Installation = serde_json::from_value(document).unwrap();
         config.binding("receiver.notify", &data)
     };
@@ -255,7 +264,6 @@ fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
     for variants in [
         json!([]),
         json!([variant, variant]),
-        json!([{"settings":{}}]),
         json!([{"settings":{"version":"2"},"notification":{}}]),
     ] {
         assert!(parse(&export, variants).is_err());

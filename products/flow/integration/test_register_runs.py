@@ -107,7 +107,14 @@ class StocktakingTests(unittest.TestCase):
                 id="inventory", revision="sha256:" + "0" * 64, actions=[
                     dict(id="suggest", revision="sha256:" + "1" * 64)]))
             self.assertEqual("historical", variants["historic"]["register"]["read"]["status"])
-            self.assertEqual("retained", variants["retained"]["register"]["proposal"]["request"]["kind"])
+            for group, selections in (
+                ("collection", dict(pair="batch", linked="relationship", search="query", snapshot="query")),
+                ("proposal", dict(proposal="current", retained="retained", related="for-target")),
+            ):
+                for name, expected in selections.items():
+                    request = variants[name]["register"][group]["request"]
+                    self.assertEqual(request["type"], expected)
+                    self.assertNotIn("kind", request)
             self.assertEqual(1, variants["linked"]["register"]["collection"]["pageSize"])
 
     def test_collection_witness_rejects_mixed_snapshots_and_unknown_proposal_fields(self):
