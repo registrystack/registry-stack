@@ -268,6 +268,9 @@ pub enum Stimulus {
 #[derive(Clone, Debug)]
 pub struct Change {
     pub state: Execution,
+    /// Future command, defining procedure and private business key. Reserve
+    /// the complete group before any send. Never log or checkpoint this list.
+    pub claims: Vec<(Occurrence, String, Value)>,
     pub intents: Vec<Intent>,
     pub more: bool,
     pub due: Option<i64>,
@@ -311,7 +314,7 @@ impl Plan {
     }
 
     /// One deterministic quantum. The caller must fence and commit the
-    /// returned replacement and intents together before attempting any send.
+    /// replacement, claims and intents together before attempting any send.
     pub fn decide(&self, base: &Execution, now: i64, event: Stimulus) -> Checked<Change> {
         let c = self
             .composition
@@ -328,6 +331,7 @@ impl Plan {
         if !c.scripts.is_empty() {
             state.restore_scripts(self)?;
         }
+        let mut claims = Vec::new();
         let mut intents = Vec::new();
         let mut trace = Vec::new();
         if state.progress.end.is_none() {
@@ -353,7 +357,7 @@ impl Plan {
         for _ in 0..QUANTUM {
             let Some(i) = state.ready() else { break };
             let mut scope = state.scopes.remove(i);
-            let keep = state.step(self, &mut scope, &mut intents, &mut trace)?;
+            let keep = state.step(self, &mut scope, &mut claims, &mut intents, &mut trace)?;
             if keep {
                 state.scopes.insert(i, scope)
             }
@@ -383,6 +387,7 @@ impl Plan {
         state.strip_script_values();
         Ok(Change {
             state,
+            claims,
             intents,
             more,
             due,
@@ -844,6 +849,7 @@ impl Execution {
         &mut self,
         plan: &Plan,
         scope: &mut Scope,
+        claims: &mut Vec<(Occurrence, String, Value)>,
         intents: &mut Vec<Intent>,
         trace: &mut Vec<String>,
     ) -> Checked<bool> {
@@ -858,6 +864,29 @@ impl Execution {
             return Ok(false);
         }
         if scope.waiting.is_none() {
+            if step.kind == Kind::Fork || matches!(step.control, Some(crate::Control::Items { .. }))
+            {
+                let group = plan.exclusive_group(p, &scope.occurrence(&self.run), &scope.values)?;
+                // Different checked sources can still yield one business key.
+                // Compare all slots, including those that cannot yet run.
+                let mut seen = BTreeSet::new();
+                for (at, process, key) in &group {
+                    let command = &plan.processes[process].steps[&at.step];
+                    let (alias, _) = command.reference.split_once('.').ok_or_else(error)?;
+                    let owner = &plan.contracts[alias].provider;
+                    let action = command.settings.get("action").ok_or_else(error)?;
+                    let value = canonicalize_json(key).map_err(|_| error())?;
+                    if !seen.insert((owner, action, value)) {
+                        return Err(problem(
+                            "exclusive.conflict",
+                            &step.id,
+                            "Two commands in this group use the same business key for one owner action.",
+                            "Check the mapped inputs. Supply a distinct confirmed key for each command.",
+                        ));
+                    }
+                }
+                claims.extend(group);
+            }
             self.steps = self.steps.checked_add(1).ok_or_else(error)?;
             self.progress.route.push(path.clone());
             trace.push(format!("{path} · {:?}", step.kind));
