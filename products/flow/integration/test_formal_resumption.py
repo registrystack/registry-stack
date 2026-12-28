@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from formal_return import office_policy, POLICY
+from formal_resumption import office_policy, POLICY
 from projects import read
 
 
