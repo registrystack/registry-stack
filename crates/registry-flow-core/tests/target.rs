@@ -426,3 +426,31 @@ fn a_scheduled_start_needs_its_grant_and_an_ended_schedule_is_not_an_extra_trigg
     doc["schedules"]["earlier"] = json!("anything");
     assert!(read(&serde_json::to_vec(&doc).unwrap()).is_err());
 }
+
+#[test]
+fn the_operation_grant_includes_both_sites_and_the_independent_file_branch() {
+    let plan = load("../../products/flow/examples/renewal-sites")
+        .unwrap()
+        .plan;
+    let mut doc = reviewed(&plan);
+    doc["projectVersions"] = json!(["v1alpha2"]);
+    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
+    let path = "providers.offices.operations.ask.maximumConcurrent";
+    doc["providers"]["offices"]["operations"]["ask"]["maximumConcurrent"] = json!(2);
+    let report = check(&plan, &doc);
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.field == path)
+        .expect("two item slots plus the file check");
+    assert_eq!(finding.requirement, Requirement::Execution);
+    assert_eq!(finding.process.as_deref(), Some("renewal"));
+    assert_eq!(finding.limit.unwrap().get(), 2);
+    assert_eq!(finding.required_limit.unwrap().get(), 3);
+    doc["providers"]["offices"]["operations"]["ask"]["maximumConcurrent"] = json!(3);
+    assert!(check(&plan, &doc).findings.iter().all(|f| f.field != path));
+    for n in [0, 257] {
+        doc["providers"]["offices"]["operations"]["ask"]["maximumConcurrent"] = json!(n);
+        assert!(read(&serde_json::to_vec(&doc).unwrap()).is_err());
+    }
+}

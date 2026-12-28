@@ -775,3 +775,24 @@ fn snapshot_distinguishes_paused_and_ended_schedule_grants_from_a_missing_start(
     f.site["schedules"] = json!({"office_weekly":{"state":"enabled"}});
     assert!(f.export().is_err(), "v1 cannot offer schedules");
 }
+
+#[test]
+fn preserve_operator_ceiling_in_the_same_target_used_by_the_installer() {
+    let mut f = renewal();
+    let pointer = "/providers/offices/operations/review/maximumConcurrent";
+    assert!(serde_json::to_value(f.export().unwrap())
+        .unwrap()
+        .pointer(pointer)
+        .is_none());
+    f.site["providers"]["offices"]["operations"]["review"]["maximumConcurrent"] = json!(2);
+    assert_eq!(
+        serde_json::to_value(f.export().unwrap())
+            .unwrap()
+            .pointer(pointer),
+        Some(&json!(2))
+    );
+    for n in [0, 257] {
+        f.site["providers"]["offices"]["operations"]["review"]["maximumConcurrent"] = json!(n);
+        assert!(serde_json::from_value::<Installation>(f.site.clone()).is_err());
+    }
+}
