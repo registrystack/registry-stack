@@ -655,8 +655,11 @@ pub struct BRegMetadataOperation {
 }
 
 impl BRegMetadataOperation {
-    /// Canonical public names of the issuer, claim, human subject and
-    /// request time, attested on a caller-readable Get operation.
+    /// Digests of caller-readable v1 filing descriptors on a direct Get.
+    /// The fields are the issuer, claim, human subject and first filing time
+    /// in order. A separate descriptor with `previousRevision` also attests
+    /// the protected, system-recorded predecessor. Check its actual value and
+    /// the Record revision before accepting a specific replacement.
     pub fn trusted_filing_digests(&self) -> &[String] {
         &self.trusted_filing_digests
     }
