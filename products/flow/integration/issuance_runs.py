@@ -3,8 +3,8 @@
 import argparse
 import json
 import os
+import runpy
 import secrets
-import socket
 import tempfile
 import uuid
 from contextlib import ExitStack
@@ -24,11 +24,12 @@ import register_runs as register
 from admission import replay_event
 from delivery import NAME, PHONE, assert_inbox, check_pdf, digest, download, inbox, message, reject_leaks
 from issuance_owners import LETTER, LICENCE, MANDATE, PROJECTION
-from projects import read, write
+from projects import PRODUCTS, read, write
 from receiver import wait_for
 from services import database, exchange
 from verifier import verified_store
 
+ReservedPort = runpy.run_path(str(PRODUCTS / "breg/scripts/reserve_port.py"))["ReservedPort"]
 NUMBER, CATEGORY, EXPIRY = register.CASES[0]
 DENIED = {"no-contact": "authority-denied", "wrong-source": "authority-denied",
           "wrong-recipient": "invalid-evidence"}
@@ -173,9 +174,9 @@ def negative_installations(host, config, root):
 
 
 def host_environment(args, root, stack):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        address = f"127.0.0.1:{sock.getsockname()[1]}"
+    # Owners start before Flow. Keep the reservation through worker restarts.
+    port = stack.enter_context(ReservedPort())
+    address = f"127.0.0.1:{port.number}"
     origin = "http://" + address
     db = stack.enter_context(database(root, args.postgres_bin_dir))
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
