@@ -63,8 +63,8 @@ def setUpModule():
     HELM, YQ = resolved_helm, resolved_yq
 
 
-def run(command, **kwargs):
-    return subprocess.run(command, capture_output=True, text=True, **kwargs, check=False)
+def run(command, *, check=False, **kwargs):
+    return subprocess.run(command, capture_output=True, text=True, check=check, **kwargs)
 
 
 def helm_template(args, show_only=None, values=(FIXTURE,), release=RELEASE, namespace=NAMESPACE):

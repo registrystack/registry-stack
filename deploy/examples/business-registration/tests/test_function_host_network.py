@@ -2016,7 +2016,8 @@ class FunctionHostDoors(unittest.TestCase):
             with self.subTest(composition=name):
                 services = c["services"]
                 relay_sources = {mount[0] for mount in mounts(services[RELAY])}
-                for service, config in zip(("upstreams", BACKEND_RELAY), c["products"], strict=True):
+                # A composition without a backend relay has one configuration.
+                for service, config in zip(("upstreams", BACKEND_RELAY), c["products"], strict=False):
                     for listener in config["static_resources"]["listeners"]:
                         socket = listener["address"].get("pipe", {}).get("path")
                         if socket is None:
