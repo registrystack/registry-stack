@@ -54,6 +54,12 @@ def installation(name, address, enabled):
     variant = dict(settings=dict(request=name, version="1"), directHttp=limits)
     grant = dict(role="http-worker", profile="direct", attemptTimeoutMilliseconds=2000, variants=[variant])
     raw = (SOURCE / name / PROVIDER).read_bytes()
+    if not search:
+        operation, = json.loads(raw)["operations"]["request"]
+        recovery = operation["recovery"]
+        assert (recovery["method"], recovery["protection"], recovery["settlement"],
+                recovery["maximumAttempts"]) == ("reconcile", "none", "manual", 1)
+        grant["reconciliationRole"] = "flow-operator"
     provider = dict(provider="http.public", contractRef="secret:env/HTTP_EXPORT",
                     expectedDigest=digest(raw), audience="depot", operations=dict(request=grant))
     return dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
@@ -216,6 +222,10 @@ def install(args, root, stack, name, origin):
     write(root / "runtime.yaml", runtime)
     host.cli("migrate")
     refused(host, installation(name, args.ip, False), "flow.deployment.incompatible", "disabled HTTP")
+    if name == "submit":
+        missing = installation(name, args.ip, True)
+        del missing["providers"]["web"]["operations"]["request"]["reconciliationRole"]
+        refused(host, missing, "flow.deployment.incompatible", "manual write without a reconciliation role")
     plan = host.cli("plan")
     assert plan["packageDigest"] == package and plan["operations"] == ["web.request"]
     installed = plan["processes"][name]["steps"]["send"]
@@ -316,7 +326,48 @@ def reconcile(host, admission):
     result = exchange(host.origin, path, headers, method="POST", body=command)[1]
     assert result["run"] == admission["run"] and result["reason"] == "reconciling" and not result["receipt"]
     assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
-    held(host, admission, lost=True, settled=True)
+    return held(host, admission, lost=True, settled=True)
+
+
+def unverified_command(blocked):
+    (occurrence, detail), = blocked["occurrences"]["details"].items()
+    assert blocked["state"] == "blocked" and occurrence and detail["step"] == "send"
+    assert detail["state"] == "unknown" and "disposition" not in detail
+    # Synthetic officer record. Only its digest goes into the command.
+    record = (f"Run {blocked['run']}\nOccurrence {occurrence}\n"
+              "No authenticated dispatch receipt. Owner outcome unknown.\n").encode()
+    return dict(action="close-unverified", commandId=str(uuid.uuid4()), reasonCode="incident",
+                expectedRevision=blocked["revision"], report=dict(
+                    occurrence=occurrence, evidenceDigest=digest(record), reportedDisposition="unknown"))
+
+
+def remaining(ledger, blocked):
+    # Compare the operator's cutoff to the original reservation on the database clock.
+    detail, = blocked["occurrences"]["details"].values()
+    [(seconds,)] = ledger.execute("""
+        SELECT extract(epoch FROM recovery_until - clock_timestamp()) FROM registry_flow.flow_effects
+        WHERE run_id=%s AND recovery_until=%s::timestamptz
+    """, (blocked["run"], detail["cutoff"])).fetchall()
+    return seconds
+
+
+def close_unverified(host, ledger, admission, blocked):
+    wait_for(lambda: remaining(ledger, blocked) <= 0, 30)
+    command = unverified_command(held(host, admission, lost=True, settled=True))
+    path = admission["statusLink"] + "/commands"
+    for client in ("OPERATOR", "INTAKE"):
+        headers = {"Authorization": "Bearer " + host.env[client]}
+        exchange(host.origin, path, headers, method="POST", body=command, expected=(403,))
+    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
+    result = exchange(host.origin, path, headers, method="POST", body=command)[1]
+    assert result["run"] == admission["run"] and result["state"] != "completed" and "output" not in result
+    assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
+    final = host.completed(admission, "closed-unverified", None, terminal="cancelled")
+    assert host.output(final) == {}
+    assert final["occurrences"]["byDisposition"] == {"unverified": 1}
+    (occurrence, detail), = final["occurrences"]["details"].items()
+    assert occurrence == command["report"]["occurrence"] and detail["disposition"] == "unverified"
+    print("Officer report", command["report"]["evidenceDigest"], "closed without a business result", flush=True)
 
 
 def submit(args, root, stack, partner, first):
@@ -341,7 +392,15 @@ def submit(args, root, stack, partner, first):
             receipts.append((name, values, admission, receipt))
         lost = dict(parcel, target=second + "/parcels", item="lost")
         pending = admit(host, "submit", "lost", lost)
-        held(host, pending, lost=True)
+        blocked = held(host, pending, lost=True)
+        if remaining(ledger, blocked) > 2:
+            headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
+            exchange(host.origin, pending["statusLink"] + "/commands", headers, method="POST",
+                     body=unverified_command(blocked), expected=(409,))
+            assert remaining(ledger, blocked) > 0
+            print("Refused officer closure before the recovery cutoff", flush=True)
+        else:
+            print("Early closure probe missed its cutoff window", flush=True)
         before = effect(ledger, plan, pending, "submit", lost, 1)
         assert before[2:] == (None, None, None)
         expected.append((before[0], second, "SUBMIT", "lost", None))
@@ -351,11 +410,14 @@ def submit(args, root, stack, partner, first):
             assert admit(host, "submit", name, values) == admission
             assert host.status(admission)["receipt"] == receipt
         assert admit(host, "submit", "lost", lost) == pending
-        reconcile(host, pending)
+        blocked = reconcile(host, pending)
         assert effect(ledger, plan, pending, "submit", lost, 1) == before
+        close_unverified(host, ledger, pending, blocked)
+        after = effect(ledger, plan, pending, "submit", lost, 1)
+        assert after[:2] == before[:2] and after[2] == "unverified" and after[3] in (None, {})
     assert len({row[0] for row in expected}) == 3
     assert Partner(partner.path).calls() == expected and not partner.rejected
-    print("Two origins, three sends, one unresolved write, zero replacement sends", flush=True)
+    print("Two origins, three sends, one unverified closure, zero replacement sends", flush=True)
 
 
 def search(args, root, stack, partner, origin):
