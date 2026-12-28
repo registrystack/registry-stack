@@ -225,7 +225,7 @@ enum Task {
         directory: Directory,
         data: Projection,
         access: Option<Box<GrantCheck>>,
-        correction: Option<Box<returns::Correction>>,
+        notice: Option<Box<returns::Notice>>,
         evidence: Evidence,
     },
 }

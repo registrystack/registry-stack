@@ -199,11 +199,11 @@ impl Delivery {
             Task::Message {
                 directory,
                 data,
-                correction,
+                notice,
                 ..
             } => {
                 let recipient = directory.resolve(self, r)?;
-                Some(match correction {
+                Some(match notice {
                     Some(notice) => notice.project(r, &recipient)?,
                     None => project(data, &r.call["values"], &["application"])?,
                 })
@@ -254,7 +254,7 @@ impl Delivery {
             && matches!(
                 self.task,
                 Task::Message {
-                    correction: Some(_),
+                    notice: Some(_),
                     ..
                 }
             );

@@ -438,9 +438,9 @@ impl Config {
                 };
                 outputs(op, &[("message", Reference)], statuses)?;
                 inputs(op, &[("application", Reference)], Some(data))?;
-                let correction = if op.recovery.settlement.is_some() {
+                let notice = if op.recovery.settlement.is_some() {
                     check_message(self, op)?;
-                    Some(Box::new(returns::Correction::new(ctx)?))
+                    Some(Box::new(returns::Notice::new(ctx)?))
                 } else {
                     None
                 };
@@ -469,7 +469,10 @@ impl Config {
                                         .iter()
                                         .any(|c| c.as_str() == "changes-requested") =>
                             {
-                                require(correction.is_some())?
+                                require(matches!(
+                                    notice.as_deref(),
+                                    Some(returns::Notice::Correction(_))
+                                ))?
                             }
                             _ => (),
                         }
@@ -544,7 +547,7 @@ impl Config {
                     directory: directory.clone(),
                     data: data.clone(),
                     access: check,
-                    correction,
+                    notice,
                     evidence,
                 })
             }

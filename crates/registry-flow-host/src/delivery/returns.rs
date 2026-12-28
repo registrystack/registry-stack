@@ -147,6 +147,68 @@ impl Correction {
 
 /// Pure shared target/installation check for the by-key SMS profile.
 /// Other delivery channels keep their existing settlement contracts.
+/// Delivery may expose only the office's released correction or the
+/// revision of the exact applied submission. Neither is a project assertion.
+pub(super) enum Notice {
+    Correction(Correction),
+    Applied(Source),
+}
+
+impl Notice {
+    pub(super) fn new(ctx: &Context<'_>) -> Result<Self> {
+        if ctx.operation.purpose.as_str() == "correction" {
+            return Ok(Self::Correction(Correction::new(ctx)?));
+        }
+        let source = Source::new(
+            ctx,
+            &ctx.operation.origins["application"].group,
+            &[Activity::AwaitProposal],
+        )?;
+        let wait = ctx
+            .plan
+            .operation(&ctx.process.steps[&source.step])
+            .ok_or(Error::Incompatible)?;
+        require(
+            ctx.plan.composition.is_some()
+                && wait.purpose == ctx.operation.purpose
+                && wait.wait.as_ref().is_some_and(|wait| {
+                    wait.until == registry_flow_core::proposal::Until::Settlement
+                }),
+        )?;
+        Ok(Self::Applied(source))
+    }
+
+    pub(super) fn project(&self, r: &Invocation, target: &directory::Entry) -> Result<Value> {
+        let source = match self {
+            Self::Correction(c) => return c.project(r, target),
+            Self::Applied(s) => s,
+        };
+        let prior = source.entry(r)?;
+        let output = &prior["output"];
+        let proof = &prior["evidence"];
+        let event = &r.protected["producer"];
+        require(
+            output["status"] == "applied"
+                && proof["projectionDigest"] == digest(output)?
+                && proof["bindingRevision"] == r.binding_revision
+                && proof["operationKey"] == prior["operationKey"]
+                && Digest::new(text(proof, "operationKey")?).is_ok()
+                && proof["operationKey"] != r.operation_key
+                && ["proposalId", "revision", "submissionVersion"]
+                    .iter()
+                    .all(|k| !output[*k].is_null() && output[*k] == proof[*k])
+                && event["objectType"] == "proposal"
+                && event["reference"] == output["proposalId"]
+                && event["submissionVersion"] == output["submissionVersion"]
+                && event["actionId"] == proof["action"]
+                && event["actionRevision"] == proof["actionRevision"]
+                && event["effectDigest"] == proof["effectDigest"]
+                && Digest::new(text(proof, "effectDigest")?).is_ok(),
+        )?;
+        Ok(json!({"revision":output["revision"]}))
+    }
+}
+
 pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
     let Config::Message {
         transport: Channel::SmsReports,
@@ -163,16 +225,13 @@ pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
             .filter(|o| o.provider.is_some() && o.operation.is_some())
             .ok_or(Error::Incompatible)
     };
-    let release = origin("reason")?;
     let filing = origin("application")?;
     require(
         op.activity == Activity::SendMessage
-            && op.purpose.as_str() == "correction"
-            && op.recipient.as_str() == "initiator"
             && op
                 .settings
                 .get("selector")
-                .is_some_and(|s| s == "initiator")
+                .is_some_and(|s| s == op.recipient.as_str())
             && op
                 .settings
                 .get("evidence")
@@ -182,20 +241,43 @@ pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
             && op.recovery.protection == Protection::None
             && op.recovery.maximum_attempts.get() == 1
             && data.len() == 1
-            && data.iter().all(|(template, source)| {
-                template.as_str() == "instructions" && source.as_str() == "reason"
-            })
             && op.requires.is_empty()
             && op.origins.len() == 2
-            && release.field == "publicReason"
-            && release.group != filing.group
-            && op.inputs.len() == 2
-            && [("application", Type::Reference), ("reason", Type::String)]
-                .iter()
-                .all(|(k, ty)| {
-                    op.inputs.get(*k).is_some_and(|v| {
-                        v.kind == *ty && v.basis == Basis::Confirmed && !v.optional && !v.constant
-                    })
+            && op.inputs.len() == 2,
+    )?;
+    let value = if op.purpose.as_str() == "correction" {
+        let release = origin("reason")?;
+        require(
+            op.recipient.as_str() == "initiator"
+                && data.iter().all(|(template, source)| {
+                    template.as_str() == "instructions" && source.as_str() == "reason"
+                })
+                && release.field == "publicReason"
+                && release.group != filing.group,
+        )?;
+        ("reason", Type::String)
+    } else {
+        let revision = origin("revision")?;
+        require(
+            filing.field == "proposalId"
+                && revision.field == "revision"
+                && revision.group == filing.group
+                && revision.provider == filing.provider
+                && revision.operation == filing.operation
+                && revision.settings == filing.settings
+                && data.iter().all(|(template, source)| {
+                    template.as_str() == "revision" && source.as_str() == "revision"
                 }),
+        )?;
+        ("revision", Type::Integer)
+    };
+    require(
+        [("application", Type::Reference), value]
+            .iter()
+            .all(|(k, ty)| {
+                op.inputs.get(*k).is_some_and(|v| {
+                    v.kind == *ty && v.basis == Basis::Confirmed && !v.optional && !v.constant
+                })
+            }),
     )
 }

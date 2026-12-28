@@ -12,7 +12,7 @@ fn config() -> (Value, Value) {
         "settings":{"sender":"counter","template":"corrections","version":"1",
             "locale":"en","selector":"initiator","evidence":"delivered"},
         "inputs":{"application":{"type":"reference","basis":"confirmed"},
-            "reason":{"type":"string","basis":"confirmed","maximumLength":128}},
+            "reason":{"type":"string","basis":"confirmed","optional":false,"maximumLength":128}},
         "origins":{"application":{"provider":"breg.stock","operation":"read","group":"filing","field":"order"},
             "reason":{"provider":"casework.stock","operation":"review","group":"returned","field":"publicReason"}},
         "outputs":{"message":{"type":"reference","basis":"confirmed"},
