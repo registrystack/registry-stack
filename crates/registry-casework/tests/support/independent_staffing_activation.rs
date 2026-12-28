@@ -192,18 +192,18 @@ async fn assert_activation_blocks(
     let plan = f.store.plan_activation(&candidate).await.unwrap();
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
     assert_eq!(plan.effects.unwrap().open_work.reviews.blocked, 1);
-    let runtime_user: String =
-        f.db.query_one("SELECT current_user::text", &[])
-            .await
-            .unwrap()
-            .get(0);
+    let runtime_user = f.store.current_user().await.unwrap();
+    let operator = f
+        .split
+        .migration_store()
+        .with_audit(CaseworkAudit::capture().0);
     let before: i64 =
         f.db.query_one("SELECT count(*) FROM casework_activations", &[])
             .await
             .unwrap()
             .get(0);
     assert!(matches!(
-        f.store.apply_activation(&runtime_user, &candidate, &ApplyRequest::default()).await,
+        operator.apply_activation(&runtime_user, &candidate, &ApplyRequest::default()).await,
         Err(ActivationError::OpenWorkBlocked { open_work, accepted: 0 }) if open_work.blocked() == 1
     ));
     let after: i64 =

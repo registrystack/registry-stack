@@ -1,3 +1,4 @@
+use super::split_database::SplitDatabase;
 use super::*;
 use async_trait::async_trait;
 use axum::{
@@ -7,7 +8,6 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifierConfig};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -149,7 +149,11 @@ pub(super) struct Fixture {
     pub(super) project: CaseworkProject,
     pub(super) admin: tokio_postgres::Client,
     pub(super) schema: String,
+    /// The runtime login's store, as the service holds it.
     pub(super) store: PostgresStore,
+    /// The migration login's store: it activates templates, seeds and reads.
+    pub(super) owner: PostgresStore,
+    pub(super) split: SplitDatabase,
     audit: crate::AuditCapture,
 }
 impl Fixture {
@@ -194,32 +198,11 @@ async fn fixture_for_role_with_templates(
     };
     let base = std::env::var("CASEWORK_ASSIGNMENT_TEST_DATABASE_URL")
         .expect("disposable database is required");
-    let schema = format!("task_http_{}", Uuid::new_v4().simple());
-    let (admin, connection) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(async move { connection.await.unwrap() });
-    admin
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .await
-        .unwrap();
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let name = format!("CASEWORK_HTTP_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&name, &url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
-    let config = crate::DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{name}"),
-        migration_url_ref: format!("secret:env/{name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
+    let split = SplitDatabase::create(&base, "task_http").await;
+    let admin = split.connect_admin().await;
     let (audit, audit_capture) = crate::CaseworkAudit::capture();
-    let store = PostgresStore::connect_migration(&config, &secrets, None)
-        .unwrap()
-        .with_audit(audit);
-    store.migrate().await.unwrap();
-    std::env::remove_var(name);
+    let store = split.runtime_store().with_audit(audit.clone());
+    let owner = split.migration_store().with_audit(audit);
     let template:TaskTemplate=serde_json::from_value(json!({"id":"summary","version":"1","label":"Prepare summary","eligibleTeams":["team"],"eligibleProfiles":[profile_id],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":ISSUER,"subject":"agent"},"client":"agent-client","resource":"urn:breg:test","purpose":"prepare-summary","scopes":["records:get"],"bounds":{"type":"breg","permissions":[{"collection":"people","operations":["get"]}]},"subjects":{"person_reference":"person-reference"},"lifetimeSeconds":lifetime})).unwrap();
     let review_template = review_summary_template(profile_id, lifetime);
     let mut project:CaseworkProject=serde_json::from_value(json!({
@@ -241,11 +224,11 @@ async fn fixture_for_role_with_templates(
         project.task_templates[1] = replacement;
     }
     let template = project.task_templates[0].clone();
-    store
+    owner
         .activate_task_templates(&project.task_templates)
         .await
         .unwrap();
-    let db = store.client().await.unwrap();
+    let db = owner.client().await.unwrap();
     db.execute(
         "INSERT INTO casework_teams(team_id,revision) VALUES('team',1)",
         &[],
@@ -315,8 +298,10 @@ async fn fixture_for_role_with_templates(
         template,
         project,
         admin,
-        schema,
+        schema: split.logins.schema.clone(),
         store,
+        owner,
+        split,
         audit: audit_capture,
     }
 }
@@ -557,7 +542,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
     project.review_policies[0].context = registry_casework_core::ReviewContextPolicy::Submitted;
     project.check().unwrap();
     let policy = project.compile_policy("external-review").unwrap();
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     db.execute(
         "UPDATE casework_review_requests SET context_strategy='submitted', context=$1,
          policy_snapshot=$2, policy_digest=$3",
@@ -594,12 +579,11 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
     let authority_key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
     let mut authority_document = serde_json::to_value(authority_key.public()).unwrap();
     authority_document["d"] = json!(authority_key.d);
-    let base = std::env::var("CASEWORK_ASSIGNMENT_TEST_DATABASE_URL").unwrap();
-    let separator = if base.contains('?') { '&' } else { '?' };
     for (name, bytes) in [
+        ("url", f.split.logins.runtime_url.clone().into_bytes()),
         (
-            "url",
-            format!("{base}{separator}options=-csearch_path%3D{}", f.schema).into_bytes(),
+            "migration-url",
+            f.split.logins.migration_url.clone().into_bytes(),
         ),
         ("audit", vec![b'a'; 64]),
         (
@@ -631,7 +615,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
             "package": {"root": package},
             "listener": {"bind": api_addr.to_string(), "tlsTermination": "loopback-plaintext"},
             "metricsListener": {"bind": metrics_addr.to_string()},
-            "database": {"runtimeUrlRef": "secret:file/url", "migrationUrlRef": "secret:file/url",
+            "database": {"runtimeUrlRef": "secret:file/url", "migrationUrlRef": "secret:file/migration-url",
                          "transport": "loopback-plaintext"},
             "secretProviders": {"file": {"root": secrets}},
             "authentication": {"oidc": {"issuers": {"main": {
@@ -657,7 +641,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
         .load_package()
         .unwrap();
     let user = f.store.current_user().await.unwrap();
-    f.store
+    f.owner
         .apply_activation(
             &user,
             &ActivationCandidate {
@@ -1055,39 +1039,39 @@ async fn task_grant_previews_and_lists_recheck_eligibility_after_source_reads() 
     );
 
     let pending = start_blocked_get(&f, &item_grants, &human, 7).await;
-    f.store.activate_task_templates(&[]).await.unwrap();
+    f.owner.activate_task_templates(&[]).await.unwrap();
     f.read_continue.notify_one();
     let (status, _) = pending.await.unwrap();
     assert_eq!(status, StatusCode::NOT_FOUND);
-    f.store
+    f.owner
         .activate_task_templates(&f.project.task_templates)
         .await
         .unwrap();
 
     let item_preview = format!("/v1/review-tasks/{}/task-templates", f.review_task);
     let pending = start_blocked_get(&f, &item_preview, &human, 6).await;
-    f.store.activate_task_templates(&[]).await.unwrap();
+    f.owner.activate_task_templates(&[]).await.unwrap();
     f.read_continue.notify_one();
     let (status, body) = pending.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["templates"], json!([]));
-    f.store
+    f.owner
         .activate_task_templates(&f.project.task_templates)
         .await
         .unwrap();
 
     let review_preview = format!("/v1/review-tasks/{}/task-templates", f.review_task);
     let pending = start_blocked_get(&f, &review_preview, &human, 6).await;
-    replace_task_holder(&f.store, f.review_task, "other").await;
+    replace_task_holder(&f.owner, f.review_task, "other").await;
     f.read_continue.notify_one();
     let (status, body) = pending.await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["taskRevision"], 0);
     assert_eq!(body["templates"], json!([]));
-    replace_task_holder(&f.store, f.review_task, "human").await;
+    replace_task_holder(&f.owner, f.review_task, "human").await;
 
     let pending = start_blocked_get(&f, &review_grants, &human, 6).await;
-    replace_task_holder(&f.store, f.review_task, "other").await;
+    replace_task_holder(&f.owner, f.review_task, "other").await;
     f.read_continue.notify_one();
     let (status, _) = pending.await.unwrap();
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1200,7 +1184,7 @@ async fn task_approval_distinguishes_a_stale_holder_from_a_nonholder() {
     let f = fixture(900).await;
     let path = format!("/v1/review-tasks/{}/task-grants", f.review_task);
     let approval = json!({"templateId":"summary","templateVersion":"1"});
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     db.execute(
         "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('team',$1,'other','staff')",
         &[&ISSUER],
@@ -1372,7 +1356,7 @@ async fn eligible_officer_can_revoke_without_holding_the_task_or_reading_the_sou
         "a profile alone cannot revoke without eligible-team membership"
     );
 
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     db.execute(
         "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('team',$1,'revoker','staff')",
         &[&ISSUER],
@@ -1422,7 +1406,7 @@ async fn a_revoke_refusal_names_the_template_or_the_profile_that_refused_it() {
         profile_id: "staff".into(),
         role: CaseworkActsAs::Staff,
     };
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     db.execute(
         "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('team',$1,'revoker','staff')",
         &[&ISSUER],
@@ -1554,7 +1538,7 @@ async fn review_task_grants_bind_holder_revision_subject_and_revocation() {
         "/v1/review-tasks/{}/task-grants/{revoked_id}/revoke",
         f.review_task
     );
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     db.execute(
         "INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind)
              VALUES('team',$1,'revoker','staff')",
@@ -1807,7 +1791,7 @@ async fn immediate_review_task_grants_refuse_a_changed_request_subject() {
     );
     // The task revision an immediate grant pins does not cover the request
     // row, so the approved subject is compared on its own.
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     db.execute(
         "UPDATE casework_review_requests r SET subject_version='changed-version'
          FROM casework_review_tasks t
@@ -1892,7 +1876,7 @@ async fn retiring_and_reintroducing_a_review_template_cannot_revive_its_grant() 
     let assertion = format!("/v1/task-grants/{grant_id}/assertion");
     let status_path = format!("/v1/task-grants/{grant_id}/status");
     let ordinary_assertion = format!("/v1/task-grants/{ordinary_grant_id}/assertion");
-    let database = f.store.client().await.unwrap();
+    let database = f.owner.client().await.unwrap();
 
     database
         .batch_execute(
@@ -1903,7 +1887,7 @@ async fn retiring_and_reintroducing_a_review_template_cannot_revive_its_grant() 
         .await
         .unwrap();
     assert!(matches!(
-        f.store.activate_task_templates(&[]).await,
+        f.owner.activate_task_templates(&[]).await,
         Err(StoreError::Postgres(_))
     ));
     let row = database
@@ -1951,7 +1935,7 @@ async fn retiring_and_reintroducing_a_review_template_cannot_revive_its_grant() 
         .await
         .unwrap();
 
-    f.store.activate_task_templates(&[]).await.unwrap();
+    f.owner.activate_task_templates(&[]).await.unwrap();
     let ordinary_invalidation: (bool, Option<String>) = {
         let row = database
             .query_one(
@@ -1975,7 +1959,7 @@ async fn retiring_and_reintroducing_a_review_template_cannot_revive_its_grant() 
     let invalidation: (bool, Option<String>) = (row.get(0), row.get(1));
     assert_eq!(invalidation, (true, Some("template".into())));
 
-    f.store
+    f.owner
         .activate_task_templates(&f.project.task_templates)
         .await
         .unwrap();
@@ -2046,7 +2030,7 @@ async fn oversized_task_assertion_refuses_http_approval_before_persistence() {
     )
     .await;
 
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     let counts = db
         .query_one(
             "SELECT (SELECT count(*) FROM casework_review_task_grants WHERE task_id=$1),
@@ -2096,7 +2080,7 @@ async fn review_task_grant_approval_reaches_history_and_audit() {
     assert_eq!(status, StatusCode::OK, "{granted}");
     let grant_id = granted["id"].as_str().unwrap();
 
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     let approvals: i64 = db
         .query_one(
             "SELECT count(*) FROM casework_review_history
@@ -2167,7 +2151,7 @@ async fn review_task_grant_approval_recovers_a_lost_response_after_the_task_revi
         profile_id: "staff".into(),
         role: CaseworkActsAs::Staff,
     };
-    let database = f.store.client().await.unwrap();
+    let database = f.owner.client().await.unwrap();
     let request_id: Uuid = database
         .query_one(
             "SELECT request_id FROM casework_review_tasks WHERE task_id=$1",
@@ -2305,7 +2289,7 @@ async fn an_exact_approval_replay_over_http_recovers_the_grant_after_a_draft_sav
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{draft}");
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     let revision: i64 = db
         .query_one(
             "SELECT revision FROM casework_review_tasks WHERE task_id=$1",
@@ -2439,7 +2423,7 @@ async fn review_task_grants_do_not_survive_an_approver_profile_role_change() {
         false
     );
 
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     let invalidations: i64 = db
         .query_one(
             "SELECT count(*) FROM casework_review_history
@@ -2501,7 +2485,7 @@ async fn review_task_grant_database_bound_allows_postgres_jsonb_rendering_overhe
             .collect(),
     };
 
-    let database = f.store.client().await.unwrap();
+    let database = f.owner.client().await.unwrap();
     let base_document = serde_json::to_value(&template).unwrap();
     let base_rendered: i32 = database
         .query_one("SELECT octet_length($1::jsonb::text)", &[&base_document])
@@ -2540,8 +2524,8 @@ async fn review_task_grant_database_bound_allows_postgres_jsonb_rendering_overhe
     let f =
         fixture_for_role_with_templates(900, CaseworkActsAs::Staff, Some(template.clone())).await;
     let store = f.serving_store();
-    let database = f.store.client().await.unwrap();
-    f.store
+    let database = f.owner.client().await.unwrap();
+    f.owner
         .activate_task_templates(&[template.clone()])
         .await
         .unwrap();
@@ -2632,7 +2616,7 @@ async fn supervisor_task_grant_requires_continued_supervisor_membership() {
         "service",
         "casework:grants:status",
     );
-    replace_membership(&f.store, "staff").await;
+    replace_membership(&f.owner, "staff").await;
     let actor = ActorContext {
         principal: IssuerPrincipal {
             issuer: ISSUER.into(),
@@ -2649,7 +2633,7 @@ async fn supervisor_task_grant_requires_continued_supervisor_membership() {
             .is_none(),
         "a supervisor profile cannot approve through staff membership"
     );
-    replace_membership(&f.store, "supervisor").await;
+    replace_membership(&f.owner, "supervisor").await;
     let approval_path = format!("/v1/review-tasks/{}/task-grants", f.review_task);
     let (status, grant) = request(
         &f,
@@ -2666,7 +2650,7 @@ async fn supervisor_task_grant_requires_continued_supervisor_membership() {
     let assertion_path = format!("/v1/task-grants/{grant_id}/assertion");
     let status_path = format!("/v1/task-grants/{grant_id}/status");
 
-    replace_membership(&f.store, "supervisor").await;
+    replace_membership(&f.owner, "supervisor").await;
     assert_eq!(
         request(&f, "POST", &assertion_path, &agent, false, None, None)
             .await
@@ -2678,7 +2662,7 @@ async fn supervisor_task_grant_requires_continued_supervisor_membership() {
     assert_eq!(status, StatusCode::OK, "{active}");
     assert_eq!(active["active"], true);
 
-    replace_membership(&f.store, "staff").await;
+    replace_membership(&f.owner, "staff").await;
     assert_eq!(
         request(&f, "POST", &assertion_path, &agent, false, None, None)
             .await
@@ -2702,7 +2686,7 @@ async fn supervisor_task_grant_requires_continued_supervisor_membership() {
         .unwrap()
         .get(0);
     assert_eq!(invalidation_reason.as_deref(), Some("eligibility"));
-    replace_membership(&f.store, "supervisor").await;
+    replace_membership(&f.owner, "supervisor").await;
     let (_, still_inactive) = request(&f, "GET", &status_path, &resource, false, None, None).await;
     assert_eq!(still_inactive["active"], false);
 
@@ -2750,7 +2734,7 @@ async fn status_cannot_outlive_grant_deadline_during_source_read() {
 /// Only fixture data is changed; production renewals cannot mutate these fields.
 async fn age_deferred_grant(f: &Fixture, id: Uuid, seconds: i64) -> u64 {
     let table = "casework_review_task_grants";
-    let db = f.store.client().await.unwrap();
+    let db = f.owner.client().await.unwrap();
     let row = db.query_one(&format!(
         "UPDATE {table} SET approved_at=approved_at-make_interval(secs=>($2::bigint)::double precision),
          expires_at=expires_at-make_interval(secs=>($2::bigint)::double precision),
@@ -2896,7 +2880,7 @@ async fn deferred_review_grants_ignore_drafts_but_never_revive_after_responsibil
         assert_eq!(status, StatusCode::OK, "{grant}");
         let id = Uuid::parse_str(grant["id"].as_str().unwrap()).unwrap();
         let assertion = format!("/v1/task-grants/{id}/assertion");
-        let db = f.store.client().await.unwrap();
+        let db = f.owner.client().await.unwrap();
         let before: i64 = db
             .query_one(
                 "SELECT assignment_generation FROM casework_review_tasks WHERE task_id=$1",
@@ -3045,7 +3029,7 @@ async fn deferred_database_window_uses_elapsed_seconds_across_daylight_saving_ch
         .await;
         assert_eq!(status, StatusCode::OK, "{grant}");
         let id = Uuid::parse_str(grant["id"].as_str().unwrap()).unwrap();
-        let mut db = f.store.client().await.unwrap();
+        let mut db = f.owner.client().await.unwrap();
         let transaction = db.transaction().await.unwrap();
         transaction
             .batch_execute("SET LOCAL TIME ZONE 'America/New_York'")

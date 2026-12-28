@@ -14,6 +14,8 @@ mod client_http;
 #[path = "../../registry-breg/tests/support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/split_database.rs"]
+mod split_database;
 
 use axum::Router;
 use registry_breg::{
@@ -29,8 +31,7 @@ use registry_breg_client::{
     BRegRecordFormat, BaseRegistryClient, BaseRegistryClientConfig, BearerToken,
 };
 use registry_casework::{
-    CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, DatabaseConfig, HttpState,
-    PostgresStore,
+    CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, HttpState, PostgresStore,
 };
 use registry_casework_breg::{
     BregContextExport, BregContextProvider, DESCRIPTION_API_VERSION, DESCRIPTION_KIND,
@@ -39,13 +40,13 @@ use registry_casework_core::{
     CaseworkProject, ContentDigest, ReviewContextContract, ReviewContextError,
     ReviewContextIdentity, ReviewContextProvider, ServiceContextRequest,
 };
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_httputil::StaticToken;
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use registry_review_client::{ReviewClient, ReviewRequestAccepted};
 use reqwest::Url;
 use serde_json::{json, Map, Value};
+use split_database::SplitDatabase;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -257,34 +258,12 @@ async fn serve(app: Router) -> (Url, tokio::task::JoinHandle<()>) {
 async fn casework_store() -> (PostgresStore, tokio_postgres::Client, String) {
     let base =
         std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL").expect("disposable Casework database");
-    let schema = format!("breg_task_context_{}", Uuid::new_v4().simple());
-    let (admin, task) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(async move { task.await.unwrap() });
-    admin
-        .batch_execute(&format!(
-            "CREATE SCHEMA {schema}; SET search_path TO {schema}"
-        ))
-        .await
-        .unwrap();
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let name = format!("CASEWORK_TASK_CONTEXT_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&name, url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
-    let config = DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{name}"),
-        migration_url_ref: format!("secret:env/{name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    let store = PostgresStore::connect_migration(&config, &secrets, None)
-        .unwrap()
+    let split = SplitDatabase::create(&base, "breg_task_context").await;
+    let store = split
+        .runtime_store()
         .with_audit(registry_casework::CaseworkAudit::capture().0);
-    store.migrate().await.unwrap();
-    std::env::remove_var(name);
-    (store, admin, schema)
+    let admin = split.connect_admin().await;
+    (store, admin, split.logins.schema)
 }
 
 /// Seed one facility and submit one correction to it as its author.

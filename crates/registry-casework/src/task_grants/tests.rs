@@ -30,7 +30,7 @@ async fn template_versions_are_immutable_labels_preserve_grants_and_retirement_c
     let mut templates = fixture.project.task_templates.clone();
     templates[0] = relabeled.clone();
     fixture
-        .store
+        .owner
         .activate_task_templates(&templates)
         .await
         .unwrap();
@@ -74,7 +74,7 @@ async fn template_versions_are_immutable_labels_preserve_grants_and_retirement_c
     templates[0] = mutated;
     assert!(
         matches!(
-            fixture.store.activate_task_templates(&templates).await,
+            fixture.owner.activate_task_templates(&templates).await,
             Err(StoreError::Configuration)
         ),
         "behavior cannot change under an active immutable version"
@@ -88,7 +88,7 @@ async fn template_versions_are_immutable_labels_preserve_grants_and_retirement_c
             .invalidated,
         "a refused activation changes nothing"
     );
-    fixture.store.activate_task_templates(&[]).await.unwrap();
+    fixture.owner.activate_task_templates(&[]).await.unwrap();
     assert!(
         fixture
             .store
@@ -98,7 +98,7 @@ async fn template_versions_are_immutable_labels_preserve_grants_and_retirement_c
             .invalidated
     );
     fixture
-        .store
+        .owner
         .activate_task_templates(&fixture.project.task_templates)
         .await
         .unwrap();
@@ -125,7 +125,7 @@ async fn a_new_active_template_cannot_replace_the_template_in_an_admitted_policy
     configured.task_templates[0].version = "2".into();
     configured.task_templates[0].purpose = "different-purpose".into();
     fixture
-        .store
+        .owner
         .activate_task_templates(&configured.task_templates)
         .await
         .unwrap();
@@ -149,7 +149,7 @@ async fn a_new_active_template_cannot_replace_the_template_in_an_admitted_policy
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert_eq!(body["code"], "operation.not-authorized");
-    let db = fixture.store.client().await.unwrap();
+    let db = fixture.owner.client().await.unwrap();
     let count: i64 = db
         .query_one(
             "SELECT count(*) FROM casework_review_task_grants WHERE task_id=$1",

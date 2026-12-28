@@ -70,7 +70,7 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 jsonschema.workspace = true
-registry-platform-testing = { workspace = true, features = ["migration-pins", "refusal-parity", "token-fixtures"] }
+registry-platform-testing = { workspace = true, features = ["migration-pins", "postgres-logins", "refusal-parity", "token-fixtures"] }
 reqwest.workspace = true
 serde_norway.workspace = true
 tempfile.workspace = true

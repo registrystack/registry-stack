@@ -75,7 +75,7 @@ async fn split_bundle_fixture() -> Fixture {
             });
         }
     }
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("publish split bundle supply");
@@ -499,7 +499,7 @@ async fn stock_drop_blocks_confirmation_when_live_holds_no_longer_fit() {
             };
         }
     }
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("raise stock for two holds");
@@ -534,7 +534,7 @@ async fn stock_drop_blocks_confirmation_when_live_holds_no_longer_fit() {
             };
         }
     }
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &reduced)
         .await
         .expect("record physical stock loss");

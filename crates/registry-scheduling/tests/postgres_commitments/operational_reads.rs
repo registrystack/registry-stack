@@ -196,7 +196,7 @@ async fn a_later_offering_move_does_not_relabel_a_closed_appointment() {
         .find(|offering| offering.id == OFFERING)
         .unwrap()
         .service = "registry-review".to_owned();
-    fx.store
+    fx.owner
         .apply_policy(
             SCHEDULING_ID,
             &moved.policy_digest(),

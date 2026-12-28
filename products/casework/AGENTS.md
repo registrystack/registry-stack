@@ -18,7 +18,10 @@ canonical examples, and product-local verification scripts. Read the workspace
   and assignment suites accept `CASEWORK_REVIEW_TEST_DATABASE_URL`,
   `CASEWORK_ACTIVATION_TEST_DATABASE_URL`, and
   `CASEWORK_ASSIGNMENT_TEST_DATABASE_URL`; fixtures isolate themselves in
-  unique schemas. The native BReg journey also uses `BREG_TEST_DATABASE_URL`.
+  unique schemas. A fixture opens its schema with `SplitDatabase`, whose
+  `runtime_store` is the runtime login with only the grants an apply issues;
+  a test that needs the migration login asks for `migration_store`.
+  The native BReg journey also uses `BREG_TEST_DATABASE_URL`.
   The separate `caseworkctl` split-role session test uses
   `CASEWORK_TEST_DATABASE_URL`. The `caseworkctl provision` test reads the
   shared `PROVISION_TEST_DATABASE_URL`, a disposable superuser URL on a server

@@ -1,10 +1,11 @@
+use super::split_database::SplitDatabase;
 use super::*;
 use axum::{
     body::Body,
     http::{Request, StatusCode},
     Router,
 };
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
+use registry_platform_config::{SecretProvider, SecretResolver};
 use std::{collections::BTreeMap, time::Duration};
 use tokio_postgres::error::SqlState;
 use tower::ServiceExt;
@@ -33,27 +34,25 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-async fn store_for_schema(schema: &str, application_name: &str) -> PostgresStore {
-    let base = std::env::var("CASEWORK_ASSIGNMENT_TEST_DATABASE_URL")
-        .expect("disposable database is required");
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let url = format!(
-        "{base}{separator}options=-csearch_path%3D{schema}&application_name={application_name}"
+/// The runtime login's store of `split`, under its own application name.
+async fn named_store(split: &SplitDatabase, application_name: &str) -> PostgresStore {
+    let name = format!("CASEWORK_LOCK_ORDER_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
+    std::env::set_var(
+        &name,
+        format!(
+            "{}&application_name={application_name}",
+            split.logins.runtime_url
+        ),
     );
-    let secret_name =
-        format!("CASEWORK_LOCK_ORDER_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&secret_name, &url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
     let config = crate::DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{secret_name}"),
-        migration_url_ref: format!("secret:env/{secret_name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
+        runtime_url_ref: format!("secret:env/{name}"),
+        ..split.config.clone()
     };
+    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
     let store = PostgresStore::connect_runtime(&config, &secrets, None)
         .expect("connect lock-order store")
         .with_audit(crate::CaseworkAudit::capture().0);
-    std::env::remove_var(secret_name);
+    std::env::remove_var(name);
     store
 }
 
@@ -152,7 +151,7 @@ async fn decide(app: Router, task_id: Uuid, token: String) -> StatusCode {
 async fn grant_approval_and_decision_lock_request_before_task_without_deadlock() {
     let fixture = super::http_tests::fixture(900).await;
     let application_name = format!("casework-grant-lock-{}", Uuid::new_v4().simple());
-    let store = store_for_schema(&fixture.schema, &application_name).await;
+    let store = named_store(&fixture.split, &application_name).await;
     let app = super::http_tests::test_app(
         &store,
         &fixture.project,

@@ -6,6 +6,7 @@
 //! `cargo test --locked -p registry-casework --features postgres-test --lib
 //! approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid -- --ignored`.
 use super::native_resource as resource;
+use super::split_database::SplitDatabase;
 use super::*;
 use async_trait::async_trait;
 use axum::{
@@ -15,9 +16,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use registry_evidence::{runtime::EvidenceRuntime, server as evidence_server};
-use registry_platform_config::{
-    write_package, DatabaseTransport, Gated, SecretProvider, SecretResolver,
-};
+use registry_platform_config::write_package;
 use registry_platform_httputil::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
 use registry_platform_testing::ReservedPort;
 use registry_thunderid_tooling::{container::Session, description::*, local, render};
@@ -1149,35 +1148,11 @@ async fn fixture(
 ) -> Fixture {
     let base = std::env::var("CASEWORK_ASSIGNMENT_TEST_DATABASE_URL")
         .expect("disposable Casework database required");
-    let schema = format!("native_task_{}", Uuid::new_v4().simple());
-    let (admin, connection) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    admin
-        .batch_execute(&format!(
-            "CREATE SCHEMA {schema}; SET search_path TO {schema}"
-        ))
-        .await
-        .unwrap();
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let name = format!("NATIVE_TASK_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&name, url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
-    let db_config = crate::DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{name}"),
-        migration_url_ref: format!("secret:env/{name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    let store = PostgresStore::connect_migration(&db_config, &secrets, None)
-        .unwrap()
+    let split = SplitDatabase::create(&base, "native_task").await;
+    let admin = split.connect_admin().await;
+    let store = split
+        .runtime_store()
         .with_audit(crate::CaseworkAudit::capture().0);
-    store.migrate().await.unwrap();
-    std::env::remove_var(name);
     let human = issuer
         .description
         .machine_clients
@@ -1270,7 +1245,9 @@ async fn fixture(
     )
     .unwrap();
 
-    store
+    split
+        .migration_store()
+        .with_audit(crate::CaseworkAudit::capture().0)
         .activate_task_templates(&project.task_templates)
         .await
         .unwrap();
@@ -1384,7 +1361,7 @@ async fn fixture(
         ),
         review_task,
         admin,
-        schema,
+        schema: split.logins.schema.clone(),
     }
 }
 #[allow(clippy::too_many_arguments)]

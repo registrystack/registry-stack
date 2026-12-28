@@ -31,7 +31,7 @@ fn pools() -> Vec<String> {
 /// A deployment serving [`held_policy`] with its window published at `start`.
 async fn held_fixture(start: DateTime<Utc>) -> Fixture {
     let fx = fixture_publishing_policy(held_policy(), &pools()).await;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &records_with_window(start))
         .await
         .expect("publish the window records");
@@ -537,7 +537,7 @@ async fn a_window_hold_is_not_confirmed_into_a_day_the_records_closed() {
         reopens: None,
         authority: None,
     });
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &closed)
         .await
         .expect("close the held day");
@@ -548,7 +548,7 @@ async fn a_window_hold_is_not_confirmed_into_a_day_the_records_closed() {
     );
     assert_nothing_booked(&fx, hold_id, "the closed day").await;
 
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &open)
         .await
         .expect("open the held day again");
@@ -576,9 +576,9 @@ async fn a_confirm_that_waited_for_a_publication_books_nothing_and_its_key_still
         .await
         .expect("hold the pool anchor");
     let publication = {
-        let (store, policy) = (fx.store.clone(), current.clone());
+        let (owner, policy) = (fx.owner.clone(), current.clone());
         tokio::spawn(async move {
-            store
+            owner
                 .apply_policy(SCHEDULING_ID, &policy.policy_digest(), &pools(), &policy)
                 .await
         })
@@ -646,12 +646,12 @@ async fn a_publication_waits_for_a_confirm_in_flight() {
     ));
     wait_for_blocked(&fx.admin, 1).await;
     let publication = {
-        let store = fx.store.clone();
+        let owner = fx.owner.clone();
         tokio::spawn(async move {
             let policy = with_offering(&held_policy(), OFFERING, |offering| {
                 offering.label = "Counter visit".to_owned();
             });
-            store
+            owner
                 .apply_policy(SCHEDULING_ID, &policy.policy_digest(), &pools(), &policy)
                 .await
         })
