@@ -1630,6 +1630,27 @@
       ],
       "type": "object"
     },
+    "Function": {
+      "additionalProperties": false,
+      "description": "A reviewed calculation served by a service's immutable Session deployment.\nThe full pin belongs to the reviewed export and to the operator's installation.",
+      "properties": {
+        "bundleDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "handler": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "service": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "service",
+        "handler",
+        "bundleDigest"
+      ],
+      "type": "object"
+    },
     "HttpRead": {
       "additionalProperties": false,
       "properties": {
@@ -2185,6 +2206,9 @@
         },
         "exclusiveKey": {
           "type": "string"
+        },
+        "function": {
+          "$ref": "#/$defs/Function"
         },
         "http": {
           "$ref": "#/$defs/HttpRead"

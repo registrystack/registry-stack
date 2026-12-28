@@ -235,7 +235,19 @@ impl Provider {
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
         grant.check_variants(variants, export.capability_version.is_some())?;
-        let external = operation.activity == Activity::CallExternal;
+        let external = operation.http.is_some();
+        if variants.iter().any(|op| {
+            op.function.as_ref().is_some_and(|pin| {
+                pin.handler.as_str() != name
+                    || self.provider.as_str() != format!("functions.{}", pin.service)
+                    || self.audience.as_ref().is_none_or(|a| {
+                        a.as_str() != format!("urn:registry:service:{}:functions", pin.service)
+                    })
+                    || self.endpoint.is_none()
+            })
+        }) {
+            return Err(Error::Incompatible);
+        }
         if external != grant.external()
             || external == grant.token_ref.is_some()
             || external
@@ -562,6 +574,8 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         doc["properties"]["schedules"]["maxProperties"] =
             json!(registry_flow_core::target::MAXIMUM_HOOKS);
         doc["properties"]["allowLocalScripts"] = json!({"type":"boolean","default":true});
+        doc["$defs"]["Variant"]["properties"]["function"] =
+            json!(generator.subschema_for::<crate::function::Config>());
         doc["$defs"]["Variant"]["properties"]["external"] =
             json!(generator.subschema_for::<crate::external::Config>());
         doc["$defs"]
@@ -571,7 +585,10 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         doc["$defs"]["Variant"]["oneOf"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"required":["external"]}));
+            .extend([
+                json!({"required":["external"]}),
+                json!({"required":["function"]}),
+            ]);
         doc["required"]
             .as_array_mut()
             .unwrap()

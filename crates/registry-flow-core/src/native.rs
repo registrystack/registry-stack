@@ -280,6 +280,9 @@ pub(crate) fn recovery_issue(
         None
     };
     if !v2 {
+        if op.function.is_some() {
+            return Some(("function", "Use a v1alpha2 provider for a named Function."));
+        }
         if op.activity == crate::Activity::CallExternal || op.http.is_some() {
             return Some((
                 "http",

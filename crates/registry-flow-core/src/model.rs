@@ -142,6 +142,9 @@ pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub http: Option<crate::external::HttpRead>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub function: Option<crate::external::Function>,
     pub recipient: LocalId,
     pub purpose: LocalId,
     #[serde(default)]

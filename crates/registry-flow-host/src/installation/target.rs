@@ -321,6 +321,13 @@ fn component(
     op: &Operation,
     choice: &crate::components::Variant,
 ) -> Result<Handler> {
+    if let Some(pin) = &choice.function {
+        return if crate::function::accepts(pin, op) {
+            Ok(Handler::Independent)
+        } else {
+            Err(Error::Incompatible)
+        };
+    }
     if choice.external.is_some() {
         return if op.activity == Activity::CallExternal
             && op.recovery.method == registry_flow_core::Method::Read

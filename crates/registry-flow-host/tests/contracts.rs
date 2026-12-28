@@ -108,16 +108,19 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
     .unwrap();
     assert!(v2 == checked, "refresh the extended installation schema");
     let doc: serde_json::Value = serde_json::from_slice(&v2).unwrap();
-    assert!(v1["$defs"]["Variant"]["properties"]
-        .get("external")
-        .is_none());
     assert_eq!(
         doc["properties"]["apiVersion"]["const"],
         "id.registrystack.org/formats/flow/installation/v1alpha2"
     );
+    let choices = doc["$defs"]["Variant"]["oneOf"].as_array().unwrap();
+    assert_eq!(choices.len(), 6);
+    for kind in ["external", "function"] {
+        assert!(v1["$defs"]["Variant"]["properties"].get(kind).is_none());
+        assert!(choices.contains(&serde_json::json!({"required":[kind]})));
+    }
     assert_eq!(
-        doc["$defs"]["Variant"]["oneOf"].as_array().unwrap().len(),
-        5
+        doc["$defs"]["Grant"]["else"]["required"],
+        serde_json::json!(["tokenRef"])
     );
     assert_eq!(doc["$defs"]["ExternalRead"]["additionalProperties"], false);
     assert!(doc["$defs"]["Grant"]["then"].get("not").is_some());

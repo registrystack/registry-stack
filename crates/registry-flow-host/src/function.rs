@@ -9,7 +9,7 @@ use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Result,
 };
 pub(crate) use registry_flow_core::external::Function as Config;
-use registry_flow_core::{Activity, Basis, Fields, Method, Operation, Protection, Type};
+use registry_flow_core::{Fields, Operation};
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
 use registry_platform_httputil::{
@@ -25,36 +25,7 @@ use url::Url;
 const LIMIT: usize = 16 * 1024;
 
 pub(crate) fn accepts(pin: &Config, op: &Operation) -> bool {
-    let checked = op
-        .inputs
-        .values()
-        .all(|f| matches!(f.basis, Basis::Confirmed | Basis::Derived));
-    let scalar = |f: &registry_flow_core::Field| {
-        !f.optional
-            && f.on.is_empty()
-            && f.kind == Type::Integer
-            && f.minimum.is_some()
-            && f.maximum.is_some()
-    };
-    op.activity == Activity::CallExternal
-        && op.function.as_ref() == Some(pin)
-        && op.native.is_none()
-        && op.http.is_none()
-        && op.settings.len() == 1
-        && op.settings.contains_key("version")
-        && op.recovery.method == Method::Read
-        && op.recovery.protection == Protection::None
-        && op.recovery.settlement.is_none()
-        && op.inputs.values().all(scalar)
-        && op.outputs.contains_key("status")
-        && op.outputs.iter().all(|(name, f)| {
-            (f.basis == Basis::Proposed || checked && f.basis == Basis::Derived)
-                && if name == "status" {
-                    f.kind == Type::Code && f.codes.len() == 1 && !f.optional && f.on.is_empty()
-                } else {
-                    scalar(f)
-                }
-        })
+    pin.accepts(op)
 }
 
 fn gateway(origin: Url, pin: &Config) -> Result<Url> {

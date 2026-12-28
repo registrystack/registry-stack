@@ -199,6 +199,9 @@ impl Site {
                         .map_err(|_| Error::Invalid)?;
                 }
                 for variant in grant.variants.iter().flatten() {
+                    if variant.function.is_some() && envelope != ENVELOPE_V2 {
+                        return Err(Error::Incompatible);
+                    }
                     if let Some(config) = &variant.external {
                         if !external {
                             return Err(Error::Incompatible);

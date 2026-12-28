@@ -24,6 +24,8 @@ pub(crate) struct Variant {
     pub notification: Option<Notification>,
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub external: Option<crate::external::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub function: Option<crate::function::Config>,
 }
 
 impl<'de> Deserialize<'de> for Variant {
@@ -65,6 +67,8 @@ impl Variant {
             "human"
         } else if self.delivery.is_some() {
             "delivery"
+        } else if self.function.is_some() {
+            "function"
         } else if self.external.is_some() {
             "external"
         } else {
@@ -158,6 +162,7 @@ impl Variant {
             self.delivery.is_some(),
             self.notification.is_some(),
             self.external.is_some(),
+            self.function.is_some(),
         ]
         .into_iter()
         .filter(|v| *v)
@@ -169,7 +174,13 @@ impl Variant {
         }
         match op.activity {
             ReadRecord | RunRegistryAction => self.register.is_some(),
-            CallExternal => self.external.is_some() && op.http.is_some(),
+            CallExternal => {
+                self.external.is_some() && op.http.is_some()
+                    || self
+                        .function
+                        .as_ref()
+                        .is_some_and(|pin| crate::function::accepts(pin, op))
+            }
             AskAnOffice | RequestDecision => self.human.is_some(),
             RenderDocument | StoreDocument | GrantDocumentAccess | SendMessage => {
                 self.delivery.is_some()
@@ -179,6 +190,9 @@ impl Variant {
     }
 
     pub fn install(&self, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+        if let Some(pin) = &self.function {
+            return crate::function::install(pin, ctx);
+        }
         match (&self.register, &self.human, &self.delivery) {
             (Some(pin), None, None) => crate::register::install(pin, ctx),
             (None, Some(pin), None) => crate::human::install(pin, ctx),

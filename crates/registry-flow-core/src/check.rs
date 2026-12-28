@@ -175,7 +175,18 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
             let r = &op.recovery;
             let external = op.activity == Activity::CallExternal;
             let read = external || op.activity == Activity::ReadRecord;
-            if external != op.http.is_some()
+            if let Some(function) = &op.function {
+                if !v2
+                    || !function.accepts(op)
+                    || function.handler.as_str() != name
+                    || provider.provider != format!("functions.{}", function.service)
+                {
+                    return Err(problem("function.contract",name,
+                    "The Function binding does not match the reviewed service, handler or calculation.",
+                    "Use the exact service, handler and bundle digest. Declare a named read over bounded integers without owner claims."));
+                }
+            }
+            if external != (op.http.is_some() || op.function.is_some())
                 || external
                     && (provider.capability_version.is_none()
                         || op.native.is_some()
@@ -184,8 +195,8 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                         || r.protection != Protection::None)
             {
                 return Err(problem("external.contract", name,
-                    "The HTTP mapping does not match a versioned external read.",
-                    "Use call-external with a version, one http mapping, read recovery and no write protection."));
+                    "The mapping does not match a versioned external read.",
+                    "Use call-external with a version, one HTTP or Function mapping, read recovery and no write protection."));
             }
             if let Some(http) = &op.http {
                 http.validate_settings(&op.settings)?;

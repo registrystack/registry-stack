@@ -7,6 +7,54 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+/// A reviewed calculation served by a service's immutable Session deployment.
+/// The full pin belongs to the reviewed export and to the operator's installation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Function {
+    pub service: LocalId,
+    pub handler: LocalId,
+    pub bundle_digest: registry_platform_yaml::Digest,
+}
+
+impl Function {
+    pub fn accepts(&self, op: &crate::Operation) -> bool {
+        use crate::{Activity, Basis, Method, Protection};
+        let pin = self;
+        let checked = op
+            .inputs
+            .values()
+            .all(|f| matches!(f.basis, Basis::Confirmed | Basis::Derived));
+        let scalar = |f: &crate::Field| {
+            !f.optional
+                && f.on.is_empty()
+                && f.kind == Type::Integer
+                && f.minimum.is_some()
+                && f.maximum.is_some()
+        };
+        op.activity == Activity::CallExternal
+            && op.function.as_ref() == Some(pin)
+            && op.native.is_none()
+            && op.http.is_none()
+            && op.settings.len() == 1
+            && op.settings.contains_key("version")
+            && op.recovery.method == Method::Read
+            && op.recovery.protection == Protection::None
+            && op.recovery.settlement.is_none()
+            && op.inputs.values().all(scalar)
+            && op.outputs.contains_key("status")
+            && op.outputs.iter().all(|(name, f)| {
+                (f.basis == Basis::Proposed || checked && f.basis == Basis::Derived)
+                    && if name == "status" {
+                        f.kind == Type::Code && f.codes.len() == 1 && !f.optional && f.on.is_empty()
+                    } else {
+                        scalar(f)
+                    }
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

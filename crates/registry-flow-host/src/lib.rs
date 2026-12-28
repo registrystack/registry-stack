@@ -10,6 +10,7 @@ mod binding;
 mod components;
 mod delivery;
 pub mod external;
+mod function;
 mod human;
 mod owner;
 mod register;

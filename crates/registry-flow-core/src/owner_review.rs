@@ -204,6 +204,9 @@ fn dispatch<'a>(plan: &'a Plan, step: &Step) -> Option<(&'a str, &'a Operation)>
 fn effect(op: &Operation) -> String {
     let action = match op.activity {
         Activity::ReadRecord => "reads a record",
+        Activity::CallExternal if op.function.is_some() => {
+            "asks an approved service Function to calculate a result"
+        }
         Activity::CallExternal => "reads an external service with a fixed GET",
         Activity::AskAnOffice => {
             "asks eligible staff for a finding. An answer cannot approve a record update"
@@ -261,6 +264,12 @@ fn recovery(op: &Operation) -> String {
             text.push_str(" Settlement after a stop is unknown in this legacy export.")
         }
         _ => {}
+    }
+    if let Some(pin) = &op.function {
+        text.push_str(&format!(
+            " Approved Function {}.{} uses bundle {}. A calculation cannot authorize a change.",
+            pin.service, pin.handler, pin.bundle_digest
+        ));
     }
     if let Some(http) = &op.http {
         text.push_str(" A missing reply still counts as a possible disclosure.");

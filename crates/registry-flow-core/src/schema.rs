@@ -306,6 +306,8 @@ fn document<T: JsonSchema>(
         roles["minProperties"] = json!(1);
         roles["maxProperties"] = json!(16);
         v["$defs"]["Native"]["properties"]["answerRoles"] = roles;
+        v["$defs"]["Operation"]["properties"]["function"] =
+            json!(generator.subschema_for::<crate::external::Function>());
         v["$defs"]["Operation"]["properties"]["http"] =
             json!(generator.subschema_for::<crate::external::HttpRead>());
     }
