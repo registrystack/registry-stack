@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the evidence required by the hosted two-site renewal journey."""
 
+import json
 import tempfile
 import unittest
 from copy import deepcopy
@@ -9,7 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import group_office
+import group_register
+import group_runs
 import licensing
+import register_runs as register
 import signed_runs
 from projects import read
 from test_group_office import pins
@@ -87,6 +91,79 @@ class InitialWork(unittest.TestCase):
         first.snapshot["other"] = "extra"
         with self.assertRaises(AssertionError):
             journey.opening(checks, "R-104", pins("4"))
+
+
+class Settlement(unittest.TestCase):
+    def setUp(self):
+        self.filing = group_register.Filing("record", (group_register.Site("1", 1, "B"),
+                                                      group_register.Site("2", 3, "A")))
+        self.proofs = {k: dict(workId=k, requestId=k, resultId=k, round=1, submissionDigest=k)
+                       for k in ("file", "A", "B")}
+        self.before = dict(recordId="record", revisionId="2", domainData=dict(
+            registrationNumber="R-104", category="retail", currentExpiry=register.CURRENT,
+            proposedExpiry="2028-01-31", status="filed"))
+
+    def test_owner_receives_the_selected_proof_for_each_revision_in_register_order(self):
+        import renewal_sites as journey
+
+        answers = journey.selected(self.filing, self.proofs)
+        self.assertEqual(answers["file"], dict(entries=[dict(proof=self.proofs["file"])]))
+        self.assertEqual(answers["sites"], dict(relationship="sites", entries=[
+            dict(item=dict(key="1", version=1), proof=self.proofs["B"]),
+            dict(item=dict(key="2", version=3), proof=self.proofs["A"])]))
+        for field in ("workId", "requestId", "resultId", "submissionDigest"):
+            bad = deepcopy(self.proofs)
+            bad["B"][field] = bad["A"][field]
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                journey.selected(self.filing, bad)
+
+    def test_review_context_requires_final_clear_facts_only(self):
+        import renewal_sites as journey
+
+        display = dict(registrationNumber="R-104", currentExpiry=register.CURRENT, newExpiry="2028-01-31")
+        findings = dict(file=[dict(outcome="clear")], sites=[
+            dict(item=group_runs.identity(s), outcome="clear") for s in self.filing.sites])
+        held = SimpleNamespace(accepted=dict(policy=pins("4")["licence_renewal"]), snapshot=display,
+                               context=dict(findings=findings))
+        journey.check_review(held, self.filing, display, pins("4"))
+        for change in (dict(file=[]), dict(sites=findings["sites"][:1]),
+                       dict(sites=findings["sites"][::-1]), dict(file=[dict(outcome="revisit")])):
+            bad = deepcopy(held)
+            bad.context["findings"].update(change)
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                journey.check_review(bad, self.filing, display, pins("4"))
+        held.context["workId"] = "private"
+        with self.assertRaises(AssertionError):
+            journey.check_review(held, self.filing, display, pins("4"))
+
+    def test_only_the_original_filed_licence_changes_and_only_after_a_decision(self):
+        import renewal_sites as journey
+
+        result = dict(status="approved", requestId="r", resultId="d")
+        after = dict(self.before, revisionId="3", domainData=dict(self.before["domainData"],
+                     status="renewed", currentExpiry="2028-01-31", approvalRequestId="r", approvalResultId="d"))
+        journey.check_licence(self.before, after, result)
+        journey.check_licence(self.before, self.before, None)
+        for change in (dict(recordId="new"), dict(revisionId="4"),
+                       dict(domainData=dict(after["domainData"], category="professional")),
+                       dict(domainData=dict(after["domainData"], approvalResultId="wrong"))):
+            with self.assertRaises(AssertionError):
+                journey.check_licence(self.before, dict(after, **change), result)
+        with self.assertRaises(AssertionError):
+            journey.check_licence(self.before, after, None)
+        with self.assertRaises(AssertionError):
+            journey.check_licence(self.before, after, dict(result, status="rejected"))
+
+    def test_transport_distinguishes_a_real_precondition_refusal_from_a_lost_receipt(self):
+        import renewal_sites as journey
+
+        channel = journey.Renewal()
+        command = json.dumps(dict(input=dict(licenceId="record"), preconditions={"licence": "p"})).encode()
+        self.assertFalse(channel.before("key", command))
+        self.assertFalse(channel.after(command, 412, b'{"code":"precondition.failed"}'))
+        self.assertEqual(channel.replies, [(412, dict(code="precondition.failed"))])
+        with self.assertRaises(AssertionError):
+            channel.before("key", command)
 
 
 if __name__ == "__main__":
