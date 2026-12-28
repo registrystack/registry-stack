@@ -43,7 +43,11 @@ fn three_call_sites_keep_ordered_ids_separate_from_five_fee_results() {
         })
     );
     assert!(result.rule.is_empty());
-    assert_eq!(result.values["second.reason"], "standard_rate");
+    let explanation = report.trace[SAMPLE].join(" ");
+    assert!(explanation.contains("second/fee matched rule ordinary"));
+    assert!(explanation.contains("others[2] matched rule discount"));
+    assert!(!explanation.contains("standard_rate"));
+    assert_eq!(result.values["second/fee.reason"], "standard_rate");
     assert_eq!(
         result.values["others.fees"],
         p.examples[SAMPLE].expect.values["others.fees"]
@@ -65,6 +69,11 @@ fn three_call_sites_keep_ordered_ids_separate_from_five_fee_results() {
     let summary = p.plan.owner_summary(None);
     let text = summary.services["quote"].statements.join(" ");
     assert!(text.contains("UNIQUE") && text.contains("reason"));
+    let owner = registry_flow_core::owner_review::proposal(&p, None)
+        .unwrap()
+        .text();
+    assert!(owner.contains("UNIQUE") && owner.contains("reason = \"standard_rate\""));
+    assert!(!owner.contains("sets  to "));
 }
 
 #[test]
@@ -81,6 +90,16 @@ fn edited_live_table_during_a_wait_cannot_change_pinned_explanations() {
         .unwrap();
     let first = p.plan.decide(&begin, 0, Stimulus::Wake).unwrap();
     assert_eq!(first.due, Some(2000));
+    let returned = first
+        .state
+        .completed
+        .values()
+        .find(|c| c.occurrence.step == "second")
+        .unwrap();
+    assert_eq!(
+        returned.output,
+        json!({"outcome":"classified", "reason":"standard_rate"})
+    );
     let bytes = serde_json::to_vec(&first.state).unwrap();
     let expected = p.plan.decide(&first.state, 2000, Stimulus::Wake).unwrap();
     std::fs::write(live.join(TABLE), LEVELS.replace("ordinary", "standard_row")).unwrap();
@@ -173,6 +192,12 @@ fn run(project: &Project, input: Value, output: Value, hits: &[&str]) {
         json!(hits)
     );
     assert_eq!(change.state.progress.output, json!({}));
+    let explanation = change.trace.join(" ");
+    assert!(explanation.contains(&match hits {
+        [] => "fee matched no rules".to_owned(),
+        [id] => format!("fee matched rule {id}"),
+        _ => format!("fee matched rules {}", hits.join(", ")),
+    }));
     assert!(change.state.progress.rule.is_empty());
     assert!(change.intents.is_empty());
 }
@@ -301,6 +326,12 @@ fn proposed_absence_and_proposed_collection_members_never_gain_authority() {
     let mut provider: Value = serde_json::from_slice(&files[PROVIDER]).unwrap();
     provider["requests"]["submit"]["fields"]["entries"]["items"]["level"]["basis"] =
         json!("proposed");
+    files.insert(PROVIDER.into(), serde_json::to_vec(&provider).unwrap());
+    assert!(
+        load_sources(files.clone()).is_err(),
+        "a proposed member cannot sit in a confirmed collection"
+    );
+    provider["requests"]["submit"]["fields"]["entries"]["basis"] = json!("proposed");
     files.insert(PROVIDER.into(), serde_json::to_vec(&provider).unwrap());
     let p = load_sources(files).unwrap();
     let objects = p.objects();
