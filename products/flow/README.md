@@ -41,13 +41,17 @@ Install the [integration prerequisites](integration/README.md), including
 PostgreSQL 17 with PostGIS. Run as a regular user. Set `FLOW_PG_BIN` to the
 directory containing the PostgreSQL 17 server tools. With that toolchain's
 `pg_config` on your path, run these commands from the repository root.
+On macOS, install the Xcode command line tools and Python 3. Keep the
+`.flow-fips-*` links and Cargo build directories alongside this local build.
+The installer and integration build prepare the executables for the system
+loader. Re-run both commands if you rebuild directly with Cargo.
 
 ```sh
 export FLOW_PG_BIN="$(pg_config --bindir)"
 export FLOW_BIN="$HOME/.local/registry-flow/bin"
 scripts/install-local.sh --only flow --profile dev --install-dir "$FLOW_BIN"
 products/flow/integration/build.sh
-python3 -u products/flow/integration/hosted.py permits --flow-bin-dir "$FLOW_BIN"
+python3 -u products/flow/integration/hosted.py permits --flow-bin-dir "$FLOW_BIN" --bin-dir "${CARGO_TARGET_DIR:-$PWD/target}/debug"
 ```
 
 The launcher creates disposable databases and local identities. A clerk
