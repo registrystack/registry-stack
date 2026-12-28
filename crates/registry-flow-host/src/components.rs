@@ -167,14 +167,22 @@ impl Variant {
         use Activity::*;
         // Only installed owners implementing the matching settlement
         // protocol may create work under the extended contract.
-        if let Some(method) = op.recovery.settlement {
-            let manual = method == registry_flow_core::Settlement::Manual
-                && matches!(op.activity, HttpRequest | CallExternal)
-                && self.direct_http.is_some()
-                && op.recovery.method == registry_flow_core::Method::Reconcile
-                && op.recovery.protection == registry_flow_core::Protection::None
-                && op.recovery.maximum_attempts.get() == 1;
-            if (!manual && method != registry_flow_core::Settlement::ByKey)
+        if self
+            .direct_http
+            .as_ref()
+            .is_some_and(|c| c.unguarded_write())
+        {
+            if !matches!(op.activity, HttpRequest | CallExternal)
+                || op.recovery.settlement != Some(registry_flow_core::Settlement::Manual)
+                || op.recovery.method != registry_flow_core::Method::Reconcile
+                || op.recovery.protection != registry_flow_core::Protection::None
+                || op.recovery.maximum_attempts.get() != 1
+                || op.recovery.reconciliation_interval_seconds.is_some()
+            {
+                return false;
+            }
+        } else if let Some(method) = op.recovery.settlement {
+            if method != registry_flow_core::Settlement::ByKey
                 || !(op.activity.human()
                     || (op.activity == SendMessage
                         && self.delivery.as_ref().is_some_and(|config| {
@@ -307,7 +315,11 @@ impl Grant {
             .flatten()
             .filter(|v| v.settings == op.settings);
         let variant = selected.next().ok_or(Error::Incompatible)?;
-        if selected.next().is_some() || !variant.accepts(op) {
+        if selected.next().is_some()
+            || !variant.accepts(op)
+            || self.reconciliation_role.is_some()
+                != (op.recovery.settlement == Some(registry_flow_core::Settlement::Manual))
+        {
             return Err(Error::Incompatible);
         }
         Ok(variant)
@@ -315,7 +327,7 @@ impl Grant {
 
     pub(crate) fn check_variants(&self, ops: &[Operation], versioned: bool) -> Result<()> {
         match &self.variants {
-            None if !versioned => Ok(()),
+            None if !versioned && self.reconciliation_role.is_none() => Ok(()),
             Some(variants) if versioned && (1..=128).contains(&variants.len()) => {
                 let mut actions = std::collections::BTreeMap::new();
                 for variant in variants {

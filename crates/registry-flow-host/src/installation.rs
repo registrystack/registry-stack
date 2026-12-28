@@ -97,6 +97,10 @@ pub struct Grant {
     /// Optional per-run ceiling, never a promise of service capacity.
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub maximum_concurrent: Option<BoundedU32<1, 256>>,
+    /// May report an unresolved direct write. Never used for dispatch.
+    #[serde(default, deserialize_with = "crate::evidence::present")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub reconciliation_role: Option<LocalId>,
 }
 
 #[derive(Deserialize)]
@@ -341,6 +345,21 @@ impl Installation {
                 return Err(invalid());
             }
             for (name, grant) in &provider.operations {
+                // Resolve the officer independently, using the same service
+                // eligibility as Flow's runtime clients. Scopes stay with the caller.
+                if let Some(role) = &grant.reconciliation_role {
+                    if !cfg::service_roles::assign_roles(roles, &[role.to_string()]).is_ok_and(
+                        |r| {
+                            r.actor_kind == cfg::identity_facts::ActorKind::Service
+                                && r.profiles.contains_key("flow")
+                        },
+                    ) {
+                        return Err((
+                            Error::Incompatible,
+                            format!("/providers/{alias}/operations/{name}/reconciliationRole"),
+                        ));
+                    }
+                }
                 let denied = |field: &str| {
                     (
                         Error::Denied,
@@ -631,6 +650,7 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         let grant = &mut doc["$defs"]["Grant"];
         grant["properties"]["maximumConcurrent"] =
             json!({"type":"integer","minimum":1,"maximum":256});
+        grant["properties"]["reconciliationRole"] = json!({"$ref":"#/$defs/LocalId"});
         grant["required"]
             .as_array_mut()
             .unwrap()
