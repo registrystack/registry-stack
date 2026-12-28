@@ -197,6 +197,53 @@ processes:
                 "verifiedAt":{"type":"instant","basis":"confirmed","on":["verified"]},
                 "usableUntil":{"type":"instant","basis":"confirmed","on":["verified"]}}}]}});
     let mut process = process.to_owned();
+    if site.get("operations").is_some() {
+        let op = &mut verifier["operations"]["check"][0];
+        let selection = &site["selection"];
+        if selection.get("channel").is_some() {
+            op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"business-key",
+                "maximumAttempts":2,"retryDelaySeconds":2,"windowSeconds":360,"evidenceSeconds":480,
+                "reconciliationIntervalSeconds":5});
+            if let Some(until) = selection.get("until") {
+                op["activity"] = json!("offer-credential");
+                op["outputs"] = json!({"status":{"type":"code","basis":"confirmed","codes":
+                   if until=="offered"{json!(["offered"])}else{json!(["issued","offer-expired"])}}});
+            } else {
+                op["activity"] = json!("request-presentation");
+                op["outputs"]["status"]["codes"] = json!([
+                    "verified",
+                    "declined",
+                    "not-verified",
+                    "presentation-expired"
+                ]);
+            }
+        } else {
+            op["activity"] = json!("check-credential-status");
+            op["recovery"]["windowSeconds"] = json!(360);
+            op["recovery"]["evidenceSeconds"] = json!(480);
+            op["requires"].as_array_mut().unwrap().push(json!({
+                "group":"record","provider":"breg.source","operation":"read","field":"family"}));
+            op["outputs"] = json!({"status":{"type":"code","basis":"confirmed","codes":
+                   if selection["statusPolicy"]=="required"{json!(["current","suspended","revoked"])}else{json!(["not-checked"])}}});
+        }
+        let codes = op["outputs"]["status"]["codes"].as_array().unwrap();
+        if codes.len() == 1 {
+            process = process
+                .replace(r#"<exclusiveGateway id="decision" default="absent"/>"#, "")
+                .replace(r#"<endEvent id="unsettled"/>"#, "");
+            let from = process.find(r#"<sequenceFlow id="exit""#).unwrap();
+            let to = process.find("</process>").unwrap();
+            process.replace_range(
+                from..to,
+                r#"<sequenceFlow id="exit" sourceRef="check" targetRef="finish"/>"#,
+            );
+        } else {
+            process = process.replace(
+                "check.status = \"verified\"",
+                &format!("check.status = {}", codes[0]),
+            );
+        }
+    }
     if let Some(code) = credential_from {
         let prior = &mut verifier["operations"]["check"][0];
         let mut status = prior.clone();
@@ -252,10 +299,18 @@ processes:
 }
 
 fn make_request(p: &Plan, f: &Value) -> (Invocation, Execution) {
-    let id = Uuid::new_v4();
-    let run = Uuid::new_v4();
-    let selector = "synthetic-enrolled";
-    let facts = json!({"subjectBinding":f["subject"],"given":selector,"family":selector,"birth":"2000-01-01"});
+    let id = f["record"]
+        .as_str()
+        .map(|s| Uuid::parse_str(s).unwrap())
+        .unwrap_or_else(Uuid::new_v4);
+    let run = f["run"]
+        .as_str()
+        .map(|s| Uuid::parse_str(s).unwrap())
+        .unwrap_or_else(Uuid::new_v4);
+    let given = f["filing"].as_str().unwrap_or("synthetic-enrolled");
+    let family = f["asset"].as_str().unwrap_or("synthetic-enrolled");
+    let facts =
+        json!({"subjectBinding":f["subject"],"given":given,"family":family,"birth":"2000-01-01"});
     let mut document = facts.clone();
     document["recordId"] = json!(id);
     document["revision"] = json!(4);
@@ -277,7 +332,7 @@ fn make_request(p: &Plan, f: &Value) -> (Invocation, Execution) {
     let prior = json!({"operation":"book.read","operationKey":source.effect("site","test","book.read","breg.source","business").unwrap(),
         "procedure":"service","occurrence":source,
         "output":{"filing":filing,"applicant":digest(&applicant).unwrap(),"binding":f["subject"],
-           "given":selector,"family":selector,"birth":"2000-01-01","status":"found"},
+           "given":given,"family":family,"birth":"2000-01-01","status":"found"},
         "evidence":{"recordId":id,"recordType":"request","source":"source","revision":4,
             "historical":false,"facts":facts,"submission":submission,
             "filingDigest":filing_descriptor(),
@@ -700,7 +755,34 @@ fn private_config(kind: &str, until: &str, status: &str) -> Value {
 }
 
 #[test]
+fn explicit_null_must_not_select_a_different_owner_protocol() {
+    let mut signed = config(&fixture());
+    signed["operations"] = Value::Null;
+    assert!(serde_json::from_value::<Config>(signed).is_err());
+    for name in ["expirySeconds", "channel"] {
+        let mut status = private_config("status", "", "required");
+        status["operations"][name] = Value::Null;
+        assert!(serde_json::from_value::<Config>(status).is_err());
+    }
+}
+
+#[test]
 fn operations_require_exact_grants_and_a_separate_authenticated_participant() {
+    for (kind, until, status) in [
+        ("offer", "issued", "required"),
+        ("offer", "offered", "required"),
+        ("presentation", "", "required"),
+        ("status", "", "required"),
+        ("status", "", "not-checked"),
+    ] {
+        let site = private_config(kind, until, status);
+        let p = plan(&site);
+        let owner: Config = serde_json::from_value(site).unwrap();
+        let process = &p.processes["service"];
+        let step = &process.steps["check"];
+        check_contract(&owner, p.operation(step).unwrap(), "evidence.authority").unwrap();
+        Source::resolve(&owner, &p, process, step).unwrap();
+    }
     let approved = private_config("offer", "issued", "required");
     let site: Config = serde_json::from_value(approved.clone()).unwrap();
     let mut op = plan(&config(&fixture())).contracts["verifier"].operations["check"][0].clone();
@@ -729,4 +811,174 @@ fn operations_require_exact_grants_and_a_separate_authenticated_participant() {
     raw["recovery"]["protection"] = json!("acceptance-deadline");
     let unsupported: Operation = serde_json::from_value(raw).unwrap();
     assert!(check_contract(&site, &unsupported, "evidence.authority").is_err());
+}
+
+/// Invoked by the separate PostgreSQL delivery driver. Each round is a
+/// fresh process. Only the original key, prepared digest and acceptance
+/// are restored, never a wallet instruction or a presented credential.
+#[tokio::test]
+#[ignore = "requires the private Evidence delivery fixture and its disposable store"]
+async fn native_operation() {
+    use std::{fs, path::PathBuf};
+    let root = PathBuf::from(std::env::var_os("FLOW_U_FIXTURE").unwrap());
+    let f: Value = serde_json::from_slice(&fs::read(root.join("fixture")).unwrap()).unwrap();
+    let value = |name: &str| f[name].as_str().unwrap();
+    let endpoint = url::Url::parse(value("endpoint")).unwrap();
+    assert_eq!(endpoint.host_str(), Some("127.0.0.1"));
+    let action = value("action");
+    let kind = value("kind");
+    let mut site = private_config(kind, value("until"), value("policy"));
+    site["operations"]["availableUntil"] = f["end"].clone();
+    site["jwksDigest"] = json!(sha256_uri(&fs::read(root.join("jwks")).unwrap()));
+    let p = plan(&site);
+    let config: Config = serde_json::from_value(site).unwrap();
+    let process = &p.processes["service"];
+    let step = &process.steps["check"];
+    let mut binding = binding();
+    binding.recovery_seconds = 360;
+    binding.receipt_seconds = 480;
+    binding.audience = value("resource").into();
+    if kind != "status" {
+        binding.kind = registry_flow::Kind::Other;
+        binding.business_uniqueness = true;
+    }
+    let owner = install(
+        &config,
+        Context {
+            plan: &p,
+            process,
+            step,
+            operation: p.operation(step).unwrap(),
+            binding: &binding,
+            profile: "granted".into(),
+            endpoint,
+            token: Arc::new(StaticToken::new(value("token")).unwrap()),
+            peer: PeerPolicy::AcceptDevelopmentPeer,
+            database: None,
+            resolver: Arc::new(SecretResolver::new([SecretProvider::File], &root).unwrap()),
+            connections: &BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    let (mut req, state) = make_request(&p, &f);
+    req.audience = binding.audience.clone();
+    req.binding_revision = pin(&config).unwrap();
+    owner.preflight().await.unwrap();
+    if matches!(action, "denied" | "refuse") {
+        assert!(owner.access(&req).await.is_err());
+        return;
+    }
+    owner.access(&req).await.unwrap();
+    req.protected["prepared"] = owner.prepare(&req).await.unwrap().unwrap();
+    let path = root.join(value("run"));
+    let mut saved = None;
+    if path.exists() {
+        let previous: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(previous["key"], req.operation_key);
+        assert_eq!(previous["prepared"], req.protected["prepared"]);
+        saved =
+            serde_json::from_value::<Option<Acceptance>>(previous["acceptance"].clone()).unwrap();
+    }
+    if let Some(prior) = &saved {
+        assert!(matches!(
+            owner.observe(&req, Mode::Dispatch, Some(prior)).await,
+            Observation::Invalid
+        ));
+        let mut wrong = prior.clone();
+        wrong.binding["key"] = json!(digest(&json!("different")).unwrap());
+        assert!(matches!(
+            owner.observe(&req, Mode::Lookup, Some(&wrong)).await,
+            Observation::Invalid
+        ));
+    }
+    let mode = match action {
+        "dispatch" | "lost" => Mode::Dispatch,
+        "prevent" | "settle" => Mode::Close,
+        _ => Mode::Lookup,
+    };
+    let observed = owner.observe(&req, mode, saved.as_ref()).await;
+    let expected = value("expected");
+    match observed {
+        Observation::NoReceipt => assert_eq!(expected, "absent"),
+        Observation::Accepted(a) => {
+            assert_eq!(expected, "accepted");
+            if action != "lost" {
+                saved = Some(a);
+            }
+        }
+        Observation::Pending => assert_eq!(expected, "pending"),
+        Observation::Closed { evidence } => {
+            assert_eq!(expected, "prevented");
+            assert_eq!(evidence["prevented"], true);
+            assert_eq!(evidence["key"], req.operation_key);
+        }
+        Observation::Unknown => assert_eq!(expected, "unknown"),
+        Observation::Invalid => assert_eq!(expected, "invalid"),
+        Observation::Confirmed {
+            output, evidence, ..
+        } => {
+            assert_eq!(output["status"], expected);
+            let prior =
+                json!({"operationKey":req.operation_key,"output":output,"evidence":evidence});
+            let filing = req.protected["steps"]["load"]["output"]["filing"]
+                .as_str()
+                .unwrap();
+            if expected == "verified" {
+                assert_eq!(output["answer"], true);
+                require_fresh(&prior, filing, Utc::now()).unwrap();
+                let until = serde_json::from_value(output["usableUntil"].clone()).unwrap();
+                assert!(require_fresh(&prior, filing, until).is_err());
+            } else {
+                assert_eq!(output, json!({"status":expected}));
+                assert_eq!(
+                    require_current(&prior, filing, Utc::now()).is_ok(),
+                    expected == "current"
+                );
+                if expected == "current" {
+                    let until = serde_json::from_value(evidence["usableUntil"].clone()).unwrap();
+                    assert!(require_current(&prior, filing, until).is_err());
+                    let mut extended = prior.clone();
+                    extended["evidence"]["usableUntil"] = json!(until + TimeDelta::seconds(60));
+                    assert!(require_current(&extended, filing, until).is_err());
+                }
+            }
+            for private in [
+                value("subject"),
+                value("filing"),
+                value("asset"),
+                value("token"),
+                "credentialOffer",
+                "presentationBytes",
+                "nonce",
+                "portal",
+                "walletPayload",
+                "qrCode",
+            ] {
+                assert!(!prior.to_string().contains(private));
+            }
+            let routed = p
+                .decide(
+                    &state,
+                    2,
+                    Stimulus::Verified {
+                        key: state.pending.keys().next().unwrap().clone(),
+                        output,
+                        receipt: digest(&evidence).unwrap(),
+                    },
+                )
+                .unwrap();
+            assert!(routed.state.progress.end.is_some());
+            assert_eq!(routed.state.progress.output, json!({}));
+        }
+        _ => panic!("unexpected observation"),
+    }
+    fs::write(
+        path,
+        serde_json::to_vec(
+            &json!({"key":req.operation_key,"prepared":req.protected["prepared"],
+            "acceptance":saved}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
 }
