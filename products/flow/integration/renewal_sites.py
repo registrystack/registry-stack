@@ -547,6 +547,17 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
             # lookup can run, without rewriting the reservation.
             shift(stamp, int((due - datetime.now(timezone.utc)).total_seconds()) + 2)
             hint(host, admission)
+
+            def reconciled():
+                status = host.status(admission)
+                assert status["state"] not in ("failed", "cancelled", "completed")
+                if status["state"] == "blocked":
+                    assert status["reason"] == "unknown", status["reason"]
+                    return False
+                return loss.lookups and status["occurrences"]["byState"] == {
+                    "accepted": 1, "confirmed": number + 3}
+
+            wait_for(reconciled, 75)
         [visit] = claim(host, admission, owners, pins, file.subject, 1, "staff",
                         held_request=file.accepted["requestId"])
         assert visit.accepted["policy"] == pins["visit"] and visit.snapshot == previous.snapshot
