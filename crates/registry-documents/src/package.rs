@@ -84,6 +84,22 @@ pub struct LoadedPackage {
     pub project: DocumentsProject,
 }
 
+/// The first document policy that allows a larger document than this
+/// deployment stores. The offline check and the package load both ask here.
+pub(crate) fn policy_above_ceiling(
+    config: &RuntimeConfig,
+    project: &DocumentsProject,
+) -> Option<PackageLoadError> {
+    let ceiling = config.storage.maximum_document_bytes();
+    project
+        .document_policies
+        .iter()
+        .find(|(_, policy)| policy.mandatory_restrictions.maximum_document_bytes.get() > ceiling)
+        .map(|(policy, _)| PackageLoadError::PolicyAboveCeiling {
+            policy: policy.to_string(),
+        })
+}
+
 /// Verify the package `config` names, decode its project, and refuse any
 /// policy whose maximum document size is above the deployment ceiling.
 pub fn load_package(config: &RuntimeConfig) -> Result<LoadedPackage, PackageLoadError> {
@@ -107,15 +123,8 @@ pub fn load_package(config: &RuntimeConfig) -> Result<LoadedPackage, PackageLoad
     let project = DocumentsProject::decode(PROJECT_FILE, &bytes)
         .map_err(PackageLoadError::Project)?
         .value;
-    let ceiling = config.storage.maximum_document_bytes();
-    if let Some((policy, _)) = project
-        .document_policies
-        .iter()
-        .find(|(_, policy)| policy.mandatory_restrictions.maximum_document_bytes.get() > ceiling)
-    {
-        return Err(PackageLoadError::PolicyAboveCeiling {
-            policy: policy.to_string(),
-        });
+    if let Some(error) = policy_above_ceiling(config, &project) {
+        return Err(error);
     }
     Ok(LoadedPackage {
         digest: verified.digest().to_owned(),

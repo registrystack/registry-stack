@@ -2017,7 +2017,7 @@ pub async fn plan(
     // Apply refuses a default privilege of the migration role that grants the
     // runtime role TRIGGER on the tables it creates. The plan connects as the
     // runtime role, so it reads that grant from the runtime role's side.
-    let default_trigger_grant = activation::default_trigger_grant_to_current_user(&*client, &l)
+    let default_trigger_grant = activation::default_trigger_grant(&*client, &l, None)
         .await
         .map_err(|_| fail("inspect migration default grants"))?;
     // Apply registers every configured state key version in the control row
@@ -2339,7 +2339,7 @@ async fn apply_with_initial_guard(
     ))
     .await
     .map_err(|_| fail("restore schema search path"))?;
-    if activation::default_trigger_grant(&tx, &d.runtime_role)
+    if activation::default_trigger_grant(&tx, &l, Some(&d.runtime_role))
         .await
         .map_err(|_| fail("inspect migration default grants"))?
         .is_some()

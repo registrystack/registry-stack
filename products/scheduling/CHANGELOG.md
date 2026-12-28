@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `schedulingctl plan` now refuses with
+  `schedulingctl.activation.split-role-weakened` a runtime role that gets
+  `TRIGGER` on new tables from a default privilege of the migration role. The
+  refusal gives the statement that takes the privilege away. Before, the plan was
+  clean and `apply` then refused.
 - A live hold survives a policy change that leaves its offerings alone. Before,
   every published policy, and some release upgrades, made each open hold answer
   `policy.changed`. Confirming now compares the whole entry of every offering the

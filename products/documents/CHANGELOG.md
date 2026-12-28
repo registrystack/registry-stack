@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `documentsctl plan` now refuses with `documentsctl.activation.role-mode-weakened`
+  a runtime role that owns a Document Store object, holds `CREATE` on the schema,
+  or holds `TRIGGER` on a table, also through a default privilege of the migration
+  role. The refusal gives the statements that take this authority away. Before,
+  the plan could be clean, or name no statement, and `apply` then refused. The
+  plan also reports `activate` when `apply` would record another role mode.
+- `documentsctl check --runtime-config` with the project now refuses a runtime
+  file whose `storage.maximumDocumentBytes` is below the maximum of a document
+  policy, with `documents.package.policy-above-ceiling`. Before, only `plan`,
+  `apply` and startup refused it.
 - BREAKING: `documentsctl plan` and `documentsctl apply` refuse a changed
   package that drops or renames a document policy while documents are still
   held under it (#3420). Before, `apply` accepted such a package, and custodians

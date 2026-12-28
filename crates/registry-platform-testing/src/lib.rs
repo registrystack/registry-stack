@@ -40,6 +40,14 @@ pub use migration_pins::{assert_migration_pins, verify_migration_pins, MIGRATION
 #[cfg(feature = "postgres-catalog")]
 mod postgres_catalog;
 
+#[cfg(feature = "refusal-parity")]
+mod refusal_parity;
+#[cfg(feature = "refusal-parity")]
+pub use refusal_parity::{
+    assert_check_matches_startup, assert_plan_names_refusal, Expressions, PlanRule, Planned,
+    Refusals,
+};
+
 #[cfg(feature = "token-fixtures")]
 mod token_fixtures;
 

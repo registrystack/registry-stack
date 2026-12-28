@@ -36,6 +36,13 @@ This crate is test-only. It fails to compile unless callers enable the
   example answers from the response schemas of a product's OpenAPI document and
   requires its client to read each one, to keep every member, and to accept a
   member it does not know.
+- `assert_check_matches_startup` (feature `refusal-parity`), which changes a
+  valid runtime document member by member, from the document and its published
+  schema, and requires the product's offline check and its startup to refuse the
+  same changes with the same codes; and `assert_plan_names_refusal`, which
+  requires a plan to name what apply refuses. A product calls the second from
+  an exhaustive `match` over its refusal codes, so a new code does not compile
+  until it is tried.
 - `verify_postgres_schema_equivalence` (feature `postgres-catalog`), which
   compares the schema-owned relations, columns, constraints, indexes, triggers,
   functions, views, sequences, row-security policies, privileges, and other
