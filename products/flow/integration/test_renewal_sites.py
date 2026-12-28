@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -164,6 +165,60 @@ class Settlement(unittest.TestCase):
         self.assertEqual(channel.replies, [(412, dict(code="precondition.failed"))])
         with self.assertRaises(AssertionError):
             channel.before("key", command)
+
+
+class Revisit(unittest.TestCase):
+    def test_wait_requires_exact_original_visit_completion_and_two_elapsed_days(self):
+        import renewal_sites as journey
+
+        finished = dict(at=1000, output=dict(finding="revisit"), receipt="seal",
+                        occurrence=dict(step="ask", scope=[dict(kind="item", key="A")]))
+        waiting = {"pass": {"pass": 2, "due": 172801000, "prior": "visit"}}
+        state = dict(completed={"visit": finished}, scopes=[dict(waiting="child"), dict(waiting=waiting)])
+        self.assertEqual(journey.revisit_due(state, "A", 2),
+                         datetime(1970, 1, 3, 0, 0, 1, tzinfo=timezone.utc))
+        for field, value in (("due", 172801001), ("due", 172800999), ("pass", 3)):
+            altered = deepcopy(state)
+            altered["scopes"][1]["waiting"]["pass"][field] = value
+            with self.assertRaises(AssertionError):
+                journey.revisit_due(altered, "A", 2)
+        with self.assertRaises(AssertionError):
+            journey.revisit_due(state, "B", 2)
+        finished["output"]["finding"] = "clear"
+        with self.assertRaises(AssertionError):
+            journey.revisit_due(state, "A", 2)
+
+    def test_once_a_reply_is_lost_only_the_same_key_and_command_may_be_observed(self):
+        import renewal_sites as journey
+
+        channel = journey.Renewal(lose=True)
+        raw = b'{"input":{"licenceId":"record"},"preconditions":{"licence":"p"}}'
+        lookup = b'{"observeReceipt":' + raw + b'}'
+        committed = b'{"action":"renew_licence","applicationId":"one"}'
+        self.assertFalse(channel.before("key", raw))
+        self.assertTrue(channel.after(raw, 200, committed))
+        self.assertTrue(channel.lost.is_set())
+        for key, command in (("key", raw), ("wrong", lookup), ("key", lookup.replace(b"record", b"other"))):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                channel.before(key, command)
+        self.assertFalse(channel.before("key", lookup))
+        self.assertFalse(channel.after(lookup, 200, committed))
+        self.assertEqual(channel.replies, [(200, json.loads(committed))] * 2)
+
+    def test_duplicate_wake_uses_unchanged_id_and_a_separate_scope(self):
+        import renewal_sites as journey
+
+        host = SimpleNamespace(origin="http://127.0.0.1:4122", env={"WAKER": "synthetic"})
+        admission = dict(statusLink="/v1/runs/one")
+        with patch.object(journey, "exchange") as exchange:
+            journey.hint(host, admission, duplicate=True)
+        first, second = exchange.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(first.args[1], "/v1/runs/one/wake")
+        self.assertEqual(first.args[2], {"Authorization": "Bearer synthetic"})
+        self.assertEqual(first.kwargs["method"], "POST")
+        self.assertEqual(first.kwargs["expected"], (204,))
+        self.assertEqual(set(first.kwargs["body"]), {"eventId"})
 
 
 if __name__ == "__main__":
