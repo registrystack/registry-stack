@@ -49,6 +49,12 @@ class WorkflowReaderTest(unittest.TestCase):
                 body = yaml.safe_load(f"  {name}:\n{job.text}\n")
                 self.assertEqual({name: JOBS[name]}, body)
 
+    def test_the_verdicts_require_every_boolean_output(self) -> None:
+        """A name on one side only fails, or escapes, both verdicts of a whole run."""
+        flags = yaml.safe_load(TEXT)["env"]["CI_ROUTING_FLAGS"].split()
+        structured = {"archive_base_ref", "breg_contracts_lanes", "rust_matrix", "rust_packages"}
+        self.assertEqual(sorted(set(JOBS["changes"]["outputs"]) - structured), sorted(flags))
+
     def test_every_output_a_job_reads_is_known(self) -> None:
         """A second output on a job is a coupling that reuse has to respect."""
         coupled = {}
