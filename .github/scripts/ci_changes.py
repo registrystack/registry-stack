@@ -1023,6 +1023,9 @@ BREG_REVIEW_LANES = (
     "contracts-journeys",
     "provisioning",
 )
+# Runs the tests of registry-breg for a change that selects these lanes and not
+# the package, such as one of Casework. Otherwise its Rust job runs them.
+BREG_ENGINE_LANE = "engine"
 BREG_CONTRACTS_LANES = (
     *BREG_REVIEW_LANES,
     *(f"postgres:{index}/{BREG_POSTGRES_SHARDS}" for index in range(1, BREG_POSTGRES_SHARDS + 1)),
@@ -2609,6 +2612,8 @@ def classify(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
     breg_contracts_lanes = BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
+    if (breg_contracts or provision_postgres) and "registry-breg" not in rust_packages:
+        breg_contracts_lanes += (BREG_ENGINE_LANE,)
     matrix = rust_test_matrix(rust_packages)
     adapter_contracts = bool(
         affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES)

@@ -2843,6 +2843,12 @@ jobs:
           BREG_CONTRACT_TARGETS_RUN_SEPARATELY: ${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-breg') && contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-bregctl') }}
         run: uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh
 
+      # Selected only when the breg Rust test job does not test the crate. This
+      # is the command of that job for this package.
+      - name: Base Registry Engine tests
+        if: matrix.lane == 'engine'
+        run: cargo test --locked -p registry-breg --features registry-breg/runtime,registry-breg/tooling,registry-breg/schema
+
       - name: BReg client contract consistency
         if: matrix.lane == 'contracts'
         run: products/breg/scripts/check-client-contract.sh

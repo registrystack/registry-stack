@@ -17,6 +17,9 @@ What a run may trust depends on who reviewed the workflow that made the claim:
   that failed: the failed ones run again, and the merge queue still wants a
   successful run. A cancelled run gives no evidence.
 
+Work counts for MAX_AGE from the moment it ran. A run that takes work from an
+earlier one records when that work ran, so passing it on never renews it.
+
 Anything missing, expired, malformed or mismatching gives no evidence, and the
 run then selects its work as usual.
 """
@@ -24,12 +27,13 @@ run then selects its work as usual.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
 import re
 import subprocess
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Mapping
 import urllib.parse
 import zipfile
 
@@ -37,10 +41,13 @@ from ci_workflow import Workflow, WorkflowError, split_unit
 
 
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
-SCHEMA = "registry-stack-ci-selection/v1"
+SCHEMA = "registry-stack-ci-selection/v2"
 ARTIFACT = "ci-selection"
 RECORD_FILE = "ci-selection.json"
 MAX_RECORD_BYTES = 1 << 20
+# Advisories, tools and images move, so older work is done again. The records
+# expire after the same time: ci.yml names it in days.
+MAX_AGE = timedelta(days=7)
 # A pull request seldom has more than two runs at one head: its last push, and
 # the run a label started.
 MAX_RUNS = 3
@@ -52,6 +59,8 @@ SHA = re.compile(r"[0-9a-f]{40}")
 QUEUE_REF = re.compile(
     r"refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-([0-9a-f]{40})"
 )
+
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 Api = Callable[[str], bytes]
 
@@ -67,7 +76,12 @@ class Proof:
     run_id: int
     base: str
     tree: str
-    units: frozenset[str]
+    # When each unit of work ran, which may be before this run.
+    times: Mapping[str, str]
+
+    @property
+    def units(self) -> frozenset[str]:
+        return frozenset(self.times)
 
 
 def git(repo: Path, *arguments: str) -> str:
@@ -77,6 +91,10 @@ def git(repo: Path, *arguments: str) -> str:
     if result.returncode != 0:
         raise EvidenceError(f"git {arguments[0]} failed")
     return result.stdout.strip()
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def github_api(path: str) -> bytes:
@@ -243,9 +261,12 @@ def collect(
             continue
         collected.append({
             "run_id": run["id"], "head": run["head_sha"], "record": record,
-            "conclusion": run["conclusion"], "jobs": jobs,
+            "conclusion": run["conclusion"], "jobs": jobs, "created_at": run.get("created_at"),
         })
-    return {"event": event_name, "pull_request": number, "head": head, "runs": collected}
+    return {
+        "event": event_name, "pull_request": number, "head": head, "runs": collected,
+        "collected_at": now().strftime(TIME_FORMAT),
+    }
 
 
 def fetch_commit(repo: Path, sha: Any) -> None:
@@ -258,6 +279,21 @@ def fetch_commit(repo: Path, sha: Any) -> None:
 
 
 # --- Verification: needs only the repository --------------------------------
+
+
+def moment(value: Any) -> datetime:
+    if not isinstance(value, str):
+        raise EvidenceError("a time is missing")
+    return datetime.strptime(value, TIME_FORMAT).replace(tzinfo=timezone.utc)
+
+
+def inherited_times(value: Any, ran: datetime) -> dict[str, str]:
+    """Read when the work that a run took from earlier runs was done."""
+    if not isinstance(value, dict):
+        raise EvidenceError("a selection record names its work in an unknown way")
+    if any(moment(time) > ran for time in value.values()):
+        raise EvidenceError("its record takes work from a later run")
+    return value
 
 
 def names(value: Any) -> frozenset[str]:
@@ -317,13 +353,20 @@ def verify(repo: Path, collected: dict[str, Any], found: dict[str, Any], base: s
     # Rebuild the tree instead of believing the record.
     if git(repo, "merge-tree", "--write-tree", tested_base, found["head"]) != tree:
         raise EvidenceError("its tree is not the merge of its commits")
-    executed, inherited = names(record.get("executes")), names(record.get("inherits"))
+    ran = moment(found.get("created_at"))
+    executed, inherited = names(record.get("executes")), inherited_times(record.get("inherits"), ran)
     if found.get("conclusion") != "success":
         if queue or found.get("conclusion") != "failure":
             raise EvidenceError("it did not succeed")
         workflow = Workflow(git(repo, "show", f"{tree}:{CI_WORKFLOW_PATH}"))
         executed = passed_units(workflow, executed, found["jobs"])
-    return Proof(run_id, tested_base, tree, executed if queue else executed | inherited)
+    times = {} if queue else dict(inherited)
+    times |= dict.fromkeys(executed, found["created_at"])
+    oldest = moment(collected.get("collected_at")) - MAX_AGE
+    return Proof(
+        run_id, tested_base, tree,
+        {unit: time for unit, time in times.items() if moment(time) >= oldest},
+    )
 
 
 def proofs(repo: Path, collected: Any, event_name: str, base: str) -> list[Proof]:
@@ -361,7 +404,7 @@ def read_collected(path: Path | None) -> Any:
 
 def selection_record(
     *, run_id: int, event_name: str, pull_request: int | None, base: str, head: str, tree: str,
-    executes: Iterable[str], inherits: Iterable[str], outputs: dict[str, Any],
+    executes: Iterable[str], inherits: Mapping[str, str], outputs: dict[str, Any],
 ) -> dict[str, Any]:
     return {
         "schema": SCHEMA,
@@ -372,6 +415,6 @@ def selection_record(
         "head": head,
         "tree": tree,
         "executes": sorted(executes),
-        "inherits": sorted(inherits),
+        "inherits": dict(inherits),
         "outputs": outputs,
     }

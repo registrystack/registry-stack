@@ -4,16 +4,16 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
 import subprocess
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from ci_changes import (
-    LockChange, ManifestChange, Workspace, classify, lock_change, manifest_change,
-    write_github_outputs,
+    BREG_ENGINE_LANE, LockChange, ManifestChange, Workspace, classify, lock_change,
+    manifest_change, write_github_outputs,
 )
 from ci_evidence import (
     CI_WORKFLOW_PATH, EvidenceError, collect, collect_queue_runs, git, proofs, queue_chain,
@@ -45,6 +45,8 @@ class ProvenRun:
     # Between the trees both runs test, and between the bases they compare with.
     change: TreeChange
     base_change: TreeChange
+    # When each unit ran, for a run whose work a pull request may pass on.
+    times: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -159,7 +161,7 @@ def proven_runs(
         if change is None or base_change is None:
             print(f"Run {proof.run_id} gives no evidence: its tree cannot be compared")
             continue
-        runs.append(ProvenRun(proof.run_id, proof.units, change, base_change))
+        runs.append(ProvenRun(proof.run_id, proof.units, change, base_change, proof.times))
     return tuple(runs)
 
 
@@ -307,6 +309,14 @@ def change_outputs(
             outputs = select_jobs(head, outputs, jobs, event_name, complete_outputs(workspace))
             if BREG_SHAPE_JOBS & set(jobs) and not outputs["breg_contracts"]:
                 outputs.update(breg_contracts=True, breg_contracts_lanes=[BREG_SHAPE_LANE])
+            if (
+                "breg-contracts" in jobs
+                and "registry-breg" not in outputs["rust_packages"]
+                and BREG_ENGINE_LANE not in outputs["breg_contracts_lanes"]
+            ):
+                outputs["breg_contracts_lanes"] = [
+                    *outputs["breg_contracts_lanes"], BREG_ENGINE_LANE,
+                ]
             if DOCS_SHAPE_JOBS & set(jobs):
                 outputs["docs"] = True
             print(f"ci.yml selection: changed jobs {jobs}")
@@ -329,6 +339,9 @@ def affected_units(
         # A shared build or CI input changed. It can also change what the
         # units mean, so nothing stays proven.
         return units
+    if BREG_ENGINE_LANE in changed["breg_contracts_lanes"]:
+        # An earlier run may have done the work of this lane in the Rust job.
+        changed["rust_packages"] = sorted({*changed["rust_packages"], "registry-breg"})
     # Any change can affect the work that no path selects.
     changed.update({
         name: True for name, value in complete_outputs(workspace).items() if value is False
@@ -443,7 +456,11 @@ def write_record(
         pull_request=pull_request.get("number"), base=selection.archive_base_ref,
         head=head,
         tree=tree, executes=executes,
-        inherits=frozenset().union(*supplied.values()), outputs=outputs,
+        inherits={
+            unit: run.times[unit]
+            for run in selection.proven_runs for unit in supplied.get(run.run_id, ())
+        },
+        outputs=outputs,
     )
     path.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
 

@@ -70,7 +70,9 @@ start as soon as change classification does. Shorter and later-stage jobs wait
 for the existing Rust policy check, which leaves the first runners to the
 longer jobs. The Base Registry Engine contracts matrix uses up to
 10 slots. Review runs the contract and client checks, the adopter journeys and
-the provisioning journeys as three lanes. The integration tier adds
+the provisioning journeys as three lanes. A change that selects these lanes and
+not the `registry-breg` package, such as one of Casework, adds an `engine` lane
+that runs the tests of that package. The integration tier adds
 seven PostgreSQL lanes, balanced by the rough seconds that
 `products/breg/scripts/test-postgres.sh` lists beside each test program. Each
 of those lanes tests `registry-breg` with one feature set, because another one
@@ -295,8 +297,9 @@ the runs and names what was left out. The rules are in
 - A pull request run also uses the jobs that passed in a previous run that
   failed. A matrix job counts only when every part passed. The merge queue uses
   no failed run, and a cancelled run gives no evidence at all.
-- Records expire after seven days, so old results do not stand for advisories,
-  tools and images that have moved.
+- Work counts for seven days from the moment it ran, so old results do not stand
+  for advisories, tools and images that have moved. A run records when the work
+  it takes from an earlier run was done, so passing it on does not renew it.
 - A missing or mismatching record, a changed target, a change to a shared input
   or to the routing scripts, and every full sweep, manual run and main push
   select their work as usual.
