@@ -13,7 +13,7 @@ fn source() -> Value {
 }
 
 #[test]
-fn the_operator_pins_filing_fields_and_a_bounded_nonempty_member_set() {
+fn the_operator_pins_filing_fields_and_a_bounded_member_set() {
     let source: BregGroupBinding = serde_json::from_value(source()).unwrap();
     source.check().unwrap();
     assert_eq!(source.selection().len(), 5);
@@ -47,7 +47,6 @@ fn the_operator_pins_filing_fields_and_a_bounded_nonempty_member_set() {
     assert!(members([one, two], true, 2).is_err());
     assert!(members([one, two], false, 1).is_err());
     for rows in [
-        vec![],
         vec![two, one],
         vec![one, one],
         vec![(one.0, "0")],
@@ -58,4 +57,10 @@ fn the_operator_pins_filing_fields_and_a_bounded_nonempty_member_set() {
     ] {
         assert!(members(rows, false, 2).is_err());
     }
+}
+
+#[test]
+fn a_complete_empty_membership_is_an_observation_but_a_partial_page_is_not() {
+    assert!(members([], false, 8).is_ok_and(|set| set.is_empty()));
+    assert!(members([], true, 8).is_err());
 }
