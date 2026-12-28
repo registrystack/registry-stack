@@ -3885,7 +3885,21 @@ mod tests {
     fn every_decision_variant_requires_an_outcome_with_no_default() {
         let schema = serde_json::to_value(schemars::schema_for!(DecisionKind)).unwrap();
         let variants = schema["oneOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 4);
+        let mut kinds = variants
+            .iter()
+            .map(|variant| variant["properties"]["type"]["const"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        kinds.sort_unstable();
+        assert_eq!(
+            kinds,
+            [
+                "answer",
+                "approve",
+                "approve-form",
+                "changes-requested",
+                "reject"
+            ]
+        );
         for variant in variants {
             assert!(
                 variant["required"]
