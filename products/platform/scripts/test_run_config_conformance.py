@@ -2329,7 +2329,7 @@ class CommittedCorpusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, unittest.mock.patch.object(tempfile, "mkdtemp", return_value=work):
             staged = runner.stage(ROOT, fmt.with_harness(harness[fmt.id]))
             args = [runner.expand(part, staged.values) for part in shlex.split(fmt.check)]
-            inputs = [Path(value) for flag, value in zip(args, args[1:]) if flag == "--input"]
+            inputs = [Path(value) for flag, value in zip(args, args[1:], strict=False) if flag == "--input"]
             self.assertTrue(inputs)
             for sample in inputs:
                 self.assertTrue(sample.is_file(), sample)
@@ -2579,6 +2579,7 @@ class WrapperRefusalTest(unittest.TestCase):
     def run_wrapper(self, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(self.wrapper), *args],
+            check=False,
             env=env,
             capture_output=True,
             text=True,
