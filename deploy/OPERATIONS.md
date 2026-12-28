@@ -257,16 +257,19 @@ own, and names that ConfigMap for the plan and apply Jobs:
 ```bash
 sed -i '/^listener:$/a\  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private' "$NEW/runtime.yaml"
 sed "s/$NEW_DIGEST/$OLD_DIGEST/" "$NEW/runtime.yaml" > "$NEW/active-runtime.yaml"
-KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl --context default --namespace directory \
-  create configmap directory-runtime-v1-target --from-file=runtime.yaml="$NEW/active-runtime.yaml"
+kubectl create configmap directory-runtime-v1-target --from-file=runtime.yaml="$NEW/active-runtime.yaml" \
+  --dry-run=client -o json | jq '.immutable = true' |
+  KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl --context default --namespace directory create -f -
 jq '.breg.operation.activeRuntimeConfig = {configMapName: "directory-runtime-v1-target"}' \
   "$NEW/values.json" > "$NEW/values.json.new"
 mv "$NEW/values.json.new" "$NEW/values.json"
 ```
 
-After you accept the upgrade in step 4, remove `breg.operation.activeRuntimeConfig`
-from the values and delete the ConfigMap. The next upgrade reads the deployed
-runtime file again.
+Keep `breg.operation.activeRuntimeConfig` in the values after the upgrade. `install`,
+which starts the registry again after a backup, refuses values that differ from
+the recorded ones. In step 1 of the next upgrade, remove it from the
+successor's `values.json` with `jq 'del(.breg.operation.activeRuntimeConfig)'`.
+After that upgrade, delete the ConfigMap.
 
 1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` and [`policy-roles.json`](README.md#prepare-and-start-breg) files, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
 
@@ -332,7 +335,7 @@ After a restore, use this section only to settle the activation. Then run `adopt
 
 If BReg already committed before this operator recorded its inputs, keep traffic closed. Use your reviewed recovery procedure with the original verified chart and values, or the paired backup. Finish any interrupted upgrades before switching to this operator.
 
-If BReg still holds a maintenance target, keep traffic closed. Run the product's read-only `bregctl migration reconcile` for the exact pinned target and inspect the result before taking the product's prescribed transition. A manual Job render uses `breg.operation.kind=reconcile` and the same `breg.operation.candidate` claim and digest as the failed apply. Verify that the Job finished and the activation ledger is ready before removing an abandoned operator Lease. Inspect its exact identity and Jobs before deleting it.
+If BReg still holds a maintenance target, keep traffic closed. Run the product's read-only `bregctl migration reconcile` for the exact pinned target and inspect the result before taking the product's prescribed transition. A manual Job render uses `breg.operation.kind=reconcile` and the same `breg.operation.candidate` claim and digest as the failed apply. Render it from the deployed values with the target image. If the target values name `breg.operation.activeRuntimeConfig`, set `breg.runtimeConfig` to that value, because the chart does not read it for a manual render. Verify that the Job finished and the activation ledger is ready before removing an abandoned operator Lease. Inspect its exact identity and Jobs before deleting it.
 
 To abandon an upgrade before any database change, match the ready ledger activation to the predecessor in the upgrade record. Verify that Helm is still on the predecessor and no Job or Helm operation is running or uncertain. With other operator activity stopped, remove only that release's upgrade ConfigMap and use the previous verified package and values. A Helm revision only restores Kubernetes objects. For an incompatible committed database change, recover the paired application, database, authority and audit state from the chosen snapshot. Account for writes made after that point.
 
