@@ -297,12 +297,13 @@ class Journey:
         if self.native:
             secret = self.work / "initial-password"
             private_file(secret, self.admin_password + "\n")
-            self.port_number = free_port()
             run(Path(self.native) / "initdb", "-D", self.cluster, "--username=postgres", "--no-locale",
                 "--encoding=UTF8", "--auth-local=peer", "--auth-host=scram-sha-256", f"--pwfile={secret}")
             secret.unlink()
-            run(Path(self.native) / "pg_ctl", "-D", self.cluster, "-l", self.work / "postgres.log",
-                "-o", f"-p {self.port_number} -h 127.0.0.1 -k ''", "-w", "start", env=postgres_env)
+            held, self.port_number = reserved_port()
+            with held:
+                run(Path(self.native) / "pg_ctl", "-D", self.cluster, "-l", self.work / "postgres.log",
+                    "-o", f"-p {self.port_number} -h 127.0.0.1 -k ''", "-w", "start", env=postgres_env)
         else:
             self.postgres = self.container("postgres", "--publish", "127.0.0.1::5432",
                                            "--env-file", environment, POSTGRES)
