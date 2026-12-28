@@ -5,7 +5,7 @@ import argparse
 import json
 import os
 import secrets
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -84,7 +84,31 @@ def office_service(service, held):
     hosted.run(ctl + ["provision", *options, "--admin-url-env", "TEST_ADMIN"],
                {**env, "TEST_ADMIN": service.env["RSTACK_DEV_DATABASE_URL"]})
     hosted.run(ctl + ["apply", *options], env)
-    with hosted.serving([service.bin_dir / "casework", *options], env, origin, probe="/ready"):
+    with ExitStack() as office:
+        def serve(selected):
+            office.enter_context(hosted.serving(
+                [service.bin_dir / "casework", *selected], env, origin, probe="/ready"))
+
+        def activate(project=None):
+            """Change only the active package on the same independently provisioned office."""
+            selected = options
+            if project is not None:
+                package = root / "casework/package-v2"
+                hosted.run(ctl + ["package", project, "--output", package], env)
+                alternate = runtime.with_name("runtime-v2.yaml")
+                write(alternate, dict(config, package=dict(config["package"], root=str(package))))
+                selected = ["--runtime-config", alternate, "--posture", "development"]
+            office.close()
+            plan = hosted.run(ctl + ["plan", *selected], env)["plan"]
+            reviews = plan["effects"]["openWork"]["reviews"]
+            assert reviews["blocked"] == 0 and reviews["continues"] == int(project is not None)
+            applied = hosted.run(ctl + ["apply", *selected], env)
+            assert applied["change"] == "activate" and applied["applied"]
+            assert applied["effects"]["openWork"]["reviews"] == reviews
+            serve(selected)
+
+        service.activate_office = activate
+        serve(options)
         yield
 
 

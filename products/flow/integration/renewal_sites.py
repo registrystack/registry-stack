@@ -125,6 +125,8 @@ def install(args, root, stack, channel, stamp, loss=None):
         env.update(hosted.operator(wake=True))
     else:
         address, origin, env = issuance_runs.host_environment(args, root, stack)
+    if args.scenario == "owner-schema":
+        env.update(hosted.operator(reconcile=True))
     candidate = None
     if args.scenario == "revisit-amended":
         candidate = root
@@ -170,6 +172,10 @@ def install(args, root, stack, channel, stamp, loss=None):
         config["providers"]["offices"]["endpoint"] = endpoint
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
+    if args.scenario == "owner-schema":
+        runtime = read(root / "runtime.yaml")
+        runtime["clients"]["supervisor"]["scopes"]["flow:reconcile"] = "reconcile"
+        write(root / "runtime.yaml", runtime)
     if stamp:
         runtime = read(root / "runtime.yaml")
         runtime["clients"]["supervisor"]["scopes"]["flow:wake"] = "wake"
@@ -665,6 +671,60 @@ def recover_receipt(channel, ledger, host, admission, stop, start):
     print("Original command and key observed once after restart. No second dispatch.", flush=True)
 
 
+def replace_schema(owners, host, admission, review, ledger):
+    """Replace the live owner schema while the original decision is held."""
+    pin = review.accepted["policy"]
+    project = owners.source.parent / "office-v2"
+    model = read(owners.source / "casework/casework.yaml")
+    policy = model["reviewPolicies"][pin["id"]]
+    assert policy["version"] == pin["version"] == "1"
+    policy["version"] = "2"
+    schema = policy["displaySchema"]
+    schema["properties"]["officeReference"] = dict(type="string", minLength=1, maxLength=32)
+    schema["required"].append("officeReference")
+    write(project / "casework/casework.yaml", model)
+    replacement = licensing.policies(project, owners.bin_dir)[pin["id"]]
+    assert replacement["digest"] != pin["digest"]
+    owners.activate_office(project / "casework")
+    path = "/v1/review-policies/" + pin["id"]
+    _, current, _ = owners.request("casework", path, office.WORKER)
+    assert current["identity"] == replacement and "officeReference" in current["displaySchema"]["required"]
+    held = review.call("/context")
+    assert held["policy"] == pin and held["context"]["snapshot"] == review.snapshot
+    assert "officeReference" not in review.snapshot and held["findings"] == review.context["findings"]
+    assert review.producer("/acceptance")["accepted"] == review.accepted
+    review.producer("/result", expected=(202,))
+
+    def blocked():
+        status = host.status(admission)
+        assert status["state"] not in ("completed", "failed", "cancelled")
+        return status if status["state"] == "blocked" else None
+
+    def reconcile(status):
+        assert status["nextAction"] == "operator-reconcile" and not status["receipt"]
+        command = dict(action="reconcile", commandId=str(uuid4()), reasonCode="incident",
+                       expectedRevision=status["revision"])
+        headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
+        _, result, _ = exchange(host.origin, admission["statusLink"] + "/commands", headers,
+                                method="POST", body=command)
+        assert result["run"] == admission["run"] and result["reason"] == "reconciling"
+
+    status = wait_for(blocked, 75)
+    if status["reason"] == "owner-unavailable":
+        # A scheduled observation may have coincided with the office restart.
+        # Require a fresh check against the live replacement before counting the hold.
+        reconcile(status)
+        status = wait_for(blocked, 75)
+    assert status["reason"] == "authority-denied" and not status["outcome"]
+    [(attempts, accepted, reasons)] = ledger.execute(
+        "SELECT e.attempts,e.acceptance #> '{binding,receipt,accepted}',x.state->'holds'->e.step "
+        "FROM registry_flow.flow_effects e JOIN registry_flow.flow_execution x USING (run_id) "
+        "WHERE e.run_id=%s AND e.kind='review' AND e.disposition IS NULL", (admission["run"],)).fetchall()
+    assert attempts == 1 and accepted == review.accepted and "authority-denied" in reasons
+    print("Held original decision", pin["digest"], "under new live schema", replacement["digest"], flush=True)
+    return reconcile
+
+
 def exercise(args):
     scenario = args.scenario
     loss = LostVisit() if scenario == "revisit" else None
@@ -714,7 +774,7 @@ def exercise(args):
             return
 
         results, decision = [], None
-        ready = scenario in ("approve", "reverse", "changed", "decline", "revisit")
+        ready = scenario in ("approve", "reverse", "changed", "decline", "revisit", "owner-schema")
         if stamp:
             due = revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart,
                           exhaust=scenario == "exhausted", loss=loss, amended=amended)
@@ -733,6 +793,8 @@ def exercise(args):
             observed(host, admission, accepted=1, confirmed=2+len(results))
             if changed:
                 running.close()
+            if scenario == "owner-schema":
+                reconcile = replace_schema(owners, host, admission, review, ledger)
             if scenario == "decline":
                 decision = review.settle(dict(type="reject", outcome="decline", reason=reviews.NOTES,
                                               publicReason="Unresolved finding"))
@@ -742,6 +804,13 @@ def exercise(args):
                 assert decision["status"] == "approved"
             results.append(("decision", decision))
             print("Casework decision", decision["outcome"], flush=True)
+            if scenario == "owner-schema":
+                assert decision["policy"] == pins["licence_renewal"]
+                check_register(owners, ledger, admission["run"], filing, before, None, channel, False)
+                owners.activate_office()
+                current = owners.request("casework", "/v1/review-policies/licence_renewal", office.WORKER)[1]
+                assert current["identity"] == decision["policy"] and review.producer("/result") == decision
+                reconcile(host.status(admission))
             if changed:
                 group_register.add_site(owners, filing)
                 print("Clerk added site C after approval. Licence remains at revision two.", flush=True)
@@ -793,7 +862,7 @@ if __name__ == "__main__":
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--expected-digest")
     parser.add_argument("--expiry-clock", type=Path, help="Trusted libfaketime for the disposable Flow database")
-    parser.add_argument("--scenario", choices=("initial", "approve", "reverse", "decline", "changed",
+    parser.add_argument("--scenario", choices=("initial", "approve", "reverse", "decline", "changed", "owner-schema",
                                                 "blocked", "unavailable", "file-blocked", "file-unavailable",
                                                 *DELAYED),
                         required=True)

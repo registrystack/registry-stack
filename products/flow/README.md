@@ -167,6 +167,10 @@ must block with `condition-refused` and leave the licence unchanged.
 Use `--scenario revisit-amended` with the clock fixture to amend the filing
 during the two-day delay. At the due time Casework refuses the original
 revision. Expect three earlier answers, no new task, no decision and no write.
+Use `--scenario owner-schema` to change a required Casework display field
+while a decision is open. The office keeps the original review. Flow holds
+the request without changing the licence. After restoring the reviewed office
+package, a supervisor reconciles the original decision. Expect one renewal.
 For a formal return, `--scenario first` ends after one correction notice
 without changing the licence. `--scenario successor` follows the corrected
 filing through a fresh approval. `--scenario exhausted` checks two notices,
