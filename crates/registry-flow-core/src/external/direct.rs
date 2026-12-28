@@ -155,6 +155,35 @@ pub struct HttpLimits {
     pub maximum_requests_per_minute: Option<BoundedU32<1, 60000>>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Http {
+    Fixed(super::HttpRead),
+    Direct(Box<HttpMapping>),
+}
+impl Http {
+    pub fn after_budget(&self) -> Option<&LocalId> {
+        match self {
+            Self::Fixed(read) => read.after_budget.as_ref(),
+            Self::Direct(mapping) => mapping.after_budget.as_ref(),
+        }
+    }
+}
+impl crate::Operation {
+    pub fn direct_http(&self) -> Option<&HttpMapping> {
+        match self.http.as_ref()? {
+            Http::Direct(mapping) => Some(mapping),
+            _ => None,
+        }
+    }
+    pub fn fixed_read(&self) -> Option<&super::HttpRead> {
+        match self.http.as_ref()? {
+            Http::Fixed(read) => Some(read),
+            _ => None,
+        }
+    }
+}
+
 // Both documents have a flat, closed shape. Derive their readers from one
 // list so the platform reader keeps source positions even on a nested error.
 macro_rules! contracts {
@@ -166,17 +195,45 @@ macro_rules! contracts {
             pub connection: LocalId,
             pub inputs: Fields,
             pub recovery: Recovery,
+            pub effect: Effect,
             $($(#[$attr])* pub $name: $ty,)*
         }
         #[derive(Clone, Debug, Serialize, Deserialize)]
         #[cfg_attr(feature="schema", derive(schemars::JsonSchema))]
         #[serde(rename_all="camelCase",deny_unknown_fields)]
         pub struct HttpMapping {
+            pub effect: Effect,
             $($(#[$attr])* pub $name: $ty,)*
+        }
+
+        // Named operations use one flat mapping. Explicit effect selects
+        // the general transport. Its omission only permits the original
+        // restricted GET. Decode the members once with source locations.
+        #[derive(Deserialize)]
+        #[serde(rename_all="camelCase", deny_unknown_fields)]
+        struct Named {
+            #[serde(default, deserialize_with="present")]
+            effect: Option<Effect>,
+            $($(#[$attr])* $name: $ty,)*
+        }
+
+        impl<'de> Deserialize<'de> for Http {
+            fn deserialize<D: serde::Deserializer<'de>>(d:D) -> Result<Self,D::Error> {
+                let wire = Named::deserialize(d)?;
+                let mapping = HttpMapping {effect:wire.effect.unwrap_or(Effect::Read),$($name:wire.$name,)*};
+                if wire.effect.is_some() {
+                    return Ok(Self::Direct(Box::new(mapping)));
+                }
+                let mut value=serde_json::to_value(mapping).map_err(serde::de::Error::custom)?;
+                let object=value.as_object_mut().expect("serialized mapping");
+                object.remove("effect");
+                if object["destination"] == "fixed" {object.remove("destination");}
+                serde_json::from_value(value).map(Self::Fixed).map_err(serde::de::Error::custom)
+            }
         }
         impl HttpRequest {
             pub fn mapping(&self) -> HttpMapping {
-                HttpMapping { $($name:self.$name.clone(),)* }
+                HttpMapping { effect:self.effect, $($name:self.$name.clone(),)* }
             }
         }
     };
@@ -198,7 +255,6 @@ contracts! {
     body: Option<HttpBody>,
     #[serde(default, deserialize_with="present", skip_serializing_if="Option::is_none")]
     media_type: Option<String>,
-    effect: Effect,
     responses: Index<HttpResponse>,
     #[serde(default, deserialize_with="present", skip_serializing_if="Option::is_none")]
     after_budget: Option<LocalId>,

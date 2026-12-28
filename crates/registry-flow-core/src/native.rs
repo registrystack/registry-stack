@@ -280,10 +280,20 @@ pub(crate) fn recovery_issue(
         None
     };
     if !v2 {
+        if op.per_item {
+            return Some((
+                "perItem",
+                "Use a v1alpha2 provider for owner-authorized per-item changes.",
+            ));
+        }
         if op.function.is_some() {
             return Some(("function", "Use a v1alpha2 provider for a named Function."));
         }
-        if op.activity == crate::Activity::CallExternal || op.http.is_some() {
+        if matches!(
+            op.activity,
+            crate::Activity::CallExternal | crate::Activity::HttpRequest
+        ) || op.http.is_some()
+        {
             return Some((
                 "http",
                 "Use a v1alpha2 provider for a named external operation.",
@@ -294,7 +304,12 @@ pub(crate) fn recovery_issue(
             "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
         ));
     }
+    if op.direct_http().is_some() {
+        // The mapping checks the effect, proof and recovery method together.
+        return None;
+    }
     let waits = match op.activity {
+        crate::Activity::CallExternal if recovery.method != crate::Method::Read => false,
         crate::Activity::RequestDecision | crate::Activity::AskAnOffice => true,
         crate::Activity::RunRegistryAction
         | crate::Activity::NotifyASystem
@@ -302,7 +317,9 @@ pub(crate) fn recovery_issue(
         | crate::Activity::StoreDocument
         | crate::Activity::GrantDocumentAccess
         | crate::Activity::SendMessage => false,
-        crate::Activity::ReadRecord | crate::Activity::CallExternal => {
+        crate::Activity::ReadRecord
+        | crate::Activity::CallExternal
+        | crate::Activity::HttpRequest => {
             return Some((
                 present?,
                 "Remove settlement and reconciliationIntervalSeconds from a read.",

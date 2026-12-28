@@ -62,7 +62,7 @@ pub struct HttpField {
         skip_serializing_if = "Option::is_none"
     )]
     pub body: Option<Body>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
     #[serde(
         default,
@@ -100,8 +100,12 @@ pub struct HttpField {
         skip_serializing_if = "Option::is_none"
     )]
     pub scale: Option<BoundedU32<0, 18>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "no_codes")]
     pub codes: UniqueList<LocalId>,
+}
+
+fn no_codes(codes: &UniqueList<LocalId>) -> bool {
+    codes.is_empty()
 }
 
 fn invalid() -> Diagnostic {

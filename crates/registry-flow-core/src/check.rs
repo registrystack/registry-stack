@@ -173,8 +173,31 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
         let mut selections = BTreeSet::new();
         for op in ops {
             let r = &op.recovery;
-            let external = op.activity == Activity::CallExternal;
-            let read = external || op.activity == Activity::ReadRecord;
+            let external = matches!(op.activity, Activity::CallExternal | Activity::HttpRequest);
+            let adapter = op.settings.contains_key("operationName");
+            let read = op.activity == Activity::ReadRecord || external && r.method == Method::Read;
+            if op.per_item
+                && (!v2
+                    || op.activity != Activity::RunRegistryAction
+                    || r.method != Method::Lookup
+                    || r.protection != Protection::BusinessKey
+                    || r.settlement != Some(crate::Settlement::ByKey)
+                    || !op.native.as_ref().is_some_and(|pin| {
+                        pin.action_revision.is_some()
+                            && !pin.effects.is_empty()
+                            && op
+                                .exclusive_key
+                                .as_ref()
+                                .is_some_and(|k| pin.inputs.contains_key(k))
+                    }))
+            {
+                return Err(problem(
+                    "operation.per-item",
+                    name,
+                    "The per-item grant lacks a pinned, independently keyed action.",
+                    "Check the approved register action, mapped key, lookup and by-key settlement.",
+                ));
+            }
             if let Some(function) = &op.function {
                 if !v2
                     || !function.accepts(op)
@@ -186,21 +209,51 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                     "Use the exact service, handler and bundle digest. Declare a named read over bounded integers without owner claims."));
                 }
             }
-            if external != (op.http.is_some() || op.function.is_some())
+            let modes = [op.http.is_some(), op.function.is_some(), adapter]
+                .into_iter()
+                .filter(|v| *v)
+                .count();
+            let generic = op.activity == Activity::HttpRequest;
+            if modes != usize::from(external)
+                || op.settings.contains_key("request") != generic
                 || external
-                    && (provider.capability_version.is_none()
+                    && (!v2
+                        || provider.capability_version.is_none()
                         || op.native.is_some()
-                        || op.settings.len() != 1
+                        || op.settings.len() != 1 + usize::from(adapter || generic)
                         || !op.settings.contains_key("version")
-                        || r.protection != Protection::None)
+                        || generic && op.direct_http().is_none()
+                        || adapter
+                            && (read
+                                || r.method != Method::Lookup
+                                || r.protection != Protection::BusinessKey))
             {
                 return Err(problem("external.contract", name,
-                    "The mapping does not match a versioned external read.",
-                    "Use call-external with a version, one HTTP or Function mapping, read recovery and no write protection."));
+                    "The external operation does not match the selected binding.",
+                    "Use a version and exactly one approved HTTP mapping, Function or named Adapter operation."));
             }
-            if let Some(http) = &op.http {
+            if let Some(http) = op.fixed_read() {
+                if r.method != Method::Read || r.protection != Protection::None {
+                    return Err(problem(
+                        "external.contract",
+                        name,
+                        "A fixed GET must be a read.",
+                        "Select read recovery without write protection.",
+                    ));
+                }
                 http.validate_settings(&op.settings)?;
                 http.validate(&op.inputs, &op.outputs)?;
+            }
+            if let Some(http) = op.direct_http() {
+                http.validate(&op.inputs, &op.outputs, r)?;
+                if generic && op.outputs.values().any(|f| f.basis != Basis::Proposed) {
+                    return Err(problem(
+                        "external.authority",
+                        name,
+                        "A generic HTTP result carries no owner authority.",
+                        "Declare all HTTP results as proposed.",
+                    ));
+                }
             }
             if provider.capability_version.is_some()
                 && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()

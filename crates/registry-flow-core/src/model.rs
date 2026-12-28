@@ -26,6 +26,8 @@ pub(crate) const CALL_SETTINGS: &[&str] = &[
     "recordType",
     "selector",
     "documentType",
+    "request",
+    "operationName",
     "granteeKind",
 ];
 
@@ -117,6 +119,8 @@ pub enum Activity {
     ReadRecord,
     #[cfg_attr(feature = "schema", schemars(skip))]
     CallExternal,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    HttpRequest,
     AskAnOffice,
     RequestDecision,
     RunRegistryAction,
@@ -141,7 +145,7 @@ pub struct Operation {
     pub activity: Activity,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
-    pub http: Option<crate::external::HttpRead>,
+    pub http: Option<crate::external::Http>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub function: Option<crate::external::Function>,
@@ -162,6 +166,10 @@ pub struct Operation {
     pub initiator: Option<Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclusive_key: Option<String>,
+    /// An owner-approved exclusive action once per verified row identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub per_item: bool,
     #[serde(default)]
     pub enforces_expiry: bool,
     /// This binding needs an owner-enforced deadline on every use.

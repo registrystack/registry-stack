@@ -68,6 +68,7 @@ impl Activity {
         match self {
             Activity::ReadRecord => "read-record",
             Activity::CallExternal => "call-external",
+            Activity::HttpRequest => "http-request",
             Activity::AskAnOffice => "ask-an-office",
             Activity::RequestDecision => "request-decision",
             Activity::RunRegistryAction => "run-registry-action",

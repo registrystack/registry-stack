@@ -207,7 +207,11 @@ fn effect(op: &Operation) -> String {
         Activity::CallExternal if op.function.is_some() => {
             "asks an approved service Function to calculate a result"
         }
-        Activity::CallExternal => "reads an external service with a fixed GET",
+        Activity::CallExternal if op.fixed_read().is_some() => {
+            "reads an external service with a fixed GET"
+        }
+        Activity::CallExternal => "calls a named external operation",
+        Activity::HttpRequest => "sends an HTTP request",
         Activity::AskAnOffice => {
             "asks eligible staff for a finding. An answer cannot approve a record update"
         }
@@ -260,7 +264,11 @@ fn recovery(op: &Operation) -> String {
         Some(Settlement::ByKey) => text.push_str(" Settle using the original key."),
         Some(Settlement::AfterCutoff) => text.push_str(" Settle after the cutoff."),
         Some(Settlement::Manual) => text.push_str(" Settlement requires manual review."),
-        None if !matches!(op.activity, Activity::ReadRecord | Activity::CallExternal) => {
+        None if !matches!(
+            op.activity,
+            Activity::ReadRecord | Activity::CallExternal | Activity::HttpRequest
+        ) =>
+        {
             text.push_str(" Settlement after a stop is unknown in this legacy export.")
         }
         _ => {}
@@ -271,9 +279,23 @@ fn recovery(op: &Operation) -> String {
             pin.service, pin.handler, pin.bundle_digest
         ));
     }
+    if let Some(http) = op.direct_http() {
+        let reach = match http.destination {
+            crate::external::Destination::Fixed => "the installed destination",
+            crate::external::Destination::Unrestricted => "any permitted destination selected by the request, including previously unused services",
+        };
+        let effect = match http.effect {
+            crate::external::Effect::Read => "read",
+            crate::external::Effect::Write => "change",
+        };
+        text.push_str(&format!(" This {effect} request can disclose the mapped fields to {reach}. A missing response cannot prove that nothing was sent."));
+    }
+    if op.per_item {
+        text.push_str(" The register permits one change for each distinct member.");
+    }
     if let Some(http) = &op.http {
         text.push_str(" A missing reply still counts as a possible disclosure.");
-        if let Some(status) = &http.after_budget {
+        if let Some(status) = http.after_budget() {
             text.push_str(&format!(
                 " After the retry budget, follow {status} without a business receipt."
             ));

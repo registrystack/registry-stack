@@ -154,7 +154,8 @@ fn elapsed(seconds: u64) -> String {
 fn activity(kind: Activity) -> &'static str {
     match kind {
         Activity::ReadRecord => "reads a record",
-        Activity::CallExternal => "checks a named external service",
+        Activity::CallExternal => "calls a named external operation",
+        Activity::HttpRequest => "sends an HTTP request",
         Activity::AskAnOffice => "handles an office task",
         Activity::RequestDecision => "decides the request",
         Activity::RunRegistryAction => "performs the registry action",
