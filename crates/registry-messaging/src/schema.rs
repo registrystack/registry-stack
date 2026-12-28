@@ -333,6 +333,24 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
             "links": {"$ref": "#/components/schemas/MessageLinks"}
         }
     });
+    let message_settlement = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["outcome", "binding"],
+        "properties": {
+            "outcome": {"type": "string", "enum": ["accepted", "prevented"]},
+            "binding": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "description": "Correlates this reply only. SHA-256 over ASCII registry-messaging-settlement-v1, a zero byte, the original visible ASCII key, a zero byte and the exact request body bytes. Never log the binding."
+            },
+            "receipt": {"$ref": "#/components/schemas/MessageReceipt"}
+        },
+        "oneOf": [
+            {"properties": {"outcome": {"const": "accepted"}}, "required": ["receipt"]},
+            {"properties": {"outcome": {"const": "prevented"}}, "not": {"required": ["receipt"]}}
+        ]
+    });
     let mut document = json!({
         "openapi": "3.1.0",
         "info": {
@@ -514,24 +532,6 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                         "links": {"$ref": "#/components/schemas/MessageLinks"}
                     }
                 },
-                "MessageSettlement": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["outcome", "binding"],
-                    "properties": {
-                        "outcome": {"type": "string", "enum": ["accepted", "prevented"]},
-                        "binding": {
-                            "type": "string",
-                            "pattern": "^sha256:[0-9a-f]{64}$",
-                            "description": "Correlates this reply only. SHA-256 over ASCII registry-messaging-settlement-v1, a zero byte, the original visible ASCII key, a zero byte and the exact request body bytes. Never log the binding."
-                        },
-                        "receipt": {"$ref": "#/components/schemas/MessageReceipt"}
-                    },
-                    "oneOf": [
-                        {"properties": {"outcome": {"const": "accepted"}}, "required": ["receipt"]},
-                        {"properties": {"outcome": {"const": "prevented"}}, "not": {"required": ["receipt"]}}
-                    ]
-                },
                 "AttemptSummary": {
                     "type": "object",
                     "additionalProperties": false,
@@ -612,6 +612,7 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
         .as_object_mut()
         .expect("the components hold a schema map");
     schemas.insert("MessageDispatch".to_owned(), message_dispatch);
+    schemas.insert("MessageSettlement".to_owned(), message_settlement);
     schemas.insert("MessageReport".to_owned(), message_report);
     Ok([(OPENAPI_FILE, render(&document)?)].into())
 }
