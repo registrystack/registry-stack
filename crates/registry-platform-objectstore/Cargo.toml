@@ -16,7 +16,7 @@ workspace = true
 chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
-quick-xml = { version = "0.42" }
+quick-xml = { version = "0.43" }
 registry-platform-config.workspace = true
 registry-platform-httputil.workspace = true
 reqwest.workspace = true
