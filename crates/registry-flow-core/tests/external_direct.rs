@@ -88,6 +88,7 @@ fn reject_ambiguous_mappings_and_untrusted_controls() {
         ("headers", json!({"Accept":{"value":"a\rb"}})),
         ("headers", json!({"Upgrade":{"value":"websocket"}})),
         ("headers", json!({"Cookie":{"from":"link"}})),
+        ("headers", json!({"X-Flow-Request-Digest":{"from":"link"}})),
         ("credentials", json!({})),
         ("redirects", json!(true)),
         (

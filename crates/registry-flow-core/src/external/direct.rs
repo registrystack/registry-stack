@@ -222,6 +222,11 @@ fn token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
+/// The installed proof policy uses the same JSON Pointer grammar as mappings.
+pub fn valid_http_pointer(pointer: &str) -> bool {
+    valid_pointer(pointer)
+}
+
 pub fn application_method(s: &str) -> bool {
     s.len() <= 32
         && token(s)
@@ -255,6 +260,7 @@ fn safe_name(s: &str) -> bool {
             | "x-method-override"
             | "x-http-method"
             | "x-http-method-override"
+            | "x-flow-request-digest"
             | "x-api-key"
             | "api-key"
             | "x-auth-token"
