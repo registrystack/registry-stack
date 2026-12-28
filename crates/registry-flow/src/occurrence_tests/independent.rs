@@ -586,6 +586,13 @@ impl Owner for DeliveryReports {
         request.operation == "office.check"
     }
 
+    async fn prepare(&self, r: &Invocation) -> crate::Result<Option<Value>> {
+        Ok(Some(
+            json!({"key":r.operation_key,"step":r.protected["step"],"operation":r.operation,
+            "scope":"scope-1","request":"request-1"}),
+        ))
+    }
+
     async fn observe(
         &self,
         request: &Invocation,
@@ -594,12 +601,16 @@ impl Owner for DeliveryReports {
     ) -> Observation {
         let mut sent = self.sent.lock().unwrap();
         if mode == Mode::Dispatch {
-            let created_at = Utc::now();
+            // The sender's clock has already passed its send deadline. A
+            // prompt lookup need not wait for any real-time clock boundary.
+            let created_at = Utc::now() - Duration::seconds(2);
             let receipt = Acceptance {
-                binding: json!({"message":"sms-1","key":request.operation_key}),
+                binding: json!({"trace":request.protected["prepared"],"receipt":{
+                    "binding":"same-notice","receipt":{"id":"sms-1","status":"queued",
+                    "links":{"self":"/v1/messages/sms-1","cancel":"/v1/messages/sms-1/cancel"}}}}),
                 created_at,
                 due_at: None,
-                available_until: created_at + Duration::milliseconds(100),
+                available_until: created_at + Duration::seconds(1),
             };
             assert!(sent
                 .replace((digest(&json!(request)).unwrap(), receipt))
@@ -610,19 +621,19 @@ impl Owner for DeliveryReports {
         assert_eq!(mode, Mode::Lookup);
         assert_eq!(original, &digest(&json!(request)).unwrap());
         assert!(Utc::now() >= receipt.available_until);
-        let Some(saved) = saved else {
-            return Observation::Accepted(receipt.clone());
-        };
-        assert!(saved == receipt);
+        assert!(saved.is_none_or(|s| s == receipt));
         if let Some(result) = self.next.lock().unwrap().take() {
             return result;
+        }
+        if saved.is_none() {
+            return Observation::Accepted(receipt.clone());
         }
         if !self.delivered.load(Ordering::SeqCst) {
             self.submitted.notify_one();
             return Observation::Pending;
         }
         Observation::Confirmed {
-            output: json!({"status":"delivered"}),
+            output: json!({"status":"delivered","message":"sms-1"}),
             evidence: json!({"receipt":receipt.binding,"key":request.operation_key}),
             completed_at: None,
         }
@@ -635,6 +646,7 @@ async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfi
     let op = &mut source["operations"]["check"][0];
     op["activity"] = json!("send-message");
     op["settings"] = json!({"evidence":"delivered"});
+    op["outputs"]["message"] = json!({"type":"reference","basis":"confirmed"});
     op["outputs"]["status"]["codes"] = json!(["delivered", "delivery-expired"]);
     op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"none",
         "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
@@ -807,6 +819,12 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
     for case in [
         "ambiguous",
         "unproven",
+        "wrong-acceptance",
+        "wrong-trace",
+        "wrong-message",
+        "bad-window",
+        "early-mismatch",
+        "reported",
         "unavailable",
         "conflict",
         "expired",
@@ -821,7 +839,6 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
             assert!(matches!(step(&flow, run, i, false).await, Turn::Continue));
         }
         let receipt = owner.sent.lock().unwrap().as_ref().unwrap().1.clone();
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
         // Recreate a previous worker's checkpoint. An earlier mismatch
         // cannot be attributed to an already elapsed send deadline.
         let row = db
@@ -852,7 +869,7 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
         )
         .await
         .unwrap();
-        let when = if case == "ambiguous" {
+        let when = if matches!(case, "ambiguous" | "early-mismatch") {
             receipt.created_at
         } else {
             Utc::now()
@@ -862,12 +879,51 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
                 VALUES ($1,$2,'held','worker',$3,$4)",
                 &[&Uuid::new_v4(),&run,&json!({"key":key,"reason":"acceptance-mismatch"}),&when]).await.unwrap();
         }
+        if matches!(
+            case,
+            "reported" | "wrong-trace" | "wrong-message" | "bad-window" | "early-mismatch"
+        ) {
+            // Messaging may already have a terminal report on the first
+            // successful lookup. It carries the same original acceptance.
+            let mut proof = json!({"trace":receipt.binding["trace"],"receipt":{
+                "receipt":receipt.binding["receipt"],"status":"delivered","dispatch":"submitted",
+                "report":"delivered","acceptedAt":receipt.created_at,"expiresAt":receipt.available_until,
+                "reportedAt":Utc::now()}});
+            match case {
+                "wrong-trace" => proof["trace"]["key"] = json!("another-operation"),
+                "wrong-message" => proof["receipt"]["receipt"]["receipt"]["id"] = json!("sms-2"),
+                "bad-window" => proof["receipt"]["expiresAt"] = json!(receipt.created_at),
+                _ => {}
+            }
+            *owner.next.lock().unwrap() = Some(Observation::Confirmed {
+                output: json!({"status":"delivered","message":"sms-1"}),
+                evidence: proof,
+                completed_at: None,
+            });
+        }
+        if case == "wrong-acceptance" {
+            let mut other = receipt.clone();
+            other.binding["trace"]["key"] = json!("another-operation");
+            *owner.next.lock().unwrap() = Some(Observation::Accepted(other));
+        }
         owner
             .unavailable
             .store(case == "unavailable", Ordering::SeqCst);
         command(&flow, &caller, run, Action::Reconcile).await;
         assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
-        assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
+        let next = step(&flow, run, 4, false).await;
+        if case == "reported" {
+            assert!(
+                matches!(next, Turn::Finalize),
+                "the original delivery report should settle the notification"
+            );
+            assert!(matches!(step(&flow, run, 5, true).await, Turn::Done(_)));
+            let settled=db.query_one("SELECT acceptance,attempts FROM flow_effects WHERE run_id=$1 AND disposition='committed'", &[&run]).await.unwrap();
+            assert_eq!(settled.get::<_, Value>(0), json!(receipt));
+            assert_eq!(settled.get::<_, i16>(1), 1);
+            continue;
+        }
+        assert!(matches!(next, Turn::Wait(_)));
         let record = db
             .query_one(
                 "SELECT acceptance,reason,attempts FROM flow_effects WHERE run_id=$1",
@@ -881,11 +937,35 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
             assert!(record.get::<_, Option<Value>>(0).is_none());
             assert!(matches!(step(&flow, run, 5, false).await, Turn::Wait(_)));
             owner.unavailable.store(false, Ordering::SeqCst);
+            command(&flow, &caller, run, Action::Reconcile).await;
+            assert!(matches!(step(&flow, run, 6, false).await, Turn::Continue));
+            let saved = db
+                .query_one(
+                    "SELECT acceptance FROM flow_effects WHERE run_id=$1",
+                    &[&run],
+                )
+                .await
+                .unwrap();
+            assert_eq!(saved.get::<_, Value>(0), json!(receipt));
             continue;
         }
-        if matches!(case, "ambiguous" | "unproven") {
-            assert_eq!(record.get::<_, &str>(1), "acceptance-mismatch");
+        if matches!(
+            case,
+            "ambiguous"
+                | "unproven"
+                | "wrong-acceptance"
+                | "wrong-trace"
+                | "wrong-message"
+                | "bad-window"
+                | "early-mismatch"
+        ) {
+            assert_eq!(
+                record.get::<_, Option<&str>>(1),
+                Some("acceptance-mismatch"),
+                "{case}"
+            );
             assert!(record.get::<_, Option<Value>>(0).is_none());
+            // A later acceptance cannot explain a contradictory report.
             command(&flow, &caller, run, Action::Reconcile).await;
             assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
             assert!(matches!(step(&flow, run, 6, false).await, Turn::Wait(_)));
@@ -903,13 +983,13 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
         assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
         *owner.next.lock().unwrap() = Some(if case == "expired" {
             Observation::Confirmed {
-                output: json!({"status":"delivery-expired"}),
+                output: json!({"status":"delivery-expired","message":"sms-1"}),
                 evidence: json!({"receipt":receipt.binding,"status":"expired"}),
                 completed_at: None,
             }
         } else {
             let mut other = receipt.clone();
-            other.binding["message"] = json!("another-message");
+            other.binding["receipt"]["receipt"]["id"] = json!("another-message");
             Observation::Accepted(other)
         });
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
@@ -941,4 +1021,78 @@ async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline
         assert_eq!(record.get::<_, i16>(0), 1);
         assert_eq!(record.get::<_, Value>(1), json!(receipt));
     }
+}
+
+#[tokio::test]
+async fn legacy_reconcile_requires_the_current_command_receipt_and_runs_once() {
+    let owner = Arc::new(Controlled {
+        review: true,
+        ..Default::default()
+    });
+    let (flow, caller, run, _dir) = customer_run(owner.clone()).await;
+    let db = flow.db.protected_session().await.unwrap();
+    step(&flow, run, 2, false).await;
+    owner.revoked.store(true, Ordering::SeqCst);
+    step(&flow, run, 3, false).await;
+    step(&flow, run, 4, false).await;
+    let held = || async {
+        db.query_one(
+            "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action='held'",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+    };
+    let before = held().await;
+    let command = Command {
+        command_id: Uuid::new_v4(),
+        expected_revision: flow.status(&caller, run).await.unwrap().revision,
+        action: Action::Reconcile,
+        reason_code: "incident".into(),
+        report: None,
+    };
+    let receipt = flow.command(&caller, run, &command).await.unwrap();
+    // The prior writer stored a run-level acknowledgement and no per-effect mark.
+    let legacy = || async {
+        assert_eq!(db.execute(
+            "UPDATE flow_effects SET reason='authority-denied' WHERE run_id=$1 AND reason='recheck'",
+            &[&run],
+        ).await.unwrap(),1);
+    };
+    legacy().await;
+    assert_eq!(receipt.reason.as_deref(), Some("reconciling"));
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+    assert_eq!(held().await, before + 1);
+    assert_eq!(
+        json!(receipt),
+        json!(flow.command(&caller, run, &command).await.unwrap())
+    );
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 6, false).await, Turn::Wait(_)));
+    // An old receipt cannot authorize a different run revision.
+    db.execute(
+        "UPDATE flow_runs SET state='running',reason='reconciling' WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    assert!(matches!(step(&flow, run, 7, false).await, Turn::Wait(_)));
+    assert_eq!(held().await, before + 1);
+    assert_eq!(owner.calls.lock().unwrap().len(), 1);
+
+    owner.revoked.store(false, Ordering::SeqCst);
+    let retry = Command {
+        command_id: Uuid::new_v4(),
+        expected_revision: flow.status(&caller, run).await.unwrap().revision,
+        ..command
+    };
+    flow.command(&caller, run, &retry).await.unwrap();
+    legacy().await;
+    assert!(matches!(step(&flow, run, 8, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 9, false).await, Turn::Wait(_)));
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "waiting");
+    let calls = owner.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1, Mode::Lookup);
 }

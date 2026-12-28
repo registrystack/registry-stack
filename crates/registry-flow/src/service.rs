@@ -799,6 +799,7 @@ struct EffectView {
     human: bool,
     read_only: bool,
     held: bool,
+    rechecking: bool,
     handed: bool,
     cutoff: chrono::DateTime<chrono::Utc>,
 }
@@ -828,6 +829,9 @@ impl EffectView {
                 AwaitLookup
             });
         }
+        if self.rechecking && self.handed && !self.read_only {
+            return Some(AwaitLookup);
+        }
         Some(match self.state {
             OccurrenceState::Unsent | OccurrenceState::Retryable => AwaitDispatch,
             OccurrenceState::Unknown => AwaitLookup,
@@ -848,7 +852,9 @@ fn select(inspect: bool) -> String {
             'local',e.request #>> '{protected,step}','operation',e.request ->> 'operation',
             'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
             'handed',e.first_handed_at IS NOT NULL,
-            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','unknown'),
+            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','recheck')
+                AND (e.reason <> 'unknown' OR e.next_check IS NULL),
+            'rechecking',e.reason IS NOT DISTINCT FROM 'recheck',
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {

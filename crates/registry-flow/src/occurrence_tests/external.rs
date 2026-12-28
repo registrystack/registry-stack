@@ -258,6 +258,7 @@ async fn read_failure_route_requires_exact_budget_and_transient_unavailability()
 
 #[derive(Default)]
 struct ParallelReads {
+    filing: bool,
     calls: std::sync::Mutex<BTreeMap<String, Vec<String>>>,
     in_flight: tokio::sync::Notify,
     exhaust: std::sync::atomic::AtomicBool,
@@ -275,9 +276,24 @@ impl Owner for ParallelReads {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        assert_eq!(mode, Mode::Dispatch);
         assert!(accepted.is_none());
+        if mode == Mode::Lookup && request.call["evidence"] == "reviewed" {
+            return Observation::Unknown; // No durable receipt on a synchronous read.
+        }
+        assert_eq!(mode, Mode::Dispatch);
         let name = request.protected["step"].as_str().unwrap();
+        let record = || Observation::Confirmed {
+            evidence: json!({"key":request.operation_key}),
+            output: if self.filing {
+                json!({"status":"known","applicant":"party-1","filing":"filing-1"})
+            } else {
+                json!({"status":"known"})
+            },
+            completed_at: None,
+        };
+        if name == "load" {
+            return record();
+        }
         let first = {
             let mut calls = self.calls.lock().unwrap();
             let attempts = calls.entry(name.to_string()).or_default();
@@ -293,11 +309,14 @@ impl Owner for ParallelReads {
             ("a", false) if self.exhaust.load(std::sync::atomic::Ordering::SeqCst) => {
                 Observation::Unknown
             }
-            ("a" | "b", false) => Observation::Confirmed {
-                evidence: json!({"key":request.operation_key}),
-                output: json!({"status":"known"}),
-                completed_at: None,
-            },
+            ("a" | "b", false) if request.call["evidence"] == "reviewed" => {
+                Observation::Confirmed {
+                    evidence: json!({"key":request.operation_key}),
+                    output: json!({"status":"not-established"}),
+                    completed_at: None,
+                }
+            }
+            ("a" | "b", false) => record(),
             _ => panic!("unexpected read"),
         }
     }
@@ -421,6 +440,7 @@ impl Owner for Booking {
         assert_eq!(sent[&r.run], r.operation_key);
         match r.call["values"]["applicationRef"].as_str().unwrap() {
             "absent" => Observation::NoReceipt,
+            "unavailable" => Observation::Unknown,
             "pending" => Observation::Pending,
             _ => Observation::Confirmed {
                 evidence: json!({"key":r.operation_key,"receipt":"same-booking"}),
@@ -586,4 +606,204 @@ async fn stopped_manual_booking_without_a_close_operation_parks() {
     ));
     assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);
     assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
+}
+
+#[tokio::test]
+async fn supervisor_distinguishes_scheduled_lookups_from_parked_uncertainty() {
+    let owner = Arc::new(Booking::default());
+    let (flow, mut caller, _dir) = booking_fixture(owner.clone(), false).await;
+    caller.permissions.push(Permission::ReadAll);
+    let run = lose_booking(&flow, &caller, "absent").await;
+    let db = flow.db.protected_session().await.unwrap();
+    // Keep the automatic check in the future throughout this comparison.
+    db.execute(
+        "UPDATE flow_effects SET next_check=clock_timestamp()+interval '30 seconds'
+        WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let action = |status: Status| {
+        status
+            .occurrences
+            .unwrap()
+            .details
+            .into_values()
+            .next()
+            .unwrap()
+            .next_action
+    };
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Wait(_)));
+    let scheduled = flow.status(&caller, run).await.unwrap();
+    assert_eq!(scheduled.state, "waiting");
+    assert_eq!(scheduled.next_action.as_deref(), Some("await-owner"));
+    assert!(matches!(
+        action(scheduled),
+        Some(OccurrenceAction::AwaitLookup)
+    ));
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(
+        action(flow.status(&caller, run).await.unwrap()),
+        Some(OccurrenceAction::AwaitLookup)
+    ));
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Wait(_)));
+    let parked = flow.status(&caller, run).await.unwrap();
+    assert_eq!(parked.state, "blocked");
+    assert_eq!(parked.next_action.as_deref(), Some("operator-reconcile"));
+    assert!(matches!(action(parked), Some(OccurrenceAction::Reconcile)));
+    caller.permissions.retain(|p| *p != Permission::Reconcile);
+    assert!(matches!(
+        action(flow.status(&caller, run).await.unwrap()),
+        Some(OccurrenceAction::AwaitOperator)
+    ));
+    assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch, Mode::Lookup]);
+}
+
+#[tokio::test]
+async fn explicit_unavailable_lookup_parks_while_verified_pending_stays_scheduled() {
+    let owner = Arc::new(Booking::default());
+    let (flow, caller, _dir) = booking_fixture(owner.clone(), false).await;
+    let db = flow.db.protected_session().await.unwrap();
+    for case in ["unavailable", "pending"] {
+        owner.calls.lock().unwrap().clear();
+        let run = lose_booking(&flow, &caller, case).await;
+        command(&flow, &caller, run, Action::Reconcile).await;
+        assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+        let record = db
+            .query_one(
+                "SELECT reason,next_check IS NOT NULL,attempts FROM flow_effects WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        assert_eq!(record.get::<_, i16>(2), 1);
+        assert_eq!(record.get::<_, bool>(1), case == "pending");
+        if case == "unavailable" {
+            assert_eq!(record.get::<_, &str>(0), "owner-unavailable");
+            let count = || async {
+                db.query_one(
+                    "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1",
+                    &[&run],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+            };
+            let parked = count().await;
+            for i in 4..=7 {
+                assert!(matches!(step(&flow, run, i, false).await, Turn::Wait(_)));
+            }
+            assert_eq!(count().await, parked);
+        }
+        assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch, Mode::Lookup]);
+    }
+}
+
+#[tokio::test]
+async fn independent_evidence_reads_keep_their_original_retry_budget() {
+    let mut files = fair_lookup::parallel(false, &["a", "b"]);
+    let mut export: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
+    let load = &mut export["operations"]["check"][0];
+    for field in ["applicant", "filing"] {
+        load["outputs"][field] = json!({"type":"reference","basis":"confirmed"});
+    }
+    let policy = load["recovery"].clone();
+    export["operations"]["check"].as_array_mut().unwrap().push(json!({
+        "activity":"check-evidence","recipient":"authority","purpose":"eligibility",
+        "settings":{"evidence":"reviewed"},"inputs":{},"origins":{},
+        "requires":[
+            {"group":"record","provider":"desk.incoming","operation":"check","field":"filing"},
+            {"group":"record","provider":"desk.incoming","operation":"check","field":"applicant"}
+        ],
+        "evidence":{"profile":"reviewed","audience":"urn:example:recipient",
+            "issuer":"urn:example:issuer","purpose":"eligibility","maximumAgeSeconds":120,
+            "statusPolicy":"not-checked","source":"record","applicant":"applicant",
+            "filing":"filing","answerType":"boolean","verifier":"approved"},
+        "outputs":{"status":{"type":"code","basis":"confirmed","codes":["verified","not-established"]},
+            "answer":{"type":"boolean","on":["verified"],"basis":"confirmed"},
+            "verifiedAt":{"type":"instant","on":["verified"],"basis":"confirmed"},
+            "usableUntil":{"type":"instant","on":["verified"],"basis":"confirmed"}},
+        "recovery":policy
+    }));
+    files.insert(
+        recovery::PROVIDER.into(),
+        serde_json::to_vec(&export).unwrap(),
+    );
+    let xml = files.get_mut("processes/accept.bpmn").unwrap();
+    *xml=std::str::from_utf8(xml).unwrap()
+        .replacen(r#"<flow:call ref="office.check">
+            <flow:input name="finding" from="start.finding"/>"#,r#"<flow:call ref="office.check" evidence="reviewed">
+            <flow:source role="record" step="load"/>"#,1)
+        .replace(r#"sourceRef="a" targetRef="join"/>"#,r#"sourceRef="a" targetRef="result"/>
+          <exclusiveGateway id="result"/><exclusiveGateway id="seen" gatewayDirection="Converging"/>
+          <sequenceFlow id="verified" sourceRef="result" targetRef="seen">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">a.status = "verified"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="missing" sourceRef="result" targetRef="seen">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">a.status = "not-established"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="finish_a" sourceRef="seen" targetRef="join"/>"#)
+        .replace(r#"targetRef="fork"/>"#,r#"targetRef="load"/>
+          <serviceTask id="load"><extensionElements><flow:call ref="office.check">
+            <flow:input name="finding" from="start.finding"/>
+          </flow:call></extensionElements></serviceTask>
+          <sequenceFlow id="loaded" sourceRef="load" targetRef="fork"/>"#).into_bytes();
+    let owner = Arc::new(ParallelReads {
+        filing: true,
+        ..Default::default()
+    });
+    let (flow, caller, _dir) = customer_fixture(owner.clone(), false, files).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = flow
+        .admit(
+            &caller,
+            "accept",
+            "evidence",
+            json!({"finding":"blocked"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    for i in 1..=3 {
+        assert!(matches!(step(&flow, run, i, false).await, Turn::Continue));
+    }
+    tokio::select! {
+        _ = owner.in_flight.notified() => {}
+        _ = step(&flow,run,4,false) => panic!("expected an interrupted Evidence read"),
+    }
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET leased_until=now(),next_check=now()
+       WHERE run_id=$1 AND leased_until IS NOT NULL AND attempts=1",
+            &[&run]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Continue));
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET next_check=now()
+       WHERE run_id=$1 AND phase='retryable' AND attempts=1",
+            &[&run]
+        )
+        .await
+        .unwrap(),
+        2
+    );
+    for i in 6..=7 {
+        assert!(matches!(step(&flow, run, i, false).await, Turn::Continue));
+    }
+    assert!(matches!(step(&flow, run, 8, false).await, Turn::Finalize));
+    assert!(matches!(step(&flow, run, 9, true).await, Turn::Done(_)));
+    let reads = owner.calls.lock().unwrap();
+    assert_eq!(reads.len(), 2);
+    for attempts in reads.values() {
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0], attempts[1]);
+    }
 }

@@ -319,8 +319,100 @@ fn proposal_polling_uses_its_elapsed_budget_not_the_dispatch_retry() {
     assert_eq!(polling(Some(&wait), 75, 1), (75, 15));
 }
 
+// A verified Messaging report includes the original queued receipt as
+// well as the sender's timestamps. Recover that acceptance only from the
+// adapter's authenticated report for the very same prepared invocation.
+fn reported_acceptance(evidence: &Value, output: &Value) -> Option<Acceptance> {
+    let trace = evidence.get("trace")?;
+    let report = evidence.get("receipt")?;
+    let queued = report.get("receipt")?;
+    let message = queued["receipt"]["id"].as_str()?;
+    let status = match report["status"].as_str()? {
+        "expired" => "delivery-expired",
+        s @ ("delivered" | "failed" | "cancelled") => s,
+        _ => return None,
+    };
+    if output["message"] != message || output["status"] != status {
+        return None;
+    }
+    Some(Acceptance {
+        binding: json!({"trace":trace,"receipt":queued}),
+        created_at: serde_json::from_value(report["acceptedAt"].clone()).ok()?,
+        due_at: None,
+        available_until: serde_json::from_value(report["expiresAt"].clone()).ok()?,
+    })
+}
+
+async fn historical_acceptance(
+    tx: &Transaction<'_>,
+    a: &Attempt,
+    observation: &Observation,
+    now: DateTime<Utc>,
+) -> Result<Option<Acceptance>> {
+    if a.mode != Mode::Lookup
+        || a.binding.kind != Kind::Notification
+        || a.request.call["evidence"] != "delivered"
+        || a.acceptance.is_some()
+    {
+        return Ok(None);
+    }
+    let value = match observation {
+        Observation::Accepted(receipt) => receipt.clone(),
+        Observation::Confirmed {
+            output,
+            evidence,
+            completed_at: None,
+        } => {
+            let Some(receipt) = reported_acceptance(evidence, output) else {
+                return Ok(None);
+            };
+            receipt
+        }
+        _ => return Ok(None),
+    };
+    let trace = &value.binding["trace"];
+    let queued = &value.binding["receipt"];
+    if value.available_until <= value.created_at
+        || !a.accepts(&value, now)
+        || a.request.protected.get("prepared") != Some(trace)
+        || trace["key"] != a.request.operation_key
+        || trace["operation"] != a.request.operation
+        || trace["step"] != a.request.protected["step"]
+        || queued["receipt"]["status"] != "queued"
+        || queued["receipt"]["id"].as_str().is_none_or(str::is_empty)
+        || queued["binding"].as_str().is_none_or(str::is_empty)
+    {
+        return Ok(None);
+    }
+    // Every mismatch must predate the fix and follow this send deadline.
+    // A later acceptance cannot explain an intervening contradictory proof.
+    let expired: bool = tx
+        .query_one(
+            "SELECT coalesce(bool_and(recorded_at>=$3 AND NOT (detail ? 'checkedSendDeadline')),false)
+             FROM flow_audit_intents WHERE run_id=$1 AND action='held' AND detail->>'key'=$2
+             AND detail->>'reason'='acceptance-mismatch'",
+            &[&a.request.run, &a.request.step, &value.available_until],
+        )
+        .await?
+        .get(0);
+    Ok(expired.then_some(value))
+}
+
 fn access_hold(reason: &str) -> bool {
     matches!(reason, "authority-denied" | "owner-unavailable")
+}
+
+fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
+    let Some(reasons) = state.holds.get_mut(key) else {
+        return false;
+    };
+    let before = reasons.len();
+    reasons.retain(|reason| !access_hold(reason));
+    let changed = before != reasons.len();
+    if reasons.is_empty() {
+        state.holds.remove(key);
+    }
+    changed
 }
 
 fn marked(effect: &Row) -> bool {
@@ -336,7 +428,7 @@ pub(crate) async fn mark_rechecks(
     plan: &dyn Plan,
     stopping: bool,
     interrupted: bool,
-) -> Result<()> {
+) -> Result<Execution> {
     let mut state = load(tx, run).await?;
     let mut keys = Vec::new();
     let rows = tx.query(
@@ -375,6 +467,8 @@ pub(crate) async fn mark_rechecks(
                         "unknown" | "recovery-expired" | "attempt-budget" | "condition-refused"
                     )
                 || r == "acceptance-mismatch"
+                    && op.activity == registry_flow_core::Activity::SendMessage
+                    && request.call["evidence"] == "delivered"
                     && e.get::<_, &str>("kind") == "notification"
                     && e.get::<_, Option<Value>>("acceptance").is_none()
         };
@@ -398,7 +492,7 @@ pub(crate) async fn mark_rechecks(
         {
             continue;
         }
-        if let Some(reason) = reason {
+        if let Some(reason) = reason.or((handed && reserved && !lease).then_some("unknown")) {
             state
                 .holds
                 .entry(key.clone())
@@ -415,7 +509,7 @@ pub(crate) async fn mark_rechecks(
         )
         .await?;
     }
-    Ok(())
+    Ok(state)
 }
 
 fn plain_read(op: &registry_flow_core::Operation) -> bool {
@@ -423,6 +517,7 @@ fn plain_read(op: &registry_flow_core::Operation) -> bool {
         && matches!(
             op.activity,
             registry_flow_core::Activity::ReadRecord
+                | registry_flow_core::Activity::CheckEvidence
                 | registry_flow_core::Activity::CallExternal
                 | registry_flow_core::Activity::HttpRequest
         )
@@ -587,6 +682,36 @@ impl Flow {
             .await?;
             audit(&tx, run, "deadline", "worker", json!({})).await?;
         }
+        if row.get::<_, &str>("state") == "running"
+            && row.get::<_, Option<&str>>("reason") == Some("reconciling")
+        {
+            // Older writers acknowledged a command on the run alone. Consume
+            // that signal under the run lock, including when access is denied
+            // before an attempt. Neither a wake nor a stale receipt suffices.
+            let receipt = json!({"run":run,"revision":row.get::<_,i64>("revision"),
+                "state":"running","reason":"reconciling","receipt":null});
+            let pending: bool = tx
+                .query_one(
+                    "UPDATE flow_runs SET reason=NULL WHERE run_id=$1 RETURNING
+                 NOT EXISTS (SELECT 1 FROM flow_effects WHERE run_id=$1 AND reason='recheck')
+                 AND EXISTS (SELECT 1 FROM flow_commands WHERE run_id=$1
+                     AND command='reconcile' AND result @> $2::jsonb)",
+                    &[&run, &receipt],
+                )
+                .await?
+                .get(0);
+            if pending {
+                state = mark_rechecks(
+                    &tx,
+                    run,
+                    plan,
+                    stop.is_some(),
+                    ticket.generation > 1
+                        && row.get::<_, Option<DateTime<Utc>>>("started_at").is_none(),
+                )
+                .await?;
+            }
+        }
         let mut event = if stop.is_some() {
             Stimulus::Stop
         } else {
@@ -696,6 +821,7 @@ impl Flow {
             return commit(tx, ticket, Turn::Continue).await;
         }
         let mut active = 0;
+        let mut scheduled = BTreeSet::new();
         let mut next = change.due.map(timestamp).transpose()?;
         let independent = independent_reads(&tx, run, &state, compiled).await?;
         let mut selected = None;
@@ -726,6 +852,7 @@ impl Flow {
                 .get::<_, Option<DateTime<Utc>>>("leased_until")
                 .filter(|t| *t > now)
             {
+                scheduled.insert(key);
                 next = Some(next.map_or(lease, |n| n.min(lease)));
                 continue;
             }
@@ -742,6 +869,7 @@ impl Flow {
                 continue;
             };
             if at > now {
+                scheduled.insert(key);
                 next = Some(next.map_or(at, |n| n.min(at)));
                 continue;
             }
@@ -789,10 +917,13 @@ impl Flow {
             }
             return self.lease_v2(tx, ticket, plan, effect, mode, now).await;
         }
+        // An uncertain write can fence sends while its lookup is already
+        // scheduled. A run deadline alone does not schedule a parked effect.
         let reason = state
             .holds
-            .values()
-            .flat_map(|v| v.iter())
+            .iter()
+            .filter(|(key, _)| !scheduled.contains(key.as_str()))
+            .flat_map(|(_, reasons)| reasons)
             .next()
             .map(String::as_str);
         let blocked = reason.is_some() || next.is_none();
@@ -951,15 +1082,10 @@ impl Flow {
             };
             return hold(tx, ticket, &key, reason).await;
         }
-        if recheck {
-            if let Some(reasons) = state.holds.get_mut(&key) {
-                reasons.retain(|reason| !access_hold(reason));
-                if reasons.is_empty() {
-                    state.holds.remove(&key);
-                }
-                save(&tx, run, &state).await?;
-            }
-        }
+        // Access alone cannot settle the original uncertainty. Evaluate a
+        // dispatch against a local copy and keep the durable fence in place
+        // throughout any owner call, even if this worker disappears.
+        let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &key);
         if mode == Mode::Dispatch
             && !can_dispatch(
                 &current,
@@ -975,6 +1101,9 @@ impl Flow {
         {
             // Access may have been restored, but a different hold still
             // fences the send. Leave it ready once all holds are resolved.
+            if restored {
+                save(&tx, run, &state).await?;
+            }
             tx.execute(
                 "UPDATE flow_effects SET leased_until=NULL,
                 reason=CASE WHEN reason='recheck' THEN NULL ELSE reason END,
@@ -1211,10 +1340,50 @@ impl Flow {
             _ => observation,
         };
         let recheck = marked(&e);
+        let mut acceptance = saved_acceptance;
+        if recheck && !stale
+            || a.binding.kind == Kind::Notification
+            || matches!(observation, Observation::Accepted(_))
+        {
+            let mut state = load(&tx, run).await?;
+            let mut changed = recheck && !stale && clear_access_hold(&mut state, key);
+            if let Some(reasons) = state.holds.get_mut(key) {
+                if reasons.contains("acceptance-mismatch")
+                    && matches!(
+                        observation,
+                        Observation::Accepted(_)
+                            | Observation::Confirmed { .. }
+                            | Observation::Pending
+                            | Observation::Closed { .. }
+                    )
+                {
+                    if stale {
+                        return acknowledge(tx, ticket, &row).await;
+                    }
+                    if !recheck || operation.activity != registry_flow_core::Activity::SendMessage {
+                        return hold(tx, ticket, key, "acceptance-mismatch").await;
+                    }
+                    let Some(value) = historical_acceptance(&tx, &a, &observation, now).await?
+                    else {
+                        return hold(tx, ticket, key, "acceptance-mismatch").await;
+                    };
+                    acceptance = Some(value);
+                    changed |= reasons.remove("acceptance-mismatch");
+                }
+                if matches!(observation, Observation::Accepted(_)) {
+                    changed |= reasons.remove("unknown");
+                }
+                if reasons.is_empty() {
+                    state.holds.remove(key);
+                }
+            }
+            if changed {
+                save(&tx, run, &state).await?;
+            }
+        }
         let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
         let mut cutoff = a.recovery_until;
         let mut phase = e.get::<_, &str>("phase");
-        let mut acceptance = saved_acceptance;
         let mut delay = if proposal_wait || acceptance.is_some() || a.mode == Mode::Close {
             reconciliation
         } else {
@@ -1229,38 +1398,6 @@ impl Flow {
                 }
                 if human && now < cutoff {
                     cutoff = value.available_until
-                }
-                // Restore an old notification only when the owner supplied
-                // the original acceptance and the send deadline had already
-                // passed when this particular mismatch was recorded.
-                let mut state = load(&tx, run).await?;
-                if let Some(reasons) = state.holds.get_mut(key) {
-                    if reasons.contains("acceptance-mismatch") {
-                        if !recheck
-                            || stale
-                            || a.mode != Mode::Lookup
-                            || a.binding.kind != Kind::Notification
-                            || value.available_until <= value.created_at
-                            || !tx
-                                .query_one(
-                                    "SELECT coalesce(min(recorded_at)>=$3,false) FROM flow_audit_intents
-                                WHERE run_id=$1 AND action='held' AND detail->>'key'=$2
-                                AND detail->>'reason'='acceptance-mismatch'
-                                AND NOT (detail ? 'checkedSendDeadline')",
-                                    &[&run, key, &value.available_until],
-                                )
-                                .await?
-                                .get::<_, bool>(0)
-                        {
-                            return hold(tx, ticket, key, "acceptance-mismatch").await;
-                        }
-                        reasons.remove("acceptance-mismatch");
-                    }
-                    reasons.remove("unknown");
-                    if reasons.is_empty() {
-                        state.holds.remove(key);
-                    }
-                    save(&tx, run, &state).await?;
                 }
                 acceptance = Some(value);
                 phase = "accepted";
@@ -1434,15 +1571,6 @@ impl Flow {
         }
 
         if let Some((phase, disposition, evidence, output)) = terminal {
-            if a.binding.kind == Kind::Notification
-                && load(&tx, run)
-                    .await?
-                    .holds
-                    .get(key)
-                    .is_some_and(|h| h.contains("acceptance-mismatch"))
-            {
-                return hold(tx, ticket, key, "acceptance-mismatch").await;
-            }
             if proposal::selected(operation) {
                 if let Err(e) = proposal::record(&tx, &a.request, &evidence, &output).await {
                     return match e {
@@ -1465,11 +1593,12 @@ impl Flow {
                     };
                 }
             }
+            let accepted = acceptance.map(serde_json::to_value).transpose()?;
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,disposition=$4,evidence=$5,output=$6,
-                confirmed_at=clock_timestamp(),leased_until=NULL,next_check=NULL,reason=NULL
+                acceptance=coalesce(acceptance,$7),confirmed_at=clock_timestamp(),leased_until=NULL,next_check=NULL,reason=NULL
                 WHERE run_id=$1 AND step=$2",
-                &[&run, key, &phase, &disposition, &evidence, &output],
+                &[&run, key, &phase, &disposition, &evidence, &output, &accepted],
             )
             .await?;
             tx.execute(

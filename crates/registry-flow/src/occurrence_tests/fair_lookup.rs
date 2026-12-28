@@ -227,6 +227,8 @@ struct Questions {
     issued: Mutex<BTreeMap<String, String>>,
     answers: Mutex<Vec<String>>,
     offline: std::sync::atomic::AtomicBool,
+    pause: std::sync::atomic::AtomicBool,
+    checking: tokio::sync::Notify,
     denied: Mutex<Option<&'static str>>,
 }
 
@@ -247,6 +249,10 @@ impl Owner for Questions {
         accepted: Option<&Acceptance>,
     ) -> Observation {
         let step = request.protected["step"].as_str().unwrap();
+        if mode == Mode::Lookup && self.pause.load(std::sync::atomic::Ordering::SeqCst) {
+            self.checking.notify_one();
+            std::future::pending::<()>().await;
+        }
         let mut issued = self.issued.lock().unwrap();
         if mode == Mode::Dispatch {
             assert!(issued
@@ -604,4 +610,60 @@ async fn a_denied_recheck_neither_repeats_nor_advances_a_healthy_sibling() {
     for name in ["a", "b", "c"] {
         assert_eq!(counts[name], before[name] + usize::from(name != "c"));
     }
+}
+
+#[tokio::test]
+async fn interrupted_recheck_keeps_the_sibling_fenced_until_pending_is_recorded() {
+    use std::sync::atomic::Ordering;
+    let owner = Arc::new(Questions::default());
+    let (flow, caller, _dir) =
+        customer_fixture(owner.clone(), true, parallel(true, &["a", "b"])).await;
+    let run = flow
+        .admit(
+            &caller,
+            "accept",
+            "interrupt",
+            json!({"finding":"blocked"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let db = flow.db.protected_session().await.unwrap();
+    for i in 1..=2 {
+        assert!(matches!(step(&flow, run, i, false).await, Turn::Continue));
+    }
+    owner.offline.store(true, Ordering::SeqCst);
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
+    owner.offline.store(false, Ordering::SeqCst);
+    owner.pause.store(true, Ordering::SeqCst);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    // Interrupt the worker after access passed, before the observation arrives.
+    tokio::select! {
+        _ = owner.checking.notified() => {},
+        _ = step(&flow,run,5,false) => panic!("owner did not observe the pending command"),
+    }
+    let waiting = step(&flow, run, 6, false).await;
+    assert_eq!(
+        owner.issued.lock().unwrap().len(),
+        1,
+        "a fresh sibling escaped while the lookup was in flight"
+    );
+    assert!(matches!(waiting, Turn::Wait(_)));
+    owner.pause.store(false, Ordering::SeqCst);
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET leased_until=clock_timestamp(),next_check=clock_timestamp()
+       WHERE run_id=$1 AND leased_until IS NOT NULL AND reason='recheck'",
+            &[&run]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(matches!(step(&flow, run, 7, false).await, Turn::Continue));
+    assert_eq!(owner.issued.lock().unwrap().len(), 1);
+    assert!(matches!(step(&flow, run, 8, false).await, Turn::Continue));
+    assert_eq!(owner.issued.lock().unwrap().len(), 2);
 }
