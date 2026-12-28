@@ -41,6 +41,9 @@ clap = { version = "4", features = ["derive"] }
 tokio-postgres = "=0.7.18"
 schemars = { version = "1", optional = true }
 
+[dev-dependencies]
+tempfile = "3"
+
 [features]
 schema = ["dep:schemars", "registry-platform-config/schema", "registry-platform-yaml/schema"]
 

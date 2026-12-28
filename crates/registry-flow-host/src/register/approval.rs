@@ -14,9 +14,9 @@ impl Approval {
             id: self.policy.id.to_string(),
             version: self.policy.version.to_string(),
             digest: ContentDigest::parse(self.policy.digest.as_str())
-                .map_err(|_| Error::Invalid)?,
+                .map_err(crate::invalid_review)?,
         };
-        pin.check().map_err(|_| Error::Invalid)?;
+        pin.check().map_err(crate::invalid_review)?;
         Ok(pin)
     }
 
@@ -164,8 +164,9 @@ impl Approval {
                             .is_some_and(|s| !s.is_empty() && s.len() <= 127 && s.contains('/')),
                 )?;
             }
-            let bytes = canonical_bytes(files).map_err(|_| Error::Invalid)?;
-            let text = String::from_utf8(bytes).map_err(|_| Error::Invalid)?;
+            let bytes = canonical_bytes(files).map_err(crate::invalid_review)?;
+            let text =
+                String::from_utf8(bytes).map_err(|_contains_file_metadata| Error::Invalid)?;
             require(
                 inputs
                     .insert(name.to_string(), Value::String(text))
@@ -208,7 +209,7 @@ impl Approval {
         let accepted: Acceptance = serde_json::from_value(prior["acceptance"].clone())?;
         let receipt: ReviewAcceptance =
             serde_json::from_value(accepted.binding["receipt"].clone())?;
-        receipt.check().map_err(|_| Error::Invalid)?;
+        receipt.check().map_err(crate::invalid_review)?;
         let raw = &prior["evidence"]["request"];
         let result: TimedReviewResult =
             serde_json::from_value(prior["evidence"]["result"].clone())?;
@@ -219,7 +220,7 @@ impl Approval {
         };
         result
             .check_with_approval_form(form.as_ref())
-            .map_err(|_| Error::Invalid)?;
+            .map_err(crate::invalid_review)?;
         let producer = self.producer.as_str();
         let namespace = host.config.source.as_str();
         let (body, digest) = if let Some(binding) = receipt.timed_binding() {
@@ -227,18 +228,18 @@ impl Approval {
             require(serde_json::to_value(&timed)? == *raw)?;
             binding
                 .check_duration(timed.expires_after_seconds)
-                .map_err(|_| Error::Invalid)?;
+                .map_err(crate::invalid_review)?;
             result
                 .check_for_with_approval_form(&binding, form.as_ref())
-                .map_err(|_| Error::Invalid)?;
-            let digest =
-                timed_submission_digest(producer, namespace, &timed).map_err(|_| Error::Invalid)?;
+                .map_err(crate::invalid_review)?;
+            let digest = timed_submission_digest(producer, namespace, &timed)
+                .map_err(crate::invalid_review)?;
             (timed.request, digest)
         } else {
             let direct: ReviewCreateRequest = serde_json::from_value(raw.clone())?;
             require(serde_json::to_value(&direct)? == *raw)?;
             let digest =
-                submission_digest(producer, namespace, &direct).map_err(|_| Error::Invalid)?;
+                submission_digest(producer, namespace, &direct).map_err(crate::invalid_review)?;
             (direct, digest)
         };
         let expected = &receipt.accepted;
@@ -304,8 +305,8 @@ impl Approval {
             prior["output"][&pin.field] == json!(digest(&filing)?)
                 && prior["output"][&pin.field] == request.call["values"][self.subject.as_str()],
         )?;
-        filing.subject.check().map_err(|_| Error::Invalid)?;
-        filing.initiator.check().map_err(|_| Error::Invalid)?;
+        filing.subject.check().map_err(crate::invalid_review)?;
+        filing.initiator.check().map_err(crate::invalid_review)?;
         let subject = &filing.subject;
         let revision = record["revision"].as_u64().ok_or(Error::Invalid)?;
         let facts = &record["facts"];

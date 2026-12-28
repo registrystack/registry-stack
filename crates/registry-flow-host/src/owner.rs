@@ -47,7 +47,7 @@ impl Recipient {
                 &request.operation_key,
                 &request.call,
             )
-            .map_err(|_| Error::Invalid)
+            .map_err(|_invalid_notification_call| Error::Invalid)
     }
 
     fn reservation(command: &Prepared) -> Value {
@@ -283,10 +283,10 @@ impl ProductOwner {
         } else {
             Protection::LookupOnly
         };
-        let selected =
-            Operation::new(name, install.version, protection).map_err(|_| Error::Invalid)?;
+        let selected = Operation::new(name, install.version, protection)
+            .map_err(|_invalid_notification_operation| Error::Invalid)?;
         let connection = Connection::install(install.endpoint, &install.destination, [selected])
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(crate::incompatible_delivery)?;
         self.recipients.insert(
             operation.to_owned(),
             Recipient {

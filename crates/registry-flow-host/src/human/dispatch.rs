@@ -53,7 +53,9 @@ impl Office {
         } else {
             &snapshot["display"]
         };
-        policy.validate_display(display).map_err(|_| Error::Invalid)
+        policy
+            .validate_display(display)
+            .map_err(|_display_outside_policy| Error::Invalid)
     }
 
     fn acceptance(
@@ -284,7 +286,7 @@ fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
                 result.result.as_ref(),
                 None,
             )
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_approval_outside_policy| Error::Invalid)?;
         Some(&receipt.accepted.policy)
     } else {
         None
@@ -338,11 +340,8 @@ impl Owner for Office {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        match self.attempt(r, mode, accepted).await {
-            Ok(observation) => observation,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
-        }
+        self.attempt(r, mode, accepted)
+            .await
+            .unwrap_or_else(crate::failed_attempt)
     }
 }

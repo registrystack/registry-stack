@@ -36,14 +36,14 @@ impl Filing {
             principal_claim: field(&self.claim_field)?.to_owned(),
             subject: field(&self.subject_field)?.to_owned(),
         };
-        initiator.check().map_err(|_| Error::Invalid)?;
+        initiator.check().map_err(crate::invalid_review)?;
         require(
             initiator.issuer == self.issuer.as_str()
                 && initiator.principal_claim == self.principal_claim.as_str(),
         )?;
         let first_submitted_at =
             chrono::DateTime::parse_from_rfc3339(field(&self.first_submitted_at)?)
-                .map_err(|_| Error::Invalid)?
+                .map_err(|_invalid_submission_time| Error::Invalid)?
                 .to_utc();
         Ok((initiator, first_submitted_at))
     }
@@ -72,7 +72,7 @@ impl Filing {
             version: revision.to_string(),
             digest: subject_digest(id, revision, &facts)?,
         };
-        subject.check().map_err(|_| Error::Invalid)?;
+        subject.check().map_err(crate::invalid_review)?;
         Ok((
             Submission {
                 subject,
@@ -192,7 +192,7 @@ pub(super) fn options(
     BRegRecordOptions::default()
         .access_profile(profile)
         .and_then(|o| o.select(fields))
-        .map_err(|_| Error::Incompatible)
+        .map_err(|_invalid_read_options| Error::Incompatible)
 }
 
 impl Read {
@@ -318,7 +318,10 @@ impl Read {
         record: &RegistryRecordSingleResponse,
     ) -> Result<Observation> {
         let row = &record.data;
-        let revision: u64 = row.revision_id.parse().map_err(|_| Error::Invalid)?;
+        let revision: u64 = row
+            .revision_id
+            .parse()
+            .map_err(|_invalid_record_revision| Error::Invalid)?;
         check_id(id)?;
         require(
             record.meta.registry_id == source
@@ -392,7 +395,7 @@ impl Read {
         let row = if self.historical {
             let options = BRegRecordOptions::default()
                 .access_profile(&host.profile)
-                .map_err(|_| Error::Incompatible)?;
+                .map_err(|_invalid_read_profile| Error::Incompatible)?;
             let raw = host
                 .client
                 .get_record_revision(
@@ -408,7 +411,7 @@ impl Read {
                 raw.as_bytes(),
                 RegistryRecordRepresentation::Json,
             )
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_invalid_revision_document| Error::Invalid)?
             else {
                 return Err(Error::Invalid);
             };

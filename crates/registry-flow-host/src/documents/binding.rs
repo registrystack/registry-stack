@@ -26,7 +26,7 @@ pub(super) fn require(ok: bool) -> Result<()> {
 
 pub(super) fn digest(value: &impl Serialize) -> Result<String> {
     let bytes = registry_platform_canonical_json::canonicalize_json(&serde_json::to_value(value)?)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_may_quote_document_data| Error::Invalid)?;
     Ok(registry_platform_config::sha256_uri(&bytes))
 }
 

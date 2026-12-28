@@ -625,11 +625,8 @@ impl Owner for Delivery {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        match self.attempt(r, mode, accepted).await {
-            Ok(o) => o,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
-        }
+        self.attempt(r, mode, accepted)
+            .await
+            .unwrap_or_else(crate::failed_attempt)
     }
 }

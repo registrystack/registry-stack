@@ -109,7 +109,7 @@ impl Action {
         let metadata = host.metadata(&host.client, &host.profile).await?;
         let binding = metadata
             .select_action(self.name.as_str(), &host.profile)
-            .map_err(|_| Error::Denied)?;
+            .map_err(crate::no_register_grant)?;
         let d = metadata
             .actions()
             .iter()
@@ -260,7 +260,8 @@ impl Action {
         if let Some(approval) = &self.approval {
             approval.attach(host, request, &mut inputs)?;
         }
-        let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
+        let key = BRegIdempotencyKey::parse(&request.operation_key)
+            .map_err(|registry_breg_client::BRegIdempotencyKeyError| Error::Invalid)?;
         Ok(Command {
             inputs,
             key,
@@ -282,8 +283,8 @@ impl Action {
                 .iter()
                 .map(|(key, (id, _))| (key.clone(), json!(id)))
                 .collect();
-            let request =
-                BRegActionTargetConditionsRequest::new(action, refs).map_err(|_| Error::Invalid)?;
+            let request = BRegActionTargetConditionsRequest::new(action, refs)
+                .map_err(crate::invalid_action)?;
             conditions = Some(
                 host.client
                     .action_target_conditions(action, &request)
@@ -320,7 +321,7 @@ impl Action {
             }
         }
         BRegActionInvocationRequest::new(action, command.inputs.clone(), conditions.as_ref())
-            .map_err(|_| Error::Invalid)
+            .map_err(crate::invalid_action)
     }
 
     fn scope(
@@ -344,13 +345,14 @@ impl Action {
         let command = self.command(host, request)?;
         let action = self.grant(host).await?;
         BRegActionInvocationRequest::validate_inputs(&action, &command.inputs)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(crate::invalid_action)?;
         let invocation = self.conditions(host, &action, &command).await?;
         let frozen = host
             .client
             .prepare_action(&action, &invocation, &command.key)
             .map_err(breg_error)?;
-        let bytes = std::str::from_utf8(frozen.as_bytes()).map_err(|_| Error::Invalid)?;
+        let bytes =
+            std::str::from_utf8(frozen.as_bytes()).map_err(|_non_utf8_action| Error::Invalid)?;
         Ok(serde_json::to_value(Preparation {
             scope: self.scope(host, request, &command, bytes)?,
             command: bytes.to_owned(),
@@ -402,14 +404,14 @@ impl Action {
         let prepared: Preparation = serde_json::from_value(request.protected["prepared"].clone())?;
         require(prepared.scope == self.scope(host, request, &command, &prepared.command)?)?;
         let frozen = BRegPreparedAction::from_slice(prepared.command.as_bytes())
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_prepared_action| Error::Invalid)?;
         let binding = self.grant(host).await?;
         let response = match mode {
             Mode::Dispatch => {
                 let invocation = host
                     .client
                     .recover_action(&binding, &frozen, &command.inputs, &command.key)
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_unverified_action_replay| Error::Invalid)?;
                 host.client
                     .invoke_action(&binding, &invocation, &command.key)
                     .await

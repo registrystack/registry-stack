@@ -188,7 +188,9 @@ fn later_store(ctx: &Context<'_>, render: &str, outcome: &str) -> bool {
 }
 
 fn hours(s: &str) -> Result<u32> {
-    let n = s.parse::<u32>().map_err(|_| Error::Invalid)?;
+    let n = s
+        .parse::<u32>()
+        .map_err(|_invalid_expiry_hours| Error::Invalid)?;
     // Document Store caps every policy at one year. Preflight checks the
     // selected policy's own maximum with the installed credential.
     require((1..=8_760).contains(&n) && n.to_string() == s)?;
@@ -228,7 +230,7 @@ impl Policy {
     ) -> Result<Store> {
         let client =
             DocumentsClient::new(DocumentsClientConfig::new(scope.endpoint.clone(), ctx.peer))
-                .map_err(|_| Error::Incompatible)?;
+                .map_err(|_invalid_store_connection| Error::Incompatible)?;
         let policy = PolicyBinding {
             id: self.id.clone(),
             version: self.version.to_string(),
@@ -280,7 +282,7 @@ impl Config {
                 inputs(op, &[("issuedAt", Instant)], Some(data))?;
                 let version = settings["version"]
                     .parse::<u32>()
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_invalid_template_version| Error::Invalid)?;
                 require(
                     version.to_string() == settings["version"]
                         && settings["template"] == settings["documentType"],
@@ -295,7 +297,7 @@ impl Config {
                 .map_err(failure)?;
                 let client =
                     RenderClient::new(RenderClientConfig::new(ctx.endpoint.as_str()), ctx.peer)
-                        .map_err(|_| Error::Incompatible)?;
+                        .map_err(|_invalid_render_connection| Error::Incompatible)?;
                 Ok(Task::Render {
                     consumed: later_store(ctx, &ctx.step.id, "rendered"),
                     client,

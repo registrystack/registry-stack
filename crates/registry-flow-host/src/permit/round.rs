@@ -25,9 +25,11 @@ impl Body {
             Some(seconds) => {
                 let timed = TimedReviewCreateRequest {
                     request,
-                    expires_after_seconds: seconds.try_into().map_err(|_| Error::Invalid)?,
+                    expires_after_seconds: seconds
+                        .try_into()
+                        .map_err(|_deadline_out_of_range| Error::Invalid)?,
                 };
-                timed.check().map_err(|_| Error::Invalid)?;
+                timed.check().map_err(crate::invalid_review)?;
                 Ok(Self::Timed(timed))
             }
             None => Ok(Self::Ordinary(request)),
@@ -46,7 +48,7 @@ impl Body {
             Self::Timed(t) => timed_submission_digest(&c.producer_id, &c.source, t),
             Self::Ordinary(o) => submission_digest(&c.producer_id, &c.source, o),
         }
-        .map_err(|_| Error::Invalid)
+        .map_err(crate::invalid_review)
     }
 }
 
@@ -79,11 +81,11 @@ impl Round {
         c: &PermitInstallation,
         policy: &registry_review_protocol::PolicyBinding,
     ) -> Result<()> {
-        self.receipt.check().map_err(|_| Error::Invalid)?;
+        self.receipt.check().map_err(crate::invalid_review)?;
         match (&self.submission, self.receipt.timed_binding()) {
             (Body::Timed(t), Some(binding)) => binding
                 .check_duration(t.expires_after_seconds)
-                .map_err(|_| Error::Invalid)?,
+                .map_err(crate::invalid_review)?,
             (Body::Ordinary(_), None) => {}
             _ => return Err(Error::Invalid),
         }
@@ -101,7 +103,7 @@ impl Round {
         &self,
         result: &ReviewResult<S>,
     ) -> Result<()> {
-        result.check().map_err(|_| Error::Invalid)?;
+        result.check().map_err(crate::invalid_review)?;
         let expected = &self.receipt.accepted;
         // The maintained client checks the live binding. Recheck persisted
         // evidence too, before using an approval as authority for a write.

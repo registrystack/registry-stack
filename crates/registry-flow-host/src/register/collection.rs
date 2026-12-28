@@ -37,7 +37,7 @@ impl<'a> Rows<'a> {
         require(remaining > 0)?;
         client
             .with_maximum_response_bytes(remaining as u64)
-            .map_err(|_| Error::Invalid)
+            .map_err(|_invalid_response_limit| Error::Invalid)
     }
 
     pub(super) fn page(&mut self, len: usize, bytes: usize) -> Result<()> {
@@ -82,7 +82,10 @@ impl<'a> Rows<'a> {
         self.surface(meta)?;
         let id = &row.record_id;
         check_id(id)?;
-        let rev: u64 = row.revision_id.parse().map_err(|_| Error::Invalid)?;
+        let rev: u64 = row
+            .revision_id
+            .parse()
+            .map_err(|_invalid_record_revision| Error::Invalid)?;
         require(
             (1..=MAX_REVISION).contains(&rev)
                 && row.revision_id == rev.to_string()
@@ -149,7 +152,8 @@ pub(super) fn row_fields(op: &Operation, output: &str, items: u32) -> Result<Fie
                 .is_some_and(|n| n >= u64::from(items))
             && value["maximumBytes"].as_u64().is_some_and(|n| n > 0),
     )?;
-    serde_json::from_value(value["items"].clone()).map_err(|_| Error::Incompatible)
+    serde_json::from_value(value["items"].clone())
+        .map_err(|_invalid_item_schema| Error::Incompatible)
 }
 
 // BReg advertises "equals" in metadata and spells it "eq" on the wire.
@@ -412,9 +416,11 @@ impl Collection {
                 let mut query = BRegSnapshotListRequest::default()
                     .options(options)
                     .limit(limit)
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_invalid_page_limit| Error::Invalid)?;
                 if let Some(filter) = self.filter(values)? {
-                    query = query.filter(filter).map_err(|_| Error::Invalid)?;
+                    query = query
+                        .filter(filter)
+                        .map_err(|_invalid_filter| Error::Invalid)?;
                 }
                 let mut page = client
                     .list_snapshot_records(route, &query)
@@ -440,9 +446,11 @@ impl Collection {
                 let mut query = BRegListRequest::default()
                     .options(options)
                     .limit(limit)
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_invalid_page_limit| Error::Invalid)?;
                 if let Some(filter) = self.filter(values)? {
-                    query = query.filter(filter).map_err(|_| Error::Invalid)?;
+                    query = query
+                        .filter(filter)
+                        .map_err(|_invalid_filter| Error::Invalid)?;
                 }
                 let mut page = client
                     .list_records(route, &query)
@@ -469,7 +477,7 @@ impl Collection {
                 let query = BRegRelationshipListRequest::default()
                     .options(options)
                     .limit(limit)
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_invalid_page_limit| Error::Invalid)?;
                 let mut page = client
                     .list_relationship_records(
                         source_route.as_str(),

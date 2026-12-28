@@ -9,11 +9,12 @@ use crate::{
 };
 use registry_platform_httpsec::{
     is_valid_idempotency_key, response_trace_id, single_header, ProblemDocument,
+    ProblemDocumentError,
 };
 use registry_platform_httputil::{
     client::{
-        build_client, BearerToken, OutboundOptions, ServiceBaseUrl, DEFAULT_CONNECT_TIMEOUT,
-        DEFAULT_REQUEST_TIMEOUT,
+        build_client, BearerToken, OutboundOptions, ServiceBaseUrl, ServiceBaseUrlJoinError,
+        DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
     },
     read_bounded, validate_response_headers, PeerPolicy,
 };
@@ -33,16 +34,22 @@ pub struct FlowClient {
     peer: PeerPolicy,
 }
 
+// A partial or oversized reply cannot establish a mutation outcome. A
+// transport error can also carry the private request URL.
+fn unreadable_response(_unconfirmed: registry_platform_httputil::BoundedReadError) -> Error {
+    Error::Unavailable
+}
+
 impl FlowClient {
     pub fn new(url: Url, peer: PeerPolicy) -> Result<Self> {
-        let base = ServiceBaseUrl::new(url).map_err(|_| Error::Invalid)?;
+        let base = ServiceBaseUrl::new(url).map_err(|_invalid_service_url| Error::Invalid)?;
         let client = build_client(OutboundOptions {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             user_agent: Some("registry-flow"),
             trusted_root_certificates: None,
         })
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_client_setup_failed| Error::Invalid)?;
         Ok(Self { base, client, peer })
     }
 
@@ -57,7 +64,7 @@ impl FlowClient {
         let url = self
             .base
             .join(path.trim_start_matches('/'))
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|ServiceBaseUrlJoinError| Error::Invalid)?;
         let mut req = if let Some(value) = body {
             let bytes = serde_json::to_vec(value)?;
             decode(&bytes)?;
@@ -78,23 +85,25 @@ impl FlowClient {
             .header(AUTHORIZATION, token.authorization_header_value())
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
-        validate_response_headers(response.headers(), self.peer).map_err(|_| Error::Unavailable)?;
+            .map_err(|_may_quote_run_url| Error::Unavailable)?;
+        validate_response_headers(response.headers(), self.peer)
+            .map_err(|_untrusted_response_headers| Error::Unavailable)?;
         let status = response.status();
         let mime = single_header(response.headers(), "content-type")
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_ambiguous_content_type| Error::Unavailable)?
             .and_then(|v| v.split(';').next())
             .ok_or(Error::Unavailable)?;
         if status != expected {
             if mime != "application/problem+json" {
                 return Err(Error::Unavailable);
             }
-            let trace = response_trace_id(response.headers()).map_err(|_| Error::Unavailable)?;
+            let trace = response_trace_id(response.headers())
+                .map_err(|_invalid_problem_trace| Error::Unavailable)?;
             let bytes = read_bounded(response, 8192)
                 .await
-                .map_err(|_| Error::Unavailable)?;
-            let problem =
-                ProblemDocument::parse_exact(&bytes, 8192).map_err(|_| Error::Unavailable)?;
+                .map_err(unreadable_response)?;
+            let problem = ProblemDocument::parse_exact(&bytes, 8192)
+                .map_err(|ProblemDocumentError| Error::Unavailable)?;
             let error = match status.as_u16() {
                 400 if key.is_some()
                     && problem.code == registry_platform_httpsec::IDEMPOTENCY_KEY_INVALID_CODE =>
@@ -123,9 +132,9 @@ impl FlowClient {
         }
         let bytes = read_bounded(response, 1_048_576)
             .await
-            .map_err(|_| Error::Unavailable)?;
-        serde_json::from_value(decode(&bytes).map_err(|_| Error::Unavailable)?)
-            .map_err(|_| Error::Unavailable)
+            .map_err(unreadable_response)?;
+        serde_json::from_value(decode(&bytes).map_err(|_malformed_peer_json| Error::Unavailable)?)
+            .map_err(|_may_quote_peer_data| Error::Unavailable)
     }
 
     pub async fn start(
@@ -135,7 +144,7 @@ impl FlowClient {
         key: &str,
         input: &Value,
     ) -> Result<Admission> {
-        LocalId::new(process).map_err(|_| Error::Invalid)?;
+        LocalId::new(process).map_err(|_invalid_process_id| Error::Invalid)?;
         let admission: Admission = self
             .request(
                 token,

@@ -27,7 +27,7 @@ impl Office {
     ) -> Result<ReviewCreateRequest> {
         let start = &input.start;
         let subject = json!({"application":start.application,"name":start.name});
-        let bytes = canonical_bytes(&subject).map_err(|_| Error::Invalid)?;
+        let bytes = canonical_bytes(&subject).map_err(crate::invalid_review)?;
         let request = ReviewCreateRequest {
             policy: self.policy.clone().into(),
             subject: SubjectBinding {
@@ -53,12 +53,12 @@ impl Office {
             },
             result_constraints: None,
         };
-        request.check().map_err(|_| Error::Invalid)?;
+        request.check().map_err(crate::invalid_review)?;
         Ok(request)
     }
 
     pub fn digest(&self, request: &ReviewCreateRequest) -> Result<SubmissionDigest> {
-        submission_digest(&self.producer_id, &self.source, request).map_err(|_| Error::Invalid)
+        submission_digest(&self.producer_id, &self.source, request).map_err(crate::invalid_review)
     }
 
     /// A lost create response may already correspond to an assigned task.
@@ -100,14 +100,14 @@ impl Office {
         submission: &ReviewCreateRequest,
         receipt: &ReviewAcceptance,
     ) -> Result<()> {
-        receipt.check().map_err(|_| Error::Invalid)?;
+        receipt.check().map_err(crate::invalid_review)?;
         require(receipt.due_at.is_none())?;
         self.check_id(submission, &receipt.accepted)
     }
 }
 
 fn check_result(receipt: &ReviewAcceptance, result: &ReviewResult) -> Result<()> {
-    result.check().map_err(|_| Error::Invalid)?;
+    result.check().map_err(crate::invalid_review)?;
     let id = &receipt.accepted;
     require(
         !result.result_id.is_nil()

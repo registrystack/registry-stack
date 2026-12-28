@@ -171,7 +171,7 @@ impl Policy {
             id: self.id.to_string(),
             version: self.version.to_string(),
             digest: registry_review_protocol::ContentDigest::parse(self.digest.as_str())
-                .map_err(|_| Error::Invalid)?,
+                .map_err(crate::invalid_review)?,
         })
     }
 }
@@ -185,7 +185,7 @@ pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowP
     let export = Reader::new("provider.json")
         .with_hook(&mut cfg::AuthoredExpressions)
         .decode::<FlowProvider>(bytes, &Expect::one(&PROVIDER_FORMAT))
-        .map_err(|_| Error::Invalid)?
+        .map_err(|_private_provider_diagnostics| Error::Invalid)?
         .value;
     if export.provider != identity || export.version.is_empty() {
         return Err(Error::Incompatible);
@@ -198,7 +198,7 @@ impl Installation {
         let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
         let provider = self
             .providers
-            .get(&LocalId::new(alias).map_err(|_| Error::Invalid)?)
+            .get(&LocalId::new(alias).map_err(|_invalid_provider_id| Error::Invalid)?)
             .ok_or(Error::Incompatible)?;
         let export = decode_export(
             installed_bytes,
@@ -214,7 +214,7 @@ impl Provider {
     pub(crate) fn binding(&self, name: &str, export: &FlowProvider) -> Result<Binding> {
         let grant = self
             .operations
-            .get(&LocalId::new(name).map_err(|_| Error::Invalid)?)
+            .get(&LocalId::new(name).map_err(|_invalid_operation_id| Error::Invalid)?)
             .ok_or(Error::Denied)?;
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
@@ -291,7 +291,7 @@ impl Installation {
             }
             for grant in provider.operations.values() {
                 let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(|_no_assigned_role| Error::Denied)?;
                 let profiles = roles
                     .profiles
                     .get(product)
@@ -401,7 +401,7 @@ impl Installation {
         }
         let trusted = self.approved_providers(roles)?;
         plan.check_installation(roles, &trusted)
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_no_approved_installation| Error::Denied)?;
         for (trigger, source) in &self.hooks {
             let process = plan
                 .processes

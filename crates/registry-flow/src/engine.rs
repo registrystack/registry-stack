@@ -57,12 +57,16 @@ async fn orchestrate(
         match turn {
             Turn::Continue => {}
             Turn::Wait(ms) => {
-                let _ = ctx
+                // Both nudges only schedule a fresh read of the ledger.
+                match ctx
                     .select2(
                         ctx.dequeue_event(WAKE),
                         ctx.schedule_timer(Duration::from_millis(ms)),
                     )
-                    .await;
+                    .await
+                {
+                    duroxide::Either2::First(_) | duroxide::Either2::Second(()) => continue,
+                }
             }
             Turn::Blocked => {
                 ctx.dequeue_event(WAKE).await;
@@ -120,6 +124,15 @@ pub(crate) async fn interrupt(
     Ok(changed)
 }
 
+fn startup_unavailable(_engine_not_running: duroxide::runtime::RuntimeStartError) -> Error {
+    Error::Unavailable
+}
+
+// Provider errors can contain private instance history and database details.
+pub(crate) fn provider_unavailable(_private_cause: duroxide::ClientError) -> Error {
+    Error::Unavailable
+}
+
 impl Engine {
     pub async fn start(flow: Flow, maximum_delay: Duration) -> Result<Self> {
         let margin_ms = i64::try_from(maximum_delay.as_millis()).map_err(|_| Error::Invalid)?;
@@ -149,12 +162,12 @@ impl Engine {
             registry,
             RuntimeOptions::default(),
         )
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(startup_unavailable)?;
         runtime
             .clone()
             .start_execution()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(startup_unavailable)?;
         Ok(Self {
             runtime,
             client: Client::new(provider),
@@ -168,7 +181,7 @@ impl Engine {
             .clone()
             .shutdown_with_grace(Duration::from_secs(5))
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_shutdown_failed| Error::Unavailable)?;
         Ok(())
     }
 
@@ -182,7 +195,7 @@ impl Engine {
                 .client
                 .get_orchestration_status(&instance)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(provider_unavailable)?;
             if part.starts_with("start:") {
                 if observed == OrchestrationStatus::NotFound {
                     self.client
@@ -193,7 +206,7 @@ impl Engine {
                             ticket,
                         )
                         .await
-                        .map_err(|_| Error::Unavailable)?;
+                        .map_err(provider_unavailable)?;
                     // Queue acceptance is not evidence that the worker has
                     // started. Leave pending until history confirms the start.
                     self.flow.db.client().await?.execute("UPDATE flow_outbox SET next_attempt_at=clock_timestamp()+interval '1 second'
@@ -207,7 +220,7 @@ impl Engine {
                 self.client
                     .enqueue_event(instance, WAKE, "")
                     .await
-                    .map_err(|_| Error::Unavailable)?;
+                    .map_err(provider_unavailable)?;
             }
         }
         let mut client = self.flow.db.client().await?;
@@ -261,7 +274,7 @@ impl Engine {
             {
                 Ok(true) => report.delivered += 1,
                 Ok(false) => {}
-                Err(_) => report.unavailable += 1,
+                Err(_relay_unconfirmed) => report.unavailable += 1,
             }
         }
         let runs=self.flow.db.client().await?.query("SELECT run_id,generation,revision,
@@ -317,7 +330,7 @@ impl Engine {
         }
         match self.flow.export_audit().await {
             Ok(n) => report.audit_exported = n,
-            Err(_) => report.unavailable += 1,
+            Err(_export_unconfirmed) => report.unavailable += 1,
         }
         if self.flow.db.expire(&self.client).await.is_err() {
             report.unavailable += 1;

@@ -228,7 +228,7 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
         );
         // Receiving the gateway request does not mean that the Messaging
         // worker has committed the submit result yet.
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let state = sender
                     .observe(

@@ -2941,6 +2941,7 @@ dependencies = [
  "registry-platform-oidc",
  "registry-platform-postgres",
  "registry-platform-posture",
+ "registry-platform-testing",
  "registry-platform-yaml",
  "reqwest 0.12.28",
  "rustls",
@@ -3023,6 +3024,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-postgres",
  "url",
@@ -3294,6 +3296,28 @@ dependencies = [
 [[package]]
 name = "registry-platform-posture"
 version = "0.63.0"
+
+[[package]]
+name = "registry-platform-testing"
+version = "0.63.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "jsonwebtoken",
+ "registry-platform-crypto",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "registry-platform-oidc",
+ "reqwest 0.12.28",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "registry-platform-text"

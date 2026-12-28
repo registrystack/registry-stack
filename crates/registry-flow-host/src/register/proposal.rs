@@ -91,7 +91,7 @@ impl ProposalFiling {
         let (initiator, recorded) = self.identity.identity(&row.domain_data)?;
         let first_submitted_at =
             chrono::DateTime::parse_from_rfc3339(item.first_submitted_at().ok_or(Error::Invalid)?)
-                .map_err(|_| Error::Invalid)?
+                .map_err(|_invalid_submission_time| Error::Invalid)?
                 .to_utc();
         require(recorded <= first_submitted_at)?;
         let subject = SubjectBinding {
@@ -100,9 +100,9 @@ impl ProposalFiling {
             id: item.id().to_owned(),
             version: expected.to_string(),
             digest: ContentDigest::parse(item.effect_digest().ok_or(Error::Invalid)?)
-                .map_err(|_| Error::Invalid)?,
+                .map_err(crate::invalid_review)?,
         };
-        subject.check().map_err(|_| Error::Invalid)?;
+        subject.check().map_err(crate::invalid_review)?;
         Ok(Submission {
             subject,
             initiator,
@@ -283,7 +283,7 @@ impl Proposal {
                     require(access.owner_binding_digest().is_none())?;
                 }
                 meta.select_proposal_get(profile)
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(crate::no_register_grant)?;
                 require(fields.len() == access.readable_inputs().len())?;
                 for (out, name) in fields {
                     let input = action
@@ -305,14 +305,15 @@ impl Proposal {
             }
             ProposalRequest::Retained { .. } => {
                 meta.select_proposal_get(profile)
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(crate::no_register_grant)?;
             }
             ProposalRequest::ForTarget {
                 record_type,
                 reference,
                 ..
             } => {
-                meta.select_proposals(profile).map_err(|_| Error::Denied)?;
+                meta.select_proposals(profile)
+                    .map_err(crate::no_register_grant)?;
                 require(
                     access.operations().iter().any(|name| name == "list")
                         && access.readable_inputs().len() == 1
@@ -409,7 +410,7 @@ impl Proposal {
         let client = host
             .client
             .with_maximum_response_bytes(remaining)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_response_limit| Error::Invalid)?;
         let source = &host.config.source;
         let observed = |field: &ExternalId| -> Result<&str> {
             let value = values[field.as_str()].as_str().ok_or(Error::Invalid)?;
@@ -425,7 +426,7 @@ impl Proposal {
             } => {
                 let get = meta
                     .select_proposal_get(&host.profile)
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(crate::no_register_grant)?;
                 let id = observed(proposal_id)?;
                 let pin = revision
                     .as_ref()
@@ -452,7 +453,7 @@ impl Proposal {
                     let options = read::options(&host.profile, f.selected())?;
                     let record = client
                         .with_maximum_response_bytes(remaining)
-                        .map_err(|_| Error::Invalid)?
+                        .map_err(|_invalid_response_limit| Error::Invalid)?
                         .get_record(f.route.as_str(), target, &options)
                         .await
                         .map_err(breg_error)?
@@ -478,7 +479,7 @@ impl Proposal {
             } => {
                 let get = meta
                     .select_proposal_get(&host.profile)
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(crate::no_register_grant)?;
                 let id = observed(proposal_id)?;
                 let version = values[submission_version.as_str()]
                     .as_u64()
@@ -508,7 +509,7 @@ impl Proposal {
             } => {
                 let list = meta
                     .select_proposals(&host.profile)
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(crate::no_register_grant)?;
                 let target = observed(target)?;
                 // Avoid include=targets. The exact reference is disclosed by
                 // this grant, and unrelated Record titles are never needed.
@@ -529,7 +530,7 @@ impl Proposal {
                     )?;
                     let page = client
                         .with_maximum_response_bytes(remaining)
-                        .map_err(|_| Error::Invalid)?
+                        .map_err(|_invalid_response_limit| Error::Invalid)?
                         .list_proposals(&list, &query)
                         .await
                         .map_err(breg_error)?;

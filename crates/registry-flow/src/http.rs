@@ -160,7 +160,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         },
         DeliveryFreshness::default_at(now),
     )
-    .map_err(|_| Error::Unauthenticated)?;
+    .map_err(|_unverified_hook| Error::Unauthenticated)?;
     let e = verified.envelope;
     let age = chrono::DateTime::<chrono::Utc>::from(now).timestamp() - e.time.unix_timestamp();
     if e.source != source.source
@@ -257,18 +257,20 @@ impl Api {
 
     async fn authenticate(&self, headers: &HeaderMap) -> Result<(Principal, VerifiedCaller)> {
         let value = http::single_header(headers, "authorization")
-            .map_err(|_| Error::Unauthenticated)?
+            .map_err(|_ambiguous_authorization| Error::Unauthenticated)?
             .ok_or(Error::Unauthenticated)?;
-        let bearer = parse_bearer_token(value).map_err(|_| Error::Unauthenticated)?;
-        validate_compact_access_token(bearer).map_err(|_| Error::Unauthenticated)?;
+        let bearer =
+            parse_bearer_token(value).map_err(|_invalid_bearer_syntax| Error::Unauthenticated)?;
+        validate_compact_access_token(bearer)
+            .map_err(|_invalid_token_shape| Error::Unauthenticated)?;
         let token = self
             .verifier
             .verify(bearer)
             .await
-            .map_err(|_| Error::Unauthenticated)?;
+            .map_err(|_private_verification_detail| Error::Unauthenticated)?;
         let id = token
             .matched_client_id()
-            .map_err(|_| Error::Denied)?
+            .map_err(|_unverified_client_claim| Error::Denied)?
             .ok_or(Error::Denied)?;
         let machine = self.machines.get(id).ok_or(Error::Denied)?;
         caller_kind(
@@ -277,7 +279,7 @@ impl Api {
             &token.claims,
             &ClaimNames::default(),
         )
-        .map_err(|_| Error::Denied)?;
+        .map_err(|_unverified_actor_kind| Error::Denied)?;
         if machine.role.contains(':') || machine.role.is_empty() {
             return Err(Error::Denied);
         }
@@ -343,13 +345,13 @@ impl Api {
         if interval.is_zero()
             || !listener
                 .local_addr()
-                .map_err(|_| Error::Invalid)?
+                .map_err(|_loopback_not_verified| Error::Invalid)?
                 .ip()
                 .is_loopback()
         {
             return Err(Error::Invalid);
         }
-        let stop = http::shutdown_signal().map_err(|_| Error::Unavailable)?;
+        let stop = http::shutdown_signal().map_err(Error::io_unavailable)?;
         let engine = Engine::start(self.flow.clone(), margin).await?;
         let serve = axum::serve(listener, self.router()).with_graceful_shutdown(stop);
         let mut serve = std::pin::pin!(std::future::IntoFuture::into_future(serve));
@@ -357,8 +359,12 @@ impl Api {
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let result = loop {
             tokio::select! {
-                outcome=&mut serve=>break outcome.map_err(|_|Error::Unavailable),
-                _=sweep.tick()=>{if engine.sweep().await.is_err(){break Err(Error::Unavailable);}}
+                outcome = &mut serve => break outcome.map_err(Error::io_unavailable),
+                _ = sweep.tick() => {
+                    if engine.sweep().await.is_err() {
+                        break Err(Error::Unavailable);
+                    }
+                }
             }
         };
         engine.stop().await?;
@@ -382,7 +388,8 @@ async fn start(
     body: Bytes,
 ) -> Result<(StatusCode, Json<Admission>)> {
     let (caller, verified) = api.authenticate(&headers).await?;
-    let key = http::extract_idempotency_key(&headers).map_err(|_| Error::IdempotencyKeyInvalid)?;
+    let key = http::extract_idempotency_key(&headers)
+        .map_err(|_invalid_idempotency_header| Error::IdempotencyKeyInvalid)?;
     if api.hooks.contains_key(&trigger) {
         return Err(Error::Denied);
     }
@@ -447,7 +454,10 @@ async fn status(
     let caller = api.caller(&headers).await?;
     Ok(Json(
         api.flow
-            .status(&caller, run.parse().map_err(|_| Error::Missing)?)
+            .status(
+                &caller,
+                run.parse().map_err(|_invalid_run_id| Error::Missing)?,
+            )
             .await?,
     ))
 }
@@ -472,7 +482,11 @@ async fn command(
     let command: Command = serde_json::from_value(decode(&body)?)?;
     Ok(Json(
         api.flow
-            .command(&caller, run.parse().map_err(|_| Error::Missing)?, &command)
+            .command(
+                &caller,
+                run.parse().map_err(|_invalid_run_id| Error::Missing)?,
+                &command,
+            )
             .await?,
     ))
 }
@@ -506,7 +520,7 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         .await?;
     let mut view = Exposition::new();
     view.header("flow_runs", Some("Runs by state"), MetricKind::Gauge)
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_invalid_metric_definition| Error::Unavailable)?;
     let rows = api
         .flow
         .db
@@ -523,7 +537,7 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
             &[("state", row.get::<_, &str>(0))],
             row.get::<_, i64>(1),
         )
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_invalid_metric_sample| Error::Unavailable)?;
     }
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }

@@ -91,7 +91,7 @@ impl Database {
                 match engine.delete_instance(&instance, false).await {
                     Ok(_) | Err(ClientError::InstanceNotFound { .. }) => {}
                     Err(ClientError::InstanceStillRunning { .. }) => continue 'runs,
-                    Err(_) => return Err(crate::Error::Unavailable),
+                    Err(error) => return Err(crate::engine::provider_unavailable(error)),
                 }
             }
             let mut conn = self.client().await?;

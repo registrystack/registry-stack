@@ -24,7 +24,7 @@ pub(super) struct Read {
 
 impl Read {
     pub fn check(&self) -> Result<()> {
-        let id = Uuid::parse_str(&self.record_id).map_err(|_| Error::Invalid)?;
+        let id = Uuid::parse_str(&self.record_id).map_err(|_invalid_record_id| Error::Invalid)?;
         require(
             !id.is_nil()
                 && self.record_id == id.to_string()
@@ -154,7 +154,7 @@ impl PermitOwner {
 
 pub(super) fn digest(value: &impl Serialize) -> Result<ContentDigest> {
     Ok(ContentDigest::for_bytes(
-        &canonical_bytes(value).map_err(|_| Error::Invalid)?,
+        &canonical_bytes(value).map_err(crate::invalid_review)?,
     ))
 }
 

@@ -132,14 +132,17 @@ impl Gateway {
             trusted_root_certificates: None,
         })
         .unwrap();
-        http.post(format!("{}/v1/provider-callbacks/sms-gateway", owner.url))
-            .header("content-type", "application/json")
-            .header("x-gateway-signature", hex::encode(signature))
-            .body(body)
-            .send()
-            .await
-            .unwrap()
-            .status()
+        http.post(format!(
+            "{}/v1/provider-callbacks/sms-gateway",
+            owner.port.origin()
+        ))
+        .header("content-type", "application/json")
+        .header("x-gateway-signature", hex::encode(signature))
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .status()
     }
 }
 

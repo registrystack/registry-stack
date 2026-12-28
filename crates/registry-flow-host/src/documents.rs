@@ -114,7 +114,7 @@ impl Delivery {
                 Transport::SmsReports,
                 Evidence::Delivered,
             )
-            .map_err(|_| Error::Incompatible)
+            .map_err(crate::incompatible_delivery)
         };
         Ok(Self {
             database: c.database,
@@ -130,11 +130,11 @@ impl Delivery {
                 c.policy,
                 48,
             )
-            .map_err(|_| Error::Incompatible)?,
+            .map_err(crate::incompatible_delivery)?,
             store_token: c.store_token,
             grant_token: c.grant_token,
             sender: Sender::new("messaging.counter", c.messaging)
-                .map_err(|_| Error::Incompatible)?,
+                .map_err(crate::incompatible_delivery)?,
             ready: template("ready", "2", ResultKind::Ready)?,
             refused: template("refused", "1", ResultKind::Refusal)?,
             message_token: c.message_token,
@@ -177,7 +177,7 @@ impl DocumentOwner {
                 CaseworkClientConfig::new(c.office_url, c.office_peer)
                     .with_maximum_mutation_retries(0),
             )
-            .map_err(|_| Error::Incompatible)?,
+            .map_err(|_invalid_casework_connection| Error::Incompatible)?,
             office_token: c.office_token,
             certificate: DocumentTemplate::new(
                 "certificate",
@@ -186,7 +186,7 @@ impl DocumentOwner {
                 "en",
                 ["name"],
             )
-            .map_err(|_| Error::Incompatible)?,
+            .map_err(crate::incompatible_delivery)?,
             delivery: Delivery::install(PublicationInstallation {
                 database: c.database,
                 institution: c.institution,
@@ -252,7 +252,10 @@ impl DocumentOwner {
 }
 
 async fn token(source: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
-    source.bearer_token().await.map_err(|_| Error::Denied)
+    source
+        .bearer_token()
+        .await
+        .map_err(|_no_authorizing_token| Error::Denied)
 }
 
 fn failure(error: Failure) -> Error {
@@ -289,11 +292,8 @@ impl Owner for DocumentOwner {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        match self.attempt(r, mode, accepted).await {
-            Ok(observed) => observed,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
-        }
+        self.attempt(r, mode, accepted)
+            .await
+            .unwrap_or_else(crate::failed_attempt)
     }
 }

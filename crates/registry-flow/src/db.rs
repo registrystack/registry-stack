@@ -22,7 +22,8 @@ pub struct Migration {
 
 impl Migration {
     fn digest(&self) -> Result<String> {
-        registry_platform_yaml::LocalId::new(self.id).map_err(|_| Error::Invalid)?;
+        registry_platform_yaml::LocalId::new(self.id)
+            .map_err(|_invalid_migration_id| Error::Invalid)?;
         Ok(crate::model::identity(
             b"flow-extension-v1",
             &[self.id, self.sql],
@@ -43,6 +44,17 @@ pub struct Database {
     verified: bool,
 }
 
+// A failed inspection cannot establish deployment compatibility. During
+// activation, a failed ledger operation instead leaves the write unconfirmed.
+// Neither result may expose the underlying PostgreSQL details.
+fn unverified_ledger(_inspection_failed: activation::Error) -> Error {
+    Error::Incompatible
+}
+
+fn activation_unavailable(_operation_failed: activation::Error) -> Error {
+    Error::Unavailable
+}
+
 fn layout() -> activation::Layout {
     activation::Layout::new("flow", "flow_activations", "flow_migrations", &[], true)
         .expect("static SQL names")
@@ -53,10 +65,10 @@ fn table() -> JobTable {
 }
 
 pub(crate) async fn intent(tx: &Transaction<'_>, run: Uuid, part: &str) -> Result<()> {
-    let key = JobKey::new(run, part).map_err(|_| Error::Invalid)?;
+    let key = JobKey::new(run, part).map_err(|_invalid_outbox_key| Error::Invalid)?;
     enqueue(tx, &table(), &key, None)
         .await
-        .map_err(|_| Error::Unavailable)
+        .map_err(|_may_include_database_detail| Error::Unavailable)
 }
 
 pub(crate) async fn audit(
@@ -161,18 +173,18 @@ impl Database {
             return Err(Error::Invalid);
         }
         endpoint.set_query(Some("sslmode=disable"));
-        let config =
-            pg::parse_database_url(endpoint.as_str(), false).map_err(|_| Error::Invalid)?;
+        let config = pg::parse_database_url(endpoint.as_str(), false)
+            .map_err(|_private_connection_settings| Error::Invalid)?;
         let config = pg::loopback_postgres_connection(
             config,
             &registry_platform_config::resolve_database_host,
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_loopback_not_verified| Error::Invalid)?;
         Self::connect(config, endpoint, false, None)
     }
 
     fn endpoint(url: &str) -> Result<url::Url> {
-        let endpoint = url::Url::parse(url).map_err(|_| Error::Invalid)?;
+        let endpoint = url::Url::parse(url).map_err(|_invalid_database_url| Error::Invalid)?;
         if !matches!(endpoint.scheme(), "postgres" | "postgresql")
             || endpoint.host_str().is_none()
             || endpoint.username().is_empty()
@@ -196,7 +208,8 @@ impl Database {
             return Err(Error::Invalid);
         }
         endpoint.set_query(Some("sslmode=verify-full"));
-        let config = pg::parse_database_url(endpoint.as_str(), true).map_err(|_| Error::Invalid)?;
+        let config = pg::parse_database_url(endpoint.as_str(), true)
+            .map_err(|_private_connection_settings| Error::Invalid)?;
         Self::connect(config, endpoint, true, ca)
     }
 
@@ -217,11 +230,11 @@ impl Database {
         let manager = if verified {
             use tokio_postgres_rustls::MakeRustlsConnect;
             let tls = if let Some(ca) = ca {
-                let roots = pg::pem_root_store(ca).map_err(|_| Error::Invalid)?;
+                let roots = pg::pem_root_store(ca).map_err(|_invalid_ca_bundle| Error::Invalid)?;
                 // SQLx accepts a path in its connection URL. Use exactly
                 // the checked document, never reread a mutable alias.
-                let mut file = tempfile::NamedTempFile::new().map_err(|_| Error::Unavailable)?;
-                file.write_all(ca).map_err(|_| Error::Unavailable)?;
+                let mut file = tempfile::NamedTempFile::new().map_err(Error::io_unavailable)?;
+                file.write_all(ca).map_err(Error::io_unavailable)?;
                 endpoint
                     .query_pairs_mut()
                     .append_pair("sslrootcert", file.path().to_str().ok_or(Error::Invalid)?);
@@ -231,13 +244,13 @@ impl Database {
                         registry_platform_crypto::tls::provider(),
                     )
                     .with_safe_default_protocol_versions()
-                    .map_err(|_| Error::Invalid)?
+                    .map_err(|_invalid_tls_versions| Error::Invalid)?
                     .with_root_certificates(roots)
                     .with_no_client_auth(),
                 )
             } else {
                 MakeRustlsConnect::with_native_certs()
-                    .map_err(|_| Error::Invalid)?
+                    .map_err(|_native_trust_store_unreadable| Error::Invalid)?
                     .0
             };
             Manager::new(config, tls)
@@ -249,7 +262,7 @@ impl Database {
             .wait_timeout(Some(Duration::from_secs(5)))
             .runtime(deadpool_postgres::Runtime::Tokio1)
             .build()
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_pool_setup_failed| Error::Unavailable)?;
         Ok(Self {
             pool,
             retention: None,
@@ -261,7 +274,10 @@ impl Database {
     }
 
     pub(crate) async fn client(&self) -> Result<Client> {
-        self.pool.get().await.map_err(|_| Error::Unavailable)
+        self.pool
+            .get()
+            .await
+            .map_err(|_may_include_connection_detail| Error::Unavailable)
     }
 
     pub(crate) async fn provider(&self, migrate: bool) -> Result<Arc<PostgresProvider>> {
@@ -272,7 +288,7 @@ impl Database {
         }
         let provider = PostgresProvider::new_with_config(config)
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_may_include_provider_url| Error::Unavailable)?;
         let role = self
             .client()
             .await?
@@ -289,7 +305,7 @@ impl Database {
         )
         .fetch_one(provider.pool())
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_may_include_role_detail| Error::Unavailable)?;
         if role.get::<_, String>(0) != user
             || role.get::<_, String>(1) != database
             || self.database != database
@@ -321,7 +337,7 @@ impl Database {
         let client = self.client().await?;
         let state = activation::schema_state(&**client, &layout(), SCHEMA_VERSIONS)
             .await
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(unverified_ledger)?;
         if state.applied != SCHEMA_VERSIONS {
             return Err(Error::Incompatible);
         }
@@ -355,7 +371,7 @@ impl Database {
         .await?;
         let schema = activation::schema_state(&*tx, &layout(), SCHEMA_VERSIONS)
             .await
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(unverified_ledger)?;
         if !SCHEMA_VERSIONS.starts_with(&schema.applied) {
             return Err(Error::Incompatible);
         }
@@ -425,7 +441,7 @@ impl Database {
             .await?;
         let active = activation::active_activation(&**client, &layout())
             .await
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(unverified_ledger)?;
         let mut open = Vec::new();
         let mut incompatible = Vec::new();
         for run in client
@@ -507,7 +523,7 @@ impl Database {
         let layout = layout();
         let prior = activation::active_activation(&*tx, &layout)
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(activation_unavailable)?;
         if prior.as_ref().map(|x| x.activation_id) != expected {
             return Err(Error::Conflict);
         }
@@ -523,7 +539,7 @@ impl Database {
         }
         let observed = activation::observe_role(&*tx, &layout, None, &[])
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(activation_unavailable)?
             .ok_or(Error::Incompatible)?;
         if !observed.grants_current || observed.mode != activation::RoleMode::Single {
             return Err(Error::Denied);
@@ -576,7 +592,7 @@ impl Database {
         };
         activation::append_activation(&*tx, &layout, &record)
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(activation_unavailable)?;
         tx.execute(
             "INSERT INTO flow_packages
             (activation_id,institution,project,version,binding_revision,package,bindings)
@@ -611,7 +627,7 @@ impl Database {
             let fresh = self.client().await?;
             if !activation::activation_recorded(&**fresh, &layout, id)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(activation_unavailable)?
             {
                 return Err(Error::Unavailable);
             }
@@ -630,7 +646,7 @@ impl Database {
             Posture::Development,
         )
         .await
-        .map_err(|_| Error::Incompatible)?;
+        .map_err(|_unverified_active_package| Error::Incompatible)?;
         if client
             .query_opt(
                 "SELECT 1 FROM flow_packages JOIN flow_retention USING(activation_id)

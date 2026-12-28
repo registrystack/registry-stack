@@ -244,7 +244,7 @@ fn require(ok: bool) -> Result<()> {
 }
 fn digest(value: &impl Serialize) -> Result<String> {
     let bytes = registry_platform_canonical_json::canonicalize_json(&serde_json::to_value(value)?)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_may_quote_delivery_data| Error::Invalid)?;
     Ok(registry_platform_config::sha256_uri(&bytes))
 }
 fn failure(error: Failure) -> Error {
@@ -258,7 +258,7 @@ async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
     provider
         .bearer_token()
         .await
-        .map_err(|_| Error::Unavailable)
+        .map_err(|_no_delivery_credential| Error::Unavailable)
 }
 fn text<'a>(object: &'a Value, name: &str) -> Result<&'a str> {
     object[name]

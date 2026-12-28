@@ -31,7 +31,7 @@ impl Directory {
         let bytes = source
             .resolver
             .resolve_binary_reference(&source.reference)
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(crate::unavailable_reference)?;
         entries(bytes.expose_secret(), source.expected.as_str())?;
         Ok(source)
     }
@@ -50,7 +50,7 @@ impl DocumentContacts for Directory {
         let bytes = self
             .resolver
             .resolve_binary_reference(&self.reference)
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(crate::unavailable_reference)?;
         select(
             bytes.expose_secret(),
             self.expected.as_str(),
@@ -74,7 +74,7 @@ fn entries(bytes: &[u8], digest: &str) -> Result<Vec<Entry>> {
     if registry_platform_config::sha256_uri(bytes) != digest {
         return Err(Error::Denied);
     }
-    let entries: Vec<Entry> = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    let entries: Vec<Entry> = serde_json::from_slice(bytes)?;
     if entries.is_empty() {
         return Err(Error::Denied);
     }

@@ -10,7 +10,7 @@ use serde_json::Value;
 fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> Result<()> {
     let receipt: ReviewAcceptance =
         serde_json::from_value(prior["acceptance"]["binding"]["receipt"].clone())?;
-    receipt.check().map_err(|_| Error::Invalid)?;
+    receipt.check().map_err(crate::invalid_review)?;
     let policy = &receipt.accepted.policy;
     if step.settings.get("policy") != Some(&policy.id)
         || step
@@ -25,8 +25,13 @@ fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> 
     match (process.timers.get(&step.id), receipt.timed_binding()) {
         (None, None) => Ok(()),
         (Some(timer), Some(binding)) => binding
-            .check_duration(timer.seconds.try_into().map_err(|_| Error::Invalid)?)
-            .map_err(|_| Error::Invalid),
+            .check_duration(
+                timer
+                    .seconds
+                    .try_into()
+                    .map_err(|_deadline_out_of_range| Error::Invalid)?,
+            )
+            .map_err(crate::invalid_review),
         _ => Err(Error::Invalid),
     }
 }
@@ -50,13 +55,17 @@ pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
             .deadline_seconds
             .map(u64::try_from)
             .transpose()
-            .map_err(|_| Error::Invalid)?,
+            .map_err(|_negative_deadline| Error::Invalid)?,
     };
     let id = request.protected["process"]
         .as_str()
         .ok_or(Error::Invalid)?;
     let process = plan.processes.get(id).ok_or(Error::Invalid)?;
-    if plan.invocation(id, &call).map_err(|_| Error::Invalid)? != request.call {
+    if plan
+        .invocation(id, &call)
+        .map_err(|_call_outside_plan| Error::Invalid)?
+        != request.call
+    {
         return Err(Error::Invalid);
     }
     if plan.capability_version.is_some()

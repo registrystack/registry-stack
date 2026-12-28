@@ -14,7 +14,6 @@
 //! destination. It cannot establish that anyone opened the PDF. For a
 //! counter recipient, staff remain responsible for informing the applicant.
 use registry_platform_dispatch::idempotency_key;
-use registry_platform_yaml::{ExternalId, LocalId};
 use serde::Serialize;
 
 pub mod delivery;
@@ -46,9 +45,9 @@ impl Effect<'_> {
             self.operation,
             self.destination,
         ] {
-            ExternalId::new(value).map_err(|_| Failure::Binding)?;
+            delivery::identifier(value)?;
         }
-        LocalId::new(part).map_err(|_| Failure::Binding)?;
+        delivery::local(part)?;
         Ok(idempotency_key(
             b"registry-flow-delivery-v1",
             &[
@@ -93,9 +92,19 @@ pub enum Failure {
     InactiveGrant,
 }
 
+// Serde can quote a protected value. Keep the distinction between an
+// invalid command binding and untrustworthy evidence from the owner.
+fn invalid_binding(_may_quote_command: serde_json::Error) -> Failure {
+    Failure::Binding
+}
+
+fn invalid_evidence(_may_quote_receipt: serde_json::Error) -> Failure {
+    Failure::InvalidEvidence
+}
+
 fn digest(value: &impl Serialize) -> Result<String, Failure> {
-    let value = serde_json::to_value(value).map_err(|_| Failure::Binding)?;
+    let value = serde_json::to_value(value).map_err(invalid_binding)?;
     let bytes = registry_platform_canonical_json::canonicalize_json(&value)
-        .map_err(|_| Failure::Binding)?;
+        .map_err(|_may_quote_binding| Failure::Binding)?;
     Ok(registry_platform_config::sha256_uri(&bytes))
 }

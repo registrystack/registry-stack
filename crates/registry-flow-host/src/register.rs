@@ -47,7 +47,7 @@ fn check_id(value: &str) -> Result<()> {
 
 fn digest(value: &impl Serialize) -> Result<ContentDigest> {
     Ok(ContentDigest::for_bytes(
-        &canonical_bytes(value).map_err(|_| Error::Invalid)?,
+        &canonical_bytes(value).map_err(crate::invalid_review)?,
     ))
 }
 
@@ -142,7 +142,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
                 .with_token_provider(token)
                 .with_maximum_mutation_retries(0),
         )
-        .map_err(|_| Error::Incompatible)
+        .map_err(|_invalid_register_connection| Error::Incompatible)
     };
     let mut proofs = BTreeMap::new();
     let mut readers = BTreeMap::new();
@@ -409,7 +409,8 @@ pub(crate) fn project_instant(value: &Value) -> Result<Value> {
     {
         return Err(Error::Invalid);
     }
-    let instant = chrono::DateTime::parse_from_rfc3339(timestamp).map_err(|_| Error::Invalid)?;
+    let instant = chrono::DateTime::parse_from_rfc3339(timestamp)
+        .map_err(|_invalid_owner_timestamp| Error::Invalid)?;
     Ok(Value::String(
         instant
             .to_utc()
@@ -505,11 +506,9 @@ impl Owner for Register {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
             Err(Error::Unavailable) if mode == Mode::Lookup => Observation::Pending,
             Err(Error::Unavailable) if self.config.action.is_some() => Observation::NotDispatched,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
+            Err(error) => crate::failed_attempt(error),
         }
     }
 }

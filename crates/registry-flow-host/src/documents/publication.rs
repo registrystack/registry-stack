@@ -100,8 +100,8 @@ impl Publication {
         )?;
         let event: VerifiedEvent = serde_json::from_value(r.protected["producer"].clone())?;
         let subject = &self.review.subject;
-        self.initiator.check().map_err(|_| Error::Invalid)?;
-        self.acceptance.check().map_err(|_| Error::Invalid)?;
+        self.initiator.check().map_err(crate::invalid_review)?;
+        self.acceptance.check().map_err(crate::invalid_review)?;
         require(
             event.revision > 0
                 && event.revision.to_string() == subject.version
@@ -197,7 +197,7 @@ impl PublicationOwner {
                 "en",
                 ["permit", "capacity", "conditions"],
             )
-            .map_err(|_| Error::Incompatible)
+            .map_err(crate::incompatible_delivery)
         };
         let templates = [template("permit", 1)?, template("permit-summary", 2)?];
         Ok(Self {
@@ -351,11 +351,6 @@ impl PublicationOwner {
                 .await
         }
         .await;
-        match result {
-            Ok(observed) => observed,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
-        }
+        result.unwrap_or_else(crate::failed_attempt)
     }
 }

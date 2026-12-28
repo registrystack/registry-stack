@@ -65,6 +65,7 @@ zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 base64 = "0.22"
+registry-platform-testing = { path = "../registry-platform-testing", features = ["test-utils"] }
 tower = { version = "0.5" }
 
 [[test]]
