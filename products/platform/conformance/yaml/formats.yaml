@@ -169,6 +169,10 @@ formats:
       - registry.registrystack.org/casework/v1alpha1
   scheduling/records:
     init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: records.yaml}
+  flow/target:
+    project: products/flow/examples/quote
+    copies:
+      snapshot: {from: products/flow/examples/target}
   flow/project:
     init: {command: "flow init {directory}", file: flow.yaml}
   documents/project:

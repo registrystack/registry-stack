@@ -2375,6 +2375,19 @@ class CommittedCorpusTest(unittest.TestCase):
                     for mutation in mutations if mutation.sites[0].values["pointer"] == "/claims"}
         self.assertEqual(observed, {("/claims", -1), ("/claims", 4294967296)})
 
+    def test_flow_target_check_exercises_both_json_capability_bounds(self) -> None:
+        fmt = next(fmt for fmt in self.registry if fmt.id == "flow/target")
+        plan = runner.plan(ROOT, [fmt], self.cases, runner.load_harness(self.corpus / "formats.yaml"))
+        cells = {case.id: case for _, case in plan.cells}
+        self.assertEqual(set(cells), {"baseline", "integer-boundary-sweep"})
+        source = (ROOT / fmt.example).read_text(encoding="utf-8")
+        bounds = cells["integer-boundary-sweep"]
+        self.assertNotIn("--deny-warnings", bounds.args)
+        mutations = runner.mutate(source, bounds.mutation, fmt)
+        self.assertEqual(
+            {json.loads(m.text)["capabilities"]["capabilityVersion"] for m in mutations}, {0, 3},
+        )
+
     def test_passive_report_cannot_have_a_corpus_waiver(self) -> None:
         fmt = next(fmt for fmt in self.registry if fmt.id == "casework/report")
         for expected in (

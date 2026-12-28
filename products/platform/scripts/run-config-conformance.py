@@ -199,7 +199,7 @@ VARIABLE = "REGISTRY_CONFORMANCE_VALUE"
 UNSET_VARIABLE = "REGISTRY_CONFORMANCE_UNSET"
 BASELINE = "baseline"
 INTEGER_BOUNDARY_SWEEP = "integer-boundary-sweep"
-PASSIVE_REPORT_CASES = frozenset((BASELINE, INTEGER_BOUNDARY_SWEEP))
+JSON_CASES = frozenset((BASELINE, INTEGER_BOUNDARY_SWEEP))
 BREG_WARNING_CONTROL = "BReg warning control: "
 TIMEOUT_SECONDS = 120
 
@@ -386,6 +386,13 @@ class Format:
     schema: str | None = None
     schema_id: str | None = None
     passive_report: bool = False
+
+    @property
+    def bounded_json(self) -> bool:
+        # These readers check standalone JSON with schema-bounded integers.
+        # Run only mutations that preserve JSON syntax. Flow checks a target
+        # against a project and returns its usual active command report.
+        return self.passive_report or (self.syntax == "json" and self.id == "flow/target")
 
     def with_harness(self, harness: dict[str, Any]) -> "Format":
         return dataclasses.replace(self, harness=dict(harness))
@@ -1588,8 +1595,8 @@ def sanitize(text: str, work: str) -> str:
 
 def not_applicable(case: Case, fmt: Format) -> str | None:
     """Why a case does not apply to a format, or None when it does."""
-    if fmt.passive_report and case.id not in PASSIVE_REPORT_CASES:
-        return "a passive JSON report runs the baseline and integer boundary sweep"
+    if fmt.bounded_json and case.id not in JSON_CASES:
+        return "a bounded JSON document runs the baseline and integer boundary sweep"
     audiences = case.applies_to.get("audiences")
     if audiences and fmt.audience not in audiences:
         return f"the case applies to {' and '.join(audiences)} files"
@@ -1610,7 +1617,7 @@ def partition_formats(formats: list[Format]) -> tuple[list[Format], dict[str, st
             skipped[fmt.id] = "no check command"
         elif not fmt.example:
             skipped[fmt.id] = "no example"
-        elif fmt.syntax != "yaml" and not (fmt.syntax == "json" and fmt.passive_report):
+        elif fmt.syntax != "yaml" and not (fmt.syntax == "json" and fmt.bounded_json):
             skipped[fmt.id] = f"syntax {fmt.syntax}; the corpus mutates YAML text"
         else:
             reached.append(fmt)
@@ -2439,13 +2446,13 @@ def plan(root: Path, formats: list[Format], cases: list[Case], harness: dict[str
     swept: dict[str, dict[str, Case]] = {case.id: {} for case in cases}
     for fmt in reached:
         text = prepare_example((root / str(fmt.example)).read_text(encoding="utf-8"), fmt, {})
-        if fmt.passive_report:
+        if fmt.bounded_json:
             try:
                 json.loads(text)
             except ValueError:
-                raise HarnessError(f"{fmt.id}: the passive report example is not JSON") from None
+                raise HarnessError(f"{fmt.id}: the example is not JSON") from None
         for case in cases:
-            if fmt.passive_report and case.id in PASSIVE_REPORT_CASES:
+            if fmt.passive_report and case.id in JSON_CASES:
                 case = dataclasses.replace(
                     case, args=[*case.args, "--deny-warnings"], human=case.id == INTEGER_BOUNDARY_SWEEP,
                 )
@@ -2457,8 +2464,8 @@ def plan(root: Path, formats: list[Format], cases: list[Case], harness: dict[str
                 except NotApplicable as error:
                     why = str(error)
             if why is not None:
-                if fmt.passive_report and case.id in PASSIVE_REPORT_CASES:
-                    raise HarnessError(f"{fmt.id}: passive report must exercise {case.id}: {why}")
+                if fmt.bounded_json and case.id in JSON_CASES:
+                    raise HarnessError(f"{fmt.id}: JSON check must exercise {case.id}: {why}")
                 inapplicable[(fmt.id, case.id)] = why
             elif case.operation == SWEEP:
                 for variant in variants:
@@ -2495,8 +2502,8 @@ def validate_ids(
     format_ids = {fmt.id for fmt in formats}
     case_ids = {case.id for case in cases}
     passive = {fmt.id for fmt in formats if fmt.passive_report}
-    if passive and not PASSIVE_REPORT_CASES <= case_ids:
-        raise HarnessError("the corpus needs the baseline and integer boundary sweep for passive reports")
+    if any(fmt.bounded_json for fmt in formats) and not JSON_CASES <= case_ids:
+        raise HarnessError("the corpus needs the baseline and integer boundary sweep for bounded JSON")
     for format_id in harness:
         if only_formats is not None and format_id not in only_formats:
             continue
