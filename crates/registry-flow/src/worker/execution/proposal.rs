@@ -550,4 +550,129 @@ mod tests {
         let mismatched = json!({"key":"other","prevented":true});
         assert!(outcome(&req, &claim.proof, &mismatched, &json!({})).is_err());
     }
+
+    // Only the correlation protocol is under test. Exercise the actual
+    // migration with synthetic protected requests, never an owner endpoint.
+    #[cfg(feature = "postgres-test")]
+    #[tokio::test]
+    async fn early_delivery_requires_the_original_receipt_in_the_ledger() -> Result<()> {
+        let url = std::env::var("FLOW_TEST_DATABASE_URL").expect("dedicated local test database");
+        let db = Database::local(&url).await?;
+        db.migrate().await?;
+        let mut client = db.client().await?;
+        let package = Package {
+            institution: "test".into(),
+            project: "records".into(),
+            version: "2".into(),
+            package_digest: "example".into(),
+            bytes: vec![],
+            bindings: BTreeMap::new(),
+        };
+        for prevent in [false, true] {
+            let tx = client.transaction().await?;
+            let (req, op) = submit();
+            let receipt_id = Uuid::new_v4();
+            let activation = Uuid::new_v4();
+            let event = hint();
+            // The original run belongs to a prior version. Neither its
+            // actor nor its receipt may be replaced by the hook caller.
+            tx.execute(
+                "INSERT INTO flow_activations
+                    (activation_id,apply_order,package_digest,database_id,plan_kind,applied_at,
+                     backup_references,role_mode,posture,runtime_role)
+                 VALUES ($1,1,'example','test','example',now(),'{}','test','local','test')",
+                &[&activation],
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO flow_packages
+                    (activation_id,institution,project,version,binding_revision,package,bindings,closed)
+                 VALUES ($1,'test','records','1','binding','example','{}',true)", &[&activation],
+            ).await?;
+            tx.execute(
+                "INSERT INTO flow_runs
+                    (run_id,admission_key,request_digest,input_digest,admission_receipt,
+                     activation_id,trigger_id,source_key,input,engine_version,interpreter_version)
+                 VALUES ($1,'original','request','input',$2,$3,'filing','clerk','{}',$4,$5)",
+                &[
+                    &req.run,
+                    &receipt_id,
+                    &activation,
+                    &ENGINE_VERSION,
+                    &INTERPRETER_VERSION_V2,
+                ],
+            )
+            .await?;
+            let request = serde_json::to_value(&req)?;
+            tx.execute(
+                "INSERT INTO flow_effects
+                    (run_id,step,operation_key,request_digest,request,kind,phase,recovery_until,
+                     occurrence_id,first_handed_at)
+                 VALUES ($1,$2,$3,$4,$5,'other','unknown',now()+interval '1 hour',$2,now())",
+                &[
+                    &req.run,
+                    &req.step,
+                    &req.operation_key,
+                    &digest(&request)?,
+                    &request,
+                ],
+            )
+            .await?;
+            let matches = || correlate(&tx, &package, &event, OWNER, "filing", "signed");
+            assert!(matches!(matches().await?, Correlation::None));
+            reserve(&tx, &req, &op, SOURCE).await?;
+            assert_eq!(reserve(&tx, &req, &op, SOURCE).await, Err(Error::Conflict));
+            let mut changed = hint();
+            changed.revision += 1;
+            assert!(matches!(
+                correlate(&tx, &package, &changed, OWNER, "filing", "signed").await,
+                Err(Error::Conflict)
+            ));
+            for _ in 0..2 {
+                assert!(matches!(matches().await?, Correlation::Pending));
+            }
+            changed = hint();
+            changed.digest = "changed".into();
+            assert!(matches!(
+                correlate(&tx, &package, &changed, OWNER, "filing", "signed").await,
+                Err(Error::Conflict)
+            ));
+            if prevent {
+                let proof = json!({"key":req.operation_key,"prevented":true});
+                record(&tx, &req, &proof, &json!({})).await?;
+                assert!(matches!(matches().await?, Correlation::None));
+            } else {
+                let (evidence, output) = receipt(&req);
+                let mut other = req.clone();
+                other.operation_key = "other".into();
+                assert_eq!(
+                    record(&tx, &other, &evidence, &output).await,
+                    Err(Error::Conflict)
+                );
+                record(&tx, &req, &evidence, &output).await?;
+                tx.execute(
+                    "UPDATE flow_effects SET phase='confirmed',disposition='committed',
+                     evidence=$2,output=$3 WHERE run_id=$1",
+                    &[&req.run, &evidence, &output],
+                )
+                .await?;
+                for _ in 0..2 {
+                    let Correlation::Proven(admission) = matches().await? else {
+                        panic!("expected the original admission")
+                    };
+                    assert_eq!(admission.run, req.run);
+                    assert_eq!(admission.receipt, receipt_id);
+                    assert_eq!(admission.version, "1");
+                }
+                let mut wrong = hint();
+                wrong.effect_digest = Some(sha256_uri(b"other"));
+                assert!(matches!(
+                    correlate(&tx, &package, &wrong, OWNER, "filing", "signed").await,
+                    Err(Error::Conflict)
+                ));
+            }
+            tx.rollback().await?;
+        }
+        Ok(())
+    }
 }
