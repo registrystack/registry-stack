@@ -235,6 +235,163 @@ async fn changed_address_notifies_once_without_disclosing_the_address() {
     service.finish().await;
 }
 
+// Pin the consumer's independently computed canonical v1 descriptors.
+// The replacement form adds previousRevision = "replacesRevision".
+const FILING: &str = "sha256:6fe5a53e46d12566034dfb585be1dd3007abfe07d5c9ed863cca563abdb78fd0";
+const REPLACEMENT: &str = "sha256:d64149c66218eecf9a21f5b8eb1a83337cf7a80fa10e2bcd294d01863da7013b";
+
+async fn filing_digests(client: &BaseRegistryClient, profile: &str) -> Vec<String> {
+    let contract = client.registry_contract(Some(profile)).await.unwrap().value;
+    let get = contract
+        .operations()
+        .iter()
+        .find(|op| {
+            op.source_record_type() == "application"
+                && op.access_profile() == profile
+                && matches!(op.kind(), registry_breg_client::BRegOperationKind::Get)
+        })
+        .unwrap();
+    get.trusted_filing_digests().to_vec()
+}
+
+#[tokio::test]
+async fn correction_predecessor_requires_a_trusted_writer_and_visible_field() {
+    let source = std::str::from_utf8(EVENTS).unwrap();
+    for variant in [
+        source.replacen(
+            "operations: [get]",
+            "operations: [get, patch]\n          writableFields: [replaces-revision]",
+            1,
+        ),
+        source.replace(
+            "status: {value: withdrawn}",
+            "status: {value: withdrawn}\n            replaces-revision: {fromSystem: previous-revision}",
+        ),
+        source.replace(
+            "replaces-revision: {fromSystem: previous-revision}",
+            "replaces-revision: {value: 2}",
+        ),
+        source.replace(
+            "submitter-subject, replaces-revision]",
+            "submitter-subject]",
+        ),
+    ] {
+        assert_ne!(variant, source);
+        let service = Submission::start(variant.as_bytes(), "submissions", |service| service).await;
+        let worker = service.client("permit-worker", "worker", "registry:events:read");
+        assert_eq!(filing_digests(&worker, "permit_review").await, [FILING]);
+        service.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn correction_predecessor_is_the_locked_revision_and_only_one_successor_wins() {
+    let service = Submission::start(EVENTS, "submissions", |service| service).await;
+    let clerk = service.client("counter", "clerk-8", "registry:events:file");
+    let worker = service.client("permit-worker", "worker", "registry:events:read");
+    let view = BRegRecordOptions::default()
+        .access_profile("permit_review")
+        .unwrap();
+    assert!(filing_digests(&clerk, "counter").await.is_empty());
+    let draft = invoke(
+        &clerk,
+        "save_draft",
+        json!({"venue":"Hall","day":"2027-05-04"}),
+    )
+    .await;
+    let id = draft.results()["application"]
+        .record_identifier()
+        .to_string();
+    invoke(
+        &clerk,
+        "submit_application",
+        json!({"applicationId":id,"venue":"Hall","day":"2027-05-04"}),
+    )
+    .await;
+    let initial = worker
+        .get_record("applications", &id, &view)
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(initial.revision_id, "2");
+    assert_eq!(
+        initial.domain_data.get("replacesRevision"),
+        Some(&Value::Null)
+    );
+    let contract = clerk
+        .registry_contract(Some("counter"))
+        .await
+        .unwrap()
+        .value;
+    let binding = contract
+        .select_action("resubmit_application", "counter")
+        .unwrap();
+    let target = BRegActionTargetConditionsRequest::new(
+        &binding,
+        json!({"applicationId":id}).as_object().unwrap().clone(),
+    )
+    .unwrap();
+    let conditions = clerk
+        .action_target_conditions(&binding, &target)
+        .await
+        .unwrap()
+        .value;
+    let request = |venue| {
+        BRegActionInvocationRequest::new(
+            &binding,
+            json!({"applicationId":id,"venue":venue,"day":"2027-05-05"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            Some(&conditions),
+        )
+        .unwrap()
+    };
+    let (a, b) = (request("East Hall"), request("West Hall"));
+    let (a_key, b_key) = (key(), key());
+    let (left, right) = tokio::join!(
+        clerk.invoke_action(&binding, &a, &a_key),
+        clerk.invoke_action(&binding, &b, &b_key)
+    );
+    let (winner, loser, stale, stale_key, venue) = match (left, right) {
+        (Ok(ok), Err(err)) => (ok.value, err, &b, &b_key, "East Hall"),
+        (Err(err), Ok(ok)) => (ok.value, err, &a, &a_key, "West Hall"),
+        _ => panic!("a single successor must commit"),
+    };
+    assert_eq!(winner.results()["application"].revision(), 3);
+    assert_eq!(loser.status(), Some(412));
+    assert_eq!(
+        clerk
+            .invoke_action(&binding, stale, stale_key)
+            .await
+            .unwrap_err()
+            .status(),
+        Some(412)
+    );
+    let current = worker
+        .get_record("applications", &id, &view)
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(current.revision_id, "3");
+    assert_eq!(current.domain_data["venue"], venue);
+    assert_eq!(current.domain_data["replacesRevision"], 2);
+    for field in [
+        "submitterIssuer",
+        "submitterClaim",
+        "submitterSubject",
+        "firstSubmittedAt",
+    ] {
+        assert_eq!(current.domain_data[field], initial.domain_data[field]);
+    }
+    assert_eq!(service.fixture.committed_events().await.len(), 2);
+    let descriptors = filing_digests(&worker, "permit_review").await;
+    service.finish().await;
+    assert_eq!(descriptors, [FILING, REPLACEMENT]);
+}
+
 #[tokio::test]
 async fn committed_submissions_capture_verified_identity_and_predecessor_once() {
     let service = Submission::start(EVENTS, "submissions", |service| service).await;
