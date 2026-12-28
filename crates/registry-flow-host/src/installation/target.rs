@@ -176,6 +176,11 @@ fn project(
     revision: &str,
     exports: &BTreeMap<String, FlowProvider>,
 ) -> Export<Target> {
+    if site.capability_version.is_none()
+        && (!site.schedules.is_empty() || site.allow_local_scripts.is_some())
+    {
+        return Err(failure(Error::Incompatible, "/capabilityVersion"));
+    }
     if site.work_limits.is_some() && site.capability_version.is_none() {
         return Err(failure(Error::Incompatible, "/workLimits"));
     }
@@ -273,7 +278,8 @@ fn project(
     let projected = json!({
         "apiVersion":target::API_VERSION,"kind":target::KIND,"build":env!("CARGO_PKG_VERSION"),
         "installationRevision":revision,"projectVersions":versions,
-        "capabilities":target::capabilities(site.capability_version,site.work_limits.as_ref().map(|v|v.budget())),
+        "capabilities":target::capabilities(site.capability_version,site.work_limits.as_ref().map(|v|v.budget()),site.allow_local_scripts.unwrap_or(true)),
+        "schedules":site.schedules.iter().map(|(id,g)|(id.as_str(),g.state)).collect::<BTreeMap<_,_>>(),
         "providers":providers,"hooks":hooks,"callerRoles":callers,"unresolved":unresolved
     });
     let bytes =

@@ -171,17 +171,14 @@ impl InstalledPlan {
         {
             return Err(Error::Incompatible);
         }
-        let calendars: BTreeSet<_> = plan
-            .composition
-            .iter()
-            .flat_map(|c| c.schedules.values().map(|s| s.id.as_str()))
-            .collect();
-        if calendars
-            .iter()
-            .any(|id| !deployment.schedules.contains_key(*id))
-            || deployment.schedules.iter().any(|(id, state)| {
-                *state != crate::schedule::State::Retired && !calendars.contains(id.as_str())
-            })
+        if !core::schedule::incompatible(
+            plan,
+            deployment
+                .schedules
+                .iter()
+                .map(|(id, state)| (id.as_str(), *state)),
+        )
+        .is_empty()
         {
             return Err(Error::Denied);
         }

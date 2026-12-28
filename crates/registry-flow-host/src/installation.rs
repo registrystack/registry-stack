@@ -31,7 +31,10 @@ pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
 pub struct Installation {
     pub capability_version: Option<BoundedU32<2, 2>>,
     pub work_limits: Option<WorkLimits>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub allow_local_scripts: Option<bool>,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub schedules: BTreeMap<LocalId, ScheduleGrant>,
     pub secret_providers: cfg::SecretProvidersConfig,
     pub providers: BTreeMap<LocalId, Provider>,
@@ -553,6 +556,12 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         json!({"$ref":"#/$defs/LocalId"});
     if envelope == ENVELOPE_V2 {
         let mut generator = schemars::SchemaGenerator::default();
+        doc["properties"]["schedules"] =
+            json!(generator.subschema_for::<BTreeMap<LocalId, ScheduleGrant>>());
+        doc["properties"]["schedules"]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
+        doc["properties"]["schedules"]["maxProperties"] =
+            json!(registry_flow_core::target::MAXIMUM_HOOKS);
+        doc["properties"]["allowLocalScripts"] = json!({"type":"boolean","default":true});
         doc["$defs"]["Variant"]["properties"]["external"] =
             json!(generator.subschema_for::<crate::external::Config>());
         doc["$defs"]

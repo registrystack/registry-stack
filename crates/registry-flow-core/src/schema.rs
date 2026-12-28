@@ -97,6 +97,8 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
                     | "sourceNames"
                     | "bounds"
                     | "deadlinesDays"
+                    | "scripts"
+                    | "scriptPins"
                     | "schedules"
                     | "schedulePreviews"
             ) {
@@ -243,6 +245,13 @@ fn document<T: JsonSchema>(
             json!(generator.subschema_for::<crate::Composition>());
         v["properties"]["schedulePreviews"] =
             json!(generator.subschema_for::<Index<crate::schedule::Preview>>());
+        v["$defs"]["Local"]["oneOf"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "type":"object","required":["script"],"additionalProperties":false,
+                "properties":{"script":{"$ref":"#/$defs/LocalId"}}
+            }));
         v["$defs"]["Decision"]["properties"]["table"] =
             json!(generator.subschema_for::<crate::decision::Table>());
         v["$defs"]["Rule"]["properties"]["outputs"] =

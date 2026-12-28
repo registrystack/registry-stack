@@ -264,7 +264,7 @@ fn composed_depth_includes_the_child_and_uses_the_checked_bounds() {
     let mut doc = target::example();
     doc["projectVersions"] = json!(["v1alpha2"]);
     doc["callerRoles"] = json!(["intake"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX));
+    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
     doc["providers"]["office"] = json!({"provider":"desk.incoming","expectedDigest":plan.provider_digests["office"],"operations":{}});
     let matched = check(&plan, &doc);
     assert_eq!(matched.status, Status::Match, "{matched:?}");
@@ -372,7 +372,7 @@ fn controls_are_checked_individually_in_child_processes() {
     let mut doc = target::example();
     doc["projectVersions"] = json!(["v1alpha2"]);
     doc["callerRoles"] = json!(["intake"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX));
+    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
     doc["providers"]["office"] = json!({"provider":"desk.incoming","expectedDigest":plan.provider_digests["office"],"operations":{}});
     let controls = doc["capabilities"]["controls"]
         .as_array_mut()
@@ -404,7 +404,7 @@ fn a_scheduled_start_needs_its_grant_and_an_ended_schedule_is_not_an_extra_trigg
     let mut doc = target::example();
     doc["projectVersions"] = json!(["v1alpha2"]);
     doc["callerRoles"] = json!(["clerk"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX));
+    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
     let missing = check(&plan, &doc);
     assert!(missing
         .findings

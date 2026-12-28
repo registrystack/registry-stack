@@ -176,7 +176,11 @@ impl Site {
         envelope: cfg::RuntimeEnvelope,
         loaded: cfg::LoadedRuntimeConfig<Installation>,
     ) -> Result<Self> {
-        if envelope == ENVELOPE_V2 && loaded.config.capability_version.is_none() {
+        if envelope == ENVELOPE_V2 && loaded.config.capability_version.is_none()
+            || envelope != ENVELOPE_V2
+                && (!loaded.config.schedules.is_empty()
+                    || loaded.config.allow_local_scripts.is_some())
+        {
             return Err(Error::Incompatible);
         }
         // External connections and ordinary product bearer credentials are

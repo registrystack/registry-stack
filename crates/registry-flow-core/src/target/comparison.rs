@@ -412,6 +412,21 @@ impl Comparison {
                 "Add an independently admitted process.",
             );
         }
+        for id in crate::schedule::incompatible(
+            plan,
+            target
+                .schedules
+                .iter()
+                .map(|(id, state)| (id.as_str(), *state)),
+        ) {
+            self.mismatch(
+                Requirement::Trigger,
+                None,
+                None,
+                &format!("schedules.{id}"),
+                ASK,
+            );
+        }
         for (process, _) in target
             .hooks
             .iter()

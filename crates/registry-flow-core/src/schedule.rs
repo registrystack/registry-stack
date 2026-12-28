@@ -10,6 +10,47 @@ use registry_platform_yaml::{BoundedU32, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// An operator grant on a stable schedule ID. Omission never enables a start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Enabled,
+    Paused,
+    Retired,
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::Paused => "paused",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+/// Missing grants and non-retired extras are incompatible both offline and at activation.
+/// Pausing an existing schedule is an operator action, never a request to drop its cursor.
+pub fn incompatible<'a>(
+    plan: &'a crate::Plan,
+    grants: impl Iterator<Item = (&'a str, State)>,
+) -> Vec<&'a str> {
+    let mut configured: std::collections::BTreeMap<_, _> = grants.collect();
+    let mut mismatches = Vec::new();
+    for schedule in plan.composition.iter().flat_map(|c| c.schedules.values()) {
+        if configured.remove(schedule.id.as_str()).is_none() {
+            mismatches.push(schedule.id.as_str());
+        }
+    }
+    mismatches.extend(
+        configured
+            .into_iter()
+            .filter_map(|(id, state)| (state != State::Retired).then_some(id)),
+    );
+    mismatches
+}
+
 /// Compare the installed pin to this revision before calculating new slots.
 /// A recorded occurrence keeps its original instant and offset on replay.
 pub const RULES_REVISION: &str = chrono_tz::IANA_TZDB_VERSION;

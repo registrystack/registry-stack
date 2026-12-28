@@ -9,7 +9,6 @@ use crate::{
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use deadpool_postgres::Transaction;
 use registry_flow_core::schedule::{Due, Schedule, Slot, RULES_REVISION};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio_postgres::Row;
@@ -17,25 +16,7 @@ use uuid::Uuid;
 
 const PAGE: usize = 64;
 
-/// An operator grant on a stable schedule ID. Omission never enables a start.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum State {
-    Enabled,
-    Paused,
-    Retired,
-}
-
-impl State {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Enabled => "enabled",
-            Self::Paused => "paused",
-            Self::Retired => "retired",
-        }
-    }
-}
+pub use registry_flow_core::schedule::State;
 
 fn page(
     schedule: &Schedule,

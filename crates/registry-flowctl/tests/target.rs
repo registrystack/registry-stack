@@ -64,8 +64,11 @@ fn nested_demand_and_revision_findings_are_shared_and_explained() {
     let mut snapshot = target::example();
     snapshot["projectVersions"] = json!(["v1alpha2"]);
     snapshot["callerRoles"] = json!(["intake"]);
-    snapshot["capabilities"] =
-        target::capabilities(plan.capability_version, Some(registry_flow_core::Work::MAX));
+    snapshot["capabilities"] = target::capabilities(
+        plan.capability_version,
+        Some(registry_flow_core::Work::MAX),
+        true,
+    );
     snapshot["providers"]["office"] = json!({
         "provider":"desk.incoming", "expectedDigest":plan.provider_digests["office"], "operations":{}
     });

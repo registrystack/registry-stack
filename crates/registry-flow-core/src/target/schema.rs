@@ -23,6 +23,7 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     for (path, count) in [
         ("/properties/providers", MAXIMUM_PROVIDERS),
         ("/properties/hooks", MAXIMUM_HOOKS),
+        ("/properties/schedules", MAXIMUM_HOOKS),
         ("/$defs/Provider/properties/operations", MAXIMUM_OPERATIONS),
     ] {
         let map = doc.pointer_mut(path).expect("target map");
@@ -35,7 +36,7 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         .expect("activity list")
         .push(json!(crate::Activity::CallExternal));
     defs["Capabilities"]["properties"]["controls"]["maxItems"] =
-        json!(Control::installed(true).len());
+        json!(Control::installed(true, true).len());
     defs["Provider"]["properties"]["provider"] =
         json!({"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}[.][a-z][a-z0-9_-]{0,63}$"});
     let variants = &mut defs["Grant"]["properties"]["variants"];

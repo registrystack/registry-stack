@@ -46,6 +46,11 @@ pub fn read(bytes: &[u8]) -> Result<Target, Errors> {
         "/providers",
         refresh,
     );
+    check(
+        target.schedules.len() <= MAXIMUM_HOOKS,
+        "/schedules",
+        refresh,
+    );
     check(target.hooks.len() <= MAXIMUM_HOOKS, "/hooks", refresh);
     check(
         target.caller_roles.len() <= MAXIMUM_ROLES,
@@ -59,7 +64,10 @@ pub fn read(bytes: &[u8]) -> Result<Target, Errors> {
     );
     check(
         target.capabilities.capability_version.get() == 2
-            || target.capabilities.work.is_none() && target.capabilities.execution.is_none(),
+            || target.capabilities.work.is_none()
+                && target.capabilities.execution.is_none()
+                && target.schedules.is_empty()
+                && !target.capabilities.controls.contains(&Control::LocalScript),
         "/capabilities",
         "Omit the extended limits for the scalar capability version.",
     );
