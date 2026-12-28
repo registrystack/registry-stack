@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_flow_delivery::{documents::Status, notices::Progress};
+use registry_flow_delivery::{
+    documents::Status,
+    notices::{Notice, Progress},
+};
 use registry_messaging_client::MessageStatus;
 use serde::de::DeserializeOwned;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -44,6 +50,21 @@ struct Issued {
 }
 
 impl Trace {
+    // Flow may have crashed between journalling Messaging's receipt and
+    // committing the corresponding acceptance. Neither may be overwritten.
+    fn prevented(
+        &self,
+        notice: &Notice<'_>,
+        accepted: Option<&Acceptance>,
+        recorded: Option<&Value>,
+    ) -> Result<Observation> {
+        require(accepted.is_none() && recorded.is_none())?;
+        Ok(Observation::Closed {
+            evidence: json!({"prevented":true, "key":self.key, "messageKey":notice.key(),
+                "requestDigest":notice.digest()}),
+        })
+    }
+
     fn confirm<T: Serialize>(self, receipt: T, output: Value) -> Result<Observation> {
         Ok(Observation::Confirmed {
             output,
@@ -229,11 +250,19 @@ impl Delivery {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
+        let close = mode == Mode::Close
+            && matches!(
+                self.task,
+                Task::Message {
+                    correction: Some(_),
+                    ..
+                }
+            );
         require(
             r.protected.get("prepared").is_some()
-                && matches!(mode, Mode::Dispatch | Mode::Lookup)
+                && (matches!(mode, Mode::Dispatch | Mode::Lookup) || close)
                 && (accepted.is_none()
-                    || mode == Mode::Lookup
+                    || (mode == Mode::Lookup || close)
                         && matches!(
                             self.task,
                             Task::Message {
@@ -491,10 +520,21 @@ impl Delivery {
                     }
                     receipt
                 } else {
-                    let receipt = sender
-                        .exchange(&notice, &bearer, exchange, check)
-                        .await
-                        .map_err(failure)?;
+                    let receipt = if close {
+                        require(accepted.is_none_or(|a| a.binding["trace"] == json!(trace)))?;
+                        // Settle the original key. A missing lookup cannot prove prevention.
+                        let Some(receipt) = sender.settle(&notice, &bearer).await.map_err(failure)?
+                        else {
+                            return trace.prevented(&notice, accepted, None);
+                        };
+                        require(accepted.is_none_or(|a| a.binding["receipt"] == json!(receipt)))?;
+                        receipt
+                    } else {
+                        sender
+                            .exchange(&notice, &bearer, exchange, check)
+                            .await
+                            .map_err(failure)?
+                    };
                     journal
                         .record(notice.key(), notice.digest(), &receipt)
                         .await
