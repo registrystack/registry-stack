@@ -529,3 +529,6 @@ fn project(rule: &ReadResponse, mime: Option<&str>, body: &[u8], output: &mut Va
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod direct;
+pub(crate) use direct::install;
