@@ -542,13 +542,7 @@ fn only_a_checked_by_key_decision_can_return_and_never_its_receipt_or_result() {
 #[test]
 fn returned_decision_releases_only_the_original_outcome_time_and_selected_public_reason() {
     let (mut config, _) = returning();
-    let (values, mut proof) = filing();
-    proof["workId"] = json!(Uuid::new_v4());
-    proof["round"] = json!(1);
-    proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"inspect"});
-    let request = config
-        .body("inspect", "owner-key", None, &values, &proof, "source")
-        .unwrap();
+    let request = body("inspect", None);
     let receipt = acceptance(&config, &request);
     let mut result = ReviewResult {
         request_id: receipt.accepted.request_id,
@@ -559,14 +553,14 @@ fn returned_decision_releases_only_the_original_outcome_time_and_selected_public
         submission_digest: receipt.accepted.submission_digest.clone(),
         outcome: Some("revise".into()),
         public_reason: Some("Confirm the date.".into()),
-        result: Some(json!({"private":"internal decision","fields":["day"]})),
+        result: Some(corrections()),
         completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
         available_until: receipt.recovery_deadline,
     };
     check_result(&receipt, &result).unwrap();
     config
         .results
-        .insert("private".parse().unwrap(), "raw".parse().unwrap());
+        .insert("corrections".parse().unwrap(), "raw".parse().unwrap());
     let mut expected = json!({"status":"changes-requested","response":"revise",
         "answeredAt":"2026-03-15T10:00:45Z","message":"Confirm the date."});
     assert_eq!(config.project(&result).unwrap(), expected);
@@ -583,15 +577,33 @@ fn returned_decision_releases_only_the_original_outcome_time_and_selected_public
     );
 }
 
-#[test]
-fn returned_result_is_bound_to_the_casework_policy_and_its_release_rule() {
+fn corrections() -> Value {
+    json!({"version":1,"corrections":[{"code":"day","instruction":"Correct the date.","example":"2027-06-02"}]})
+}
+
+fn return_policy(rule: &str) -> ReviewPolicyClosure {
     let mut project = registry_platform_yaml::Reader::new("casework.yaml")
         .scan(include_bytes!(
-            "../../../../products/casework/examples/municipal-review/casework.yaml"
+            "../../../../products/casework/fixtures/formal-return/casework.yaml"
         ))
         .unwrap()
         .unwrap()
         .to_json_value();
+    let definition = &mut project["reviewPolicies"]["application"];
+    definition["outcomes"]["revise"]["publicReason"] = json!(rule);
+    if rule != "none" {
+        definition["outcomes"]["revise"]["maximumPublicReasonLength"] = json!(4);
+    }
+    let mut policy = definition.clone();
+    policy["id"] = json!("application");
+    let policy: registry_casework_client::ReviewPolicy = serde_json::from_value(policy).unwrap();
+    policy
+        .compile(&serde_json::from_value(project).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn returned_result_is_bound_to_the_casework_policy_and_its_release_rule() {
     for (rule, reason, valid) in [
         ("required", Some("Date"), true),
         ("required", None, false),
@@ -599,19 +611,7 @@ fn returned_result_is_bound_to_the_casework_policy_and_its_release_rule() {
         ("none", Some("Date"), false),
         ("required", Some("Dates"), false),
     ] {
-        let definition = &mut project["reviewPolicies"]["street_event"];
-        definition["outcomes"]["revise"] = json!({"label":"Return for correction",
-            "settlement":"changes-requested","reasonRequired":true,"publicReason":rule});
-        if rule != "none" {
-            definition["outcomes"]["revise"]["maximumPublicReasonLength"] = json!(4);
-        }
-        let mut policy = definition.clone();
-        policy["id"] = json!("street_event");
-        let policy: registry_casework_client::ReviewPolicy =
-            serde_json::from_value(policy).unwrap();
-        let policy = policy
-            .compile(&serde_json::from_value(project.clone()).unwrap())
-            .unwrap();
+        let policy = return_policy(rule);
         let mut receipt = acceptance(&configuration(), &body("inspect", None));
         receipt.accepted.policy = policy.binding();
         let mut result = ReviewResult {
@@ -623,7 +623,7 @@ fn returned_result_is_bound_to_the_casework_policy_and_its_release_rule() {
             submission_digest: receipt.accepted.submission_digest.clone(),
             outcome: Some("revise".into()),
             public_reason: reason.map(str::to_owned),
-            result: None,
+            result: Some(corrections()),
             completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
             available_until: receipt.recovery_deadline,
         };
@@ -635,8 +635,144 @@ fn returned_result_is_bound_to_the_casework_policy_and_its_release_rule() {
         result.outcome = Some("rejected".into());
         assert!(dispatch::verify_release(&policy, &receipt, &result).is_err());
         result.outcome = Some("revise".into());
+        for field in ["code", "instruction", "example"] {
+            let mut list = corrections();
+            list["corrections"][0][field] = json!("unapproved");
+            result.result = Some(list);
+            assert!(dispatch::verify_release(&policy, &receipt, &result).is_err());
+        }
+        result.result = None;
+        assert!(dispatch::verify_release(&policy, &receipt, &result).is_err());
+        result.result = Some(corrections());
         result.result_id = Uuid::nil();
         assert!(dispatch::verify_release(&policy, &receipt, &result).is_err());
+    }
+}
+
+#[test]
+fn returned_work_binds_the_original_case_across_a_renamed_step() {
+    let policy = return_policy("optional");
+    let (mut config, _) = returning();
+    config.policy = serde_json::from_value(json!(policy.binding())).unwrap();
+    config.display =
+        serde_json::from_value(json!({"venue":"venue","day":"day","category":"category"})).unwrap();
+    let (_, mut proof) = filing();
+    proof["workId"] = json!(Uuid::new_v4());
+    proof["process"] = json!("service");
+    proof["procedure"] = json!("service");
+    proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"inspect"});
+    proof["requesterReference"] = json!("first-key");
+    proof["round"] = json!(1);
+    proof["returnReview"] = json!({"version":1});
+    proof["producer"] = json!({"source":"urn:water","eventId":"first","eventType":"filed",
+        "schema":"v1","objectType":"well","reference":"signed","revision":9,
+        "digest": ContentDigest::for_bytes(b"event"),"predecessor":"firstSubmission"});
+    let fields = |proof: &mut Value, day: &str| {
+        let revision = proof["producer"]["revision"].as_u64().unwrap();
+        let e = &mut proof["steps"]["load"]["evidence"];
+        e["facts"] = json!({"venue":"Town hall","day":day,"category":"event"});
+        e["revision"] = json!(revision);
+        e["filingDigest"] = json!(ContentDigest::for_bytes(b"selection"));
+        e["submission"]["subject"]["version"] = json!(revision.to_string());
+        e["submission"]["subject"]["digest"] = json!(crate::register::subject_digest(
+            e["recordId"].as_str().unwrap(),
+            revision,
+            &e["facts"]
+        )
+        .unwrap());
+        let mut values = e["facts"].clone();
+        values["sourceHandle"] = json!(digest(&e["submission"]).unwrap());
+        proof["initiator"] = json!(digest(&e["submission"]["initiator"]).unwrap());
+        values
+    };
+    let values = fields(&mut proof, "2027-06-01");
+    let first = config
+        .body("inspect", "first-key", None, &values, &proof, "source")
+        .unwrap();
+    returns::validate(&policy, &first, &proof).unwrap();
+    assert!(config
+        .body("inspect", "different", None, &values, &proof, "source")
+        .is_err());
+    let receipt = acceptance(&config, &first);
+    let result = ReviewResult {
+        request_id: receipt.accepted.request_id,
+        result_id: Uuid::new_v4(),
+        status: ReviewResultStatus::ChangesRequested,
+        subject: receipt.accepted.subject.clone(),
+        policy: policy.binding(),
+        submission_digest: receipt.accepted.submission_digest.clone(),
+        outcome: Some("revise".into()),
+        public_reason: None,
+        result: Some(corrections()),
+        completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
+        available_until: receipt.recovery_deadline,
+    };
+    let prior = json!({"procedure":"service","occurrence":proof["occurrence"],"operationKey":"first-key",
+        "workId":proof["workId"],"round":1,"requesterReference":"first-key","returnReview":proof["returnReview"],
+        "acceptance":{"binding":{"receipt":receipt}},"evidence":{"request":first,"result":result}});
+    proof["returnPredecessor"] = prior;
+    proof["returnReview"]["previous"] = json!({"requestId":result.request_id,
+        "resultId":result.result_id,"submissionDigest":result.submission_digest,"subject":result.subject});
+    proof["round"] = json!(2);
+    proof["occurrence"] = json!({"run":Uuid::new_v4(),"scope":[],"step":"renewed"});
+    proof["producer"]["revision"] = json!(10);
+    proof["producer"]["predecessor"] = json!({"revision":9});
+    let values = fields(&mut proof, "2027-06-02");
+    let submit = |values: &Value, proof: &Value| {
+        let body = config.body("renewed", "next-key", None, values, proof, "source")?;
+        returns::validate(&policy, &body, proof)?;
+        Ok::<_, Error>(body)
+    };
+    let next = submit(&values, &proof).unwrap();
+    assert_eq!(json!(next)["workId"], proof["workId"]);
+    assert_eq!(next.request().requester_reference, "first-key");
+    assert_eq!(next.request().work.as_ref().unwrap().round, 2);
+    let retained = json!({"procedure":"service","occurrence":proof["occurrence"],"operationKey":"next-key",
+        "workId":proof["workId"],"round":2,"requesterReference":"first-key","returnReview":proof["returnReview"],
+        "evidence":{"request":next}});
+    Body::prior(&retained).unwrap();
+    assert!(config
+        .body("renewed", "first-key", None, &values, &proof, "source")
+        .is_err());
+    assert!(config
+        .body("renewed", "next-key", Some(60), &values, &proof, "source")
+        .is_err());
+    for (path, value) in [
+        ("/workId", json!(Uuid::new_v4())),
+        ("/round", json!(3)),
+        ("/requesterReference", json!("next-key")),
+        ("/producer/predecessor/revision", json!(8)),
+        ("/returnReview/version", json!(2)),
+        ("/returnReview/previous/resultId", json!(Uuid::new_v4())),
+        ("/returnPredecessor", Value::Null),
+        (
+            "/returnPredecessor/evidence/result/requestId",
+            json!(Uuid::new_v4()),
+        ),
+        (
+            "/returnPredecessor/evidence/result/result/corrections/0/instruction",
+            json!("private"),
+        ),
+        (
+            "/returnPredecessor/acceptance/binding/receipt/accepted/submissionDigest",
+            json!(ContentDigest::for_bytes(b"other")),
+        ),
+        ("/steps/load/evidence/facts/day", json!("2027-06-03")),
+    ] {
+        let mut changed = proof.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(submit(&values, &changed).is_err(), "{path}");
+    }
+    for (path, value) in [
+        ("/initiator/subject", "other"),
+        ("/firstSubmittedAt", "2026-03-14T08:30:01Z"),
+    ] {
+        let mut changed = proof.clone();
+        *changed["steps"]["load"]["evidence"]["submission"]
+            .pointer_mut(path)
+            .unwrap() = json!(value);
+        let values = fields(&mut changed, "2027-06-02");
+        assert!(submit(&values, &changed).is_err(), "{path}");
     }
 }
 
