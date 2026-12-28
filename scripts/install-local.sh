@@ -52,7 +52,10 @@ while [ "$#" -gt 0 ]; do
 		--only)
 			case "$2" in
 			flow | flow-checker) only="$2" ;;
-			*) printf '%s\n' 'Use --only flow or --only flow-checker.' >&2; exit 2 ;;
+			*)
+				printf '%s\n' 'Use --only flow or --only flow-checker.' >&2
+				exit 2
+				;;
 			esac
 			;;
 		esac
@@ -74,11 +77,14 @@ case "$profile" in
 dev) target_subdir="debug" ;;
 *) target_subdir="$profile" ;;
 esac
-bin_dir="$repo_root/target/$target_subdir"
-
 cd "$repo_root"
 
 if [ -n "$only" ]; then
+	target_dir="${CARGO_TARGET_DIR:-$repo_root/target}"
+	if [[ "$target_dir" != /* ]]; then
+		target_dir="$repo_root/$target_dir"
+	fi
+	bin_dir="$target_dir/$target_subdir"
 	binaries=(flow)
 	if [ "$only" = flow ]; then
 		binaries+=(flow-runtime flow-host)
@@ -92,15 +98,20 @@ if [ -n "$only" ]; then
 			fi
 		fi
 	done
-	cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
+	cargo build --locked --profile "$profile" --target-dir "$target_dir" \
 		-p registry-flowctl --bin flow
 	if [ "$only" = flow ]; then
-		cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
+		build=(cargo build)
+		if [[ $(uname -s) == Darwin ]]; then
+			build=(python3 -B scripts/build_flow_local.py)
+		fi
+		"${build[@]}" --locked --profile "$profile" --target-dir "$target_dir" \
 			--manifest-path crates/registry-flow/Cargo.toml --bin flow-runtime
-		cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
+		"${build[@]}" --locked --profile "$profile" --target-dir "$target_dir" \
 			--manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --bin flow-host
 	fi
 else
+	bin_dir="$repo_root/target/$target_subdir"
 	binaries=(
 		breg
 		bregctl
