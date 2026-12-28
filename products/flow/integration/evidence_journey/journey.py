@@ -79,7 +79,7 @@ def assertions(args, root, stack, register, revision):
             assert profiles["check"] == config
             if installation:
                 offset = len(monitor.events)
-                admission = site.admit(installation, "check", filing)
+                admission = site.admit(installation, "check_evidence", filing)
                 if code == 503:
                     end = site.terminal(installation, admission, None, state="blocked")
                 else:

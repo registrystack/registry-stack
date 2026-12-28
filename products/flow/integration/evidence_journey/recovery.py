@@ -87,7 +87,7 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         return receipt
 
     with site.serve(live):
-        offer, request, created = accepted("offer", "offer", "offer", "offered")
+        offer, request, created = accepted("offer_credential", "offer", "offer", "offered")
         wallet.check_scope(created["handle"])
         assert wallet.action("claim", created["handle"])["issuerCalls"] == 0
         # The bearer exchange alone provides no issuer confirmation.
@@ -133,11 +133,11 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         confirmed(recovered["after"], "status", "suspended")
 
         wallet.action("revoked")
-        revoked = site.admit(live, "status", filing)
+        revoked = site.admit(live, "check_credential_status", filing)
         end = site.terminal(live, revoked, "status_revoked")
         confirmed(site.effects(live, revoked, filing, end)["status"], "status", "revoked")
 
-        withdrawal, request, pending = accepted("present", "present", "presentation", "pending")
+        withdrawal, request, pending = accepted("request_presentation", "present", "presentation", "pending")
         assert withdraw(live.host, withdrawal)["reason"] == "withdrawal-pending"
         wait_for(lambda: (request["key"], "prevent", pending) in relay.seen, 20)
         assert not live.host.status(withdrawal).get("receipt")
@@ -145,7 +145,7 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         end = site.terminal(live, withdrawal, "withdrawn", state="cancelled")
         confirmed(site.effects(live, withdrawal, filing, end)["present"], "presentation", "declined")
 
-        late, _, pending = accepted("present", "present", "presentation", "pending")
+        late, _, pending = accepted("request_presentation", "present", "presentation", "pending")
         end = site.terminal(live, late, "present_presentation_expired")
         expired = site.effects(live, late, filing, end)["present"]
         confirmed(expired, "presentation", "expired")

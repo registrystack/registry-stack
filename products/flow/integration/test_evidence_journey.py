@@ -4,13 +4,29 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from xml.etree import ElementTree
 
 from evidence_journey.journey import check_finding, check_recovery
 
 
 class EvidenceJourney(unittest.TestCase):
+    def test_evidence_processes_have_distinct_bpmn_ids(self):
+        from evidence_journey import project
+
+        profiles = {name: dict(selection=dict(purpose="check")) for name in project.OPERATIONS}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project.author(root, profiles)
+            files = list((root / "processes").glob("*.bpmn"))
+            self.assertEqual(len(files), len(profiles) + 1)  # Plus the status change during consent.
+            for path in files:
+                with self.subTest(file=path.name):
+                    ids = [node.attrib["id"] for node in ElementTree.parse(path).iter() if "id" in node.attrib]
+                    self.assertCountEqual(ids, set(ids))
+
     def test_a_negative_finding_is_not_absence_or_unavailability(self):
         now = datetime.now(timezone.utc)
         finding = dict(status="verified", answer=False, verifiedAt=now.isoformat(),

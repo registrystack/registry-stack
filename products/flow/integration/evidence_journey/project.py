@@ -98,7 +98,7 @@ def author(project, profiles):
         write(providers / (PROVIDER + ".json"), provider(PROVIDER, operations=operations))
     write(providers / (INTAKE + ".json"),
           provider(INTAKE, requests=dict(request=dict(version="1", fields=confirmed(INPUTS)))))
-    paths = {name: [(name, name)] for name in profiles} or {"filing": []}
+    paths = {OPERATIONS[name][0].replace("-", "_"): [(name, name)] for name in profiles} or {"filing": []}
     if "status" in profiles:
         paths["change"] = [("before", "status"), ("consent", "present"), ("after", "status")]
     processes = {}
