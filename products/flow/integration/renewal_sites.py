@@ -731,6 +731,7 @@ def exercise(args):
     loss = LostVisit() if scenario == "revisit" else None
     changed = scenario == "changed"
     amended = scenario == "revisit-amended"
+    sends = None
     if amended:
         # The existing passive observer forwards every Casework reply.
         from renewal_batches import Sends
@@ -835,6 +836,7 @@ def exercise(args):
                 assert (reserved, attempts, acceptance) == (due, 1, None)
                 [prior] = protected["roles"]["@previous"]
                 assert protected["steps"][prior]["evidence"]["result"] == results[-2][1]
+                assert sends is not None
                 assert len(sends.replies) == 4 and sends.replies[-1] == (key, 400, None, "request.invalid")
                 assert not ledger.execute("SELECT 1 FROM registry_flow.flow_effects WHERE run_id=%s "
                                           "AND kind='review'", (admission["run"],)).fetchall()

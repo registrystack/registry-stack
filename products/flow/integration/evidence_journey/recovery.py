@@ -200,7 +200,8 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         assert expired.output == {"status": "presentation-expired"}
         assert wallet.action("expired", pending["handle"]) == dict(operations=9, issuerCalls=1, offers=1)
         sends = Counter(k for k, mode, _ in relay.seen if mode == "create")
-        assert sends.pop(held.key) == 2 and len(sends) == 8 and set(sends.values()) == {1}
+        attempts = sends.pop(held.key)
+        assert attempts == 2 and len(sends) == 8 and set(sends.values()) == {1}
     print("Hosted wallet checks passed with 7 runs, 9 operations, 1 recovered offer, 1 recovered issuance receipt, "
           "1 recovered consumption, unavailable/current/suspended/revoked/not-checked status, "
           "1 withdrawal and 1 owner expiry.")

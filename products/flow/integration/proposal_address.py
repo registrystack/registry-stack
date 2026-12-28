@@ -321,6 +321,7 @@ def verify_notice(service, item, message, key):
 def owner_control(service, case, submitted):
     """Independent control through the owners. No Flow acceptance is implied."""
     request, ask = review(service, submitted)
+    application = None
     if case != "automatic":
         person = "applier" if case == "read-only" else "executor"
         ready = eligible(service, submitted, person)
@@ -328,7 +329,7 @@ def owner_control(service, case, submitted):
         assert manual_application(service, ready, person, lookup=True) == application
     item = applied(service, submitted, request, ask)
     if case != "automatic":
-        assert application == item["application"]["applicationId"]
+        assert application is not None and application == item["application"]["applicationId"]
     receipt = service.request("messaging", "/v1/messages", "messaging-case-system",
                               method="POST", key="notify", body=notice_body(item, "notify"),
                               expected=(201, 202))[1]
