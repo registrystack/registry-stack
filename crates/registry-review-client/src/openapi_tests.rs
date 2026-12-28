@@ -44,6 +44,8 @@ fn the_client_reads_every_published_answer() {
     let handoff = [
         REVIEW_REQUESTS_PATH,
         REVIEW_SUBMISSION_ACCEPTANCE_PATH,
+        REVIEW_SUBMISSION_CLOSE_PATH,
+        REVIEW_WORK_SUBMISSION_PATH,
         REVIEW_RESULTS_FEED_PATH,
         REVIEW_ASKS_FEED_PATH,
     ];
@@ -53,6 +55,7 @@ fn the_client_reads_every_published_answer() {
         &document,
         &[
             ("ReviewAcceptance", open::<ReviewAcceptance>()),
+            ("ReviewSubmissionClosure", open::<ReviewSubmissionClosure>()),
             ("ReviewAsk", open::<ReviewAsk>()),
             ("ReviewAskFeedPage", open::<ReviewAskFeedPage>()),
             (
