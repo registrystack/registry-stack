@@ -2849,6 +2849,7 @@ class CiChangesTest(unittest.TestCase):
 
     def test_coordinator_selects_its_runtime_consumers_and_postgres_proof(self) -> None:
         consumers = [
+            "registry-cli-docs",
             "registry-compact",
             "registry-coordinator",
             "registry-rstack",
