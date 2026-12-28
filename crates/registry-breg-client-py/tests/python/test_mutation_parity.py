@@ -563,6 +563,15 @@ class MutationParityTests(unittest.TestCase):
             )
         self.assertEqual(invalid.exception.kind, "invalid-request")
         self.assertEqual(len(self.requests), before)
+        with self.assertRaises(BaseRegistryClientError) as invalid:
+            self.client.invoke_action(
+                binding,
+                {"targetId": RECORD_ID, "legalName": "Renamed Ltd"},
+                "rename-unprepared",
+            )
+        self.assertEqual(invalid.exception.kind, "invalid-request")
+        self.assertIn("none were supplied", str(invalid.exception))
+        self.assertEqual(len(self.requests), before)
 
         conditions = self.client.action_target_conditions(binding, {"targetId": RECORD_ID})
         self.assertEqual(conditions.document, {"preconditions": {"targetId": {"ifMatch": ETAG}}})
