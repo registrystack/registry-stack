@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Maintenance of terminal data only, during the normal recovery sweep.
+//! A request key and its receipt remain bound even after content expires.
+
+use crate::{db::audit, engine::Ticket, model::digest, Database, Result};
+use duroxide::{Client, ClientError};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+impl Database {
+    pub(crate) async fn expire(&self, engine: &Client) -> Result<()> {
+        self.expire_payloads().await?;
+        self.expire_history(engine).await?;
+        self.client().await?.execute(
+            "DELETE FROM flow_audit_intents WHERE event_id IN (
+                SELECT a.event_id FROM flow_audit_intents a
+                JOIN flow_runs r ON r.run_id=a.run_id JOIN flow_retention p USING(activation_id)
+                WHERE r.ended_at IS NOT NULL AND r.reason IS DISTINCT FROM 'delivery-unknown'
+                  AND a.exported_at IS NOT NULL AND a.recorded_at+p.audit_seconds*interval '1 second'<=clock_timestamp()
+                ORDER BY a.recorded_at LIMIT 128)", &[]
+        ).await?;
+        Ok(())
+    }
+
+    async fn expire_payloads(&self) -> Result<()> {
+        let mut conn = self.client().await?;
+        let tx = conn.transaction().await?;
+        let due=tx.query(
+            "SELECT r.run_id FROM flow_runs r JOIN flow_retention p USING(activation_id)
+             WHERE r.ended_at IS NOT NULL AND r.payload_erased_at IS NULL
+               AND r.reason IS DISTINCT FROM 'delivery-unknown'
+               AND greatest(r.ended_at,r.checked_at)+p.payload_seconds*interval '1 second'<=clock_timestamp()
+             ORDER BY r.ended_at LIMIT 16 FOR UPDATE OF r SKIP LOCKED", &[]
+        ).await?;
+        for row in due {
+            let run: Uuid = row.get(0);
+            let effects = tx
+                .query(
+                    "SELECT step,acceptance,evidence,output FROM flow_effects WHERE run_id=$1",
+                    &[&run],
+                )
+                .await?;
+            for effect in effects {
+                let evidence = effect.get::<_, Option<Value>>("evidence");
+                let proof = match evidence {
+                    Some(value) => Some(json!({"digest":digest(&json!({
+                        "evidence":value,"acceptance":effect.get::<_,Option<Value>>("acceptance"),
+                        "output":effect.get::<_,Option<Value>>("output")
+                    }))?})),
+                    None => None,
+                };
+                tx.execute(
+                    "UPDATE flow_effects SET request='{}',acceptance=NULL,evidence=$3,output=NULL
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, &effect.get::<_, String>("step"), &proof],
+                )
+                .await?;
+            }
+            tx.execute(
+                "UPDATE flow_runs SET payload_erased_at=clock_timestamp(),input='{}',producer=NULL,
+                reference_key=NULL,output=NULL WHERE run_id=$1",
+                &[&run],
+            )
+            .await?;
+            audit(&tx, run, "payload-expired", "maintenance", json!({})).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn expire_history(&self, engine: &Client) -> Result<()> {
+        let due=self.client().await?.query(
+            "SELECT r.run_id,r.generation FROM flow_runs r JOIN flow_retention p USING(activation_id)
+             WHERE r.ended_at IS NOT NULL AND r.history_erased_at IS NULL
+               AND r.reason IS DISTINCT FROM 'delivery-unknown'
+               AND greatest(r.ended_at,r.checked_at)+p.history_seconds*interval '1 second'<=clock_timestamp()
+             ORDER BY r.ended_at LIMIT 16", &[]
+        ).await?;
+        'runs: for row in due {
+            let run: Uuid = row.get(0);
+            // Never force deletion of an active engine execution. No Flow
+            // transaction spans a provider call. Retrying a partial purge
+            // treats a previously erased generation as already accounted for.
+            for generation in 1..=row.get::<_, i64>(1) {
+                let instance = Ticket {
+                    run,
+                    generation,
+                    invocation: 1,
+                }
+                .instance();
+                match engine.delete_instance(&instance, false).await {
+                    Ok(_) | Err(ClientError::InstanceNotFound { .. }) => {}
+                    Err(ClientError::InstanceStillRunning { .. }) => continue 'runs,
+                    Err(_) => return Err(crate::Error::Unavailable),
+                }
+            }
+            let mut conn = self.client().await?;
+            let tx = conn.transaction().await?;
+            if tx
+                .execute(
+                    "UPDATE flow_runs SET history_erased_at=clock_timestamp()
+                WHERE run_id=$1 AND ended_at IS NOT NULL AND history_erased_at IS NULL",
+                    &[&run],
+                )
+                .await?
+                == 1
+            {
+                tx.execute(
+                    "DELETE FROM flow_activity_receipts WHERE run_id=$1",
+                    &[&run],
+                )
+                .await?;
+                tx.execute("DELETE FROM flow_signals WHERE run_id=$1", &[&run])
+                    .await?;
+                audit(&tx, run, "history-expired", "maintenance", json!({})).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+}

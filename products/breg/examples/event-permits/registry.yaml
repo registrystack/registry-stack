@@ -197,6 +197,7 @@ accessProfiles:
     actorKind: human
     principalClaim: sub
     requiredScopes: [registry:events:file]
+    requiredPurposes: [event-permits]
     permissions:
       records:
         - recordType: application

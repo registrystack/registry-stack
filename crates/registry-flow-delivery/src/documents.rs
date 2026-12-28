@@ -176,7 +176,7 @@ impl Render<'_> {
         Ok(Content { reference, bytes })
     }
 
-    pub(crate) fn validate_reference(&self, reference: &ContentRef) -> Result<(), Failure> {
+    pub fn validate_reference(&self, reference: &ContentRef) -> Result<(), Failure> {
         if reference.subject != self.subject
             || reference.render != self.binding
             || reference.length == 0
@@ -299,7 +299,7 @@ pub enum Status {
     Ready(Ready),
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ready {
     subject: String,
@@ -310,6 +310,11 @@ pub struct Ready {
     length: u64,
 }
 impl Ready {
+    pub fn holds(&self, content: &ContentRef) -> bool {
+        self.subject == content.subject
+            && self.digest == content.digest
+            && self.length == content.length
+    }
     pub fn document(&self) -> &str {
         &self.document
     }
@@ -325,6 +330,9 @@ pub struct AccessRequest {
     request: IssueGrantRequest,
 }
 impl AccessRequest {
+    pub(crate) fn accepts(&self, grant: &Grant) -> bool {
+        grant.covers(&self.ready) && grant.receipt.grantee == self.request.grantee
+    }
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -344,6 +352,11 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn covers(&self, ready: &Ready) -> bool {
+        self.ready == *ready
+            && self.receipt.document_id == ready.document
+            && self.receipt.version_id == ready.version
+    }
     pub fn id(&self) -> &str {
         &self.receipt.id
     }

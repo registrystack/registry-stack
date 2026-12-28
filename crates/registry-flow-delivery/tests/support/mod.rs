@@ -158,15 +158,20 @@ pub struct Deployment {
 
 impl Deployment {
     pub async fn start(name: &str, issuer: &Issuer, gateway: Option<&Gateway>) -> Self {
-        Self::install(name, issuer, gateway, None).await
+        Self::install(name, name, issuer, gateway, None).await
+    }
+
+    pub async fn permits(issuer: &Issuer) -> Self {
+        Self::install("render", "permits", issuer, None, None).await
     }
 
     pub async fn verified_documents(issuer: &Issuer, verifier: &Verifier) -> Self {
-        Self::install("documents", issuer, None, Some(verifier)).await
+        Self::install("documents", "documents", issuer, None, Some(verifier)).await
     }
 
     async fn install(
         name: &str,
+        fixture: &str,
         issuer: &Issuer,
         gateway: Option<&Gateway>,
         verifier: Option<&Verifier>,
@@ -190,7 +195,7 @@ impl Deployment {
             .unwrap();
         let source = home.join("source");
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
-        copy(&project.join("fixtures").join(name), &source);
+        copy(&project.join("fixtures").join(fixture), &source);
         if name == "messaging" {
             copy(
                 &project.join("../../products/messaging/examples/starter/providers/sms-gateway"),

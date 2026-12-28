@@ -3,7 +3,7 @@
 //! A disposable, independent Flow connection. These tests never access product stores.
 use chrono::{TimeDelta, Utc};
 use registry_flow_delivery::{
-    handoff::{Handoff, MIGRATION},
+    handoff::{Handoff, MIGRATION, RETENTION},
     Failure, Mode,
 };
 use uuid::Uuid;
@@ -33,10 +33,28 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
         .await
         .unwrap();
     db.batch_execute(MIGRATION).await.unwrap();
+    db.batch_execute(
+        "CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL)",
+    )
+    .await
+    .unwrap();
+    db.batch_execute(RETENTION).await.unwrap();
     let binding = registry_platform_config::sha256_uri(b"application-1");
     let key = registry_platform_config::sha256_uri(b"reserve");
     let second_key = registry_platform_config::sha256_uri(b"upload");
     let one = Handoff::new(&db);
+    let parent = registry_platform_config::sha256_uri(b"storage");
+    let separate = registry_platform_config::sha256_uri(b"different effect");
+    assert!(one.attach(&parent, &[&key]).await.is_err());
+    db.execute(
+        "INSERT INTO flow_effects VALUES ($1, '{\"step\":\"store\"}'), ($2, '{\"step\":\"other\"}')",
+        &[&parent, &separate],
+    )
+    .await
+    .unwrap();
+    one.attach(&parent, &[&key, &second_key]).await.unwrap();
+    one.attach(&parent, &[&key, &second_key]).await.unwrap();
+    assert!(one.attach(&separate, &[&key]).await.is_err());
     let at = Utc::now();
     let ttl = TimeDelta::minutes(1);
     assert!(matches!(
@@ -47,6 +65,19 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     assert!(time.check(at - TimeDelta::seconds(1)).is_err());
     let other = connect().await;
     let two = Handoff::new(&other);
+    let accepted = serde_json::json!({"requestId":"original"});
+    one.record(&key, &binding, &accepted).await.unwrap();
+    let recovered: Option<serde_json::Value> = two.receipt(&key, &binding).await.unwrap();
+    assert_eq!(recovered.as_ref(), Some(&accepted));
+    two.record(&key, &binding, &accepted).await.unwrap();
+    assert!(two
+        .record(&key, &binding, &serde_json::json!({"requestId":"other"}))
+        .await
+        .is_err());
+    assert!(two
+        .receipt::<serde_json::Value>(&key, &second_key)
+        .await
+        .is_err());
     assert!(matches!(
         two.attempt(&key, &second_key, Mode::Repeat, ttl).await,
         Err(Failure::Binding)
@@ -87,6 +118,56 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
             .await,
         Err(Failure::Expired)
     ));
+    // The worker retires the original effect in the same transaction as
+    // the run. Only its children may lose their private payloads.
+    let render = registry_platform_config::sha256_uri(b"abandoned PDF");
+    one.attach(&parent, &[&render]).await.unwrap();
+    db.execute(
+        "INSERT INTO flow_delivery_content(operation_key,binding,reference,content)
+         VALUES ($1,$2,'{}',$3)",
+        &[&render, &binding, &b"%PDF-fixture".as_slice()],
+    )
+    .await
+    .unwrap();
+    one.attach(&separate, &[&short]).await.unwrap();
+    one.record(&short, &binding, &accepted).await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET request='{}' WHERE operation_key=$1",
+        &[&parent],
+    )
+    .await
+    .unwrap();
+    assert!(two.attach(&parent, &[&key]).await.is_err());
+    for erased in [&key, &second_key] {
+        assert!(matches!(
+            two.receipt::<serde_json::Value>(erased, &binding).await,
+            Err(Failure::Expired)
+        ));
+        assert!(two.record(erased, &binding, &accepted).await.is_err());
+        assert!(two
+            .attempt(erased, &binding, Mode::First, ttl)
+            .await
+            .is_err());
+        assert!(two
+            .attempt(erased, &binding, Mode::Repeat, ttl)
+            .await
+            .is_err());
+    }
+    assert_eq!(
+        two.receipt::<serde_json::Value>(&short, &binding)
+            .await
+            .unwrap(),
+        Some(accepted)
+    );
+    assert!(other
+        .query_one(
+            "SELECT content IS NULL AND cleared_at IS NOT NULL FROM flow_delivery_content
+         WHERE operation_key=$1",
+            &[&render],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();

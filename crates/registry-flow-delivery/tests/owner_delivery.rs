@@ -3,6 +3,8 @@
 //! Real owner applications with synthetic, already verified review inputs.
 //! The caller deliberately discards first responses and reconstructs the
 //! original invocations to test each owner's recovery contract.
+#[path = "support/permits.rs"]
+mod permits;
 mod support;
 use std::time::Duration;
 
@@ -192,6 +194,22 @@ async fn exercise_approval(revoke_pending: bool) {
         )
         .await
         .unwrap();
+    // A recovered reservation is never a fresh authorisation to upload.
+    // Lookup is read-only. Even if the first upload was delayed, repeating
+    // that mutation would require a separate, bounded recovery decision.
+    assert!(matches!(
+        protected
+            .store(
+                &command,
+                &reserve,
+                &store,
+                &issuer.store(),
+                Mode::First,
+                budget
+            )
+            .await,
+        Err(Failure::UnsafeRepeat)
+    ));
     // Repeat creation under the original key and unchanged caller. No second resource may appear.
     let reserved = store
         .reserve(&reserve, &issuer.store(), window)
@@ -224,6 +242,10 @@ async fn exercise_approval(revoke_pending: bool) {
         Err(Failure::Expired)
     ));
     assert_eq!(ready.document(), reserved.document());
+    assert!(ready.holds(&content));
+    let mut changed = serde_json::to_value(&content).unwrap();
+    changed["length"] = json!(content.length() + 1);
+    assert!(!ready.holds(&serde_json::from_value(changed).unwrap()));
     assert!(store
         .prepare_grant(effect("c", "grant", "documents.municipal"), &other, &ready)
         .is_err());
@@ -243,6 +265,77 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(issued.id(), recovered.id());
+    // A freshly minted credential for another principal cannot recover the
+    // operation, even if it supplies the exact body, digest and original key.
+    assert!(matches!(
+        protected
+            .grant(
+                &request,
+                &store,
+                &issuer.reader("reader-a"),
+                Mode::Lookup,
+                budget
+            )
+            .await,
+        Err(Failure::Binding)
+    ));
+    assert!(matches!(
+        protected
+            .store(
+                &command,
+                &reserve,
+                &store,
+                &issuer.reader("reader-a"),
+                Mode::Lookup,
+                budget
+            )
+            .await,
+        Err(Failure::Binding)
+    ));
+    // Simulate loss after the owner committed but before the local journal
+    // saw the response. Only the protected test schema loses the receipt.
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_delivery_attempts SET receipt=NULL WHERE operation_key=$1",
+            &[&request.key()],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        protected
+            .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
+            .await,
+        Err(Failure::Unknown)
+    ));
+    assert!(matches!(
+        protected
+            .grant(&request, &store, &issuer.store(), Mode::First, budget)
+            .await,
+        Err(Failure::UnsafeRepeat)
+    ));
+    assert!(matches!(
+        protected
+            .grant(
+                &request,
+                &store,
+                &issuer.reader("reader-a"),
+                Mode::Repeat,
+                budget
+            )
+            .await,
+        Err(Failure::Binding)
+    ));
+    let replay = protected
+        .grant(&request, &store, &issuer.store(), Mode::Repeat, budget)
+        .await
+        .unwrap();
+    assert_eq!(replay.id(), issued.id());
+    assert!(recovered.covers(&ready));
+    let mut unrelated = serde_json::to_value(&ready).unwrap();
+    unrelated["version"] = json!(uuid::Uuid::new_v4());
+    assert!(!recovered.covers(&serde_json::from_value(unrelated).unwrap()));
     let count: i64 = db
         .query_one(
             "SELECT count(*) FROM flow_delivery_attempts WHERE receipt IS NOT NULL",
@@ -350,6 +443,8 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(pending.progress, Progress::Waiting);
+    assert!(pending.accepted_at < pending.expires_at);
+    assert!(pending.reported_at.is_none());
     assert_ne!(pending.status, MessageStatus::Delivered);
     if revoke_pending {
         client
@@ -379,6 +474,8 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(observed.status, MessageStatus::Delivered);
+    assert_eq!(observed.accepted_at, pending.accepted_at);
+    assert!(observed.reported_at.unwrap() >= pending.accepted_at);
     assert_eq!(
         observed.progress,
         if revoke_pending {

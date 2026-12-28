@@ -353,125 +353,146 @@ impl Flow {
             b"flow-command-v1",
             &[&actor, &command.command_id.to_string()],
         );
-        let mut client = self.db.client().await?;
-        let tx = client.transaction().await?;
-        let select = format!("{SELECT} WHERE r.run_id=$1 FOR UPDATE OF r");
-        let row = tx
-            .query_opt(&select, &[&run])
-            .await?
-            .ok_or(Error::Missing)?;
-        self.visible(caller, &actor, &row)?;
-        if let Some(repeat) = tx
-            .query_opt(
-                "SELECT request_digest,result FROM flow_commands
+        let mut late: Option<late::LateEvidence> = None;
+        loop {
+            let mut client = self.db.client().await?;
+            let tx = client.transaction().await?;
+            let select = format!("{SELECT} WHERE r.run_id=$1 FOR UPDATE OF r");
+            let row = tx
+                .query_opt(&select, &[&run])
+                .await?
+                .ok_or(Error::Missing)?;
+            self.visible(caller, &actor, &row)?;
+            if let Some(repeat) = tx
+                .query_opt(
+                    "SELECT request_digest,result FROM flow_commands
             WHERE run_id=$1 AND command_key=$2",
-                &[&run, &key],
-            )
-            .await?
-        {
-            if repeat.get::<_, String>(0) != hash {
-                return Err(Error::Conflict);
+                    &[&run, &key],
+                )
+                .await?
+            {
+                if repeat.get::<_, String>(0) != hash {
+                    return Err(Error::Conflict);
+                }
+                return Ok(serde_json::from_value(repeat.get(1))?);
             }
-            return Ok(serde_json::from_value(repeat.get(1))?);
-        }
-        let before = status(&row);
-        let mut generation: i64 = row.get("generation");
-        let action = match command.action {
-            Action::Withdraw => "withdraw",
-            Action::Cancel => "cancel",
-            Action::Reconcile => "reconcile",
-        };
-        if before.receipt.is_none() {
-            if before.revision != command.expected_revision {
-                return Err(Error::Conflict);
-            }
-            let mut start = false;
-            match command.action {
-                Action::Reconcile => {
-                    if row.get::<_, bool>("interrupted") {
-                        // Fencing and a new durable start are one commit. A
-                        // prior reservation always enters recovery via lookup.
-                        generation += 1;
-                        start = true;
-                    }
-                    tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
+            let before = status(&row);
+            let mut generation: i64 = row.get("generation");
+            let action = match command.action {
+                Action::Withdraw => "withdraw",
+                Action::Cancel => "cancel",
+                Action::Reconcile => "reconcile",
+            };
+            if before.state == "cancelled"
+                && before.reason.as_deref() == Some("delivery-unknown")
+                && command.action == Action::Reconcile
+            {
+                if before.revision != command.expected_revision {
+                    return Err(Error::Conflict);
+                }
+                if let Some(found) = late.take() {
+                    found.attach(&tx, &actor).await?;
+                } else {
+                    let lookup = late::Lookup::read(&tx, run, &actor).await?;
+                    tx.commit().await?;
+                    drop(client);
+                    late = Some(lookup.observe(self).await?);
+                    // Check idempotency and the observed revision again under
+                    // the same lock before attaching any new evidence.
+                    continue;
+                }
+            } else if before.receipt.is_none() {
+                if before.revision != command.expected_revision {
+                    return Err(Error::Conflict);
+                }
+                let mut start = false;
+                match command.action {
+                    Action::Reconcile => {
+                        if row.get::<_, bool>("interrupted") {
+                            // Fencing and a new durable start are one commit. A
+                            // prior reservation always enters recovery via lookup.
+                            generation += 1;
+                            start = true;
+                        }
+                        tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
                         started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
                         check_expected_at=NULL,wait_revision=NULL,state='running',reason='reconciling'
                         WHERE run_id=$1",&[&run,&generation,&start]).await?;
-                }
-                Action::Cancel | Action::Withdraw => {
-                    if command.action == Action::Cancel
-                        && before.state != "blocked"
-                        && !row.get::<_, bool>("closed")
-                    {
-                        return Err(Error::Conflict);
                     }
-                    let irrevocable = tx
-                        .query_opt(
-                            "SELECT 1 FROM flow_effects WHERE run_id=$1
+                    Action::Cancel | Action::Withdraw => {
+                        if command.action == Action::Cancel
+                            && before.state != "blocked"
+                            && !row.get::<_, bool>("closed")
+                        {
+                            return Err(Error::Conflict);
+                        }
+                        let irrevocable = tx
+                            .query_opt(
+                                "SELECT 1 FROM flow_effects WHERE run_id=$1
                         AND kind='exclusive' AND phase <> 'unsent' LIMIT 1",
-                            &[&run],
-                        )
-                        .await?
-                        .is_some();
-                    if irrevocable {
-                        // A potentially committed issue wins against withdrawal.
-                        // Invalidate a candidate replay still checking authority
-                        // and query the original receipt again on this wake.
-                        if tx
-                            .execute(
-                                "UPDATE flow_effects SET phase='unknown'
-                            WHERE run_id=$1 AND kind='exclusive' AND phase='retryable'",
                                 &[&run],
                             )
                             .await?
-                            != 0
-                        {
-                            tx.execute("UPDATE flow_runs SET revision=revision+1,
+                            .is_some();
+                        if irrevocable {
+                            // A potentially committed issue wins against withdrawal.
+                            // Invalidate a candidate replay still checking authority
+                            // and query the original receipt again on this wake.
+                            if tx
+                                .execute(
+                                    "UPDATE flow_effects SET phase='unknown'
+                            WHERE run_id=$1 AND kind='exclusive' AND phase='retryable'",
+                                    &[&run],
+                                )
+                                .await?
+                                != 0
+                            {
+                                tx.execute("UPDATE flow_runs SET revision=revision+1,
                                 wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
                                 WHERE run_id=$1", &[&run]).await?;
-                        }
-                    } else if row.get::<_, Option<String>>("stopping").is_none() {
-                        tx.execute(
-                            "UPDATE flow_runs SET stopping=$2,revision=revision+1,
+                            }
+                        } else if row.get::<_, Option<String>>("stopping").is_none() {
+                            tx.execute(
+                                "UPDATE flow_runs SET stopping=$2,revision=revision+1,
                             state='waiting',reason='withdrawal-pending' WHERE run_id=$1",
-                            &[&run, &action],
-                        )
-                        .await?;
+                                &[&run, &action],
+                            )
+                            .await?;
+                        }
                     }
                 }
+                let part = if start {
+                    format!("start:{generation}")
+                } else {
+                    format!("wake:{generation}:{}", Uuid::new_v4())
+                };
+                intent(&tx, run, &part).await?;
             }
-            let part = if start {
-                format!("start:{generation}")
-            } else {
-                format!("wake:{generation}:{}", Uuid::new_v4())
-            };
-            intent(&tx, run, &part).await?;
-        }
-        let result = status(&tx.query_one(&select, &[&run]).await?);
-        tx.execute(
-            "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
-            &[
-                &run,
-                &key,
-                &hash,
+            let result = status(&tx.query_one(&select, &[&run]).await?);
+            tx.execute(
+                "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                &[
+                    &run,
+                    &key,
+                    &hash,
+                    &actor,
+                    &action,
+                    &command.reason_code,
+                    &serde_json::to_value(&result)?,
+                ],
+            )
+            .await?;
+            audit(
+                &tx,
+                run,
+                action,
                 &actor,
-                &action,
-                &command.reason_code,
-                &serde_json::to_value(&result)?,
-            ],
-        )
-        .await?;
-        audit(
-            &tx,
-            run,
-            action,
-            &actor,
-            json!({"reasonCode":command.reason_code}),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(result)
+                json!({"reasonCode":command.reason_code}),
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(result);
+        }
     }
 }
 

@@ -22,6 +22,8 @@ use crate::{
 
 /// Run exactly once at installation under the host's migration lock.
 pub const MIGRATION: &str = include_str!("../migrations/001.sql");
+/// Install after the handoff and worker tables, under the same schema lock.
+pub const RETENTION: &str = include_str!("../migrations/002.sql");
 
 /// Use an autocommit connection to a private, trusted Flow schema.
 pub struct Handoff<'a> {
@@ -32,9 +34,45 @@ fn unavailable(_: tokio_postgres::Error) -> Failure {
     Failure::Unavailable
 }
 
+// Document Store spends a key under the caller's issuer and subject.
+// Bind the journal to that same pair. This comparison grants no authority:
+// Document Store still verifies the credential and checks custody on use.
+fn custody_binding(request: &str, token: &BearerToken) -> Result<String, Failure> {
+    digest(&(request, token.caller_digest().ok_or(Failure::Binding)?))
+}
+
 impl<'a> Handoff<'a> {
     pub fn new(db: &'a Client) -> Self {
         Self { db }
+    }
+
+    /// Register typed command keys under their original protected effect.
+    /// The row lock ends before any owner communication. It serialises
+    /// registration with erasure, without extending the retention window.
+    pub async fn attach(&self, parent: &str, children: &[&str]) -> Result<(), Failure> {
+        Digest::new(parent).map_err(|_| Failure::Binding)?;
+        if children.is_empty() || children.iter().any(|key| Digest::new(*key).is_err()) {
+            return Err(Failure::Binding);
+        }
+        let count = self
+            .db
+            .execute(
+                "WITH effect AS (
+                SELECT operation_key FROM flow_effects
+                WHERE operation_key=$1 AND request <> '{}'::jsonb FOR SHARE
+             )
+             INSERT INTO flow_delivery_children(child_key,parent_key)
+             SELECT child,operation_key FROM effect CROSS JOIN unnest($2::text[]) child
+             ON CONFLICT(child_key) DO UPDATE SET parent_key=excluded.parent_key
+             WHERE flow_delivery_children.parent_key=excluded.parent_key",
+                &[&parent, &children],
+            )
+            .await
+            .map_err(unavailable)?;
+        if count != children.len() as u64 {
+            return Err(Failure::Binding);
+        }
+        Ok(())
     }
 
     /// The caller has already checked that this fixed budget fits the
@@ -67,10 +105,14 @@ impl<'a> Handoff<'a> {
             false
         };
         let row=self.db.query_opt(
-            "SELECT binding,first_at,budget_ms,clock_timestamp() FROM flow_delivery_attempts WHERE operation_key=$1",
+            "SELECT binding,first_at,budget_ms,clock_timestamp(),receipt IS NOT DISTINCT FROM 'null'::jsonb
+             FROM flow_delivery_attempts WHERE operation_key=$1",
             &[&key]).await.map_err(unavailable)?.ok_or(Failure::Unknown)?;
         if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
             return Err(Failure::Binding);
+        }
+        if row.get::<_, bool>(4) {
+            return Err(Failure::Expired);
         }
         if !inserted && mode == Mode::First {
             return Err(Failure::UnsafeRepeat);
@@ -143,7 +185,9 @@ impl<'a> Handoff<'a> {
         command.restore(reference.clone(), bytes)
     }
 
-    async fn receipt<T: DeserializeOwned>(
+    /// Recover a protected receipt for this exact child request. Only
+    /// owner observations belong here, never credentials or contact data.
+    pub async fn receipt<T: DeserializeOwned>(
         &self,
         key: &str,
         binding: &str,
@@ -160,19 +204,27 @@ impl<'a> Handoff<'a> {
         if row.get::<_, String>(0) != binding {
             return Err(Failure::Binding);
         }
-        row.get::<_, Option<Value>>(1)
+        let value = row.get::<_, Option<Value>>(1);
+        if value.as_ref().is_some_and(Value::is_null) {
+            return Err(Failure::Expired);
+        }
+        value
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| Failure::InvalidEvidence)
     }
 
-    async fn record(
+    /// A receipt can be installed once. Concurrent observations must agree.
+    pub async fn record(
         &self,
         key: &str,
         binding: &str,
         receipt: &impl Serialize,
     ) -> Result<(), Failure> {
         let value = serde_json::to_value(receipt).map_err(|_| Failure::InvalidEvidence)?;
+        if value.is_null() {
+            return Err(Failure::InvalidEvidence);
+        }
         let n = self
             .db
             .execute(
@@ -202,9 +254,12 @@ impl<'a> Handoff<'a> {
     ) -> Result<Status, Failure> {
         command.validate_reference(&request.content)?;
         let key = request.key();
-        let binding = request.digest();
+        let binding = &custody_binding(request.digest(), token)?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
         let reserved = match self.receipt::<Reserved>(key, binding).await? {
+            // A reservation on record means an earlier exchange may still
+            // be uploading. A second First must never take its place.
+            Some(_) if mode == Mode::First => return Err(Failure::UnsafeRepeat),
             Some(reserved) => reserved,
             None if mode == Mode::Lookup => return Err(Failure::Unknown),
             None => {
@@ -283,7 +338,7 @@ impl<'a> Handoff<'a> {
         budget: TimeDelta,
     ) -> Result<Grant, Failure> {
         let key = request.key();
-        let binding = request.digest();
+        let binding = &custody_binding(request.digest(), token)?;
         let grant = match self.receipt::<Grant>(key, binding).await? {
             Some(grant) => grant,
             None if mode == Mode::Lookup => return Err(Failure::Unknown),
@@ -294,6 +349,9 @@ impl<'a> Handoff<'a> {
                 grant
             }
         };
+        if !request.accepts(&grant) {
+            return Err(Failure::InvalidEvidence);
+        }
         store.check_access(&grant, token).await?;
         Ok(grant)
     }

@@ -564,16 +564,34 @@ pub struct CommitGuardsSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApprovalGuardSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub authority: String,
     pub policy: PolicySelectionSource,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub target: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub request: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub result: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub submission: String,
     pub initiator: ApprovalInitiatorSource,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub first_submitted_at: String,
+    #[serde(deserialize_with = "unique_local_id_set")]
+    #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub subject_fields: UniqueSet<String>,
+    #[serde(deserialize_with = "unique_local_id_set")]
+    #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_fields: UniqueSet<String>,
+    #[serde(deserialize_with = "unique_local_id_set")]
+    #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_inputs: UniqueSet<String>,
 }
 
@@ -581,8 +599,14 @@ pub struct ApprovalGuardSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApprovalInitiatorSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub issuer: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub principal_claim: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub subject: String,
 }
 

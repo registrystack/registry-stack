@@ -644,7 +644,7 @@ pub(super) const RESTRICTIONS: &[(&str, &[&str])] = &[
     ("AdditionSlotSource", &["contentTypes"]),
     (
         "CompiledAction",
-        &["commitEvidence", "evidence", "requires"],
+        &["approval", "commitEvidence", "evidence", "requires"],
     ),
     ("CompiledActionAttachment", &["contentTypes"]),
     (

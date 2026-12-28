@@ -30,9 +30,9 @@ fn office_error(error: CaseworkClientError) -> Error {
 }
 
 impl PermitOwner {
-    async fn office_token(&self) -> Result<BearerToken> {
-        self.config
-            .office_token
+    async fn office_token(&self, request: &Invocation) -> Result<BearerToken> {
+        self.selection(request)?
+            .map_or(&self.config.office_token, |pin| &pin.token)
             .bearer_token()
             .await
             .map_err(|_| Error::Denied)
@@ -43,21 +43,26 @@ impl PermitOwner {
     }
 
     pub(super) async fn check_policy(&self, request: &Invocation) -> Result<()> {
-        let c = &self.config;
-        let token = self.office_token().await?;
+        let selected = self.policy(request)?;
+        let purpose = if self.selection(request)?.is_some() {
+            ReviewPurpose::Answer
+        } else {
+            ReviewPurpose::Approval
+        };
+        let token = self.office_token(request).await?;
         let policy = if request.deadline_seconds.is_some() {
             self.office
-                .timed_review_policy(self.auth(&token), &c.policy.id)
+                .timed_review_policy(self.auth(&token), &selected.id)
                 .await
         } else {
             self.office
-                .review_policy(self.auth(&token), &c.policy.id)
+                .review_policy(self.auth(&token), &selected.id)
                 .await
         }
         .map_err(office_error)?
         .value;
-        if policy.binding() != c.policy
-            || policy.purpose != ReviewPurpose::Approval
+        if &policy.binding() != selected
+            || policy.purpose != purpose
             || policy.context != ReviewContextPolicy::Submitted
             || policy.stages.is_empty()
             || !policy.stages.iter().all(|s| s.exclude_initiator)
@@ -119,7 +124,7 @@ impl PermitOwner {
             submission,
             receipt,
         };
-        round.check(&self.config)?;
+        round.check_for(&self.config, self.policy(request)?)?;
         Ok(round)
     }
 
@@ -131,7 +136,7 @@ impl PermitOwner {
         let c = &self.config;
         let body = Body::new(submission, request.deadline_seconds)?;
         let digest = body.digest(c)?;
-        let token = self.office_token().await?;
+        let token = self.office_token(request).await?;
         let auth = self.auth(&token);
         let response = match &body {
             Body::Ordinary(create) => self
@@ -159,14 +164,14 @@ impl PermitOwner {
         };
         require(
             !accepted.request_id.is_nil()
-                && accepted.policy == c.policy
+                && &accepted.policy == self.policy(request)?
                 && accepted.subject == body.request().subject
                 && accepted.submission_digest == digest,
         )?;
         // A failure here occurs after a possible mutation. Never classify it as unsent.
         let receipt = self
             .office
-            .review_acceptance(self.auth(&self.office_token().await?), &accepted)
+            .review_acceptance(self.auth(&self.office_token(request).await?), &accepted)
             .await
             .map_err(office_error)?
             .value;
@@ -192,7 +197,7 @@ impl PermitOwner {
             reason: reason.to_owned(),
         };
         let key = format!("{}.{reason}", request.operation_key);
-        let token = self.office_token().await?;
+        let token = self.office_token(request).await?;
         let auth = self.auth(&token);
         if let Some(binding) = round.receipt.timed_binding() {
             let response = self
@@ -201,7 +206,7 @@ impl PermitOwner {
                 .await
                 .map_err(office_error)?
                 .value;
-            return Self::closed(round, replacement, response);
+            return Self::closed(round, replacement, response, self.selection(request)?);
         }
         let response = self
             .office
@@ -209,13 +214,14 @@ impl PermitOwner {
             .await
             .map_err(office_error)?
             .value;
-        Self::closed(round, replacement, response)
+        Self::closed(round, replacement, response, self.selection(request)?)
     }
 
     fn closed<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
         round: &Round,
         replacement: Option<Value>,
         response: ReviewCancelResponse<S>,
+        pin: Option<&AnswerPin>,
     ) -> Result<Observation> {
         let result = match response {
             ReviewCancelResponse::Cancelled { result } => {
@@ -224,12 +230,12 @@ impl PermitOwner {
             }
             ReviewCancelResponse::AlreadyTerminal { result } if replacement.is_some() => {
                 // A cancellation from another source is not proof of replacement.
-                return round.terminal(result, None);
+                return round.terminal_for(result, None, pin);
             }
             ReviewCancelResponse::AlreadyTerminal { result } => result,
         };
         if replacement.is_some() {
-            return round.terminal(result, replacement);
+            return round.terminal_for(result, replacement, pin);
         }
         round.check_result(&result)?;
         Ok(Observation::Closed {
@@ -237,14 +243,13 @@ impl PermitOwner {
         })
     }
 
-    pub(super) async fn observe_review(
+    pub(super) async fn observe_office(
         &self,
         request: &Invocation,
-        input: &Review,
+        (original, submission): (Submission, ReviewCreateRequest),
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
-        let (original, submission) = self.review_submission(request, input)?;
         let Some(accepted) = accepted else {
             // The producer create route can start new work. No POST to that
             // route is allowed for a lookup-only reservation or withdrawal.
@@ -255,7 +260,7 @@ impl PermitOwner {
             return self.open(request, submission).await;
         };
         let round: Round = serde_json::from_value(accepted.binding.clone())?;
-        round.check(&self.config)?;
+        round.check_for(&self.config, self.policy(request)?)?;
         require(
             round.scope == self.scope(request, &request.step)?
                 && round.submission == Body::new(submission, request.deadline_seconds)?
@@ -265,7 +270,7 @@ impl PermitOwner {
         if mode == Mode::Close {
             return self.close(request, &round, None).await;
         }
-        let token = self.office_token().await?;
+        let token = self.office_token(request).await?;
         if let Some(binding) = round.receipt.timed_binding() {
             // The producer cannot decide that a deadline has passed. Casework
             // reports an existing decision, pending, or atomic expiry.
@@ -292,7 +297,10 @@ impl PermitOwner {
         status: ReviewResultResponse<ReviewResult<S>>,
     ) -> Result<Observation> {
         match status {
-            ReviewResultResponse::Available(result) => round.terminal(result.value, None),
+            ReviewResultResponse::Available(result) => match self.selection(request)? {
+                None => round.terminal(result.value, None),
+                pin => round.terminal_for(result.value, None, pin),
+            },
             ReviewResultResponse::Pending { .. } => {
                 match self.replacement(request, original).await? {
                     Some(evidence) => self.close(request, round, Some(evidence)).await,

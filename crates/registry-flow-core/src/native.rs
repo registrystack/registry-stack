@@ -202,6 +202,39 @@ fn named(file: &str, folder: &str, suffix: &str) -> bool {
         .and_then(|s| s.strip_suffix(suffix))
         .is_some_and(local)
 }
+
+fn read_provider(file: &str, bytes: &[u8], provider: &str) -> Result<FlowProvider, Errors> {
+    let contract = decode::<FlowProvider>(file, bytes, &PROVIDER_FORMAT)?.value;
+    if contract.provider != provider || contract.version.is_empty() {
+        return Err(vec![file_error(file)]);
+    }
+    Ok(contract)
+}
+
+/// Import one independently pinned installed export, even before a process
+/// uses it. Check all selections with the native project reader's rules.
+/// The caller supplies identity and digest from outside the draft.
+pub fn verify_provider(
+    bytes: &[u8],
+    provider: &str,
+    approved_digest: &str,
+) -> Result<FlowProvider, Errors> {
+    if bytes.len() > MAXIMUM_DOCUMENT_BYTES
+        || !qualified(provider)
+        || sha256_uri(bytes) != approved_digest
+    {
+        return Err(vec![problem(
+            "provider.untrusted",
+            "",
+            "The provider export does not match its independent approval.",
+            "Check the installed provider identity and the digest of the original file.",
+        )]);
+    }
+    let name = format!("contracts/providers/{provider}.json");
+    let contract = read_provider(&name, bytes, provider)?;
+    check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
+    Ok(contract)
+}
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
     files
         .get(name)
@@ -285,10 +318,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             return Err(fail());
         }
         let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
-        let contract = decode::<FlowProvider>(&name, bytes, &PROVIDER_FORMAT)?.value;
-        if contract.provider != provider || contract.version.is_empty() {
-            return Err(vec![file_error(&name)]);
-        }
+        let contract = read_provider(&name, bytes, &provider)?;
         if let Err(d) = check_provider(&contract) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {

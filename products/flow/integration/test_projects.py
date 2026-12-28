@@ -25,6 +25,17 @@ class Projects(unittest.TestCase):
             self.assertFalse(any(isinstance(token, (yaml.tokens.AliasToken, yaml.tokens.AnchorToken))
                                  for token in yaml.scan(path.read_text())), path.name)
 
+    def test_native_breg_inputs_have_package_and_matching_actor(self):
+        for variant in ("submission", "move", "permits"):
+            with self.subTest(variant=variant):
+                root = self.make(variant)
+                model = self.read(root, "breg/registry.yaml")
+                self.assertTrue(model["package"]["sourceRevision"])
+                step = self.read(root, "breg/tests/journeys.yaml")["journeys"][0]["steps"][0]
+                access = model["accessProfiles"][step["accessProfile"]]
+                if "actorKind" in access:
+                    self.assertEqual(step["claims"]["actorKind"], access["actorKind"])
+
     def test_move_has_no_address_in_hook(self):
         root = self.make("move")
         registry = self.read(root, "breg/registry.yaml")
@@ -34,6 +45,15 @@ class Projects(unittest.TestCase):
         self.assertEqual(self.read(root, "dev.yaml")["externalBreg"]["hooks"]["change-notices"]["path"],
                          "/v1/triggers/notify/events")
         self.assertEqual((root / "fixture/change-notices-key").stat().st_mode & 0o077, 0)
+
+    def test_counter_alone_uses_the_installed_filing_purpose(self):
+        root = self.make("permits")
+        access = self.read(root, "breg/registry.yaml")["accessProfiles"]
+        self.assertEqual(access["counter"]["requiredPurposes"], ["event-permits"])
+        people = self.read(root, "dev.yaml")["people"]
+        self.assertEqual(people["counter"]["purposes"], {"breg": "event-permits"})
+        for machine in ("read-worker", "issue-worker", "permit-worker"):
+            self.assertNotIn("purposes", people[machine])
 
     def test_approval_and_fact_requests_are_distinct(self):
         root = self.make("offices")
@@ -52,6 +72,21 @@ class Projects(unittest.TestCase):
         self.assertEqual(set(fire["resultSchema"]["required"]), {"access", "conditions", "capacity"})
         self.assertTrue(all(outcome["settlement"] == "answered" for outcome in fire["outcomes"].values()))
         self.assertEqual(len({p["stages"][0]["queue"] for p in policies.values()}), len(policies))
+
+    def test_documents_reader_matches_institutional_custodian(self):
+        root = self.make("documents")
+        dev = self.read(root, "dev.yaml")
+        identity = dev["people"]["documents-reader"]
+        profile = self.read(root, "documents/documents.yaml")["accessProfiles"]["custodian-app"]
+        self.assertEqual(identity["subject"], profile["institution"])
+        self.assertEqual(identity["roles"], ["documents-custodian-app"])
+        self.assertEqual(identity["client"], "civil-registry-app")
+        self.assertNotEqual(identity["subject"], dev["people"]["documents-staff"]["subject"])
+        from certificate_runs import custodian
+        self.assertEqual(custodian(dev), "office")
+        identity["subject"] = "starter-reader"
+        with self.assertRaises(ValueError):
+            custodian(dev)
 
     def test_certificate_worker_only_calls_its_authorized_audience(self):
         root = self.make("documents")

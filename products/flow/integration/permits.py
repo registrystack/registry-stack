@@ -18,7 +18,7 @@ def check_projection(data, record, revision, previous):
     assert data["recordId"] == record
     assert data["revision"] == revision
     assert data["trigger"] == "patched"
-    assert data["values"] == ({} if previous is None else {"replaces-revision": previous})
+    assert data["values"] == {"replaces-revision": previous}
 
 
 def counter_action(service, action, inputs, key):

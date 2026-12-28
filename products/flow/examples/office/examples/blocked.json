@@ -12,7 +12,8 @@
       "status": "answered",
       "access": "blocked",
       "capacity": 0,
-      "conditions": "Exit obstructed"
+      "conditions": "Exit obstructed",
+      "subject": "fixture:opaque-v2"
     }
   },
   "expect": {
@@ -25,7 +26,7 @@
           "venue": "East Hall",
           "day": "2027-05-04"
         },
-        "policy": "fire_access"
+        "policy": "fire_safety"
       }
     ],
     "end": "blocked",
