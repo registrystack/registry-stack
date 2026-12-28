@@ -23,6 +23,7 @@ mod inspect;
 pub mod local;
 mod model;
 mod native;
+pub mod nested;
 mod occurrence;
 pub mod owner_review;
 pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Stimulus};
