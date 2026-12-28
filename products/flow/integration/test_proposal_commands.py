@@ -40,6 +40,9 @@ class ProposalCommands(unittest.TestCase):
             add, = contracts["add"]
             self.assertEqual(add["proposal"], dict(command="add", slot="supporting", contentType="text/plain"))
             self.assertEqual(add["origins"]["content"]["operation"], "current")
+            self.assertEqual(add["inputs"]["content"]["basis"], "proposed")
+            self.assertEqual(add["requires"][0]["group"], add["origins"]["content"]["group"])
+            self.assertEqual(add["requires"][0]["field"], "proposalId")
 
     def test_services_have_no_applicant_or_application_authority(self):
         import proposal_commands as driver
