@@ -174,7 +174,7 @@ after the client has recovered it. Restart is injected between these steps
 when available. Use separate tests for a response lost before any acceptance
 and a response lost after a terminal state; they cover different boundaries.
 
-## Consumer and Coordinator tests
+## Consumer tests
 
 Keep service compatibility tests separate from consumer interpretation tests.
 A scripted HTTP peer supplies malformed or inconsistent responses to the
@@ -188,7 +188,7 @@ all `RJCT` is `failed`, a terminal mixture is `partial`, and any nonterminal
 instruction leaves `pending`. The all-rejected interpreter case supplements
 the three end-to-end traces without requiring a fourth named scenario.
 
-Coordinator integration needs evidence that it:
+An integration needs evidence that it:
 
 1. Saves the command and payment IDs before any submission.
 2. Interprets `202` as acceptance and derives completion only from complete,
@@ -199,8 +199,6 @@ Coordinator integration needs evidence that it:
 5. Handles partial outcomes through the same workflow branches for both targets.
 6. Replaces only the connection/credential/adapter binding; the workflow
    definition and command/outcome schemas stay unchanged.
-
-The simulator adds no Coordinator-specific behavior to any target.
 
 ## Compatibility report
 
@@ -216,7 +214,7 @@ Report separately:
 - **Recovery evidence:** lost response, concurrency, restart, and retention.
 - **Effect evidence:** whether independent ledger evidence ruled out duplicates
   and confirmed the destination used.
-- **Coordinator integration:** whether an unchanged workflow was actually run.
+- **Consumer integration:** whether an unchanged workflow was actually run.
 
 A replacement is ready for the specified workflow only after applicable core
 assertions and all three scenarios pass, modes/limits/retention cover that workflow,

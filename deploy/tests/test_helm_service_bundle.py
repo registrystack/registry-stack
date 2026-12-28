@@ -59,10 +59,9 @@ FAKE_TOOL = textwrap.dedent("""\
 
 
 def unsupported_bundle_message(product):
-    """Coordinator needs its reviewed runtime. The others need the ordinary procedure."""
+    """Retired installations and unsupported bundle products need different guidance."""
     if product == "coordinator":
-        return ("Reviewed Helm service bundles include coordinator only with its reviewed runtime. "
-                "Pass --coordinator-runtime with the reviewed Coordinator runtime.yaml to helm_service_bundle.py.")
+        return "Keep Coordinator cases on their original installation and use its operator."
     return f"Reviewed Helm service bundles do not support {product}."
 
 
@@ -156,7 +155,7 @@ class HelmServiceBundleTest(unittest.TestCase):
             "functionAccess": {SERVICE: {"asCaller": ["businesses"], "secrets": [], "connections": []}},
         }), encoding="utf-8")
 
-    def generate(self, *, refuse=None, coordinator=None, image=None):
+    def generate(self, *, refuse=None, image=None):
         self.values_file.write_text(json.dumps(self.values), encoding="utf-8")
         env = {**os.environ, "HELM_BUNDLE_TEST_LOG": str(self.log),
                "HELM_BUNDLE_TEST_PLAN": str(self.plan), "FAKE_SESSION_LOG": str(self.scratch / "session-log")}
@@ -172,7 +171,6 @@ class HelmServiceBundleTest(unittest.TestCase):
             "--output", str(self.output), "--rstack-bin", str(self.scratch / "rstack"),
             "--session-bin", str(self.scratch / "registry-session"), "--helm-bin", str(self.scratch / "helm"),
             "--yq-bin", str(self.scratch / "yq"),
-            *(["--coordinator-runtime", str(coordinator)] if coordinator else []),
             *(["--service-runtime-image", image] if image is not None else []),
         ], env=env, capture_output=True, text=True, check=False)
 
@@ -328,7 +326,7 @@ class HelmServiceBundleTest(unittest.TestCase):
 
         self.assertIn("helm_service_bundle.py", render().stderr)
         self.assertIn("helm_service_bundle.py", render(None).stderr)
-        products = ["breg", "casework", "coordinator", "messaging", "evidence"]
+        products = ["breg", "casework", "messaging", "evidence"]
         for extra, problem in ((["breg"], "one breg"), (["documents"], "documents"), ([], None)):
             self.plan.write_text(json.dumps({
                 "products": [{"product": name} for name in products + extra],
@@ -480,7 +478,7 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.write_plan()
         self.assert_rejected("scheduling")
 
-    def test_refuses_coordinator_messaging_and_documents_without_a_reviewed_shutdown(self):
+    def test_refuses_retired_or_unsupported_bundle_products(self):
         baseline = self.products
         for product in ("coordinator", "messaging", "documents", "evidenceOid4vp"):
             message = unsupported_bundle_message(product)
@@ -497,62 +495,15 @@ class HelmServiceBundleTest(unittest.TestCase):
                 self.assert_rejected(message)
             del self.values[product]
 
-    def test_coordinator_bundle_reviews_private_stages_runtime_and_operations(self):
-        self.products.append({"id": "workflow", "product": "coordinator", "project": "/opaque/workflow"})
-        self.write_plan()
-        pin = "sha256:" + "b" * 64
-        digest = "sha256:" + sha256(json.dumps([pin], separators=(",", ":")).encode())
-        self.values["coordinator"] = {
-            "package": {"existingClaim": "workflows"},
-            "runtimeConfig": {"configMapName": "coordinator-runtime"},
-        }
-        runtime = self.scratch / "coordinator.json"
-        runtime.write_text(json.dumps({"deployment": {
-            "databaseId": "workflows-db",
-            "workflows": {
-                "workflow": {
-                    "package": {"root": "/var/lib/registry-coordinator/package/workflow", "expectedDigest": pin},
-                },
-            },
-        }}))
-        result = self.generate(coordinator=runtime)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        values = json.loads((self.output / "values.json").read_text())
-        self.assertEqual(values["coordinator"]["package"]["expectedDigest"], digest)
-        manifest = json.loads((self.output / "bundle.json").read_text())
-        self.assertEqual(manifest["coordinatorDatabaseId"], "workflows-db")
-        self.assertIn("workloads-without-coordinator.yaml", manifest["files"])
-        self.assertTrue({
-            "operations/coordinator-plan.yaml", "operations/coordinator-apply-initial.yaml",
-            "operations/coordinator-deployment-status.yaml",
-        } <= manifest["files"].keys())
-        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
-        operations = {v["coordinator"]["operation"]["kind"]: v["coordinator"]["operation"]
-                      for tool, args, v in calls
-                      if tool == "helm" and "templates/coordinator-operation-job.yaml" in args}
-        # Only the activation carries a reference: the placeholder the operator replaces.
-        self.assertEqual({kind: operation.get("operatorReference") for kind, operation in operations.items()},
-                         {"plan": None, "apply-initial": "reviewed-change-reference", "deployment-status": None})
-        maps = json.loads((self.output / "configmaps.json").read_text())
-        coordinator = next(item for item in maps["items"]
-                           if item["metadata"]["name"] == "coordinator-runtime")
-        self.assertTrue(coordinator["immutable"])
-        self.assertEqual(coordinator["data"], {"runtime.yaml": runtime.read_text()})
-
-    def test_refuses_product_ingress_for_a_session_service(self):
-        self.values["breg"]["ingress"] = {"enabled": True}
-        self.assert_rejected("breg.ingress")
-
-    def test_validates_coordinator_route_target(self):
+    def test_refuses_coordinator_route_target(self):
         runtime = {"modules": [
             {"id": "workflows", "product": "coordinator", "audience": "https://api.example/workflows",
              "upstream": {"cluster": "workflows"}},
         ]}
         upstream = {"cluster": "workflows", "listenPort": 8510, "target": "coordinator"}
         with patch("helm_service_bundle.checked_command", return_value=json.dumps(runtime)):
-            check_upstream_targets("yq", "session.yaml", [upstream], False)
-            with self.assertRaisesRegex(BundleError, "Session upstream workflows must target coordinator"):
-                check_upstream_targets("yq", "session.yaml", [dict(upstream, target="breg")], False)
+            with self.assertRaisesRegex(BundleError, "no target for coordinator"):
+                check_upstream_targets("yq", "session.yaml", [upstream], False)
 
     def test_refuses_a_session_relay_targeting_a_different_product(self):
         self.values["session"]["upstreams"][0]["target"] = "casework"
@@ -618,6 +569,17 @@ class HelmServiceBundleTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 1)
                     self.assertIn(unsupported_bundle_message(product), result.stderr)
                     self.assertFalse((self.scratch / "kubectl.called").exists())
+
+    def test_disabled_coordinator_in_reviewed_inputs_is_never_stripped(self):
+        operator = self.operator_with_reviewed_input(
+            "values.json", lambda values: values.update(coordinator={"enabled": False}),
+        )
+        for action in ("install", "status", "stop"):
+            with self.subTest(action=action):
+                result = subprocess.run([*operator[:-1], action], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(unsupported_bundle_message("coordinator"), result.stderr)
+                self.assertNotIn("Lease", result.stderr)
 
     def test_existing_bundle_status_can_review_a_legacy_workload_without_reapplying_it(self):
         for key, value in (

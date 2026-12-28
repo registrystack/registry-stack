@@ -583,6 +583,19 @@ fn the_deployment_file_cannot_turn_registration_on() {
 }
 
 #[test]
+fn retired_caller_binding_is_refused_even_for_a_client_with_roles() {
+    let source = DEPLOYMENT.replace("    roles: [invoke]", "    roles: [invoke]\n    coordinatorProject: permits");
+    let error = read_text(&source).unwrap_err();
+    let report = error.report().unwrap();
+    let [refusal] = report.diagnostics() else {
+        panic!("expected one retired key");
+    };
+    assert_eq!(refusal.code, "config.removed-key");
+    assert_eq!(refusal.path, "/clients/1/coordinatorProject");
+    assert!(refusal.suggested_action.contains("Remove"));
+}
+
+#[test]
 fn legacy_principal_grants_name_the_role_replacement() {
     for (group, fields) in [
         (

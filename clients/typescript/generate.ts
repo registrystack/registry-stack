@@ -23,8 +23,6 @@ const unconstrained: Record<string, readonly string[]> = {
     'ReviewTaskDraftInput/properties/body', 'RoutingPredicate/oneOf/0/properties/equals',
     'RoutingPredicate/oneOf/1/properties/oneOf/items',
   ].map(pointer => '/components/schemas/' + pointer),
-  'Registry Coordinator': ['HookEnvelope/properties/data', 'RunStatus/properties/output',
-    'Start/properties/input', 'WorkflowContract/properties/input'].map(pointer => '/components/schemas/' + pointer),
   'Registry Messaging API': [
     '/components/schemas/SubmitMessageRequest/properties/data',
     '/components/schemas/TemplatePreviewRequest/properties/data',
@@ -772,12 +770,10 @@ export function generate(source: string, settings: Settings = {}): string {
         value.in === 'header' && value.name.toLowerCase() === 'idempotency-key')
       const batchGet = breg && method === 'post' && bregBatchGet.test(path) && operation['x-registry-operation'] === 'get_many'
       const mandateCheck = breg && method === 'post' && path === '/v1/mandate-checks'
-      const collectionCheckout = title === 'Registry Coordinator' && method === 'post'
-        && path === '/v1/runs/{runId}/collection-checkout'
       if (receiptLookup) {
         if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
-      } else if (headerKey && (adapterReadOnly === true || batchGet || mandateCheck || collectionCheckout
+      } else if (headerKey && (adapterReadOnly === true || batchGet || mandateCheck
           || looksLikeRead(id, path, operation))) {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
@@ -804,7 +800,7 @@ export function generate(source: string, settings: Settings = {}): string {
       }
       const govstackCapability = operation['x-govstack-digital-registries']?.capability
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
-        || batchGet || mandateCheck || collectionCheckout || breg && operation['x-registry-operation'] === 'lookup'
+        || batchGet || mandateCheck || breg && operation['x-registry-operation'] === 'lookup'
         || govstackCapability === 'lookup' || govstackCapability === 'search'
         || adapterReadOnly === true
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
@@ -812,14 +808,6 @@ export function generate(source: string, settings: Settings = {}): string {
         || receiptLookup
       definition.mutating = method !== 'get' && !(bregProbe && method === 'head') && !(method === 'post' && safePost)
       if (title === 'Registry Messaging API') definition.messaging = true
-      // Without its confirmation a retry is unconditional, so a dropped one must not be sent.
-      if (
-        title === 'Registry Coordinator' &&
-        method === 'post' &&
-        (path === '/v1/runs/{runId}/retry-same' || path === '/v1/runs/{runId}/cancel')
-      ) {
-        definition.keptBodyFields = ['expected']
-      }
       let requestType = ''
       let availabilityRequest: { schema: Node; pointer: string } | undefined
       let hasAttachments = false

@@ -1,5 +1,0 @@
-apiVersion: id.registrystack.org/formats/messaging/template/v1alpha1
-kind: MessagingTemplate
-channel: email
-locales: [en]
-parts: [subject, text]

@@ -35,7 +35,7 @@ use registry_platform_config::sha256_uri;
 use serde_json::Value;
 
 use crate::destination::{
-    DeliverableItem, DeliveryFamily, HandOffOutcome, JobDestination, DESTINATION_ANSWER_INVALID,
+    DeliverableItem, HandOffOutcome, JobDestination, DESTINATION_ANSWER_INVALID,
     MAXIMUM_ANSWER_BYTES,
 };
 use crate::projection;
@@ -66,28 +66,6 @@ pub const RABBITMQ_HELD: &str = "adapter.job.rabbitmq-held";
 /// or reviewed normalized projection. The new digest is retained as held, but
 /// it is never delivered or acknowledged automatically.
 pub const RABBITMQ_EVENT_CHANGED: &str = "adapter.job.rabbitmq-event-changed";
-
-/// A pending signed delivery, or a rescan of a refused revision whose revised
-/// event may have been admitted, selected a receiver other than the public
-/// authority/configuration frozen for the sequence, or predates that fence.
-/// The pass stops before any recipient call and leaves the position unchanged.
-pub const COORDINATOR_RECEIVER_CHANGED: &str = "adapter.job.coordinator-receiver-changed";
-
-/// A pending signed delivery was staged before the store recorded receiver
-/// and body identity (store schema 103), so the host cannot prove a retry
-/// reaches the same authority with the same body. The pass stops before any
-/// recipient call; the recovery is to settle the item with the binary that
-/// staged it.
-pub const COORDINATOR_IDENTITY_UNRECORDED: &str = "adapter.job.coordinator-identity-unrecorded";
-
-/// A pending signed delivery, or a rescan of a refused revision whose revised
-/// event may have been admitted, would now be built with a different event
-/// body (the job version or the projection changed since it was first
-/// attempted).
-/// The pass stops before any recipient call, because a new body could start a
-/// second Run for the same item; restoring the previous definition lets the
-/// pending item settle.
-pub const COORDINATOR_BODY_CHANGED: &str = "adapter.job.coordinator-body-changed";
 
 /// A pending direct BReg delivery selected a BReg deployment, caller, Action
 /// or mode other than the public configuration frozen for the sequence. The
@@ -666,7 +644,7 @@ pub async fn run_pass(
         let prepared = (!options.dry_run && !hold_revision)
             .then(|| destination.prepare_delivery(&job.job, &deliverable));
         if let Some(prepared) = &prepared {
-            if reviewed && prepared.identity.map(|id| id.family) != Some(DeliveryFamily::Breg) {
+            if reviewed && prepared.identity.is_none() {
                 return finish_stopped(
                     db,
                     job_id,
@@ -683,10 +661,6 @@ pub async fn run_pass(
                 let body_identity = match identity.canonical_body {
                     Ok(body_identity) => Some(body_identity),
                     Err(()) if staged.receipt_uncertain => {
-                        let code = match identity.family {
-                            DeliveryFamily::Coordinator => COORDINATOR_RECEIVER_CHANGED,
-                            DeliveryFamily::Breg => BREG_BODY_CHANGED,
-                        };
                         return finish_stopped(
                             db,
                             job_id,
@@ -694,7 +668,7 @@ pub async fn run_pass(
                             lease_token,
                             report,
                             StopReason::DestinationStop {
-                                code: code.to_owned(),
+                                code: BREG_BODY_CHANGED.to_owned(),
                             },
                         )
                         .await;
@@ -703,17 +677,14 @@ pub async fn run_pass(
                         // Do not call the mapper a second time after a refusal:
                         // even a transient failure must leave nothing to send
                         // without a frozen body identity.
-                        mapping_refused = identity.family == DeliveryFamily::Breg && reviewed;
+                        mapping_refused = reviewed;
                         None
                     }
                 };
                 if let Some(body_identity) = body_identity {
-                    let body_identity = match (identity.family, plan) {
-                        (DeliveryFamily::Breg, Some(plan)) => {
-                            bound_body_identity(plan, body_identity)
-                        }
-                        _ => body_identity,
-                    };
+                    let body_identity = plan.map_or(body_identity, |plan| {
+                        bound_body_identity(plan, body_identity)
+                    });
                     // Reviewed rescans stage a fresh marker only after a
                     // completed refusal. Always require that marker to agree.
                     let allow_rebind = !reviewed
@@ -733,7 +704,7 @@ pub async fn run_pass(
                     )
                     .await
                     {
-                        let reason = delivery_identity_stop_reason(identity.family, &error);
+                        let reason = delivery_identity_stop_reason(&error);
                         return finish_stopped(db, job_id, &options, lease_token, report, reason)
                             .await;
                     }
@@ -750,21 +721,13 @@ pub async fn run_pass(
                         hold_revision = true;
                     }
                     Err(error) => {
-                        let family = match &job.destination {
-                            registry_adapter_core::JobDestination::DirectBreg { .. } => {
-                                DeliveryFamily::Breg
-                            }
-                            registry_adapter_core::JobDestination::SignedCoordinatorEvent {
-                                ..
-                            } => DeliveryFamily::Coordinator,
-                        };
                         return finish_stopped(
                             db,
                             job_id,
                             &options,
                             lease_token,
                             report,
-                            delivery_identity_stop_reason(family, &error),
+                            delivery_identity_stop_reason(&error),
                         )
                         .await;
                     }
@@ -1056,10 +1019,7 @@ fn direct_receipt_expired(
     let registry_adapter_core::JobDestination::DirectBreg {
         receipt_retention_days,
         ..
-    } = destination
-    else {
-        return false;
-    };
+    } = destination;
     staged.receipt_uncertain
         && now.duration_since(staged.event_time).is_ok_and(|age| {
             age >= Duration::from_secs(u64::from(*receipt_retention_days) * 86_400)
@@ -1118,26 +1078,13 @@ pub const STORE_REFUSED: &str = "adapter.job.store-refused";
 
 /// The stop for a refused delivery identity fence: a changed receiver, a
 /// changed body, or a legacy row whose identity was never recorded each stop
-/// under their own closed code, named for the destination the operator
-/// configured; anything else is a store refusal.
-fn delivery_identity_stop_reason(family: DeliveryFamily, error: &store::StoreError) -> StopReason {
-    let (receiver_changed, unrecorded, body_changed) = match family {
-        DeliveryFamily::Coordinator => (
-            COORDINATOR_RECEIVER_CHANGED,
-            COORDINATOR_IDENTITY_UNRECORDED,
-            COORDINATOR_BODY_CHANGED,
-        ),
-        DeliveryFamily::Breg => (
-            BREG_RECEIVER_CHANGED,
-            BREG_IDENTITY_UNRECORDED,
-            BREG_BODY_CHANGED,
-        ),
-    };
+/// under their own closed code. Anything else is a store refusal.
+fn delivery_identity_stop_reason(error: &store::StoreError) -> StopReason {
     let code = match error {
-        store::StoreError::ReceiverIdentityChanged => receiver_changed,
+        store::StoreError::ReceiverIdentityChanged => BREG_RECEIVER_CHANGED,
         store::StoreError::ReceiverIdentityUnknown
-        | store::StoreError::CanonicalBodyIdentityUnknown => unrecorded,
-        store::StoreError::CanonicalBodyIdentityChanged => body_changed,
+        | store::StoreError::CanonicalBodyIdentityUnknown => BREG_IDENTITY_UNRECORDED,
+        store::StoreError::CanonicalBodyIdentityChanged => BREG_BODY_CHANGED,
         error => return store_refused_reason(error),
     };
     StopReason::DestinationStop {
@@ -1469,53 +1416,26 @@ mod tests {
     }
 
     #[test]
-    fn an_unrecorded_delivery_identity_stops_under_its_own_code() {
-        let stop = |code: &str| StopReason::DestinationStop {
-            code: code.to_owned(),
-        };
-        let family = DeliveryFamily::Coordinator;
-        for unrecorded in [
-            store::StoreError::ReceiverIdentityUnknown,
-            store::StoreError::CanonicalBodyIdentityUnknown,
-        ] {
-            assert_eq!(
-                delivery_identity_stop_reason(family, &unrecorded),
-                stop(COORDINATOR_IDENTITY_UNRECORDED),
-                "a legacy row is not a changed receiver: {unrecorded}"
-            );
-        }
-        assert_eq!(
-            delivery_identity_stop_reason(family, &store::StoreError::ReceiverIdentityChanged),
-            stop(COORDINATOR_RECEIVER_CHANGED)
-        );
-        assert_eq!(
-            delivery_identity_stop_reason(family, &store::StoreError::CanonicalBodyIdentityChanged),
-            stop(COORDINATOR_BODY_CHANGED)
-        );
-    }
-
-    #[test]
     fn a_refused_breg_fence_stops_under_breg_codes() {
         let stop = |code: &str| StopReason::DestinationStop {
             code: code.to_owned(),
         };
-        let family = DeliveryFamily::Breg;
         for unrecorded in [
             store::StoreError::ReceiverIdentityUnknown,
             store::StoreError::CanonicalBodyIdentityUnknown,
         ] {
             assert_eq!(
-                delivery_identity_stop_reason(family, &unrecorded),
+                delivery_identity_stop_reason(&unrecorded),
                 stop(BREG_IDENTITY_UNRECORDED),
                 "{unrecorded}"
             );
         }
         assert_eq!(
-            delivery_identity_stop_reason(family, &store::StoreError::ReceiverIdentityChanged),
+            delivery_identity_stop_reason(&store::StoreError::ReceiverIdentityChanged),
             stop(BREG_RECEIVER_CHANGED)
         );
         assert_eq!(
-            delivery_identity_stop_reason(family, &store::StoreError::CanonicalBodyIdentityChanged),
+            delivery_identity_stop_reason(&store::StoreError::CanonicalBodyIdentityChanged),
             stop(BREG_BODY_CHANGED)
         );
         assert_eq!(BREG_RECEIVER_CHANGED, "adapter.job.breg-receiver-changed");

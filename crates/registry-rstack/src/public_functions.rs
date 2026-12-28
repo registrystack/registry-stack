@@ -103,12 +103,11 @@ pub(super) fn check_pages(plan: &ServicePlan) -> Result<Option<Vec<PublicPage>>,
         || plan
             .compiled_functions
             .iter()
-            .any(|function| function.callers.machine.is_some() || function.callers.coordinator)
+            .any(|function| function.callers.machine.is_some())
         || session_entries.is_some_and(|entries| {
-            entries.values().any(|entry| {
-                non_empty_caller(entry, "/callers/machine")
-                    || non_empty_caller(entry, "/callers/coordinator")
-            })
+            entries
+                .values()
+                .any(|entry| non_empty_caller(entry, "/callers/machine"))
         });
     let webhook_enabled = preview_root
         || plan

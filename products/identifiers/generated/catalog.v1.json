@@ -57,19 +57,6 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/formats/coordinator/procedure/v1",
-      "kind": "namespace",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "Registry Coordinator procedure v1 namespace",
-      "description": "XML namespace for Registry Coordinator extensions in BPMN 2.0 procedures.",
-      "source": {
-        "path": "crates/registry-coordinator/src/authoring/procedure/xml.rs",
-        "sha256": "ca1b7fbdb8ba6abbf9695df38aeca4e508a4fa09c757d1f9bfa7f1e9b3c8fe6e"
-      }
-    },
-    {
       "uri": "https://id.registrystack.org/ns/registry-manifest/v1#",
       "kind": "namespace",
       "status": "active",
@@ -3003,956 +2990,6 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/acting-for/unsupported",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Acting for a party is unsupported",
-      "description": "This operation does not accept Registry-Acting-For or Registry-Acting-For-Actor headers.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "acting-for.unsupported",
-        "httpStatuses": [
-          403
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/admission/held",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Admissions held",
-      "description": "Starts stay held after a restore until an operator releases the admission hold.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "admission.held",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/admission/recovery-only",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Service admits no runs",
-      "description": "This instance runs in recovery-only mode and admits no runs. Send starts to the ordinary service.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "admission.recovery-only",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/audit/response-unavailable",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Audited result unavailable",
-      "description": "The operation may have completed, but its audited result could not be released. Inspect the run before repeating the operation.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "audit.response-unavailable",
-        "httpStatuses": [
-          503
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/authentication/refused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Authentication refused",
-      "description": "The caller credential or completion signature is missing, invalid, or expired.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "authentication.refused",
-        "httpStatuses": [
-          401
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/binding/conflict",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Connection settings changed",
-      "description": "The run's original connection settings differ from this service's runtime configuration.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "binding.conflict",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/binding/live-conflict",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Live connection settings changed",
-      "description": "Connection settings that runs in progress use differ from this service's runtime configuration.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "binding.live-conflict",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/call-context/invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Invalid call context",
-      "description": "The call context could not be verified for this request.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "call-context.invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/call-context/required",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Call context required",
-      "description": "Starting this workflow requires a verified call context naming the party.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "call-context.required",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/check/not-waiting",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Step is not waiting",
-      "description": "That step is not waiting.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "check.not-waiting",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/definition/refused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Workflow definition refused",
-      "description": "The workflow's workflow definition, one of its mappings or one of its Transforms refused the request.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "definition.refused",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/deployment/activation-changed",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Active packages changed",
-      "description": "An apply changed the active packages after this service started. Restart it with the runtime file that apply used.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "deployment.activation-changed",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/deployment/refused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Deployment not serving",
-      "description": "The deployment's activation, runtime configuration or state key custody check failed.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "deployment.refused",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/evaluation/uncertain",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Evaluation outcome uncertain",
-      "description": "An evaluation may have completed at its provider, so the run is never evaluated again.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "evaluation.uncertain",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/event/invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Event contract refused",
-      "description": "The signed event must satisfy the accepted canonical envelope and typed event contract.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "event.invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/event/too-large",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Event too large",
-      "description": "The signed event exceeds the event value profile: 131072 canonical bytes, 32 levels of nesting, 4096 values, 256 items per array, 256 members per object, and 16384 bytes per string. Have the producer project fewer or smaller fields into the event.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "event.too-large",
-        "httpStatuses": [
-          413
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/event/unauthenticated",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Event authentication refused",
-      "description": "Send a fresh signed delivery from the exact configured source to its accepted trigger.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "event.unauthenticated",
-        "httpStatuses": [
-          401
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/execution/held",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Execution held",
-      "description": "Execution is under restore hold until an operator releases it.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "execution.held",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/idempotency/key-invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Idempotency key invalid",
-      "description": "Supply an Idempotency-Key header of 1 to 256 visible ASCII bytes.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "idempotency.key-invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/idempotency/key-reused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Idempotency key reused",
-      "description": "This request does not match the start recorded for this key. To recover the run, use the original caller, workflow, revision, input and idempotency key. If acting for a party, use the same actor and party. A new key can start a second run.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "idempotency.key-reused",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/input/invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Start input invalid",
-      "description": "The start input does not satisfy the workflow's declared input schema and value bounds.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "input.invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/mutation/uncertain",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Mutation outcome uncertain",
-      "description": "A mutation may have completed at its provider, so the run never sends it again. Reconcile it when its operation offers a read-only receipt lookup; otherwise inspect or cancel the run.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "mutation.uncertain",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/operation/not-authorized",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Operation not authorized",
-      "description": "The caller's policy does not allow this operation.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "operation.not-authorized",
-        "httpStatuses": [
-          403
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/receipt/expired",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Original receipt expired",
-      "description": "The original command's receipt can no longer be recovered. This is not evidence that the command was not sent.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "receipt.expired",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/reconcile/raced",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Run changed during reconciliation",
-      "description": "The run's progress changed while it was being reconciled. Inspect it again.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "reconcile.raced",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/reconcile/refused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Reconciliation refused",
-      "description": "Reconcile applies only to a held mutation with a prepared command, its original binding and no active lease.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "reconcile.refused",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/reconcile/unsupported",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Reconciliation unsupported",
-      "description": "The held operation has no original-result lookup.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "reconcile.unsupported",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/acting-for-invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Invalid actor subject or party",
-      "description": "For starter workflows, use a lowercase, hyphenated party UUID in the input and check the starter's token subject. For signed page context, check the person's subject. In either case, the subject must contain 1 to 512 visible ASCII characters.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.acting-for-invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/body-too-large",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Payload too large",
-      "description": "The request body exceeds the accepted size: 65536 bytes for a JSON request, or 1048576 bytes for a signed event delivery.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.body-too-large",
-        "httpStatuses": [
-          413
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Request invalid",
-      "description": "The request could not be read as a Coordinator request.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/limit-out-of-range",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "List limit out of range",
-      "description": "The list limit must be between 1 and 100.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.limit-out-of-range",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/method-not-allowed",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Method not allowed",
-      "description": "The route exists but not for this method.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.method-not-allowed",
-        "httpStatuses": [
-          405
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/not-found",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Route not found",
-      "description": "The requested route does not exist.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.not-found",
-        "httpStatuses": [
-          404
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/reason-invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Reason invalid",
-      "description": "reasonCode must name a closed operator reason code, and operatorReference must satisfy the operator reference grammar when supplied or required.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.reason-invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/retention-invalid",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Retention request invalid",
-      "description": "The retention cutoff must be in the past and the limit between 1 and 100.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.retention-invalid",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/unprocessable",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Request unprocessable",
-      "description": "The request body could not be processed.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.unprocessable",
-        "httpStatuses": [
-          422
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/request/unsupported-media-type",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Unsupported media type",
-      "description": "The request body is not JSON.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "request.unsupported-media-type",
-        "httpStatuses": [
-          415
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/restore/hold-required",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Restore hold required",
-      "description": "This recovery action requires execution to be under restore hold.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "restore.hold-required",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/restore/lease-incompatible",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Held work incompatible",
-      "description": "Held work no longer matches its protected definition or prepared command.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "restore.lease-incompatible",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/restore/review-required",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Recovery review incomplete",
-      "description": "Execution history must be complete and the prior deployment fenced before recovery is reviewed.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "restore.review-required",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/restore/unresolved",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Held work unresolved",
-      "description": "Held work remains unresolved, so the restore hold cannot be released.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "restore.unresolved",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/retry/refused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Retry refused",
-      "description": "Inspect the run again. Retry-same requires held work before its deadline, and any confirmed step, generation and code must still match. A command that may have arrived and is held with caller-changed, database-changed, repeat-too-late or send-record-missing goes again only when expected.code names that code: look at the receiver first. With send-record-unreadable it does not go again. Under a restore hold or a restore review nothing goes again: use reconcile, or look at the receiver and end the run.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "retry.refused",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/run/cancel-refused",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Cancel refused",
-      "description": "Inspect the run again: any confirmed step, generation and hold must still match. Each check of a wait raises the generation, so inspect directly before the cancel. If they match, a review may still be open and this workflow has no onCancel route. Keep the run waiting, or withdraw the request in the service that holds it. A cancel with expected.checked needs a command in doubt, the attempt of the inspection and no running attempt. If an attempt still runs, wait until it ended, inspect the run and look at the receiver again. If the attempt changed, the command went out again, so look again too. If a receipt was found, the step is settled and the run goes on. A payout needs payment-provider and an answer of its Adapter, and nothing else takes payment-provider. A late decision needs reconcile.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "run.cancel-refused",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/run/definition-incompatible",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Run definition unsupported",
-      "description": "This service's Coordinator version cannot interpret the run's pinned definition.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "run.definition-incompatible",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/run/not-visible",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Run not visible",
-      "description": "No run with this identifier is visible to the caller.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "run.not-visible",
-        "httpStatuses": [
-          404
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/run/payload-erased",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Run payloads erased",
-      "description": "Retention erased this run's payloads, so it can no longer be retried or reconciled.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "run.payload-erased",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/runtime/failure",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Coordinator runtime failure",
-      "description": "Coordinator could not complete the request.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "runtime.failure",
-        "httpStatuses": [
-          500
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/service/unavailable",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Coordinator service unavailable",
-      "description": "A dependency of the Coordinator, such as its database, audit stream or token verifier, is unavailable. Try again after the service recovers.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "service.unavailable",
-        "httpStatuses": [
-          503
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/workflow/not-served",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Workflow not served",
-      "description": "This deployment does not serve the named workflow.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "workflow.not-served",
-        "httpStatuses": [
-          404
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-coordinator/workflow/revision-mismatch",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "coordinator",
-      "title": "Workflow revision mismatch",
-      "description": "The expected workflow revision differs from the active revision or the original admission.",
-      "source": {
-        "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "b276d92ad3b0e1c0f385b8b2afc674a682e34969d00c5d4d89b62f12aca2d541"
-      },
-      "problem": {
-        "code": "workflow.revision-mismatch",
-        "httpStatuses": [
-          409
-        ]
-      }
-    },
-    {
       "uri": "https://id.registrystack.org/problems/registry-discovery/invalid-request",
       "kind": "problem",
       "status": "active",
@@ -5938,7 +4975,7 @@
       "description": "Acting for a party is not supported by this session service or destination.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -5957,7 +4994,7 @@
       "description": "The request body exceeds the function's limit.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.body-too-large",
@@ -5976,7 +5013,7 @@
       "description": "The session service or a product is temporarily unavailable.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.busy",
@@ -5995,7 +5032,7 @@
       "description": "The function could not complete the call.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.failed",
@@ -6014,7 +5051,7 @@
       "description": "The function host could not start the call.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.not-started",
@@ -6033,7 +5070,7 @@
       "description": "The product refused the call because a precondition failed.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.precondition-failed",
@@ -6052,7 +5089,7 @@
       "description": "The product refused the call.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.product-refused",
@@ -6074,7 +5111,7 @@
       "description": "The person's service-authority call limit was reached.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.rate-limited",
@@ -6094,7 +5131,7 @@
       "description": "The person's session ended. Sign in again.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.sign-in-expired",
@@ -6113,7 +5150,7 @@
       "description": "The call's deadline passed.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.timeout",
@@ -6133,7 +5170,7 @@
       "description": "The function host or a product call failed or timed out.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "function.upstream-failed",
@@ -6173,7 +5210,7 @@
       "description": "The acting-for choice must be a JSON object supplying a register this service reaches and a canonical lowercase party UUID.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.acting-for-invalid",
@@ -6192,7 +5229,7 @@
       "description": "The session service has no capacity for another sign-in or send. Retry after the seconds Retry-After gives.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.busy",
@@ -6211,50 +5248,12 @@
       "description": "The call pass is unknown, was given back, or is past its deadline. The call is over.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.call-ended",
         "httpStatuses": [
           403
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-platform/session/coordinator-run-headers",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "platform",
-      "title": "Invalid Coordinator run headers",
-      "description": "Coordinator must send one valid registry-run-id, registry-run-step, registry-run-attempt and registry-run-timeout header.",
-      "source": {
-        "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
-      },
-      "problem": {
-        "code": "session.coordinator-run-headers",
-        "httpStatuses": [
-          400
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-platform/session/coordinator-timeout",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "platform",
-      "title": "Function call timed out",
-      "description": "The function call has no time left to start.",
-      "source": {
-        "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
-      },
-      "problem": {
-        "code": "session.coordinator-timeout",
-        "httpStatuses": [
-          504
         ]
       }
     },
@@ -6268,7 +5267,7 @@
       "description": "The function was built from another declaration of the service than the session service holds. Deploy the function and the session service's configuration from one build.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.declaration-mismatch",
@@ -6287,12 +5286,31 @@
       "description": "The session is absent, expired, or no longer valid. Sign in again.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.expired",
         "httpStatuses": [
           401
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/function-timeout",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function call timed out",
+      "description": "The function call has no time left to start.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
+      },
+      "problem": {
+        "code": "session.function-timeout",
+        "httpStatuses": [
+          504
         ]
       }
     },
@@ -6306,7 +5324,7 @@
       "description": "The session service cannot complete the request.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.internal",
@@ -6325,7 +5343,7 @@
       "description": "The session route does not accept this HTTP method.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.method-not-allowed",
@@ -6344,7 +5362,7 @@
       "description": "The requested session route does not exist.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.not-found",
@@ -6363,7 +5381,7 @@
       "description": "The session service's request limit has been reached.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.rate-limited",
@@ -6382,7 +5400,7 @@
       "description": "The request is not permitted by the session's route or origin rules.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.refused",
@@ -6403,7 +5421,7 @@
       "description": "The call pass is from before the session service restarted. Retry the call after the seconds Retry-After gives.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.restarted",
@@ -6422,7 +5440,7 @@
       "description": "The return path is not an allowed local page route.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.return-refused",
@@ -6441,7 +5459,7 @@
       "description": "The session check cannot complete. Retry later.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "524689516a9cbcf4e7606e1cbc5c639d64ee193d33fca7aa6b427e120f3b1b5b"
+        "sha256": "3efa203bce2313001824bca068f4a825cdf5406d2811c8f9a47e3e85dfa3aceb"
       },
       "problem": {
         "code": "session.unavailable",
@@ -7256,7 +6274,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/effective-contract.v1alpha1.schema.json",
@@ -7274,7 +6292,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/fixture.v1alpha1.schema.json",
@@ -7292,7 +6310,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
@@ -7310,11 +6328,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/job.v1alpha1.schema.json",
-        "sha256": "08cce5bced748caaf3565f238a716d3b476a935fac9cd293f21090ee7b4ce810",
+        "sha256": "7fbd2f4fdd3068424414b62721fa18d844e4d6e8831dfcea8e347ea7cbe4e803",
         "mediaType": "application/schema+json"
       }
     },
@@ -7328,7 +6346,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/mapping.v1alpha1.schema.json",
@@ -7346,7 +6364,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/pack.v1alpha1.schema.json",
@@ -7364,7 +6382,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/payment-provider-fixture.v1alpha1.schema.json",
@@ -7382,7 +6400,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/payment-provider-pack.v1alpha1.schema.json",
@@ -7400,7 +6418,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/payments.v1alpha1.schema.json",
@@ -7418,7 +6436,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/preview-expectations.v1alpha1.schema.json",
@@ -7436,7 +6454,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/profile.v1alpha1.schema.json",
@@ -7454,7 +6472,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/project.v1alpha1.schema.json",
@@ -7472,7 +6490,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "729053a885ddecdcf68f1ccca078cdcc607bcf840c3c57e4a0b8ad18851fe60d"
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
@@ -7981,114 +6999,6 @@
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
         "sha256": "e85e5c373c360a7a65b798eabc857fc45fd77b432d51b45f62351141af1ee1f8",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/coordinator/dependencies/dependencies.v1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "CoordinatorDependencies",
-      "description": "Registry Coordinator installed release dependencies JSON Schema.",
-      "source": {
-        "path": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
-        "sha256": "e0129af0ddb16c9bc14a0c26f72e5fc9aec128e2613fbd5b8d857b587e0942b4"
-      },
-      "artifact": {
-        "path": "products/coordinator/generated/authoring/dependencies.schema.json",
-        "sha256": "e3038e29e2642046238067d66794bead411f8aa8f00751f7c7fddaa1bc31f61b",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "CoordinatorFixture",
-      "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
-      "source": {
-        "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "e511a6c1effaa348fd61413a02631439edd508c76caa62e2ef5188de6c8e7943"
-      },
-      "artifact": {
-        "path": "products/coordinator/generated/fixture/fixture.schema.json",
-        "sha256": "7d870c13e41070323d44f0dca30de74ae8122483689759727de4ef7992c1b917",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/coordinator/pack/pack.v1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "CoordinatorPack",
-      "description": "Registry Coordinator release manifest JSON Schema.",
-      "source": {
-        "path": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
-        "sha256": "e0129af0ddb16c9bc14a0c26f72e5fc9aec128e2613fbd5b8d857b587e0942b4"
-      },
-      "artifact": {
-        "path": "products/coordinator/generated/authoring/pack.schema.json",
-        "sha256": "90d2f363d1155efed18347bfad76b0ba68917105621638d4dbbde5ef0cceecef",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/coordinator/project/project.v1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "CoordinatorProject",
-      "description": "Registry Coordinator portable project authoring JSON Schema.",
-      "source": {
-        "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "71c39e7f5d71e5752d93749992451e6f83d847ee0f5d3028da3e5e5dc8bbdbd7"
-      },
-      "artifact": {
-        "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "044721cb3ecfc9267d104175cc2db3d2d787e37a83bd85da13481e7539387c76",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/coordinator/runtime/runtime.v1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "RuntimeConfig",
-      "description": "Registry Coordinator runtime configuration JSON Schema.",
-      "source": {
-        "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "d90cf91f33a0ea7dcf4fd4c5bb0867008548dbd8a6eb76b861832109edff497f"
-      },
-      "artifact": {
-        "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "f9bb5692b4a3dec1c0ff2c5f76069be1012bbaffe5d48149f5576377ec453e7e",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/coordinator/service/service.v1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1",
-      "owner": "coordinator",
-      "title": "CoordinatorService",
-      "description": "Registry Coordinator service contract JSON Schema.",
-      "source": {
-        "path": "crates/registry-coordinator/src/authoring/planner.rs",
-        "sha256": "c6f191774a4c9bbc7312f01ac4af220eae2b57af75c660ad38c47efa21b5f42a"
-      },
-      "artifact": {
-        "path": "products/coordinator/generated/authoring/service.schema.json",
-        "sha256": "fb8607c852386b55776b764809deb915ff65bbcc1e1297ddfee8f5e88b8e50a7",
         "mediaType": "application/schema+json"
       }
     },
@@ -8997,11 +7907,11 @@
       "description": "Registry Stack identity deployment JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "d6b3d9dd681a7ac6265f36652b829643f6a877b02ac35294a2f1ae91d0b5b38e"
+        "sha256": "0b884e57cb5c0b8b3298445cfab33fde44534c5ed5db6aa710e32cb57a95a56a"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
-        "sha256": "24e916bcb33ab26f2ac697e457530e82a3ff1e5c34556024c1851c086405af5f",
+        "sha256": "674ab01e9caff9fa7cbc96706e67109143679f696585e480ec4cf3788a65536f",
         "mediaType": "application/schema+json"
       }
     },
@@ -9015,7 +7925,7 @@
       "description": "Registry Stack product identity facts JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "d6b3d9dd681a7ac6265f36652b829643f6a877b02ac35294a2f1ae91d0b5b38e"
+        "sha256": "0b884e57cb5c0b8b3298445cfab33fde44534c5ed5db6aa710e32cb57a95a56a"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-facts.schema.json",
@@ -9033,11 +7943,11 @@
       "description": "Registry Stack generated identity receipt JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "d6b3d9dd681a7ac6265f36652b829643f6a877b02ac35294a2f1ae91d0b5b38e"
+        "sha256": "0b884e57cb5c0b8b3298445cfab33fde44534c5ed5db6aa710e32cb57a95a56a"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-receipt.schema.json",
-        "sha256": "a3b2216386053c3d170d61f9ac4b0a7439cfc884e455448de30ff7706ba494e2",
+        "sha256": "7ff6ca4d436a8f2b882ffc2703017c6bc08b53071f8426bbe119b22841236fe8",
         "mediaType": "application/schema+json"
       }
     },
@@ -9069,7 +7979,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "2368f9e3c48bcd505d3b1f1613b9d76ab7715f1dc1ca4e9f2aee5f5e6c89909e"
+        "sha256": "c3266b7259fbd3423cf8c614ae30059c7f43ca408f1a59375376e3964f25b640"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -9087,11 +7997,11 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "4f1754f974ffc9d05ebca3db85f58f6430223cb78f6ccaa65ce058dd1713168e"
+        "sha256": "c559cc2bb4fb2fd1e042c77205881b75ad1f9edccfc3d4eb3d7251fc83c77de3"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
-        "sha256": "0911bc34f65b460180650cd09aa1454d2d4d7b85c9a3dff57effd6c605b02599",
+        "sha256": "efdacd265eec34f6b43f51b98e45f5ab1598f87aca91938e2f9d4bbb7769e92f",
         "mediaType": "application/schema+json"
       }
     },
@@ -9105,11 +8015,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "4f1754f974ffc9d05ebca3db85f58f6430223cb78f6ccaa65ce058dd1713168e"
+        "sha256": "c559cc2bb4fb2fd1e042c77205881b75ad1f9edccfc3d4eb3d7251fc83c77de3"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "69adb3d1c331ebda568b335b8d66291660823e829f75b871bf3e7716bf223a99",
+        "sha256": "c00b6e7a423c87a6f337347862135152c3cf64060648f20a9cae29e6573f29b4",
         "mediaType": "application/schema+json"
       }
     },
@@ -9123,7 +8033,7 @@
       "description": "Registry Stack task connection JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "d6b3d9dd681a7ac6265f36652b829643f6a877b02ac35294a2f1ae91d0b5b38e"
+        "sha256": "0b884e57cb5c0b8b3298445cfab33fde44534c5ed5db6aa710e32cb57a95a56a"
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
@@ -9217,7 +8127,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/access-report.v1alpha1.schema.json",
-        "sha256": "674b4f4815398c15d3ab1e2482738aa201e08d52cb97a6798ce549e56f69451e",
+        "sha256": "b0d25d9ea5b98c32d5f8e3e601fa1fc155c430c709ad0ca036a9357b2c11bce4",
         "mediaType": "application/schema+json"
       }
     },
@@ -9235,7 +8145,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "e139572e2ac5a41338ae547d1887f76d4644a7178499627bdf053658adead46f",
+        "sha256": "2f3e8bc061a82bc12ff800eb199fa2164b97213893d250342fc1af99d6510043",
         "mediaType": "application/schema+json"
       }
     },
@@ -9249,7 +8159,7 @@
       "description": "Registry Stack generated function caller JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "d6b3d9dd681a7ac6265f36652b829643f6a877b02ac35294a2f1ae91d0b5b38e"
+        "sha256": "0b884e57cb5c0b8b3298445cfab33fde44534c5ed5db6aa710e32cb57a95a56a"
       },
       "artifact": {
         "path": "products/platform/generated/function-caller.v1alpha1.schema.json",
@@ -9271,7 +8181,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/journeys.v1alpha1.schema.json",
-        "sha256": "4e933255a3d9e913972661164f86dafda9aad635d1da2f76c93175bbe0506416",
+        "sha256": "541ae621e8788d74692a6eada53e7b3066f71c01174ea7babf653494f0440662",
         "mediaType": "application/schema+json"
       }
     },
@@ -9289,7 +8199,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "83bce31c797b70d47408e68251f5294b4ea6dd8208dc6f6213098afd5a015fef",
+        "sha256": "1103332dfdc5186f1e81a15673048cdb242a6e1205434363806e94ac8d404a76",
         "mediaType": "application/schema+json"
       }
     },

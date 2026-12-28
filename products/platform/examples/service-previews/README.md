@@ -2,14 +2,13 @@
 
 These four synthetic services run independently. Each uses a real BReg and a
 managed development PostgreSQL database. The permit-review service also runs
-a real Casework and Coordinator. A fifth example,
+Casework. A fifth example,
 [Publish birth statistics to DHIS2](dhis2-publisher/README.md), is opt-in and
 is not started by the commands below: its README describes how to run it.
 
 Install `rstack`, `breg`, and `bregctl` from the same Registry Stack release.
 Run `rstack install session` to add the session service.
-The permit-review service also needs `casework`, `caseworkctl`, `coordinator`
-and `coordinatorctl` from that release.
+The permit-review service also needs `casework` and `caseworkctl` from that release.
 Use Node 24 and a local Docker engine. Each starter has an exact npm lock.
 Place the matching release's `@registrystack/client` tarball beside that
 starter's lockfile as `registry-preview-client.tgz`, then install:
@@ -78,26 +77,17 @@ absolute examples directory. Set `RSTACK_PREVIEW_INSTALL_ROOT` and
 roots. The driver uses those roots and checks that `npm ci` preserves the
 delivered files. Both modes check the browser reads and mutations and managed
 database cleanup. For permit-review, the driver signs the applicant and officer
-in at one address in separate browser contexts. It also checks that:
+in at one address in separate browser contexts. It checks that a retry of
+the same details uses the same submission key, the officer can read the
+submitted application in BReg and the separate Casework queue stays empty.
+Casework refuses the applicant's decision attempt with HTTP 403.
 
-- Casework refuses the applicant's decision with 403.
-- the Coordinator refuses a completion Casework did not sign with 401.
-- the neighbour's origin cannot read the applicant's run.
-- the officer's approval finishes the run with the decision recorded in BReg.
-- a start the browser rewrites to name the neighbour's application reviews and
-  decides only that stored application. It leaves the applicant's own
-  application submitted.
-
-The driver takes the Casework and Coordinator binaries from `RSTACK_CASEWORK_BIN`,
-`RSTACK_CASEWORKCTL_BIN`, `RSTACK_COORDINATOR_BIN` and `RSTACK_COORDINATORCTL_BIN`,
-or from the managed installation. A managed candidate whose release ships no
-Coordinator sets `RSTACK_PREVIEW_SKIP_PERMIT_REVIEW=no-coordinator-in-release`.
-The driver then reports permit-review as skipped. Any other run fails when
-those components are missing.
+The driver takes the Casework binaries from `RSTACK_CASEWORK_BIN` and
+`RSTACK_CASEWORKCTL_BIN` or from the managed installation.
 
 - [Renew a medical licence](medical-renewal/README.md)
 - [Register a business](business-registration/README.md)
-- [Apply for a reviewed permit](permit-review/README.md)
+- [Submit a permit application](permit-review/README.md)
 - [Invite a delegate](delegate-invitation/README.md)
 
 ## Add an example

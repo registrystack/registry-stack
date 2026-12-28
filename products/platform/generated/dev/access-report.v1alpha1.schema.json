@@ -3,9 +3,6 @@
     "Callers": {
       "additionalProperties": false,
       "properties": {
-        "coordinator": {
-          "type": "boolean"
-        },
         "machine": {
           "$ref": "#/$defs/RoleCallers"
         },
@@ -24,9 +21,6 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "coordinator"
-      ],
       "type": "object"
     },
     "Change": {

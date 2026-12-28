@@ -25,8 +25,6 @@
 //!   re-delivers a crashed hand-off with those four values unchanged.
 //!   A destination derives its own retry key from them, so a replayed
 //!   delivery recovers the earlier effect instead of duplicating it.
-//!   This is the plug-in point the direct destination builds on; the
-//!   signed-event destination derives its event id the same way.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -59,16 +57,6 @@ pub const MAXIMUM_ANSWER_BYTES: usize = 256;
 #[must_use]
 pub fn breg_item_code(word: &str) -> String {
     format!("adapter.job.breg.{word}")
-}
-
-/// The closed item code of a Coordinator problem word or event outcome:
-/// the word rides after the `adapter.job.coordinator.` prefix. A word that
-/// already names Coordinator (`coordinator.event.invalid-answer`) is not
-/// prefixed twice.
-#[must_use]
-pub fn coordinator_item_code(word: &str) -> String {
-    let word = word.strip_prefix("coordinator.").unwrap_or(word);
-    format!("adapter.job.coordinator.{word}")
 }
 
 /// How one hand-off ended. Every code is the destination's own and
@@ -153,26 +141,14 @@ impl DeliverableItem {
     }
 }
 
-/// Which destination a [`DeliveryIdentity`] fences, so a stopped pass names
-/// the receiver the operator configured, never another destination's.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryFamily {
-    /// The signed Coordinator event destination.
-    Coordinator,
-    /// The direct BReg destination.
-    Breg,
-}
-
 /// What a fenced destination commits to before an item leaves the process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeliveryIdentity {
-    /// The destination whose stop codes a refused fence reports.
-    pub family: DeliveryFamily,
     /// The digest of the selected public governed receiver authority and
     /// configuration.
     pub receiver: [u8; 32],
-    /// The SHA-256 digest of the exact canonical bytes (an event envelope, or
-    /// the mapped BReg operation) the destination would send. `Err(())` means
+    /// The SHA-256 digest of the exact canonical bytes of the mapped
+    /// BReg operation. `Err(())` means
     /// the current item cannot form canonical bytes and therefore must never
     /// recover an uncertain pending attempt by changing or discarding its
     /// frozen body.
@@ -192,7 +168,6 @@ impl<'a> PreparedDelivery<'a> {
     /// Hash a mapped operation by reference and move it into the deferred
     /// hand-off. A failed mapping has no canonical body and cannot send.
     pub fn mapped<T: Send + 'a>(
-        family: DeliveryFamily,
         receiver: [u8; 32],
         operation: Result<T, &'static str>,
         identify: impl FnOnce(&T) -> [u8; 32],
@@ -200,7 +175,6 @@ impl<'a> PreparedDelivery<'a> {
     ) -> Self {
         Self {
             identity: Some(DeliveryIdentity {
-                family,
                 receiver,
                 canonical_body: operation.as_ref().map(identify).map_err(|_| ()),
             }),
@@ -239,8 +213,8 @@ pub trait JobDestination: Send + Sync {
     /// The identities a fenced destination freezes before it sends, or `None`
     /// when this destination does not use the delivery-identity fence. The pass
     /// freezes both before dispatching the hand-off, so a pending retry
-    /// cannot silently move the same event identity to another target or
-    /// change the event bytes. The two identities travel together because a
+    /// cannot silently move the same delivery identity to another target or
+    /// change the operation bytes. The two identities travel together because a
     /// receiver identity without a body identity could never be checked.
     fn delivery_identity(
         &self,
@@ -510,15 +484,6 @@ mod tests {
         assert_eq!(
             breg_item_code("idempotency.expired"),
             "adapter.job.breg.idempotency.expired"
-        );
-        assert_eq!(
-            coordinator_item_code("idempotency.key-reused"),
-            "adapter.job.coordinator.idempotency.key-reused"
-        );
-        assert_eq!(
-            coordinator_item_code("coordinator.event.invalid-answer"),
-            "adapter.job.coordinator.event.invalid-answer",
-            "a word that names Coordinator is not prefixed twice"
         );
     }
 

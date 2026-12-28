@@ -59,12 +59,7 @@ if includes_lane connectors; then
   # and PostgreSQL explicitly.
   PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-connectors --features breg --all-targets -- -D warnings
   PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-connectors --features breg --no-fail-fast
-  # The signed Coordinator event connector is its own default-off feature: its
-  # admission matrix, retry byte identity, and signature checks run here, not
-  # only behind the job host.
   clear_completed_adapter_lane
-  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-connectors --features coordinator-event --all-targets -- -D warnings
-  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-connectors --features coordinator-event --lib
   # The live verifier's HTTPS policy is proven against a deterministic local
   # private-CA server. CI isolates it from the default adapterctl build. In
   # the local run keep this feature build after the default suite and before
@@ -118,21 +113,13 @@ if includes_lane connectors; then
   PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features job-hook --all-targets -- -D warnings
   PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features job-hook --lib --bins
 
-  # Each job destination is a default-off host feature with its own clippy and
-  # unit-test lane; the PostgreSQL-backed destination suites run in
-  # test-job-postgres.sh.
+  # The default-off BReg destination has separate PostgreSQL suites in test-job-postgres.sh.
   clear_completed_adapter_lane
   PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features direct-breg --all-targets -- -D warnings
   PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg --lib
-  clear_completed_adapter_lane
-  PATH="$HOME/.cargo/bin:$PATH" cargo clippy --locked -p registry-adapter-job --features signed-coordinator-event --all-targets -- -D warnings
-  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event --lib
-  # The file host's integration suite runs the real job check against the
-  # signed destination, so the shared source-origin rule is held at runtime.
-  # Hold the file-to-Coordinator fixture's CLI posture report to the same contract.
-  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features signed-coordinator-event,job-file --test job_file_host --test posture
-  # The maintained job examples name both destinations, so `check` needs both.
-  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg,signed-coordinator-event --test cli
+  # Check the file host, source origins and posture using direct BReg.
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg,job-file --test job_file_host --test posture
+  PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter-job --features direct-breg --test cli
 fi
 
 if ! includes_lane contracts; then
@@ -418,8 +405,7 @@ hook_scratch=$(realpath -- "${TMPDIR:-/tmp}")
 hook_check_root=$(mktemp -d "$hook_scratch/check-contracts-hook.XXXXXX")
 cleanup_hook_check() {
   rm -f -- "$hook_check_root/secrets/kobo-hook-username" \
-    "$hook_check_root/secrets/kobo-hook-password" "$hook_check_root/runtime.yaml" \
-    "$hook_check_root/coordinator-runtime.yaml"
+    "$hook_check_root/secrets/kobo-hook-password" "$hook_check_root/runtime.yaml"
   rmdir -- "$hook_check_root/secrets" "$hook_check_root"
 }
 trap cleanup_hook_check EXIT
@@ -439,17 +425,6 @@ PATH="$HOME/.cargo/bin:$PATH" cargo run --locked -p registry-adapter-job \
   products/adapter/examples/kobotoolbox-job/job.hook.yaml \
   --pack products/adapter/packs/kobotoolbox/pack.yaml \
   --runtime "$hook_check_root/runtime.yaml" \
-  --profile products/adapter/examples/kobotoolbox-job/profile.yaml \
-  --project products/adapter/examples/kobotoolbox-job/project.yaml >/dev/null
-# The signed Coordinator event example needs the destination feature in the host
-# that reads it.
-install -m 0600 products/adapter/examples/kobotoolbox-job/job-runtime.coordinator.example.yaml \
-  "$hook_check_root/coordinator-runtime.yaml"
-PATH="$HOME/.cargo/bin:$PATH" cargo run --locked -p registry-adapter-job \
-  --features signed-coordinator-event --bin adapter-job -- check \
-  products/adapter/examples/kobotoolbox-job/job.coordinator.yaml \
-  --pack products/adapter/packs/kobotoolbox/pack.yaml \
-  --runtime "$hook_check_root/coordinator-runtime.yaml" \
   --profile products/adapter/examples/kobotoolbox-job/profile.yaml \
   --project products/adapter/examples/kobotoolbox-job/project.yaml >/dev/null
 "$adapterctl_bin" job check products/adapter/packs/odk-central/pack.yaml \

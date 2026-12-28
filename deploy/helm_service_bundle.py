@@ -10,17 +10,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from stack_operator import (
-    BREG_JOB_TEMPLATE, BUNDLE_OPERATIONS, CHART, COORDINATOR_BUNDLE_OPERATIONS,
-    COORDINATOR_JOB_TEMPLATE, DIGEST, OperationError, bundle_operation_values,
-    bundle_release_renders, coordinator_operation_values, coordinator_workflow_digest,
+    BREG_JOB_TEMPLATE, BUNDLE_OPERATIONS, CHART, DIGEST, OperationError, bundle_operation_values,
+    bundle_release_renders,
     release_values, require_supported_bundle_workloads,
 )
 from state_bundle import DNS_LABEL, BundleError, file_hashes
 
-PRODUCTS = {"breg", "casework", "coordinator", "evidence"}
+PRODUCTS = {"breg", "casework", "evidence"}
 RUNTIME_PRODUCTS = PRODUCTS | {"messaging"}
 RUNTIME_IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)+)@(sha256:[a-f0-9]{64})")
 DEPLOY = Path(__file__).resolve().parent
@@ -249,7 +248,7 @@ def check_upstream_targets(yq, runtime, upstreams, has_functions):
     if has_functions:
         targets.append(("functions", "functions"))
     for cluster, target in targets:
-        if target not in {"breg", "casework", "coordinator", "pages", "functions"}:
+        if target not in {"breg", "casework", "pages", "functions"}:
             raise BundleError(f"The Helm Session relay has no target for {target}.")
         if configured.get(cluster, {}).get("target") != target:
             raise BundleError(f"Session upstream {cluster} must target {target}.")
@@ -308,50 +307,6 @@ def stage_session(args, stage, values, has_functions):
     })
 
 
-def stage_coordinator(path, yq, stage, values):
-    runtime = path.read_text(encoding="utf-8")
-    deployment = read_json(checked_command(
-        [yq, "eval", "-o=json", ".deployment", "-"], "Coordinator deployment parsing", data=runtime,
-    ), "Coordinator deployment")
-    database_id = deployment.get("databaseId")
-    if not isinstance(database_id, str) or not database_id:
-        raise BundleError("Declare the Coordinator deployment.databaseId.")
-    digest = coordinator_workflow_digest(deployment)
-    settings = values["coordinator"]
-    package = json_object(settings.get("package"), "Coordinator package")
-    if not package.get("existingClaim"):
-        raise BundleError("Supply the Coordinator workflow package claim.")
-    if package.get("expectedDigest") not in (None, "", digest):
-        raise BundleError("The Coordinator chart package digest differs from the runtime's workflow set digest.")
-    package["expectedDigest"] = digest
-    mount = PurePosixPath("/var/lib/registry-coordinator/package")
-    workflows = json_object(deployment.get("workflows"), "Coordinator workflows")
-    for workflow in workflows.values():
-        package_pin = json_object(workflow, "Coordinator workflow").get("package")
-        source = json_object(package_pin, "Coordinator workflow package").get("root")
-        if not isinstance(source, str):
-            raise BundleError("Declare each Coordinator workflow root inside its package mount.")
-        source = PurePosixPath(source)
-        if ".." in source.parts or not source.is_relative_to(mount):
-            raise BundleError("Declare each Coordinator workflow root inside its package mount.")
-    config = json_object(settings.get("runtimeConfig"), "Coordinator runtimeConfig")
-    name = config.get("configMapName")
-    key = config.get("key", "runtime.yaml")
-    if not isinstance(name, str) or not name or not isinstance(key, str) or not key:
-        raise BundleError("Supply the Coordinator runtime ConfigMap name and key in Helm settings.")
-    maps_path = stage / "configmaps.json"
-    maps = read_json(maps_path.read_text(encoding="utf-8"), "Bundle ConfigMaps")
-    if any(item["metadata"]["name"] == name for item in maps["items"]):
-        raise BundleError("Use a separate immutable ConfigMap for Coordinator runtime inputs.")
-    maps["items"].append({
-        "apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
-        "metadata": {"name": name, "namespace": maps["items"][0]["metadata"]["namespace"]},
-        "data": {key: runtime},
-    })
-    write_json(maps_path, maps)
-    return database_id
-
-
 def render_chart(args, stage, values):
     shutil.copytree(CHART, stage / "chart", ignore=shutil.ignore_patterns("tests"))
     metadata = stage / "chart/Chart.yaml"
@@ -375,14 +330,6 @@ def render_chart(args, stage, values):
             f"Helm rendering of the BReg {kind} Job", data=json.dumps(operation),
         )
         (operations / f"breg-{kind}.yaml").write_text(manifest, encoding="utf-8")
-    if values.get("coordinator", {}).get("enabled"):
-        for kind in COORDINATOR_BUNDLE_OPERATIONS:
-            operation = coordinator_operation_values(values, kind)
-            manifest = checked_command(
-                [*helm, "--show-only", COORDINATOR_JOB_TEMPLATE],
-                f"Helm rendering of the Coordinator {kind} Job", data=json.dumps(operation),
-            )
-            (operations / f"coordinator-{kind}.yaml").write_text(manifest, encoding="utf-8")
 
 
 def generate(args, stage):
@@ -390,12 +337,9 @@ def generate(args, stage):
     declaration_digest = plan["deploymentDeclarationDigest"]
     products = declared_products(plan)
     values = read_json(args.values.read_text(encoding="utf-8"), "Helm settings")
-    coordinator_supplied = args.coordinator_runtime is not None
-    require_supported_bundle_workloads(values, products, coordinator=coordinator_supplied)
+    require_supported_bundle_workloads(values, products)
     if unsupported := products - PRODUCTS:
         raise BundleError(f"The reference Helm chart has no workload for {min(unsupported)}.")
-    if coordinator_supplied and "coordinator" not in products:
-        raise BundleError("Supply --coordinator-runtime only for a declared Coordinator.")
     if "breg" not in products or not plan.get("ui"):
         raise BundleError("Declare a BReg project and a UI in service.yaml for this Helm bundle.")
     values = enable_workloads(values, products)
@@ -405,14 +349,11 @@ def generate(args, stage):
         values["serviceRuntime"] = runtime_selection(products, declaration_digest, args.service_runtime_image)
     digest = stage_application(args, stage, plan, declaration_digest, values)
     stage_session(args, stage, values, bool(plan.get("functions")))
-    coordinator = {}
-    if coordinator_supplied:
-        coordinator["coordinatorDatabaseId"] = stage_coordinator(args.coordinator_runtime, args.yq_bin, stage, values)
     render_chart(args, stage, values)
     write_json(stage / "bundle.json", {
         "version": 1, "serviceId": plan["service"]["publicService"], "declarationDigest": declaration_digest,
         "applicationBundleDigest": digest, "namespace": args.namespace, "release": args.release,
-        "databaseId": args.database_id, **coordinator, "files": file_hashes(stage),
+        "databaseId": args.database_id, "files": file_hashes(stage),
     })
 
 
@@ -420,7 +361,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("service", "values", "session-runtime", "identity-receipt", "preview-bundle", "preview-report", "output"):
         parser.add_argument(f"--{option}", type=Path, required=True)
-    parser.add_argument("--coordinator-runtime", type=Path, help="Reviewed Coordinator runtime file for a declared workload.")
     parser.add_argument("--service-runtime-image", help="Verified registry/repository@sha256:... for serving only.")
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--release", required=True)

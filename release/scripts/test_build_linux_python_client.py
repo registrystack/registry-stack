@@ -193,22 +193,24 @@ class BuildLinuxPythonClientTest(unittest.TestCase):
 
     def test_reuses_compiler_paths_for_all_products(self) -> None:
         compilers = []
-        for client in ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "coordinator", "render"):
+        for client in ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render"):
             self.make_client(client)
             result = self.run_build(client=client)
             self.assertEqual(result.returncode, 0, result.stderr)
             compilers.append(json.loads(self.log.read_text())["env"]["HOST_CC"])
         self.assertEqual(len(set(compilers)), 1)
 
-    def test_rejects_retired_relay_before_build(self) -> None:
-        self.make_client("relay")
-        result = self.run_build(client="relay")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn(
-            "client must be discovery, evidence, breg, casework, messaging, scheduling, coordinator, or render",
-            result.stderr,
-        )
-        self.assertFalse(self.log.exists())
+    def test_rejects_retired_clients_before_build(self) -> None:
+        for client in ("relay", "coordinator"):
+            with self.subTest(client=client):
+                self.make_client(client)
+                result = self.run_build(client=client)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(
+                    "client must be discovery, evidence, breg, casework, messaging, scheduling, or render",
+                    result.stderr,
+                )
+                self.assertFalse(self.log.exists())
 
     def test_rejects_unpinned_zig_and_unsupported_inputs(self) -> None:
         self.make_client()

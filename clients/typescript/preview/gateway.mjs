@@ -14,7 +14,7 @@ import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds,
 } from './config.mjs'
 import { createDevUiForwarder, devUiRequestPath, rejectUpgrade } from './dev-ui.mjs'
-import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './function-identity.mjs'
+import { machineTokenVerifier } from './function-identity.mjs'
 import { previewCallerHeader, previewGenerationHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
 
@@ -102,7 +102,7 @@ class RequestError extends Error {
 // A route segment that stands for one product-assigned UUID. `{revision}`
 // stands for one Record revision number, `{version}` for one statistical
 // release version by the same rule, and `{period}` for one BReg period code.
-const placeholders = new Set(['{recordId}', '{record_id}', '{taskId}', '{runId}', '{requestId}'])
+const placeholders = new Set(['{recordId}', '{record_id}', '{taskId}', '{requestId}'])
 const numbered = new Set(['{revision}', '{period}', '{version}'])
 // One custom method on a route's last segment, such as the `live` of `births:live`.
 const customMethod = /^[a-z][a-z-]{0,31}$/u
@@ -143,7 +143,7 @@ function compilePaths(paths = []) {
     if (parts.length < 2 || parts.filter(part => placeholders.has(part)).length > 1
       || [...numbered].some(name => parts.filter(part => part === name).length > 1)
       || !parts.every((part, index) => placeholders.has(part) || numbered.has(part) || routeSegment(part, index === parts.length - 1))) {
-      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId}, {runId} or {requestId}, at most one each of {revision}, {period} and {version}, and at most one custom method on the last segment.')
+      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId}, or {requestId}, at most one each of {revision}, {period} and {version}, and at most one custom method on the last segment.')
     }
     return parts
   })
@@ -195,11 +195,11 @@ export function previewPolicy(preview) {
     || publicFunctions.some(name => !preview.functions.includes(name))) {
     throw new Error('Expected distinct public IDs from the preview function list.')
   }
-  const coordinatorFunctions = preview.coordinatorFunctions === undefined ? [] : preview.coordinatorFunctions
-  if (!Array.isArray(coordinatorFunctions)
-    || coordinatorFunctions.some(name => typeof name !== 'string' || !localId.test(name) || preview.functions.includes(name))
-    || new Set(coordinatorFunctions).size !== coordinatorFunctions.length) {
-    throw new Error('Expected distinct Coordinator-only function IDs outside the page selection.')
+  const machineOnlyFunctions = preview.machineOnlyFunctions === undefined ? [] : preview.machineOnlyFunctions
+  if (!Array.isArray(machineOnlyFunctions)
+    || machineOnlyFunctions.some(name => typeof name !== 'string' || !localId.test(name) || preview.functions.includes(name))
+    || new Set(machineOnlyFunctions).size !== machineOnlyFunctions.length) {
+    throw new Error('Expected distinct machine-only function IDs outside the page selection.')
   }
   // Every function with a webhook caller, whatever its other callers. It
   // grants no page or machine caller, so a function counts once toward the limit.
@@ -209,7 +209,7 @@ export function previewPolicy(preview) {
     || new Set(webhookFunctions).size !== webhookFunctions.length) {
     throw new Error('Expected distinct webhook function IDs.')
   }
-  if (new Set([...preview.functions, ...coordinatorFunctions, ...webhookFunctions]).size > 64) {
+  if (new Set([...preview.functions, ...machineOnlyFunctions, ...webhookFunctions]).size > 64) {
     throw new Error('The preview exceeds the 64-function limit.')
   }
   if ((preview.actors === undefined) === (preview.breg === undefined)) {
@@ -220,8 +220,8 @@ export function previewPolicy(preview) {
     const entries = typeof preview.actors === 'object' && preview.actors !== null ? Object.entries(preview.actors) : []
     if (entries.length < 1 || entries.length > 8 || entries.some(([name, routes]) => !localId.test(name)
       || typeof routes !== 'object' || routes === null
-      || Object.keys(routes).some(kind => !['breg', 'casework', 'coordinator'].includes(kind)))) {
-      throw new Error('Expected one to eight preview actors with breg, casework or coordinator routes.')
+      || Object.keys(routes).some(kind => !['breg', 'casework'].includes(kind)))) {
+      throw new Error('Expected one to eight preview actors with breg or casework routes.')
     }
     for (const [name, routes] of entries) {
       actors.set(name, Object.fromEntries(Object.entries(routes).map(([kind, set]) => [kind, compileRoutes(set)])))
@@ -235,7 +235,7 @@ export function previewPolicy(preview) {
     page,
     functions: new Set(preview.functions),
     publicFunctions: new Set(publicFunctions),
-    coordinatorFunctions: new Set(coordinatorFunctions),
+    machineOnlyFunctions: new Set(machineOnlyFunctions),
     webhookFunctions: new Set(webhookFunctions),
     actors,
     functionActors: functionActors(preview),
@@ -458,7 +458,7 @@ const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === f
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
   'x-registry-preview-function', 'x-registry-preview-origin', previewCallerHeader, previewGenerationHeader, previewMachineHeader,
-  ...sourceHeaders, ...coordinatorHeaders, ...callContextHeaders])
+  ...sourceHeaders, 'registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout', ...callContextHeaders])
 // The statuses whose answer has no body.
 const emptyStatuses = new Set([204, 205, 304])
 // The seven hop-by-hop headers stripped from a function's answer before the gateway frames it.
@@ -919,18 +919,18 @@ export async function startPreviewGateway({
   // releases it, so the gateway holds a bounded number and answers busy above
   // that, as the session service does. A webhook call brings the delivery
   // Session's check already verified, read in full.
-  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline,
+  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, sessionCall, pageDeadline,
     webhookBody) {
     const releaseGeneration = generation && generations.hold(generation)
     try {
-      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline,
+      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, sessionCall, pageDeadline,
         webhookBody)
     } finally {
       releaseGeneration?.()
     }
   }
 
-  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline,
+  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, sessionCall, pageDeadline,
     webhookBody) {
     generations?.warn()
     const webhookCall = webhookBody !== undefined
@@ -951,7 +951,7 @@ export async function startPreviewGateway({
     // A page call's time runs from its arrival at the gateway, Session admission included.
     const admittedAt = performance.now()
     const configuredTimeout = generation?.functionTimeouts[name] ?? initialTimeoutFor(name)
-    const timeout = Math.floor(Math.min(configuredTimeout, run?.timeout ?? Infinity, checkedTimeout,
+    const timeout = Math.floor(Math.min(configuredTimeout, checkedTimeout,
       (pageDeadline ?? Infinity) - admittedAt))
     const deadline = admittedAt + timeout
     // Upload and the host header keep the first-byte deadline. Only an explicit
@@ -1071,11 +1071,6 @@ export async function startPreviewGateway({
       headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
       traceparent = sessionCall.get('traceparent')
       headers.set('traceparent', traceparent)
-    }
-    if (run) {
-      headers.set('registry-call-run-id', run.id)
-      headers.set('registry-call-run-step', run.step)
-      headers.set('registry-call-run-attempt', run.attempt)
     }
     let upstream
     let dispatched = false
@@ -1266,7 +1261,7 @@ export async function startPreviewGateway({
       sendSessionProblem(response, 404, ['not-found', 'Not found'])
       return
     }
-    await relayFunction(request, response, name, callId, '', query, dispatchGeneration, undefined, undefined, checked, deadline, body)
+    await relayFunction(request, response, name, callId, '', query, dispatchGeneration, undefined, checked, deadline, body)
   }
 
   function ownHost(request) {
@@ -1541,13 +1536,13 @@ export async function startPreviewGateway({
       const identity = verifyMachineToken?.(request.headersDistinct.authorization)
       if (!identity) return refuse()
       const callers = Object.hasOwn(machine.functions, name) ? machine.functions[name] : undefined
-      if (!applicationOrigin || !(functionPolicy.functions.has(name) || functionPolicy.coordinatorFunctions.has(name))
+      if (!applicationOrigin || !(functionPolicy.functions.has(name) || functionPolicy.machineOnlyFunctions.has(name))
         || !callers || Object.keys(callers).length === 0) {
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
       }
       const { client, scopes } = identity
-      if (!Object.hasOwn(callers, client) || !scopes.includes('function:' + name)) return refuse()
+      if (!Object.hasOwn(callers, client) || callers[client]?.kind !== 'machine' || !scopes.includes('function:' + name)) return refuse()
       const machineCall = { ...callers[client], client }
       const keys = request.headersDistinct['idempotency-key']
       if (method !== 'GET' && method !== 'HEAD' && (keys?.length !== 1 || !keys[0].trim())) {
@@ -1556,22 +1551,7 @@ export async function startPreviewGateway({
       }
       const callId = newCallId()
       response.setHeader(functionCallHeaders.id, callId)
-      const run = machineCall.kind === 'coordinator' ? coordinatorRun(request.headersDistinct) : undefined
-      if (machineCall.kind === 'coordinator') {
-        const refuseRun = (status, reason, title) => {
-          log('Function ' + name + ' call ' + callId + ': refused Coordinator caller ' + JSON.stringify(machineCall.client)
-            + ' (session.' + reason + ').')
-          sendSessionProblem(response, status, [reason, title])
-        }
-        if (run === undefined) {
-          return refuseRun(400, 'coordinator-run-headers', 'Invalid Coordinator run headers')
-        }
-        run.timeout = Math.floor(Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run.timeout) - (performance.now() - arrived))
-        if (run.timeout <= 0) {
-          return refuseRun(504, 'coordinator-timeout', 'Coordinator call timed out')
-        }
-      }
-      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, generation, machineCall, run)
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, generation, machineCall)
       return
     }
     if (functionPrefix && (!applicationOrigin || !functionPolicy.functions.has(name))) {
@@ -1670,7 +1650,7 @@ export async function startPreviewGateway({
         }
       }
       await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, dispatchGeneration,
-        undefined, undefined, checkedHeaders, pageDeadline)
+        undefined, checkedHeaders, pageDeadline)
       return
     }
     const productPath = authoredModule?.rewrite != null

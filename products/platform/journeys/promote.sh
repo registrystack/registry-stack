@@ -216,7 +216,6 @@ recipe() {
 	messaging) tool=messagingctl ;;
 	scheduling) tool=schedulingctl ;;
 	documents) tool=documentsctl ;;
-	coordinator) tool=coordinatorctl ;;
 	adapter) tool=adapterctl ;;
 	evidence) tool=evidencectl ;;
 	render) tool=registry-render ;;
@@ -225,7 +224,7 @@ recipe() {
 	journey_bin "$tool" TOOL_BIN
 	journey_bin "$server" SERVER_BIN
 	case "$product" in
-	breg | coordinator) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
+	breg) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
 	casework | messaging | scheduling | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
 	adapter)
 		SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE"
@@ -239,7 +238,6 @@ recipe() {
 	case "$product" in
 	breg | casework | scheduling) CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE") ;;
 	messaging | documents) CHECK_COMMAND=("$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE") ;;
-	coordinator) CHECK_COMMAND=("$TOOL_BIN" --format json --runtime-config "$RUNTIME_FILE" check "$PROJECT") ;;
 	render) CHECK_COMMAND=("$TOOL_BIN" check --runtime-config "$RUNTIME_FILE" --format json) ;;
 	adapter)
 		CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT/project.yaml"
@@ -367,7 +365,7 @@ production_outcome() {
 		printf '%s\n' remediate
 	elif [[ "$state" == started && "$status" == 0 && -z "$codes" ]]; then
 		case "$product" in
-		casework | messaging | scheduling | documents | coordinator | render | adapter) printf '%s\n' compatible ;;
+		casework | messaging | scheduling | documents | render | adapter) printf '%s\n' compatible ;;
 		*) printf '%s\n' missing-refusal ;;
 		esac
 	else
@@ -422,10 +420,6 @@ call_recipe() {
 	documents)
 		CLIENT="civil-registry-app"
 		CALL_PATH=/v1/document-policies
-		;;
-	coordinator)
-		CLIENT="coordinator-producer"
-		CALL_PATH=/v1/workflows/coordinator
 		;;
 	adapter)
 		CLIENT=registry-adapter-example-client

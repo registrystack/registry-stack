@@ -9,6 +9,8 @@ import re
 import sys
 from typing import Any
 
+import release_roster
+
 
 PLATFORMS = ("linux-amd64", "linux-arm64", "macos-arm64")
 SCHEMA_VERSION = "registry-stack.components.v1"
@@ -165,6 +167,8 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
     standalone_session = parsed_version < SESSION_COMPONENT_FIRST_RELEASE
     components: dict[str, dict[str, Any]] = {}
     for name, spec in PRODUCTS.items():
+        if name == "coordinator" and not release_roster.coordinator_binaries_in_release(parsed_version):
+            continue
         baseline = spec["baseline"]
         optional = tuple(
             binary

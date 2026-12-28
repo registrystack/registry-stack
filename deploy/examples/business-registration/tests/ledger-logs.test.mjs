@@ -21,8 +21,8 @@ const startupCause = runner.slice(runner.indexOf('startup_cause() {'), runner.in
 
 // Exercise the runner's EXIT trap without touching Compose, inputs or receipts.
 function run({ profile = 'breg', claim = false, status = 0, scan = 0, startup = false }) {
-  const start = runner.split('"${coordinator_admin[@]}" deployment-status\nfi\n')[1]
-    .split('\nif "$candidate"; then')[0]
+  const start = runner.split('bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi\n')[1]
+    .split('\nif "$candidate" || [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then')[0]
   const script = [
     'phase() { if [[ "$1" == "finalize checked receipt" ]]; then printf "finalize\\n" >&2; fi; }',
     'stop_browser_edge() { :; }',
@@ -77,8 +77,8 @@ test('a failed diagnostic preserves the startup failure and keeps stderr private
   assert.ok(!result.stderr.includes('private failure') && result.stderr.includes('scan\ndown\n'))
 })
 
-test('claim, Casework and Coordinator keep their startup diagnostics and skip the ledger scan', () => {
-  for (const options of [{ claim: true }, { profile: 'casework' }, { profile: 'coordinator' }]) {
+test('claim and Casework keep their startup diagnostics and skip the ledger scan', () => {
+  for (const options of [{ claim: true }, { profile: 'casework' }]) {
     const result = run({ ...options, startup: true })
     assert.equal(result.status, 1)
     assert.ok(result.stdout.includes('raw logs'))
@@ -226,7 +226,7 @@ function runJobs(t, { candidate = false, fail = '', scan = 0, exhaust = false, m
     slice('# No Compose resources exist', 'if "$claim"; then'),
     slice('for schema in config:', 'cp -R "$scratch/rehearsal/build/package"'),
     slice('sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/"', 'bash "$recipe/stage-runtime.sh"'),
-    slice('serving_ready() {', 'if [[ "$profile" == coordinator ]]'),
+    slice('serving_ready() {', 'if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]'),
   ].join('\n')
   // An array reaches jq's type error, which can quote the offending input.
   const packageJson = JSON.stringify({ packageDigest: malformed ? ['excerpt'] : packageDigest })

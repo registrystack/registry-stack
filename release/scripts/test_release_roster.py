@@ -94,7 +94,7 @@ class ReleaseRosterTest(TestCase):
         self.assertEqual(release_roster.COORDINATOR_CLIENT_FIRST_RELEASE, (0, 44, 0))
         for version in ((0, 41, 0), (0, 42, 0), (0, 43, 99)):
             self.assertFalse(release_roster.coordinator_client_in_release(version))
-        for version in ((0, 44, 0), (0, 44, 1), (1, 0, 0)):
+        for version in ((0, 44, 0), (0, 44, 1), (0, 62, 0)):
             self.assertTrue(release_roster.coordinator_client_in_release(version))
         with mock.patch.object(release_roster, "COORDINATOR_CLIENT_FIRST_RELEASE", (0, 42, 0)):
             self.assertFalse(release_roster.coordinator_client_in_release((0, 41, 99)))
@@ -105,7 +105,7 @@ class ReleaseRosterTest(TestCase):
             self.assertFalse(release_roster.coordinator_in_release(version))
             self.assertFalse(release_roster.session_image_in_release(version))
         for version in ((0, 52, 0), (0, 52, 1), (1, 0, 0)):
-            self.assertTrue(release_roster.coordinator_in_release(version))
+            self.assertEqual(release_roster.coordinator_in_release(version), version < (0, 63, 0))
             self.assertTrue(release_roster.session_image_in_release(version))
 
     def test_coordinator_image_is_held_out_of_nightlies_until_its_baseline_is_reviewed(
@@ -408,6 +408,26 @@ class ReleaseRosterTest(TestCase):
                     )
                 self.assertEqual(0, result)
                 self.assertEqual(expected, stdout.getvalue())
+
+    def test_coordinator_retirement_keeps_the_numbered_release_history(self) -> None:
+        for version, shipped in (
+            ((0, 62, 0), True),
+            ((0, 62, 99), True),
+            ((0, 63, 0), False),
+            ((1, 0, 0), False),
+        ):
+            with self.subTest(version=version):
+                for gate in (
+                    release_roster.coordinator_client_in_release,
+                    release_roster.coordinator_in_release,
+                    release_roster.coordinator_binaries_in_release,
+                ):
+                    self.assertEqual(gate(version), shipped, gate.__name__)
+                self.assertEqual("coordinator" in release_roster.additional_installers(version), shipped)
+                for nightly in (True, False):
+                    builds = release_roster.additional_platform_builds(version, nightly=nightly)
+                    for name in ("coordinator", "coordinatorctl"):
+                        self.assertEqual(("registry-coordinator", name) in builds, shipped)
 
     def test_relay_is_retired_from_v0_39(self) -> None:
         self.assertEqual((0, 39, 0), release_roster.RELAY_RETIREMENT_RELEASE)

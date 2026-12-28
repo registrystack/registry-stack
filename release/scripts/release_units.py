@@ -195,8 +195,8 @@ def load_registry(path: Path = REGISTRY_PATH) -> ReleaseUnitRegistry:
         record = _require_exact_object(raw, f"units.{name}", UNIT_FIELDS)
         display_name = _require_string(record["display_name"], f"units.{name}.display_name")
         status = _require_string(record["status"], f"units.{name}.status")
-        if status not in {"held", "pilot"}:
-            raise UnitRegistryError(f"units.{name}.status must be held or pilot")
+        if status not in {"held", "pilot", "retired"}:
+            raise UnitRegistryError(f"units.{name}.status must be held, pilot or retired")
         tag_prefix = _require_string(record["tag_prefix"], f"units.{name}.tag_prefix")
         if tag_prefix != f"{name}/":
             raise UnitRegistryError(f"units.{name}.tag_prefix must be {name}/")

@@ -5,7 +5,7 @@ connections:
   - id: licence-fees
     institutionId: institution-a
     serviceId: licence-issuance
-    allowedClients: [coordinator-payments]
+    allowedClients: [direct-service]
     requiredScope: payments:collect
     binding:
       simulation: true
@@ -38,7 +38,7 @@ connections:
         credentialIdentity: payment-adapter
 disbursements:
   - id: cash-transfers
-    allowedClients: [coordinator-g2p]
+    allowedClients: [disbursement-service]
     requiredScope: payments:disburse
     binding:
       institutionId: ministry-social-protection

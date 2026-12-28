@@ -21,7 +21,7 @@ fi
 chromium_options=()
 if [[ ${1:-} == --candidate ]]; then
   [[ ! -v REFERENCE_SERVICE_RUNTIME_IMAGE ]] ||
-    refuse 'Use the service runtime image only for the local coordinator proof.'
+    refuse 'Use the service runtime image only for the local casework proof.'
   candidate=true
   export REFERENCE_ARTIFACTS=${2:?Pass the absolute verified candidate stage directory}
   receipt=${3:?Pass an absolute path for the proof receipt}
@@ -39,7 +39,7 @@ if [[ ${1:-} == --candidate ]]; then
   unset REFERENCE_TEST_CHROMIUM
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 else
-  profile=${1:?Pass breg, casework or coordinator}
+  profile=${1:?Choose a reference profile (breg, casework)}
   export REFERENCE_ARTIFACTS=${2:?Pass the absolute directory containing the CI-profile or release-profile binaries}
   playwright=${3:?Pass the absolute Playwright module path}
   yaml=${4:?Pass the absolute YAML module path}
@@ -47,8 +47,8 @@ else
   [[ "$playwright" == /* && "$yaml" == /* ]] || refuse 'Pass absolute module paths.'
 fi
 case "$profile" in
-  breg | casework | coordinator) ;;
-  *) refuse 'Choose breg, casework or coordinator.' ;;
+  breg | casework) ;;
+  *) refuse 'Choose breg or casework.' ;;
 esac
 [[ "$REFERENCE_ARTIFACTS" == /* && "$receipt" == /* && ! -e "$receipt" && ! -L "$receipt" ]] ||
   refuse 'Use an absolute input directory and a new absolute receipt path.'
@@ -63,8 +63,8 @@ if [[ -v REFERENCE_SERVICE_RUNTIME_CRASH ]]; then
     refuse 'Use REFERENCE_SERVICE_RUNTIME_CRASH=1 only with a local service runtime image.'
 fi
 if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
-  [[ "$profile" == coordinator ]] ||
-    refuse 'Use the service runtime image only for the local coordinator proof.'
+  [[ "$profile" == casework ]] ||
+    refuse 'Use the service runtime image only for the local casework proof.'
   ref=$REFERENCE_SERVICE_RUNTIME_IMAGE
   [[ "$ref" =~ ^([a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$ ]] ||
     refuse 'Set the service runtime image to a full local image ID or repository digest.'
@@ -72,16 +72,12 @@ if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
     select(length == 1) | .[0] | select(.Os == "linux" and (.Id | test("^sha256:[0-9a-f]{64}$"))) |
     select(.Id == $ref or ((.RepoDigests // []) | index($ref))) | .Id') ||
     refuse 'The service runtime image does not match a local Linux image.'
-  image_names=(breg coordinator)
+  image_names=(breg casework)
   for name in "${image_names[@]}"; do verified_images[$name]=$runtime_id; done
 fi
 
 binaries=(rstack breg bregctl registry-session)
 if [[ "$profile" == casework ]]; then binaries+=(casework caseworkctl); fi
-if [[ "$profile" == coordinator ]]; then
-  binaries+=(coordinatorctl)
-  if ! "$candidate" && [[ ! -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then binaries+=(coordinator); fi
-fi
 for bin in "${binaries[@]}"; do
   [[ -x "$REFERENCE_ARTIFACTS/$bin" ]] || refuse "Missing executable $bin."
 done
@@ -110,7 +106,6 @@ image_id() {
              $labels["org.opencontainers.image.version"] == $version) | .Id'
 }
 
-candidate_coordinator_image=
 export REFERENCE_SESSION_DIGEST
 if "$candidate"; then
   version=$(jq -er '.release.version' "$binding")
@@ -121,7 +116,6 @@ if "$candidate"; then
   done
   image_names=(breg registry-session)
   if [[ "$profile" == casework ]]; then image_names+=(casework); fi
-  if [[ "$profile" == coordinator ]]; then image_names+=(coordinator); fi
   for name in "${image_names[@]}"; do
     ref=$(jq -er --arg name "$name" '.images[$name]' "$binding")
     verified_images[$name]=$(image_id "$name" "$ref") ||
@@ -130,20 +124,12 @@ if "$candidate"; then
       breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
       registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
       casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
-      coordinator)
-        candidate_coordinator_image=$ref
-        export REFERENCE_COORDINATOR_REPOSITORY="${ref%@*}"
-        export REFERENCE_COORDINATOR_DIGEST="${ref##*@}"
-        ;;
     esac
   done
   REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
 else
   # The local overlay runs the same shared CI-profile Session executable.
   REFERENCE_SESSION_DIGEST="sha256:$(printf '%064d' 0)"
-  if [[ "$profile" == coordinator ]]; then
-    export REFERENCE_COORDINATOR_DIGEST="$REFERENCE_SESSION_DIGEST"
-  fi
 fi
 
 scratch=$(realpath -- "$(mktemp -d)")
@@ -154,20 +140,13 @@ export REGISTRY_FUNCTIONS_BUNDLE_SHA256=preparing
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
-if [[ "$profile" == coordinator ]]; then
-  export RSTACK_COORDINATORCTL_BIN="$REFERENCE_ARTIFACTS/coordinatorctl"
-fi
 export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA RSTACK_PREVIEW_CONFIG COMPOSE_PROFILES
 rstack="$REFERENCE_ARTIFACTS/rstack"
 compose_files=("$recipe/compose.yaml")
 if ! "$candidate"; then compose_files+=("$recipe/compose.local.yaml"); fi
 if [[ "$profile" == casework ]]; then compose_files+=("$recipe/casework/compose.yaml"); fi
-if [[ "$profile" == coordinator ]]; then
-  compose_files+=("$recipe/coordinator/compose.yaml")
-  if ! "$candidate"; then compose_files+=("$recipe/coordinator/compose.local.yaml"); fi
-  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then compose_files+=("$recipe/coordinator/compose.service-runtime.yaml"); fi
-fi
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then compose_files+=("$recipe/casework/compose.service-runtime.yaml"); fi
 if "$candidate"; then
   export REFERENCE_HOST="$scratch/host"
   export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
@@ -338,22 +317,19 @@ prepare_candidate_images() {
   # model may add only public, digest-pinned support images.
   model=$("${compose[@]}" --profile setup config --format json)
   jq -e --arg breg "$CANDIDATE_BREG_IMAGE" --arg session "$CANDIDATE_SESSION_IMAGE" \
-    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" \
-    --arg coordinator "$candidate_coordinator_image" '
+    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" '
     .services.breg.image == $breg and .services["breg-admin"].image == $breg and
     .services.session.image == $session and
     (if $profile == "casework" then
       .services.casework.image == $casework and .services["casework-admin"].image == $casework
      else (.services | has("casework") | not) end) and
-    (if $profile == "coordinator" then
-      .services.coordinator.image == $coordinator and .services["coordinator-admin"].image == $coordinator
-     else (.services | has("coordinator") | not) end) and
+    (.services | has("coordinator") | not) and
     ([.services[] | has("build") | not] | all) and
     ([.services[].image | test("@sha256:[a-f0-9]{64}$")] | all)' <<<"$model" >/dev/null
   image_refs=$(jq -er '.services[].image' <<<"$model" | sort -u)
   while IFS= read -r image; do
     if [[ "$image" != "$CANDIDATE_BREG_IMAGE" && "$image" != "$CANDIDATE_SESSION_IMAGE" &&
-      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" && "$image" != "$candidate_coordinator_image" ]]; then
+      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" ]]; then
       docker pull --platform linux/amd64 "$image"
     fi
   done <<<"$image_refs"
@@ -383,11 +359,6 @@ if "$candidate"; then
   node "$dependencies/node_modules/playwright-core/cli.js" install "${chromium_options[@]}" chromium
   playwright="$dependencies/node_modules/playwright-core/index.mjs"
   yaml="$dependencies/node_modules/yaml/dist/index.js"
-  # The staged workflow check needs the yaml package staged above, so it runs here and
-  # fails, rather than skips, without it.
-  if [[ "$profile" == coordinator ]]; then
-    REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 node --test "$recipe/tests/coordinator.test.mjs"
-  fi
 elif [[ -n ${REFERENCE_CLIENT_ARCHIVE:-} ]]; then
   [[ "$REFERENCE_CLIENT_ARCHIVE" == /* && -f "$REFERENCE_CLIENT_ARCHIVE" ]] ||
     refuse 'Set REFERENCE_CLIENT_ARCHIVE to an absolute verified client tarball path.'
@@ -400,9 +371,6 @@ node "$recipe/tests/claim-config.mjs" "$yaml" "$preview" "${claim_args[@]}"
 if [[ "$profile" == casework ]]; then
   # One function reads a business Record and opens a Casework Review request in one signed call.
   node "$recipe/tests/stage-casework-preview.mjs" "$yaml" "$preview"
-fi
-if [[ "$profile" == coordinator ]]; then
-  node "$recipe/coordinator/prepare-service.mjs" "$preview" "$yaml"
 fi
 node --input-type=module - "$repo" "$preview" "$archive" "${version:-}" <<'JS'
 import assert from 'node:assert/strict'
@@ -665,7 +633,7 @@ if (profile === 'casework') {
 }
 JS
 session_file="$recipe/session.yaml"
-if [[ "$profile" == casework || "$profile" == coordinator ]]; then
+if [[ "$profile" == casework ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
 fi
 function_identity="$generated/identity-receipt.json"
@@ -683,11 +651,10 @@ const value = claimFunctionIdentity(JSON.parse(await readFile(receipt, 'utf8')),
 await writeFile(output, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
 JS
 fi
-if [[ "$profile" == breg || "$profile" == casework ]]; then
-  session_file="$REFERENCE_CONFIG/session.yaml"
-  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
-    --identity "$function_identity" >"$scratch/timed-functions.yaml"
-  node --input-type=module - "$yaml" "$session_file" "$scratch/timed-functions.yaml" <<'JS'
+session_file="$REFERENCE_CONFIG/session.yaml"
+"$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+  --identity "$function_identity" >"$scratch/timed-functions.yaml"
+node --input-type=module - "$yaml" "$session_file" "$scratch/timed-functions.yaml" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 const [yaml, session, functions] = process.argv.slice(2)
@@ -696,11 +663,8 @@ const runtime = parse(readFileSync(session, 'utf8'))
 runtime.functions = parse(readFileSync(functions, 'utf8')).functions
 writeFileSync(session, stringify(runtime))
 JS
-fi
-if [[ "$profile" == breg || "$profile" == casework || "$profile" == coordinator ]]; then
-  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
-    --identity "$function_identity" --check
-fi
+"$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+  --identity "$function_identity" --check
 if [[ "$profile" == casework ]]; then
   # Session signs the intake role's token requests with the generated client key.
   session_keys=("$generated/secrets/session/"*.jwk)
@@ -725,9 +689,6 @@ install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunder
 install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
 node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
   "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
-if [[ "$profile" == coordinator ]]; then
-  node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
-fi
 
 session=("$session_bin" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
@@ -742,7 +703,7 @@ sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deploym
 if "$provided"; then phase 'bootstrap the issuer'; fi
 setup_job "${run[@]}" thunderid-setup
 
-if "$claim" || [[ "$profile" == casework || "$profile" == coordinator ]]; then
+if "$claim" || [[ "$profile" == casework ]]; then
   # The stock first bootstrap creates the password flow. A second setup admits
   # only this recipe's generated agent and its exact public key.
   install -d "$REFERENCE_CONFIG/thunderid/agent-secrets"
@@ -782,29 +743,6 @@ breg_secrets=(cursor-key)
 if "$claim"; then breg_secrets+=(call-context-jwks); fi
 bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg "${breg_secrets[@]}"
 if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
-if [[ "$profile" == coordinator ]]; then
-  phase 'package and activate the synthetic Coordinator workflow'
-  node --input-type=module - "$yaml" "$generated/secrets/caller" "$REFERENCE_CONFIG/coordinator/default-caller.jwk" <<'JS'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-const [yaml, caller, destination] = process.argv.slice(2)
-const { parse } = await import(pathToFileURL(yaml))
-const config = parse(await readFile(join(caller, 'function-caller.yaml'), 'utf8'))
-const key = /^secret:file\/(signing-[a-z0-9-]+\.jwk)$/u.exec(config.signingKeyRef)?.[1]
-if (!key) throw new Error('The generated function caller has no local signing key reference.')
-await writeFile(destination, await readFile(join(caller, key)), { mode: 0o600, flag: 'wx' })
-JS
-  "$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
-    "$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" >"$scratch/coordinator-package.json"
-  coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
-  node "$recipe/coordinator/prepare.mjs" "$REFERENCE_CONFIG" "$coordinator_digest"
-  coordinator_admin=("${run[@]}" coordinator-admin --runtime-config /run/coordinator/runtime.yaml --posture production)
-  "${coordinator_admin[@]}" check --deny-warnings
-  "${coordinator_admin[@]}" provision --admin-url-file /run/coordinator/secrets/admin-database-url
-  "${coordinator_admin[@]}" apply
-  "${coordinator_admin[@]}" deployment-status
-fi
 if [[ "$profile" == breg ]] && ! "$claim"; then
   # Only report service state. The exit trap checks both log streams privately.
   startup=$("${up[@]}" 2>&1) || {
@@ -885,59 +823,29 @@ wait_for_serving() {
   return 1
 }
 wait_for_serving || refuse "The $profile reference host did not become ready."
-if [[ "$profile" == coordinator ]]; then
-  phase 'read back an authenticated Coordinator completion'
-  # Every line the application logged for a Coordinator call, as logged, so an
-  # extra field fails the exact check below.
-  coordinator_calls() {
-    "${compose[@]}" logs --no-log-prefix --no-color application |
-      jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+  phase 'restart only the pinned Functions host'
+  started() {
+    local service container
+    for service in "$@"; do
+      container=$("${compose[@]}" ps --status running -q "$service") || return 1
+      [[ -n "$container" ]] || return 1
+      docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$container" || return 1
+    done
   }
-  # Function code runs in the host's process and can log its own objects with a
-  # caller field. A failed proof prints only each line's caller, its function
-  # when the bundle serves it, and a valid status, to show which side answered.
-  coordinator_outcome_fields='[.[] | {function: (.function | select(. == "coordinator-check") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
-  coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
-  if ! timeout --kill-after=5s 120s "${run[@]}" --no-deps machine-door-proof; then
-    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
-    refuse 'Session did not enforce the function machine-door admission rules.'
-  fi
-  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
-    phase 'restart only the pinned Functions host'
-    started() {
-      local service container
-      for service in "$@"; do
-        container=$("${compose[@]}" ps --status running -q "$service") || return 1
-        [[ -n "$container" ]] || return 1
-        docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$container" || return 1
-      done
-    }
-    peers=(breg coordinator gateway session function-relay)
-    before_host=$(started application)
-    before_peers=$(started "${peers[@]}")
-    "${compose[@]}" restart --no-deps application
-    wait_for_serving || refuse 'The restarted Functions host did not become ready.'
-    after_host=$(started application)
-    after_peers=$(started "${peers[@]}")
-    [[ "$before_host" != "$after_host" && "$before_peers" == "$after_peers" ]] ||
-      refuse 'Expected only the Functions host to restart.'
-    jq -n --arg image "$runtime_id" --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
-      --arg manifest "$REGISTRY_FUNCTIONS_MANIFEST_SHA256" --arg declaration "$REGISTRY_FUNCTIONS_DECLARATION_SHA256" '
-      {image_id:$image, bundle_sha256:$bundle, manifest_sha256:$manifest, declaration_sha256:$declaration,
-       functions_restarted:true, peers_unchanged:true}' >"$scratch/service-runtime.json"
-  fi
-  if ! timeout --kill-after=5s 180s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
-    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
-    refuse 'The Coordinator proof failed.'
-  fi
-  jq -es 'select(length == 1) | .[0] |
-    select(.workflow == "reference-coordinator" and .state == "finished"
-      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
-      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
-    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
-    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-  coordinator_calls | jq -e '. == [{"function":"coordinator-check","caller":"coordinator","status":200}]' >/dev/null ||
-    refuse 'Only the completed Coordinator run should reach the reference host.'
+  peers=(breg casework gateway session function-relay)
+  before_host=$(started application)
+  before_peers=$(started "${peers[@]}")
+  "${compose[@]}" restart --no-deps application
+  wait_for_serving || refuse 'The restarted Functions host did not become ready.'
+  after_host=$(started application)
+  after_peers=$(started "${peers[@]}")
+  [[ "$before_host" != "$after_host" && "$before_peers" == "$after_peers" ]] ||
+    refuse 'Expected only the Functions host to restart.'
+  jq -n --arg image "$runtime_id" --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
+    --arg manifest "$REGISTRY_FUNCTIONS_MANIFEST_SHA256" --arg declaration "$REGISTRY_FUNCTIONS_DECLARATION_SHA256" '
+    {image_id:$image, bundle_sha256:$bundle, manifest_sha256:$manifest, declaration_sha256:$declaration,
+     functions_restarted:true, peers_unchanged:true}' >"$scratch/service-runtime.json"
 fi
 
 phase 'start test-only browser edge'
@@ -1012,39 +920,25 @@ if [[ "$profile" == casework ]]; then
   jq -ces 'select(length == 1) | .[0]' "$scratch/review-trace.json" >&2 ||
     refuse 'Expected one successful review trace journey.'
 fi
-coordinator_receipt=()
-if [[ "$profile" == coordinator ]]; then
-  coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")
-fi
 if "$candidate"; then
-  if [[ "$profile" == coordinator ]]; then
-    coordinator_receipt+=(--slurpfile coordinator_runtime "$scratch/coordinator-runtime.json")
-  fi
   phase 'assemble candidate receipt'
   gateway=$(sha256sum "$REFERENCE_CONFIG/gateway-checked/envoy.json" | cut -d' ' -f1)
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
   proof_path="$scratch/proof.json"
   jq --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
-    --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
+    --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" '
     . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
-         gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}
-    | if .profile == "coordinator" then
-        . + {coordinator:$ARGS.named.coordinator[0], coordinator_runtime:$ARGS.named.coordinator_runtime[0]}
-      else . end' \
+         gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}' \
     "$binding" >"$proof_path"
-elif [[ "$profile" == coordinator ]]; then
+elif [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
   proof_path="$scratch/proof.json"
-  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
-    coordinator_receipt+=(--slurpfile runtime "$scratch/service-runtime.json" --slurpfile doors "$scratch/door-proof.json")
-  fi
-  jq -e "${coordinator_receipt[@]}" '. + {coordinator:$coordinator[0]} |
-    if $ARGS.named.runtime then
-      $ARGS.named.doors[0].committedTimeout as $proof |
+  jq -e --slurpfile runtime "$scratch/service-runtime.json" --slurpfile doors "$scratch/door-proof.json" '
+    $runtime[0] as $verified |
+      $doors[0].committedTimeout as $proof |
       select($proof == ({status:504,outcomeUnknown:true,committed:1,replayed:true} +
         (if env.REFERENCE_SERVICE_RUNTIME_CRASH == "1" then
           {interruption:{status:502,outcomeUnknown:true,calls:3}}
         else {} end))) |
-      . + {service_runtime:($ARGS.named.runtime[0] + {committed_timeout:$proof})}
-    else . end' \
+      . + {service_runtime:($verified + {committed_timeout:$proof})}' \
     "$scratch/browser-receipt.json" >"$proof_path"
 fi

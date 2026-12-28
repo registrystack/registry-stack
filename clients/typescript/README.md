@@ -71,7 +71,7 @@ This holds for `call()`, `available`, `invoke`, `conditions`, `list` and `read`.
 
 The server entry refuses to construct where `globalThis.document` exists, with a
 `TypeError`. The page entry refuses a `token` member with a `TypeError`, and
-keeps Coordinator, Messaging and OID4VCI server-only, in the type and at run time.
+keeps Messaging, Render and OID4VCI server-only, in the type and at run time.
 
 `createRegistryClient` and `createRegistryServerClient` have no audience
 parameter yet.
@@ -791,18 +791,12 @@ are a missing path value, an undeclared media type, or a receipt lookup without
 its key. Every other failure is a `RegistryError`.
 
 Operations that a Standard Webhooks signature authenticates, such as
-Coordinator `admitEvent` and the `receiveReviewCompletion` routes, take the
+BReg `receiveReviewCompletion`, take the
 exact signed body as a `Uint8Array` and send those bytes unchanged. The client
 asks for no token and sends no bearer credential on them.
 
 For unkeyed operations, use the route's recovery behavior.
 
-- Coordinator `retrySame` schedules a held step with the same command. Omit
-  `expected` for an unconditional retry: `expected: undefined` is refused. Read the
-  run before resubmitting an uncertain scheduling request. For a parked review
-  wait, repeating `cancelRun` preserves authored cleanup. Read run status to
-  see whether cancellation was recorded. Cancellation never reverses an
-  accepted product effect.
 - Document Store erasure is repeat-safe and retains the original due time.
 - Scheduling source-busy reconciliation can repeat the original body and
   expected revision. A later conflict leaves the earlier outcome unresolved.
@@ -1088,7 +1082,7 @@ your own project, review the pointed schema and pass
 `--allow-unconstrained=/pointer` for that exact site. The output records the
 source SHA-256 and the sites mapped to `JsonValue`.
 
-The included clients cover Casework, Coordinator, Discovery, Document Store,
+The included clients cover Casework, Discovery, Document Store,
 Evidence, Evidence OpenID4VP, Messaging, Render, Scheduling, the two BReg
 examples, and the default Adapter example (`dhis2-tracker`). The Evidence OID4VCI
 module supports back-office credential offers.

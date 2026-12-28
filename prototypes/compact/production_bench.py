@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run the benchmark on five products in production posture.
+"""Run the benchmark on four products in production posture.
 
 The products use verified TLS to PostgreSQL, and Evidence reads a synthetic
 HTTPS register and signs through a test Transit service. Run it only in an
@@ -19,7 +19,7 @@ from production_compact import fixtures
 @contextmanager
 def environment(bins, products, *, source_ip, seed_layout="standalone"):
     if set(products) != set(PRODUCTS):
-        raise ValueError("The production benchmark runs all five products")
+        raise ValueError("The production benchmark runs all four products")
     limits = {"requestsPerPrincipalPerMinute": 60000, "burstPerPrincipal": 5000}
     with (
         evidence.activated(

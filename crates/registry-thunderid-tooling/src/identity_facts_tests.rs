@@ -1029,7 +1029,6 @@ fn a_nonempty_delegating_clients_list_is_refused_outside_breg_and_casework() {
         "messaging",
         "scheduling",
         "evidence",
-        "coordinator",
         "adapter",
         "render",
     ] {

@@ -2,7 +2,7 @@
 apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys:
-  - id: permit-decision
+  - id: permit-submission
     steps:
       - id: applicant-submits
         actor: applicant
@@ -26,132 +26,15 @@ journeys:
           status: 200
         captureResults:
           application: application
-      - id: register-tester-reads-approval-conditions
-        actor: register-tester
-        action: approve-application
-        accessProfile: permit-coordinator
-        claims:
-          principal: register-tester
-          scopes: [registry:permit:decide]
-          actorKind: service
-          requesterClient: permit-coordinator
-          directClaims:
-            registry_office: central
-        request:
-          type: target-conditions
-          input:
-            applicationId:
-              recordCapture: application
-        expect:
-          outcome: success
-          status: 200
-        capture: approval-condition
-      - id: register-tester-refused-for-other-content
-        actor: register-tester
-        action: approve-application
-        accessProfile: permit-coordinator
-        claims:
-          principal: register-tester
-          scopes: [registry:permit:decide]
-          actorKind: service
-          requesterClient: permit-coordinator
-          directClaims:
-            registry_office: central
-        request:
-          type: invoke
-          idempotencyKey: native-permit-approve-other-content
-          input:
-            applicationId:
-              recordCapture: application
-            activity: Daytime survey
-            site: North road
-          preconditions:
-            applicationId:
-              conditionCapture: approval-condition
-        expect:
-          outcome: refusal
-          status: 412
-          problemCode: action.guard-failed
-      - id: register-tester-approves-the-content-read
-        actor: register-tester
-        action: approve-application
-        accessProfile: permit-coordinator
-        claims:
-          principal: register-tester
-          scopes: [registry:permit:decide]
-          actorKind: service
-          requesterClient: permit-coordinator
-          directClaims:
-            registry_office: central
-        request:
-          type: invoke
-          idempotencyKey: native-permit-approve
-          input:
-            applicationId:
-              recordCapture: application
-            activity: Night resurfacing
-            site: North road
-          preconditions:
-            applicationId:
-              conditionCapture: approval-condition
-        expect:
-          outcome: success
-          status: 200
-      - id: register-tester-reads-refusal-conditions
-        actor: register-tester
-        action: refuse-application
-        accessProfile: permit-coordinator
-        claims:
-          principal: register-tester
-          scopes: [registry:permit:decide]
-          actorKind: service
-          requesterClient: permit-coordinator
-          directClaims:
-            registry_office: central
-        request:
-          type: target-conditions
-          input:
-            applicationId:
-              recordCapture: application
-        expect:
-          outcome: success
-          status: 200
-        capture: refusal-condition
-      - id: register-tester-cannot-decide-twice
-        actor: register-tester
-        action: refuse-application
-        accessProfile: permit-coordinator
-        claims:
-          principal: register-tester
-          scopes: [registry:permit:decide]
-          actorKind: service
-          requesterClient: permit-coordinator
-          directClaims:
-            registry_office: central
-        request:
-          type: invoke
-          idempotencyKey: native-permit-refuse-after-approval
-          input:
-            applicationId:
-              recordCapture: application
-            activity: Night resurfacing
-            site: North road
-          preconditions:
-            applicationId:
-              conditionCapture: refusal-condition
-        expect:
-          outcome: refusal
-          status: 412
-          problemCode: action.guard-failed
-      - id: register-tester-reads-the-decision
-        actor: register-tester
+      - id: officer-reads-submission
+        actor: officer
         recordType: permit-application
-        accessProfile: permit-coordinator
+        accessProfile: permit-reader
         claims:
-          principal: register-tester
-          scopes: [registry:permit:decide]
-          actorKind: service
-          requesterClient: permit-coordinator
+          principal: officer
+          scopes: [registry:permit:read]
+          actorKind: human
+          requesterClient: permit-officer
           directClaims:
             registry_office: central
         request:
@@ -161,5 +44,5 @@ journeys:
           outcome: success
           status: 200
           fields:
-            status: approved
+            status: submitted
             activity: Night resurfacing

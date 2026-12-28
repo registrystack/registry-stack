@@ -183,7 +183,7 @@ fn comparison_project(root: &Path, relative: &Path, scratch: &Path) -> Result<st
     Ok(project)
 }
 
-/// Compare semantic claims from the same signer path for every tracked fixture.
+/// Compare semantic claims from the same signer path for each retained baseline fixture.
 /// No token is written or included in assertion output.
 #[test]
 #[ignore = "requires a baseline fixture tree and the native product authoring tools"]
@@ -195,26 +195,29 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
     let current = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
-    let before_scratch = tempfile::tempdir()?;
-    let after_scratch = tempfile::tempdir()?;
+    let scratch = tempfile::tempdir()?;
     let list = std::process::Command::new("git")
         .arg("-C")
         .arg(&current)
-        .args(["ls-files", "products/**/dev.yaml"])
+        .args(["ls-tree", "-r", "--name-only", BASELINE, "--", "products"])
         .output()?;
     anyhow::ensure!(
         list.status.success(),
-        "cannot list tracked development fixtures"
+        "cannot list baseline development fixtures"
     );
     let mut compared = 0;
     let mut actor_additions = 0;
+    let mut scope_additions = 0;
     let mut scope_narrowings = 0;
     let mut report = BTreeMap::new();
-    for file in String::from_utf8(list.stdout)?.lines() {
+    // Current starters added after the baseline have no legacy claims to compare.
+    // Read every retained baseline plan, so a missing fixture still fails the test.
+    for file in String::from_utf8(list.stdout)?
+        .lines()
+        .filter(|file| file.ends_with("/dev.yaml") && !file.starts_with("products/coordinator/"))
+    {
         let relative = Path::new(file).parent().context("no fixture directory")?;
-        let before = comparison_project(&baseline, relative, before_scratch.path())?;
-        let after = comparison_project(&current, relative, after_scratch.path())?;
-        let legacy_bytes = std::fs::read(before.join("dev.yaml"))?;
+        let legacy_bytes = std::fs::read(baseline.join(file))?;
         let expected = std::process::Command::new("git")
             .arg("-C")
             .arg(&current)
@@ -229,14 +232,18 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
         let legacy = Reader::new("dev.yaml")
             .decode::<plan::Plan>(&legacy_bytes, &Expect::one(&legacy_format))?
             .value;
-        let loaded = plan::load(&after).with_context(|| format!("authored {file}"))?;
+        // Current tools reject retired project formats. Inspect both plans against
+        // the same native projects, keeping the pinned grants as the signer inputs.
+        let project = comparison_project(&current, relative, scratch.path())?;
+        let loaded = plan::load(&project).with_context(|| format!("authored {file}"))?;
         anyhow::ensure!(
             legacy.issuer == loaded.plan.issuer,
             "fixture issuer changed for {file}"
         );
-        let mut old = capture(&before, legacy, None).with_context(|| format!("baseline {file}"))?;
-        let new = capture(&after, loaded.plan, Some(loaded.authored_digests))
-            .with_context(|| format!("migrated {file}"))?;
+        let mut old =
+            capture(&project, legacy, None).with_context(|| format!("baseline {file}"))?;
+        let mut new = capture(&project, loaded.plan, Some(loaded.authored_digests))
+            .with_context(|| format!("candidate {file}"))?;
         let safe_rows = |rows: &BTreeMap<(String, String), Shape>| {
             rows.iter().map(|((person, product), shape)| {
                 serde_json::json!({"person": person, "product": product, "shape": shape})
@@ -246,15 +253,31 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
             file.to_owned(),
             serde_json::json!({"before": safe_rows(&old), "after": safe_rows(&new)}),
         );
+        // The Documents operator was added after the baseline. Its signed token
+        // belongs in the candidate capture and has no historical grant to pair with.
+        if file == "products/documents/examples/development-starter/dev.yaml" {
+            let operator = new
+                .remove(&("operations".to_owned(), "documents".to_owned()))
+                .context("missing Documents operations token")?;
+            anyhow::ensure!(
+                operator.scopes == ["documents:operate"]
+                    && serde_json::to_value(&operator.claims)?
+                        == serde_json::json!({
+                            "aud": "urn:example:documents",
+                            "client_id": "operations-console",
+                            "registry_actor_kind": "human",
+                            "registry_posture": "development",
+                            "sub": "starter-operations"
+                        }),
+                "unexpected Documents operations claims or scopes"
+            );
+        }
         let added_actor = match file {
             "products/adapter/examples/dev-starter/dev.yaml" => {
                 Some(("reader", "adapter", "service"))
             }
             "products/casework/examples/standalone-decision/dev.yaml" => {
                 Some(("requester", "casework", "service"))
-            }
-            "products/coordinator/examples/delayed-follow-up/dev.yaml" => {
-                Some(("reader", "coordinator", "service"))
             }
             "products/messaging/examples/starter/dev.yaml" => {
                 Some(("operator", "messaging", "human"))
@@ -275,6 +298,20 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
             );
             actor_additions += 1;
         }
+        if file == "products/breg/acceptance/facility/dev.yaml" {
+            // The operator profile now requires a scope. The pinned grants had none.
+            for person in ["facility-operator", "facility-south-operator"] {
+                let previous = old
+                    .get_mut(&(person.to_owned(), "breg".to_owned()))
+                    .context("missing baseline facility operator")?;
+                anyhow::ensure!(
+                    previous.scopes.is_empty(),
+                    "unexpected baseline facility operator scopes"
+                );
+                previous.scopes.push("registry:facility:operate".to_owned());
+                scope_additions += 1;
+            }
+        }
         if file == "products/platform/conformance/projects/breg-project-dev/dev.yaml" {
             let conformance = old
                 .get_mut(&("operator".to_owned(), "breg".to_owned()))
@@ -292,7 +329,9 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
         );
         compared += new.len();
     }
-    assert_eq!((compared, actor_additions, scope_narrowings), (72, 5, 1));
+    assert_eq!(report.len(), 24);
+    assert_eq!(scope_additions, 2);
+    assert_eq!((compared, actor_additions, scope_narrowings), (69, 4, 1));
     if let Some(output) = std::env::var_os("RSTACK_ROLE_SHAPE_REPORT") {
         let file = std::fs::OpenOptions::new()
             .write(true)

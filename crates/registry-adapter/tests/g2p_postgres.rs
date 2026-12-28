@@ -42,7 +42,7 @@ async fn concurrent_dispatch_authorizes_exactly_one_provider_send() {
         .await
         .unwrap();
     store
-        .record_bound("g2p", "coordinator", saved.id)
+        .record_bound("g2p", "payment-service", saved.id)
         .await
         .unwrap();
 
@@ -50,8 +50,8 @@ async fn concurrent_dispatch_authorizes_exactly_one_provider_send() {
     let second_store = store.clone();
     let id = saved.id;
     let (first, second) = tokio::join!(
-        first_store.begin_dispatch("g2p", "coordinator", id, 1_800_000_000),
-        second_store.begin_dispatch("g2p", "coordinator", id, 1_800_000_000),
+        first_store.begin_dispatch("g2p", "payment-service", id, 1_800_000_000),
+        second_store.begin_dispatch("g2p", "payment-service", id, 1_800_000_000),
     );
     let decisions = [first.unwrap(), second.unwrap()];
     assert_eq!(
@@ -81,17 +81,20 @@ async fn uncertain_send_is_held_and_never_reauthorizes_dispatch() {
         .reserve(&candidate, "workflow-command", "request-digest")
         .await
         .unwrap();
-    store.record_bound("g2p", "coordinator", id).await.unwrap();
+    store
+        .record_bound("g2p", "payment-service", id)
+        .await
+        .unwrap();
     assert!(matches!(
         store
-            .begin_dispatch("g2p", "coordinator", id, 1_800_000_000)
+            .begin_dispatch("g2p", "payment-service", id, 1_800_000_000)
             .await
             .unwrap(),
         DispatchAuthorization::Send(_)
     ));
     assert!(matches!(
         store
-            .begin_dispatch("g2p", "coordinator", id, 1_800_000_001)
+            .begin_dispatch("g2p", "payment-service", id, 1_800_000_001)
             .await
             .unwrap(),
         DispatchAuthorization::Hold(_)
@@ -110,7 +113,10 @@ async fn failed_local_preflight_does_not_consume_the_first_send_grant() {
         .reserve(&candidate, "initial-command", "initial-digest")
         .await
         .unwrap();
-    store.record_bound("g2p", "coordinator", id).await.unwrap();
+    store
+        .record_bound("g2p", "payment-service", id)
+        .await
+        .unwrap();
 
     let provider = Arc::new(PreflightFailureProvider::default());
     let service = G2pService::new(store.clone(), Arc::new(UnusedRegistry), provider.clone())
@@ -119,7 +125,7 @@ async fn failed_local_preflight_does_not_consume_the_first_send_grant() {
         service
             .request_disbursement(
                 "g2p",
-                "coordinator",
+                "payment-service",
                 "retry-command",
                 candidate.instruction.record_id,
                 candidate.instruction.instruction_version,
@@ -130,12 +136,15 @@ async fn failed_local_preflight_does_not_consume_the_first_send_grant() {
         Err(G2pError::Unavailable)
     ));
     assert_eq!(provider.preflights.load(Ordering::SeqCst), 1);
-    let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+    let retained = store
+        .get_scoped("g2p", "payment-service", id)
+        .await
+        .unwrap();
     assert_eq!(retained.state, G2pAttemptState::Bound);
     assert_eq!(retained.first_send_at_unix_seconds, None);
     assert!(matches!(
         store
-            .begin_dispatch("g2p", "coordinator", id, 1_800_000_001)
+            .begin_dispatch("g2p", "payment-service", id, 1_800_000_001)
             .await
             .unwrap(),
         DispatchAuthorization::Send(_)
@@ -155,7 +164,10 @@ async fn missing_retained_pack_holds_before_provider_preflight_or_dispatch() {
         .reserve(&candidate, "missing-pack-initial", "missing-pack-digest")
         .await
         .unwrap();
-    store.record_bound("g2p", "coordinator", id).await.unwrap();
+    store
+        .record_bound("g2p", "payment-service", id)
+        .await
+        .unwrap();
 
     let provider = Arc::new(PreflightFailureProvider::default());
     let service = G2pService::new(store.clone(), Arc::new(UnusedRegistry), provider.clone())
@@ -164,7 +176,7 @@ async fn missing_retained_pack_holds_before_provider_preflight_or_dispatch() {
         service
             .request_disbursement(
                 "g2p",
-                "coordinator",
+                "payment-service",
                 "missing-pack-retry",
                 candidate.instruction.record_id,
                 candidate.instruction.instruction_version,
@@ -175,7 +187,10 @@ async fn missing_retained_pack_holds_before_provider_preflight_or_dispatch() {
         Err(G2pError::Unavailable)
     ));
     assert_eq!(provider.preflights.load(Ordering::SeqCst), 0);
-    let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+    let retained = store
+        .get_scoped("g2p", "payment-service", id)
+        .await
+        .unwrap();
     assert_eq!(retained.state, G2pAttemptState::Bound);
     assert_eq!(retained.first_send_at_unix_seconds, None);
 }
@@ -203,7 +218,7 @@ async fn an_accepted_send_that_cannot_be_saved_is_an_unknown_outcome_and_never_s
             service
                 .request_disbursement(
                     "g2p",
-                    "coordinator",
+                    "payment-service",
                     "request-command",
                     instruction.record_id,
                     instruction.instruction_version,
@@ -225,7 +240,10 @@ async fn an_accepted_send_that_cannot_be_saved_is_an_unknown_outcome_and_never_s
         .reserve(&candidate, "initial-command", "initial-digest")
         .await
         .unwrap();
-    store.record_bound("g2p", "coordinator", id).await.unwrap();
+    store
+        .record_bound("g2p", "payment-service", id)
+        .await
+        .unwrap();
 
     // The provider accepts, and the database is gone before the save.
     let answer = request(first.clone(), provider(Recovery::Database(first))).await;
@@ -313,7 +331,10 @@ async fn second_request_is_answered_from_the_saved_attempt(read: bool) {
                     return;
                 }
                 if reached == Bound {
-                    store.record_bound("g2p", "coordinator", id).await.unwrap();
+                    store
+                        .record_bound("g2p", "payment-service", id)
+                        .await
+                        .unwrap();
                     return;
                 }
                 let database = pool().await;
@@ -372,7 +393,10 @@ async fn second_request_is_answered_from_the_saved_attempt(read: bool) {
             "read {read}, {reached:?}"
         );
         assert_eq!(sends.load(Ordering::SeqCst), 1, "{reached:?}");
-        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let retained = store
+            .get_scoped("g2p", "payment-service", id)
+            .await
+            .unwrap();
         assert_eq!(retained.state, expected, "{reached:?}");
         let bound = events(&database, id, "g2p.instruction-bound").await;
         assert_eq!(bound, 1, "{reached:?}");
@@ -414,7 +438,10 @@ async fn a_second_request_is_refused_when_the_register_shows_another_binding() {
             let (store, candidate) = (store.clone(), candidate.clone());
             async move {
                 if read {
-                    store.record_bound("g2p", "coordinator", id).await.unwrap();
+                    store
+                        .record_bound("g2p", "payment-service", id)
+                        .await
+                        .unwrap();
                 } else {
                     store
                         .reserve(&candidate, "initial-command", "initial-digest")
@@ -438,7 +465,10 @@ async fn a_second_request_is_refused_when_the_register_shows_another_binding() {
 
         assert_eq!(answer.err(), Some(G2pError::Conflict), "case {serial}");
         assert_eq!(sends.load(Ordering::SeqCst), 0, "case {serial}");
-        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let retained = store
+            .get_scoped("g2p", "payment-service", id)
+            .await
+            .unwrap();
         let expected = if read {
             G2pAttemptState::Bound
         } else {
@@ -446,7 +476,8 @@ async fn a_second_request_is_refused_when_the_register_shows_another_binding() {
         };
         assert_eq!(retained.state, expected, "case {serial}");
         // The saved attempt is found only under its own connection and caller.
-        for (connection, principal) in [("g2p-other", "coordinator"), ("g2p", "another-caller")] {
+        for (connection, principal) in [("g2p-other", "payment-service"), ("g2p", "another-caller")]
+        {
             let answer = store.record_bound(connection, principal, id).await;
             assert_eq!(answer.err(), Some(G2pError::NotFound), "case {serial}");
         }
@@ -488,7 +519,7 @@ async fn a_request_without_a_saved_attempt_is_refused_when_the_instruction_is_no
         assert_eq!(sends.load(Ordering::SeqCst), 0, "case {serial}");
         let saved = store
             .find_instruction(
-                "coordinator",
+                "payment-service",
                 &candidate.source_namespace,
                 candidate.instruction.record_id,
                 candidate.instruction.instruction_version,
@@ -521,17 +552,20 @@ async fn an_overtaken_status_read_is_answered_from_the_saved_attempt() {
         let accepted = acceptance(&candidate.provider_intent.correlation_id);
         accept(&store, &candidate).await;
         advance_accepted(&store, &candidate, reached).await;
-        let saved = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let saved = store
+            .get_scoped("g2p", "payment-service", id)
+            .await
+            .unwrap();
         assert_eq!(saved.state, reached);
 
         let answer = store
-            .record_acceptance("g2p", "coordinator", id, accepted.clone())
+            .record_acceptance("g2p", "payment-service", id, accepted.clone())
             .await
             .unwrap();
         assert_eq!(answer.state, reached);
         let pending = observation(&candidate, G2pObservationState::Pending);
         let answer = store
-            .record_observation("g2p", "coordinator", id, pending)
+            .record_observation("g2p", "payment-service", id, pending)
             .await
             .unwrap();
         assert_eq!(answer.state, reached);
@@ -542,7 +576,7 @@ async fn an_overtaken_status_read_is_answered_from_the_saved_attempt() {
             .references
             .insert("another-reference".to_owned(), "another-value".to_owned());
         let answer = store
-            .record_acceptance("g2p", "coordinator", id, other)
+            .record_acceptance("g2p", "payment-service", id, other)
             .await;
         assert_eq!(answer.err(), Some(G2pError::Conflict), "{reached:?}");
         if reached != ProviderPending {
@@ -552,11 +586,19 @@ async fn an_overtaken_status_read_is_answered_from_the_saved_attempt() {
                 G2pObservationState::ProviderRejected
             };
             let answer = store
-                .record_observation("g2p", "coordinator", id, observation(&candidate, opposite))
+                .record_observation(
+                    "g2p",
+                    "payment-service",
+                    id,
+                    observation(&candidate, opposite),
+                )
                 .await;
             assert_eq!(answer.err(), Some(G2pError::Conflict), "{reached:?}");
         }
-        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let retained = store
+            .get_scoped("g2p", "payment-service", id)
+            .await
+            .unwrap();
         assert_eq!(retained.state, reached);
         assert_eq!(retained.provider_observation, saved.provider_observation);
         assert_eq!(retained.confirmation_action, saved.confirmation_action);
@@ -579,7 +621,10 @@ async fn an_overtaken_confirmation_is_answered_from_the_saved_attempt() {
         let id = candidate.id;
         accept(&store, &candidate).await;
         advance_accepted(&store, &candidate, ProviderConfirmed).await;
-        let observed = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let observed = store
+            .get_scoped("g2p", "payment-service", id)
+            .await
+            .unwrap();
 
         let mut register =
             InstructionRegistry::new(&candidate, Ok(G2pInstructionState::ProviderConfirmed));
@@ -601,7 +646,7 @@ async fn an_overtaken_confirmation_is_answered_from_the_saved_attempt() {
             }),
         );
         let answer = service
-            .record_provider_confirmation("g2p", "coordinator", "second-command", id)
+            .record_provider_confirmation("g2p", "payment-service", "second-command", id)
             .await;
         let answer = match answer {
             Ok(answer) => answer,
@@ -620,7 +665,7 @@ async fn an_overtaken_confirmation_is_answered_from_the_saved_attempt() {
             evidence: "prepared".to_owned(),
         };
         let answer = store
-            .prepare_confirmation("g2p", "coordinator", id, another)
+            .prepare_confirmation("g2p", "payment-service", id, another)
             .await;
         assert_eq!(answer.err(), Some(G2pError::Conflict), "{reached:?}");
     }
@@ -698,16 +743,21 @@ async fn instruction_uniqueness_is_scoped_to_the_authoritative_source_namespace(
         .is_err());
 
     store
-        .record_bound("g2p-primary", "coordinator", first_saved.id)
+        .record_bound("g2p-primary", "payment-service", first_saved.id)
         .await
         .unwrap();
     store
-        .record_bound("g2p-secondary", "coordinator", second_saved.id)
+        .record_bound("g2p-secondary", "payment-service", second_saved.id)
         .await
         .unwrap();
     assert!(matches!(
         store
-            .begin_dispatch("g2p-primary", "coordinator", first_saved.id, 1_800_000_000,)
+            .begin_dispatch(
+                "g2p-primary",
+                "payment-service",
+                first_saved.id,
+                1_800_000_000,
+            )
             .await
             .unwrap(),
         DispatchAuthorization::Send(_)
@@ -716,7 +766,7 @@ async fn instruction_uniqueness_is_scoped_to_the_authoritative_source_namespace(
         store
             .begin_dispatch(
                 "g2p-secondary",
-                "coordinator",
+                "payment-service",
                 second_saved.id,
                 1_800_000_000,
             )
@@ -726,7 +776,12 @@ async fn instruction_uniqueness_is_scoped_to_the_authoritative_source_namespace(
     ));
     assert!(matches!(
         store
-            .begin_dispatch("g2p-primary", "coordinator", first_saved.id, 1_800_000_001,)
+            .begin_dispatch(
+                "g2p-primary",
+                "payment-service",
+                first_saved.id,
+                1_800_000_001,
+            )
             .await
             .unwrap(),
         DispatchAuthorization::Hold(_)
@@ -745,7 +800,12 @@ async fn request_receipt_lookup_requires_the_exact_saved_key_digest_and_principa
         .unwrap();
     assert_eq!(
         store
-            .lookup_command("g2p", "coordinator", "workflow-command", "request-digest")
+            .lookup_command(
+                "g2p",
+                "payment-service",
+                "workflow-command",
+                "request-digest"
+            )
             .await
             .unwrap()
             .unwrap()
@@ -753,7 +813,12 @@ async fn request_receipt_lookup_requires_the_exact_saved_key_digest_and_principa
         saved.id
     );
     assert!(store
-        .lookup_command("g2p", "coordinator", "workflow-command", "changed-digest")
+        .lookup_command(
+            "g2p",
+            "payment-service",
+            "workflow-command",
+            "changed-digest"
+        )
         .await
         .is_err());
     assert!(store
@@ -767,7 +832,7 @@ async fn request_receipt_lookup_requires_the_exact_saved_key_digest_and_principa
         .unwrap()
         .is_none());
     assert!(store
-        .lookup_command("g2p", "coordinator", "other-command", "request-digest")
+        .lookup_command("g2p", "payment-service", "other-command", "request-digest")
         .await
         .unwrap()
         .is_none());
@@ -795,7 +860,7 @@ async fn confirmation_key_is_bound_to_its_operation_scope_and_disbursement() {
     let claimed = store
         .claim_confirmation_command(
             "g2p",
-            "coordinator",
+            "payment-service",
             first_saved.id,
             "confirmation-key",
             "confirmation-first-digest",
@@ -807,7 +872,7 @@ async fn confirmation_key_is_bound_to_its_operation_scope_and_disbursement() {
         store
             .claim_confirmation_command(
                 "g2p",
-                "coordinator",
+                "payment-service",
                 first_saved.id,
                 "confirmation-key",
                 "confirmation-first-digest",
@@ -820,7 +885,7 @@ async fn confirmation_key_is_bound_to_its_operation_scope_and_disbursement() {
     assert!(store
         .claim_confirmation_command(
             "g2p",
-            "coordinator",
+            "payment-service",
             second_saved.id,
             "confirmation-key",
             "confirmation-second-digest",
@@ -869,7 +934,10 @@ async fn first_send_requires_the_register_to_show_the_instruction_as_bound_and_u
             .await
             .unwrap();
         if bound {
-            store.record_bound("g2p", "coordinator", id).await.unwrap();
+            store
+                .record_bound("g2p", "payment-service", id)
+                .await
+                .unwrap();
         }
         let sends = Arc::new(AtomicUsize::new(0));
         let service = G2pService::new(
@@ -887,7 +955,7 @@ async fn first_send_requires_the_register_to_show_the_instruction_as_bound_and_u
             let answer = service
                 .request_disbursement(
                     "g2p",
-                    "coordinator",
+                    "payment-service",
                     command,
                     candidate.instruction.record_id,
                     candidate.instruction.instruction_version,
@@ -898,7 +966,10 @@ async fn first_send_requires_the_register_to_show_the_instruction_as_bound_and_u
             assert_eq!(answer.err(), expected, "case {serial}, {command}");
         }
 
-        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let retained = store
+            .get_scoped("g2p", "payment-service", id)
+            .await
+            .unwrap();
         let (sent, state) = if expected.is_none() {
             (1, G2pAttemptState::ProviderAccepted)
         } else {
@@ -926,7 +997,7 @@ async fn request_disbursement(
         .with_mapping(Arc::new(AvailableMapping))
         .request_disbursement(
             "g2p",
-            "coordinator",
+            "payment-service",
             command,
             candidate.instruction.record_id,
             candidate.instruction.instruction_version,
@@ -958,14 +1029,17 @@ async fn accept(store: &G2pStore, candidate: &G2pAttempt) {
         .reserve(candidate, "initial-command", "initial-digest")
         .await
         .unwrap();
-    store.record_bound("g2p", "coordinator", id).await.unwrap();
     store
-        .begin_dispatch("g2p", "coordinator", id, 1_800_000_000)
+        .record_bound("g2p", "payment-service", id)
+        .await
+        .unwrap();
+    store
+        .begin_dispatch("g2p", "payment-service", id, 1_800_000_000)
         .await
         .unwrap();
     let accepted = acceptance(&candidate.provider_intent.correlation_id);
     store
-        .record_acceptance("g2p", "coordinator", id, accepted)
+        .record_acceptance("g2p", "payment-service", id, accepted)
         .await
         .unwrap();
 }
@@ -1000,7 +1074,12 @@ async fn advance_accepted(store: &G2pStore, candidate: &G2pAttempt, state: G2pAt
     };
     let id = candidate.id;
     let observed = store
-        .record_observation("g2p", "coordinator", id, observation(candidate, observed))
+        .record_observation(
+            "g2p",
+            "payment-service",
+            id,
+            observation(candidate, observed),
+        )
         .await
         .unwrap();
     if matches!(state, ConfirmationPrepared | ConfirmationRecorded) {
@@ -1011,13 +1090,13 @@ async fn advance_accepted(store: &G2pStore, candidate: &G2pAttempt, state: G2pAt
             evidence: "prepared".to_owned(),
         };
         store
-            .prepare_confirmation("g2p", "coordinator", id, action)
+            .prepare_confirmation("g2p", "payment-service", id, action)
             .await
             .unwrap();
     }
     if state == ConfirmationRecorded {
         store
-            .record_confirmation("g2p", "coordinator", id)
+            .record_confirmation("g2p", "payment-service", id)
             .await
             .unwrap();
     }
@@ -1149,7 +1228,7 @@ fn attempt_for_registry(
     G2pAttempt::new(
         Uuid::new_v4(),
         connection.to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction,
         binding,
         prepared_submit,

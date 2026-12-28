@@ -5,8 +5,7 @@
 //! A connector turns one prepared delivery attempt into one keyed
 //! destination exchange, and nothing else: the BReg connector calls
 //! `registry-breg-client` (a guarded Action reads its target conditions
-//! first), and the Coordinator event connector sends the platform's
-//! signed hook envelope over `registry-platform-httputil`. Never a product
+//! first). Never a product
 //! database, never a product runtime or tooling crate. The crate is linked by no facade binary and only by the job
 //! host's explicit destination features. The dependency-direction gate
 //! in `products/adapter/scripts/` holds that boundary mechanically.
@@ -25,9 +24,6 @@ pub mod operation;
 
 #[cfg(feature = "breg")]
 pub mod breg;
-
-#[cfg(feature = "coordinator-event")]
-pub mod coordinator_event;
 
 #[cfg(feature = "native-test-support")]
 #[path = "../tests/support/breg_native_service.rs"]

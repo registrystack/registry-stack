@@ -328,6 +328,38 @@ class ClientRegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(self.module.ClientRegistryError, "unexpectedly contains the render namespace"):
             self.module.validate_wheels(self.directory, version, "stack")
 
+    def test_coordinator_namespace_is_historical_only(self) -> None:
+        for reader in (self.module.stack_node_namespaces, self.module.stack_python_namespaces):
+            self.assertIn("coordinator", reader("0.62.0"))
+            self.assertEqual(set(reader("0.63.0")), {
+                "breg", "casework", "discovery", "evidence", "messaging", "scheduling",
+            })
+            with self.assertRaisesRegex(self.module.ClientRegistryError, "retired"):
+                reader("0.63.0", include_coordinator=True)
+
+    def test_public_package_readers_reject_coordinator_on_the_wrong_side_of_retirement(self) -> None:
+        for version, wrong in (("0.62.0", "0.63.0"), ("0.63.0", "0.62.0")):
+            with self.subTest(version=version):
+                self.version = version
+                self._write_distribution("stack")
+                self.module.validate_distribution(self.directory, version, "stack")
+                write_npm_package(
+                    self.module.npm_tarballs(self.directory, version, "stack")[-1],
+                    name=self.module.client_definition("stack", version).npm_root_package,
+                    version=version,
+                    optional_dependencies=self.module.expected_optional_dependencies("stack", version),
+                    facade_namespaces=self.module.stack_node_namespaces(wrong),
+                )
+                with self.assertRaisesRegex(self.module.ClientRegistryError, "coordinator"):
+                    self.module.validate_npm_packages(self.directory, version, "stack")
+                write_wheel(
+                    self.module.wheel_paths(self.directory, version, "stack")[0],
+                    project="registry-stack-client", version=version,
+                    namespaces=self.module.stack_python_namespaces(wrong),
+                )
+                with self.assertRaisesRegex(self.module.ClientRegistryError, "coordinator"):
+                    self.module.validate_wheels(self.directory, version, "stack")
+
     def test_early_coordinator_candidate_is_refused_by_historical_wheel_validation(self) -> None:
         version = "0.43.0"
         namespaces = self.module.stack_python_namespaces(version, include_coordinator=True)
@@ -1135,7 +1167,6 @@ class CheckedInClientManifestTest(unittest.TestCase):
             "casework": repo / "crates/registry-casework-client-node",
             "messaging": repo / "crates/registry-messaging-client-node",
             "scheduling": repo / "crates/registry-scheduling-client-node",
-            "coordinator": repo / "crates/registry-coordinator-client-node",
             "documents": repo / "crates/registry-documents-client-node",
             "stack": repo / "crates/registry-stack-client-node",
         }
@@ -1161,9 +1192,9 @@ class ClientReadmeInstallTest(unittest.TestCase):
             for pattern in ("*-client-node", "*-client-py")
             for path in (repo / "crates").glob(f"{pattern}/README.md")
         )
-        # Eight products have both bindings. Document Store has Node only.
+        # Seven products have both bindings. Document Store has Node only.
         # Include both unified facades.
-        self.assertEqual(19, len(found), found)
+        self.assertEqual(17, len(found), found)
         return found
 
     def test_install_lines_name_only_the_unified_packages(self) -> None:

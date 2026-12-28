@@ -1503,7 +1503,7 @@ mod tests {
         let scratch = tempfile::tempdir().expect("scratch directory");
         let payments_file = scratch.path().join("payments.yaml");
         let payments_yaml = format!(
-            "apiVersion: {API_VERSION}\nkind: {KIND}\nconnections:\n  - id: fees\n    institutionId: ministry\n    serviceId: permit\n    allowedClients: [coordinator]\n    requiredScope: payments:collections\n    binding:\n      simulation: true\n      currency: USD\n      currencyScale: 2\n      providerCredentialRef: secret:env/SIMULATOR_TOKEN\n      providerCredentialIdentity: producer\n      replayWindowSeconds: 3600\n      provider:\n        type: simulator\n        connection:\n          baseUrl: http://127.0.0.1:8099/\n          tenant: pilot\n          biller: ministry\n          billerName: Ministry\n          callbackUrl: https://programme.example.test/callback\n          payerFiBic: SIMBANK\n      registry:\n        baseUrl: http://127.0.0.1:8080/\n        recordType: service-fee-bill\n        recordRoute: service-fee-bills\n        readProfile: reporter\n        bindProfile: binder\n        receiptProfile: reporter\n        bindAction: bind-payment-attempt\n        receiptAction: record-payment-receipt\n        credentialRef: secret:env/REPORTER_TOKEN\n        credentialIdentity: payment-adapter\n"
+            "apiVersion: {API_VERSION}\nkind: {KIND}\nconnections:\n  - id: fees\n    institutionId: ministry\n    serviceId: permit\n    allowedClients: [payment-service]\n    requiredScope: payments:collections\n    binding:\n      simulation: true\n      currency: USD\n      currencyScale: 2\n      providerCredentialRef: secret:env/SIMULATOR_TOKEN\n      providerCredentialIdentity: producer\n      replayWindowSeconds: 3600\n      provider:\n        type: simulator\n        connection:\n          baseUrl: http://127.0.0.1:8099/\n          tenant: pilot\n          biller: ministry\n          billerName: Ministry\n          callbackUrl: https://programme.example.test/callback\n          payerFiBic: SIMBANK\n      registry:\n        baseUrl: http://127.0.0.1:8080/\n        recordType: service-fee-bill\n        recordRoute: service-fee-bills\n        readProfile: reporter\n        bindProfile: binder\n        receiptProfile: reporter\n        bindAction: bind-payment-attempt\n        receiptAction: record-payment-receipt\n        credentialRef: secret:env/REPORTER_TOKEN\n        credentialIdentity: payment-adapter\n"
         );
         std::fs::write(&payments_file, payments_yaml).expect("write payments yaml");
         {
@@ -1677,7 +1677,7 @@ mod tests {
                 "issuer": ISSUER,
                 "audience": AUDIENCE,
                 "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"},
-                "allowedClients": ["coordinator"]
+                "allowedClients": ["payment-service"]
             }}},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
             "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
@@ -1701,7 +1701,7 @@ mod tests {
             &key,
             "at+jwt",
             ISSUER,
-            json!({"aud": AUDIENCE, "client_id": "coordinator"}),
+            json!({"aud": AUDIENCE, "client_id": "payment-service"}),
         );
         let signer =
             CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap();
@@ -1733,7 +1733,7 @@ mod tests {
         let Ok((identity, audit)) = caller(&state, &headers, trace.clone()).await else {
             panic!("a 4096-byte projected context must fit");
         };
-        assert_eq!(identity.client_id, "coordinator");
+        assert_eq!(identity.client_id, "payment-service");
         assert_eq!(audit.trace_id, trace);
         assert!(
             audit.call_context
@@ -1777,7 +1777,7 @@ mod tests {
                 "iss": ISSUER,
                 "aud": AUDIENCE,
                 "sub": "workflow-service",
-                "client_id": "coordinator",
+                "client_id": "payment-service",
                 "scope": "payments:collections",
                 "iat": now,
                 "nbf": now,

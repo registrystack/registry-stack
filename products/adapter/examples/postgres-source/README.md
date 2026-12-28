@@ -86,7 +86,7 @@ the same host path against a disposable PostgreSQL with other fixtures:
 
 - `crates/registry-adapter-job/tests/postgres_source_host.rs`, run by
   `products/adapter/scripts/test-job-postgres.sh`, pages a real PostgreSQL
-  source through the host to the BReg and Coordinator destinations.
+  source through the host to a loopback fixture receiver.
 - `products/adapter/scripts/test-postgres-source-tls.sh` proves the verified-TLS
   path.
 

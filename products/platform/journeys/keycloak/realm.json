@@ -11,7 +11,6 @@
       "urn:example:messaging": [{"name": "access"}],
       "urn:example:scheduling": [{"name": "access"}],
       "urn:example:documents": [{"name": "access"}],
-      "urn:example:coordinator": [{"name": "access"}],
       "registry-adapter-example": [{"name": "access"}],
       "urn:example:audience:local-evidence": [{"name": "access"}],
       "urn:example:render": [{"name": "access"}]
@@ -54,12 +53,6 @@
      "secret": "${JOURNEY_CLIENT_SECRET_DOCUMENTS}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
      "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
 
-    {"clientId": "urn:example:coordinator", "name": "Coordinator API", "enabled": true, "protocol": "openid-connect", "publicClient": false,
-     "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false},
-    {"clientId": "coordinator-producer", "name": "Coordinator caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
-     "secret": "${JOURNEY_CLIENT_SECRET_COORDINATOR}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
-     "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
-
     {"clientId": "registry-adapter-example", "name": "Adapter API", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false},
     {"clientId": "registry-adapter-example-client", "name": "Adapter caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
@@ -93,8 +86,6 @@
      "clientRoles": {"urn:example:documents": ["access"]}},
     {"username": "service-account-civil-registry-app", "enabled": true, "serviceAccountClientId": "civil-registry-app",
      "clientRoles": {"urn:example:documents": ["access"]}},
-    {"username": "service-account-coordinator-producer", "enabled": true, "serviceAccountClientId": "coordinator-producer",
-     "clientRoles": {"urn:example:coordinator": ["access"]}},
     {"username": "service-account-registry-adapter-example-client", "enabled": true, "serviceAccountClientId": "registry-adapter-example-client",
      "clientRoles": {"registry-adapter-example": ["access"]}},
     {"username": "service-account-evidence-client", "enabled": true, "serviceAccountClientId": "evidence-client",

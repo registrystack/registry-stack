@@ -4,20 +4,14 @@
 from argparse import ArgumentParser
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
-import secrets
-import signal
 import socket
 import subprocess
 import sys
-import time
 
 import yaml
 
 from bench import PRODUCTS, environment, launches, servers
-from common import free_port
-from deployment import STOP_SECONDS
 from qualify import closed, wrong_caller
 
 INSTALL = Path(__file__).resolve().with_name("deployment.py")
@@ -69,24 +63,18 @@ def cli(bins, fixtures, layout, action="plan", *options):
 
 
 def qualify(bins):
-    with environment(bins, PRODUCTS, peer=True) as (fixtures, _):
+    with environment(bins, PRODUCTS) as (fixtures, _):
         manifest = launches(bins, fixtures, "compact")[0]
         inspected = invoke([manifest[0], "--inspect", *manifest[1:]])
         assert sorted(inspected["products"]) == sorted(fixtures)
-        assert len(inspected["products"]["coordinator"]["projects"]) == 2
         for product in inspected["products"].values():
             assert product["packageDigest"] and product["runtimeDigest"]
         closed(fixtures)
-        print("Five runtime inputs and two packaged workflows verified", flush=True)
+        print("Four runtime inputs verified", flush=True)
         register = fixtures["breg"]
         service = fixtures.service
         runtime = register.config
         review = invoke(cli(bins, fixtures, "standalone"))
-        workflow_runtime = fixtures["coordinator"].config
-        bad = yaml.safe_load(workflow_runtime.read_bytes())
-        bad["connections"]["renamed"] = bad["connections"].pop("register")
-        with replace(workflow_runtime, yaml.safe_dump(bad).encode()):
-            invoke(cli(bins, fixtures, "standalone"), "coordinator: ")
         for asset, reason in (
             (service.parent / "breg/directory/registry.yaml", "breg: package differs"),
             (
@@ -194,10 +182,8 @@ def qualify(bins):
                 invoke(run, "owner")
                 for fixture in fixtures.values():
                     fixture.verify()
-                flow = fixtures["coordinator"]
-                wrong_caller(register, flow)
-                flow.handoff()
-                current = register.record_id, flow.run_id
+                wrong_caller(register, fixtures["casework"])
+                current = register.record_id, register.revision_id
                 if original is not None:
                     assert current == original
                 original = current
@@ -208,76 +194,6 @@ def qualify(bins):
                 f"({ready_ms:.0f} ms to readiness)",
                 flush=True,
             )
-
-
-@contextmanager
-def node_unit(command, port, key):
-    from run_functions import startup
-
-    child = subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        with child.stdin as stream:
-            stream.write(key.encode("ascii"))
-        deadline = time.monotonic() + 40
-        while child.poll() is None:
-            try:
-                startup(port)
-                break
-            except ConnectionRefusedError:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("Functions unit readiness timed out") from None
-                time.sleep(0.1)
-        else:
-            raise RuntimeError("Functions unit failed to launch")
-        yield
-    finally:
-        if child.poll() is None:
-            os.killpg(child.pid, signal.SIGINT)
-        try:
-            code = child.wait(timeout=STOP_SECONDS + 30)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-            raise
-        if code:
-            raise RuntimeError("Functions supervisor failed to stop cleanly")
-
-
-def qualify_functions(bins):
-    port = free_port()
-    key = secrets.token_urlsafe(32)
-    connection = (f"http://127.0.0.1:{port}/", key)
-    with environment(bins, PRODUCTS, function=connection) as (fixtures, _):
-        plan = invoke(cli(bins, fixtures, "isolated"))
-        assert plan["host"]["port"] == port
-        assert plan["host"]["declarationDigest"] == plan["declarationDigest"]
-        assert key not in json.dumps(plan)
-        run = cli(bins, fixtures, "isolated", "run", "--approved", plan["digest"])
-        asset = fixtures.service.parent / "functions/digest-application/digest.ts"
-        with replace(asset, asset.read_bytes() + b"\n"):
-            invoke([*run, "--unit", "functions"], "Cannot build")
-        closed(fixtures)
-        rust = [[*run, "--unit", name] for name in plan["units"]]
-        node = [*run, "--unit", "functions"]
-        with servers(rust, fixtures) as (children, _):
-            flow = fixtures["coordinator"]
-            for _ in range(2):
-                with node_unit(node, port, key):
-                    flow.digest()
-                for fixture in fixtures.values():
-                    fixture.verify()
-                assert all(child.poll() is None for child in children)
-        closed(fixtures)
-        print(
-            "Reviewed Functions workflow, denied anonymous call, replay and independent restart passed",
-            flush=True,
-        )
 
 
 def qualify_native(bins):
@@ -338,15 +254,7 @@ if __name__ == "__main__":
         raise RuntimeError("enable Python assertions")
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--binaries", type=Path, required=True)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--functions",
-        action="store_const",
-        dest="check",
-        const=qualify_functions,
-        help="check the separate Node 24 host",
-    )
-    mode.add_argument(
+    parser.add_argument(
         "--native",
         action="store_const",
         dest="check",

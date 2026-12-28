@@ -5699,7 +5699,6 @@ dependencies = [
  "chrono",
  "registry-breg-client",
  "registry-platform-crypto",
- "registry-platform-hooks",
  "registry-platform-httputil",
  "registry-platform-testing",
  "serde",
@@ -5708,7 +5707,6 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
- "time",
  "tokio",
  "tokio-postgres",
  "url",
@@ -5793,7 +5791,6 @@ dependencies = [
  "registry-platform-buildinfo",
  "registry-platform-config",
  "registry-platform-crypto",
- "registry-platform-hooks",
  "registry-platform-httpsec",
  "registry-platform-httputil",
  "registry-platform-loopback",
@@ -6390,7 +6387,6 @@ dependencies = [
  "registry-casework",
  "registry-caseworkctl",
  "registry-cli-reference",
- "registry-coordinator",
  "registry-discovery",
  "registry-discoveryctl",
  "registry-documents",
@@ -6442,7 +6438,6 @@ dependencies = [
  "registry-adapter-core",
  "registry-breg",
  "registry-casework",
- "registry-coordinator",
  "registry-discovery",
  "registry-documents",
  "registry-evidence",
@@ -6461,124 +6456,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "registry-coordinator"
-version = "0.63.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.23.1",
- "chrono",
- "clap",
- "deadpool-postgres",
- "hex",
- "jsonschema",
- "jsonwebtoken",
- "registry-breg-client",
- "registry-casework-client",
- "registry-cli-api",
- "registry-cli-report",
- "registry-coordinator-client",
- "registry-evidence-client",
- "registry-messaging-client",
- "registry-messaging-core",
- "registry-payment-client",
- "registry-platform-activation",
- "registry-platform-audit",
- "registry-platform-authcommon",
- "registry-platform-buildinfo",
- "registry-platform-calendar",
- "registry-platform-canonical-json",
- "registry-platform-config",
- "registry-platform-crypto",
- "registry-platform-dispatch",
- "registry-platform-hooks",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-platform-metrics",
- "registry-platform-oidc",
- "registry-platform-postgres",
- "registry-platform-provision",
- "registry-platform-script",
- "registry-platform-testing",
- "registry-platform-yaml",
- "registry-review-protocol",
- "registry-rstack-dev",
- "registry-scheduling-client",
- "registry-scheduling-core",
- "registry-thunderid-tooling",
- "reqwest 0.12.28",
- "rhai",
- "roxmltree 0.21.1",
- "rustix 1.1.6",
- "rustls",
- "schemars",
- "serde",
- "serde_json",
- "serde_norway",
- "serde_path_to_error",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "tower",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "wiremock",
- "zeroize",
-]
-
-[[package]]
-name = "registry-coordinator-client"
-version = "0.63.0"
-dependencies = [
- "axum",
- "chrono",
- "registry-platform-audit",
- "registry-platform-canonical-json",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-platform-testing",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "registry-coordinator-client-node"
-version = "0.63.0"
-dependencies = [
- "napi",
- "napi-build",
- "napi-derive",
- "registry-coordinator-client",
- "serde",
- "serde_json",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "registry-coordinator-client-py"
-version = "0.63.0"
-dependencies = [
- "pyo3",
- "pyo3-build-config",
- "registry-coordinator-client",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]
@@ -8509,7 +8386,6 @@ version = "0.63.0"
 dependencies = [
  "registry-breg",
  "registry-casework",
- "registry-coordinator",
  "registry-evidence",
  "registry-messaging",
  "registry-platform-audit",
@@ -8572,7 +8448,6 @@ dependencies = [
  "chrono",
  "registry-breg-client",
  "registry-casework-client",
- "registry-coordinator-client",
  "registry-discovery-client",
  "registry-evidence-client",
  "registry-messaging-client",

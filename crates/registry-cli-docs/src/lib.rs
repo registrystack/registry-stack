@@ -16,8 +16,6 @@ pub fn catalog() -> Catalog {
         command_reference(registry_adapter_job::cli::command(), None, None),
         command_reference(registry_transform::command(), None, None),
         command_reference(registry_flowctl::command(), None, None),
-        command_reference(registry_coordinator::service::command(), None, None),
-        command_reference(registry_coordinator::cli::command(), None, None),
         command_reference(registry_evidence::command(), None, None),
         command_reference(registry_evidence_oid4vci::command(), None, None),
         command_reference(registry_evidence_oid4vp::cli::command(), None, None),
@@ -206,8 +204,6 @@ mod tests {
                 "bregctl",
                 "casework",
                 "caseworkctl",
-                "coordinator",
-                "coordinatorctl",
                 "discovery",
                 "discoveryctl",
                 "documents",
@@ -381,7 +377,6 @@ mod tests {
         for invocation in [
             "adapterctl provision",
             "adapterctl job provision",
-            "coordinatorctl provision",
             "documentsctl provision",
         ] {
             let command = find_command(&catalog.binaries, invocation);
@@ -389,41 +384,6 @@ mod tests {
                 option.display == "--print-sql"
                     && option.description.contains("Choose exactly one of `--admin-url-file`, `--admin-url-env`, or `--print-sql`.")
             }), "{invocation}");
-        }
-    }
-
-    #[test]
-    fn coordinator_reference_describes_execution_requirements() {
-        let catalog = catalog();
-        for (verb, requirements) in [
-            (
-                "serve",
-                ["Supply `--runtime-config <FILE>`", "Omit `--format`"],
-            ),
-            (
-                "check",
-                [
-                    "`PROJECT`, `--runtime-config`, or both",
-                    "`--explain` requires `PROJECT`",
-                ],
-            ),
-            (
-                "provision",
-                [
-                    "Supply `--runtime-config <FILE>`",
-                    "before or after `provision`",
-                ],
-            ),
-        ] {
-            let invocation = format!("coordinatorctl {verb}");
-            let command = find_command(&catalog.binaries, &invocation);
-            let description = command.long_about.as_deref().expect("command description");
-            for requirement in requirements {
-                assert!(
-                    description.contains(requirement),
-                    "{invocation}: {description}"
-                );
-            }
         }
     }
 
@@ -501,32 +461,6 @@ mod tests {
                 "{command}"
             );
         }
-    }
-
-    #[test]
-    fn coordinator_publishes_authoring_and_authenticated_recovery_commands() {
-        let catalog = catalog();
-        for invocation in [
-            "coordinatorctl check",
-            "coordinatorctl test",
-            "coordinatorctl package",
-            "coordinatorctl apply",
-            "coordinatorctl start",
-            "coordinatorctl reconcile",
-            "coordinatorctl complete-execution-recovery",
-            "coordinatorctl release-admission-hold",
-        ] {
-            assert!(!find_command(&catalog.binaries, invocation).usage.is_empty());
-        }
-        let service = find_command(&catalog.binaries, "coordinator");
-        assert!(service
-            .options
-            .iter()
-            .any(|option| option.display.starts_with("--runtime-config ")));
-        assert!(service
-            .options
-            .iter()
-            .any(|option| option.display == "--recovery-only"));
     }
 
     #[test]

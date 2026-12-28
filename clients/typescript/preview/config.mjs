@@ -63,7 +63,7 @@ export const maxFunctionTimeoutSeconds = 900
 
 // The functions a page or a machine may call: those a page calls, then those
 // only machines call.
-const callableFunctions = preview => [...preview.functions, ...(preview.coordinatorFunctions ?? [])]
+const callableFunctions = preview => [...preview.functions, ...(preview.machineOnlyFunctions ?? [])]
 
 // The functions the preview serves: those a page or a machine may call, then
 // those only a webhook calls, each once.
@@ -101,7 +101,7 @@ export function manifestFunctionLimits(preview, items) {
   }))
 }
 
-// The served functions Coordinator may call, from the plan's
+// The served functions machines may call, from the plan's
 // `machineFunctions`: each function that declares a machine caller. A
 // function no page calls is served for a machine caller, so it is always
 // among them, unless only a webhook calls it. A plan that names none names
@@ -111,8 +111,8 @@ export function machineFunctions(plan) {
   const declared = plan.machineFunctions ?? []
   if (!Array.isArray(declared) || new Set(declared).size !== declared.length
     || declared.some(name => !served.includes(name))
-    || (plan.preview.coordinatorFunctions ?? []).some(name => !declared.includes(name))) {
-    throw new Error('Expected the served functions Coordinator may call, each once and with every function a machine calls and no page calls.')
+    || (plan.preview.machineOnlyFunctions ?? []).some(name => !declared.includes(name))) {
+    throw new Error('List each served machine function once and include every machine-only function.')
   }
   return [...declared]
 }
@@ -223,16 +223,6 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
       || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
       || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
       throw new Error('The preview needs the reserved function host port and owner-only host key file.')
-    }
-    const ids = (artifact.routeProducts ?? []).filter(product => product.kind === 'coordinator').map(product => product.id)
-    if ((ids.length > 1 && run.preview.machine === undefined) || functionHost.coordinatorKeyFiles !== undefined) {
-      const keys = functionHost.coordinatorKeyFiles
-      const files = keys !== null && typeof keys === 'object' && !Array.isArray(keys) ? Object.entries(keys) : []
-      if (ids.length < 2 || files.length !== ids.length || files.some(([id, file]) =>
-        !ids.includes(id) || typeof file !== 'string' || !isAbsolute(file) || file === functionHost.keyFile)
-        || new Set(files.map(([, file]) => file)).size !== ids.length) {
-        throw new Error('The preview needs one distinct host key file per Coordinator project.')
-      }
     }
   } else if (functionHost !== undefined) {
     throw new Error('A preview without functions takes no function host.')
@@ -532,9 +522,6 @@ export async function configure({ artifact, deployment, runFile }) {
   }
   if (config.preview.functionHost) {
     await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
-    for (const file of Object.values(config.preview.functionHost.coordinatorKeyFiles ?? {})) {
-      await checkCredentialPath(file, runFile)
-    }
   }
   for (const file of secretFiles(config.preview)) await checkSecretPath(file, dirname(runFile))
   for (const connection of Object.values(config.preview.functionConnections ?? {})) {

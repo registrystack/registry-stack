@@ -88,7 +88,7 @@ const commands = [
 
 export function coordinatorRetirementRedirects(docset, internalRedirect) {
   if (!docset.products?.['registry-flow']) return {};
-  const target = internalRedirect('/start/flow/#moving-from-coordinator');
+  const target = internalRedirect('/start/flow/#existing-coordinator-cases');
   const routes = [
     ...productRoutes('registry-coordinator'),
     '/explanation/how-coordinator-works/',

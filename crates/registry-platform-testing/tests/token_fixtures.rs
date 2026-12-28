@@ -281,7 +281,7 @@ fn every_expectation_row_names_an_existing_fixture_and_a_known_product() {
     let corpus = corpus();
     let expectations = corpus.expectations();
     let products: BTreeSet<&str> = expectations.products.iter().map(String::as_str).collect();
-    assert_eq!(products.len(), 12);
+    assert_eq!(products.len(), 11);
     let ids: BTreeSet<&str> = corpus.fixtures().iter().map(|f| f.id.as_str()).collect();
     assert!(!expectations.rows.is_empty());
     for row in &expectations.rows {

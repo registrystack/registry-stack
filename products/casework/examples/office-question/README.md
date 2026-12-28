@@ -21,7 +21,8 @@ Copy this project and change what is yours:
 - the staffing: access profiles, queue, team, and the number of approvals;
 - the issuer, subject and source namespaces of the producer.
 
-Keep these, because Registry Coordinator reads them:
+Keep the following parts of the contract if your procedure uses the example
+answers and display schema.
 
 - the outcomes `done` and `could-not-do`. `done` needs a result and allows a
   public reason. `could-not-do` needs a public reason. The office that runs

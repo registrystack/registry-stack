@@ -450,14 +450,6 @@ fn stream_findings(
     base: &str,
     findings: &mut Vec<Finding>,
 ) {
-    if !function.callers.coordinator.is_empty() {
-        findings.push(Finding::new(
-            "platform.session-runtime.function-stream-caller",
-            &format!("{base}/stream"),
-            "a streaming function cannot have a coordinator caller",
-            "Remove callers.coordinator, or remove stream. A flow step reads one whole answer.",
-        ));
-    }
     if function.callers.webhook.is_some() {
         findings.push(Finding::new(
             "platform.session-runtime.function-stream-caller",
@@ -522,24 +514,13 @@ fn one_function(
         .any(|client| !clients.insert(client.as_str()))
     {
         findings.push(Finding::new(
-            "platform.session-runtime.function-client-repeated", &format!("{base}/callers"),
-            "a clientId is listed more than once among the function's machine and Coordinator callers",
+            "platform.session-runtime.function-client-repeated",
+            &format!("{base}/callers"),
+            "a clientId is listed more than once among the function's machine callers",
             "Name each clientId exactly once.",
         ));
     }
-    let machine = function
-        .callers
-        .machine
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| ("machine", index, &entry.client_id));
-    let coordinator = function
-        .callers
-        .coordinator
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| ("coordinator", index, &entry.client_id));
-    for (door, index, client_id) in machine.chain(coordinator) {
+    for (index, client_id) in function.machine_clients().enumerate() {
         if config
             .sign_ins
             .iter()
@@ -547,9 +528,9 @@ fn one_function(
         {
             findings.push(Finding::new(
                 "platform.session-runtime.function-machine-caller",
-                &format!("{base}/callers/{door}/{index}/clientId"),
+                &format!("{base}/callers/machine/{index}/clientId"),
                 &format!(
-                    "function {} lists a sign-in client as a {door} caller",
+                    "function {} lists a sign-in client as a machine caller",
                     function.id
                 ),
                 "Use a dedicated function caller clientId.",
@@ -939,9 +920,10 @@ fn machine_findings(
     let audience = config.machine_audience();
     if audience.is_some() != enabled {
         findings.push(Finding::new(
-            "platform.session-runtime.machine-audience-required", AUDIENCE,
-            "machineAudience and a machine or Coordinator caller must be configured together",
-            "Generate a dedicated machineAudience for functions with machine or Coordinator callers.",
+            "platform.session-runtime.machine-audience-required",
+            AUDIENCE,
+            "machineAudience and a machine caller must be configured together",
+            "Generate a dedicated machineAudience for functions with machine callers.",
         ));
     }
     if let Some(audience) = audience.filter(|_| !defers(AUDIENCE)) {
@@ -974,9 +956,10 @@ fn machine_findings(
     }
     if check.is_some() != enabled {
         findings.push(Finding::new(
-            "platform.session-runtime.machine-check-listener-required", CHECK,
-            "machineCheckListener is required exactly when functions admit machine or Coordinator callers",
-            "Configure the machine check listener only with machine or Coordinator callers.",
+            "platform.session-runtime.machine-check-listener-required",
+            CHECK,
+            "machineCheckListener is required exactly when functions admit machine callers",
+            "Configure the machine check listener only with machine callers.",
         ));
     }
     if let Some(check) = check.filter(|_| !defers(CHECK)) {
@@ -1583,6 +1566,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn retired_function_callers_cannot_enter_the_machine_door() {
+        let mut runtime = with_generated_functions();
+        runtime["functions"]["entries"]["daily"]["callers"]["coordinator"] =
+            serde_json::json!([{"clientId": "retired-client"}]);
+        refused(
+            &runtime.to_string(),
+            "config.unknown-key",
+            "/functions/entries/daily/callers/coordinator",
+        );
+    }
+
+    #[test]
     fn the_runtime_refuses_machine_clients_that_cannot_be_admitted() {
         let valid = include_str!("../../tests/gateway/runtime-machine.yaml");
         assert!(findings_of(valid).is_empty());
@@ -1616,11 +1611,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_runtime_refuses_sign_in_clients_as_machine_or_coordinator_callers() {
+    fn the_runtime_refuses_sign_in_clients_as_machine_callers() {
         let valid = include_str!("../../tests/gateway/runtime-machine.yaml");
         for (door, original, sign_in_client) in [
             ("machine", "scheduler-client", "citizen-app"),
-            ("coordinator", "coordinator-client", "staff-app"),
+            ("machine", "scheduler-client", "staff-app"),
         ] {
             let text = valid.replace(original, sign_in_client);
             let (_dir, path) = super::super::tests::written(&text);
@@ -1693,15 +1688,14 @@ pub(crate) mod tests {
     }
 
     /// Session refuses in its own file what `rstack` refuses in the
-    /// declaration: a streaming function with a Coordinator caller, a total
+    /// declaration: a total
     /// below the first-byte wait, and a public stream over 60 seconds.
     #[test]
     fn session_runtime_stream_is_checked_like_the_declaration() {
         let machine = include_str!("../../tests/gateway/runtime-machine.yaml");
         let preview =
             "      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n";
-        let renew = "          - {clientId: coordinator-client}\n      timeoutSeconds: 20\n";
-        assert!(machine.contains(preview) && machine.contains(renew));
+        assert!(machine.contains(preview));
         let streaming =
             |entry: &str, lines: &str| machine.replace(entry, &format!("{entry}{lines}"));
         for accepted in [
@@ -1711,11 +1705,6 @@ pub(crate) mod tests {
         ] {
             assert_eq!(findings_of(&streaming(preview, accepted)), [], "{accepted}");
         }
-        refused(
-            &streaming(renew, "      stream: {maximumSeconds: 30}\n"),
-            &code("function-stream-caller"),
-            "/functions/entries/renew/stream",
-        );
         refused(
             &streaming(
                 preview,
@@ -2610,11 +2599,10 @@ pub(crate) mod tests {
         use crate::config::ModuleProduct;
 
         // Compact case list: (product kind, project dir, manifest file, function reference).
-        const CALLABLE: [(&str, &str, &str, &str); 9] = [
+        const CALLABLE: [(&str, &str, &str, &str); 8] = [
             ("adapter", "adapter", "project.yaml", "adapter"),
             ("breg", "registry", "registry.yaml", "permits"),
             ("casework", "casework", "casework.yaml", "casework"),
-            ("coordinator", "coordinator", "workflow.yaml", "coordinator"),
             ("documents", "documents", "documents.yaml", "documents"),
             ("evidence", "evidence", "evidence.yaml", "evidence"),
             ("messaging", "messaging", "messaging.yaml", "messaging"),
@@ -2622,7 +2610,7 @@ pub(crate) mod tests {
             ("scheduling", "scheduling", "scheduling.yaml", "scheduling"),
         ];
 
-        // 1. Real service compiler validator accepts all nine callable products under
+        // 1. Real service compiler validator accepts all callable products under
         //    both asCaller and asService.products, and refuses evidence-oid4vp.
         let directory = tempfile::tempdir().expect("tempdir");
         let root = directory.path().canonicalize().expect("canonicalize");
@@ -2656,9 +2644,6 @@ products:
     projects:
       permits: {{path: registry}}
   casework: {{path: casework}}
-  coordinator:
-    projects:
-      flows: {{path: coordinator}}
   documents: {{path: documents}}
   evidence:
     projects:
@@ -2687,7 +2672,7 @@ roles:
         .expect("write service.yaml");
 
         let compiled = plan(&service_path, Options::default())
-            .expect("service compiler must accept all nine callable products");
+            .expect("service compiler must accept all callable products");
         let function = &compiled.compiled_functions[0];
         let compiler_as_caller: BTreeSet<&str> = function
             .as_caller
@@ -2702,7 +2687,7 @@ roles:
             .iter()
             .map(|product| product.kind.as_str())
             .collect();
-        assert_eq!(compiler_as_caller.len(), 9);
+        assert_eq!(compiler_as_caller.len(), CALLABLE.len());
         assert_eq!(compiler_as_service, compiler_as_caller);
 
         // Compiler refuses evidence-oid4vp both under products: and in function authority lists.
@@ -2746,7 +2731,7 @@ roles:
             );
         }
 
-        // 2. Real Session validator agrees on all nine callable products and refuses evidence-oid4vp
+        // 2. Real Session validator agrees on all callable products and refuses evidence-oid4vp
         //    across both asCaller and asService.products, consistent with callable_product_kind().
         let mut session_as_caller = BTreeSet::new();
         let mut session_as_service = BTreeSet::new();
@@ -3013,9 +2998,6 @@ roles:
         let machine_only = without_call_context(&with_machine_door_entries(
             "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
         ));
-        let coordinator_only = without_call_context(&with_machine_door_entries(
-            "    step:\n      prefix: /api/functions/step\n      callers:\n        coordinator:\n          - {clientId: coordinator-client}\n",
-        ));
         let mixed_public_and_page = public_only.replace(
             "pages:\n",
             "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n",
@@ -3037,7 +3019,6 @@ roles:
         for (label, text) in [
             ("page", page_only.as_str()),
             ("machine", machine_only.as_str()),
-            ("coordinator", coordinator_only.as_str()),
             ("webhook", webhook_only.as_str()),
             ("mixed-public-and-page", mixed_public_and_page.as_str()),
             (

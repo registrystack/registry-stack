@@ -22,7 +22,7 @@ class Cluster(unittest.TestCase):
                 other.mkdir()
                 test_tls(other, "127.0.0.1")
                 self.assertEqual(
-                    set(databases), {"breg", "casework", "coordinator", "messaging"}
+                    set(databases), {"breg", "casework", "messaging"}
                 )
                 query = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
                 self.assertEqual(
@@ -57,9 +57,9 @@ class Cluster(unittest.TestCase):
             root = Path(tmp)
             with cluster(root) as (databases, postmaster):
                 self.assertEqual(
-                    set(databases), {"casework", "coordinator", "breg", "messaging"}
+                    set(databases), {"casework", "breg", "messaging"}
                 )
-                self.assertEqual(len(set(databases.values())), 4)
+                self.assertEqual(len(set(databases.values())), 3)
                 self.assertTrue((root / "db/postmaster.pid").exists())
                 self.assertGreater(postmaster, 1)
                 self.assertEqual(sql(databases["breg"], "SHOW fsync;").strip(), "on")

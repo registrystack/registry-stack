@@ -145,19 +145,6 @@
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
     },
-    "CoordinatorCallerConfig": {
-      "additionalProperties": false,
-      "description": "A listed Coordinator project client, with no machine role.",
-      "properties": {
-        "clientId": {
-          "$ref": "#/$defs/ExternalId"
-        }
-      },
-      "required": [
-        "clientId"
-      ],
-      "type": "object"
-    },
     "DatabaseConfig": {
       "additionalProperties": false,
       "description": "The PostgreSQL connection a stateful runtime uses. Both URLs are secret\nreferences and may name the same secret.",
@@ -257,12 +244,6 @@
       "additionalProperties": false,
       "description": "The callers a function admits. Each kind of caller is named once.",
       "properties": {
-        "coordinator": {
-          "items": {
-            "$ref": "#/$defs/CoordinatorCallerConfig"
-          },
-          "type": "array"
-        },
         "machine": {
           "items": {
             "$ref": "#/$defs/MachineCallerConfig"
@@ -394,9 +375,6 @@
                         ]
                       },
                       "properties": {
-                        "coordinator": {
-                          "maxItems": 0
-                        },
                         "machine": {
                           "maxItems": 0
                         }
@@ -466,7 +444,7 @@
         },
         "machineAudience": {
           "$ref": "#/$defs/ResourceUri",
-          "description": "Dedicated audience for machine and Coordinator callers."
+          "description": "Dedicated audience for machine callers."
         },
         "passes": {
           "$ref": "#/$defs/PassesConfig",
@@ -887,7 +865,6 @@
         "adapter",
         "breg",
         "casework",
-        "coordinator",
         "documents",
         "evidence",
         "evidence-oid4vp",
@@ -1995,9 +1972,6 @@
                           ]
                         },
                         "properties": {
-                          "coordinator": {
-                            "maxItems": 0
-                          },
                           "machine": {
                             "maxItems": 0
                           }

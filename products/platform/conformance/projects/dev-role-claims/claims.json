@@ -54,7 +54,9 @@
             "registry_purpose": "facility-registry",
             "sub": "synthetic-facility-operator"
           },
-          "scopes": []
+          "scopes": [
+            "registry:facility:operate"
+          ]
         }
       },
       {
@@ -73,7 +75,9 @@
             "registry_purpose": "facility-registry",
             "sub": "synthetic-facility-operator"
           },
-          "scopes": []
+          "scopes": [
+            "registry:facility:operate"
+          ]
         }
       },
       {
@@ -327,6 +331,7 @@
             "client_id": "administrator",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "administrator",
             "sub": "administrator"
           },
           "scopes": [
@@ -397,6 +402,7 @@
             "client_id": "producer",
             "registry_actor_kind": "service",
             "registry_posture": "development",
+            "registry_principal": "producer",
             "sub": "producer"
           },
           "scopes": [
@@ -431,6 +437,7 @@
             "client_id": "staff",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "staff",
             "registry_purpose": "registry-operations",
             "sub": "staff"
           },
@@ -468,6 +475,7 @@
             "client_id": "administrator",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "administrator",
             "sub": "administrator"
           },
           "scopes": [
@@ -538,6 +546,7 @@
             "client_id": "producer",
             "registry_actor_kind": "service",
             "registry_posture": "development",
+            "registry_principal": "producer",
             "sub": "producer"
           },
           "scopes": [
@@ -572,6 +581,7 @@
             "client_id": "staff",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "staff",
             "registry_purpose": "registry-operations",
             "sub": "staff"
           },
@@ -1947,117 +1957,6 @@
       }
     ]
   },
-  "products/coordinator/examples/delayed-follow-up/dev.yaml": {
-    "after": [
-      {
-        "person": "reader",
-        "product": "coordinator",
-        "shape": {
-          "claims": {
-            "aud": "urn:example:coordinator",
-            "client_id": "starter-reader",
-            "registry_actor_kind": "service",
-            "registry_posture": "development",
-            "sub": "starter-reader"
-          },
-          "scopes": [
-            "coordinator:start"
-          ]
-        }
-      }
-    ],
-    "before": [
-      {
-        "person": "reader",
-        "product": "coordinator",
-        "shape": {
-          "claims": {
-            "aud": "urn:example:coordinator",
-            "client_id": "starter-reader",
-            "registry_posture": "development",
-            "sub": "starter-reader"
-          },
-          "scopes": [
-            "coordinator:start"
-          ]
-        }
-      }
-    ]
-  },
-  "products/coordinator/examples/earlier-appointment-alerts/source-registry/dev.yaml": {
-    "after": [
-      {
-        "person": "alert-administrator",
-        "product": "breg",
-        "shape": {
-          "claims": {
-            "alert_source": "earlier-alert-source",
-            "aud": "urn:example:earlier-appointment-alert-source",
-            "client_id": "alert-administrator",
-            "registry_actor_kind": "service",
-            "registry_posture": "development",
-            "sub": "alert-administrator"
-          },
-          "scopes": [
-            "alerts:manage"
-          ]
-        }
-      },
-      {
-        "person": "earlier-alert-coordinator",
-        "product": "breg",
-        "shape": {
-          "claims": {
-            "alert_source": "earlier-alert-source",
-            "aud": "urn:example:earlier-appointment-alert-source",
-            "client_id": "earlier-alert-coordinator",
-            "registry_actor_kind": "service",
-            "registry_posture": "development",
-            "sub": "earlier-alert-coordinator"
-          },
-          "scopes": [
-            "alerts:workflow"
-          ]
-        }
-      }
-    ],
-    "before": [
-      {
-        "person": "alert-administrator",
-        "product": "breg",
-        "shape": {
-          "claims": {
-            "alert_source": "earlier-alert-source",
-            "aud": "urn:example:earlier-appointment-alert-source",
-            "client_id": "alert-administrator",
-            "registry_actor_kind": "service",
-            "registry_posture": "development",
-            "sub": "alert-administrator"
-          },
-          "scopes": [
-            "alerts:manage"
-          ]
-        }
-      },
-      {
-        "person": "earlier-alert-coordinator",
-        "product": "breg",
-        "shape": {
-          "claims": {
-            "alert_source": "earlier-alert-source",
-            "aud": "urn:example:earlier-appointment-alert-source",
-            "client_id": "earlier-alert-coordinator",
-            "registry_actor_kind": "service",
-            "registry_posture": "development",
-            "sub": "earlier-alert-coordinator"
-          },
-          "scopes": [
-            "alerts:workflow"
-          ]
-        }
-      }
-    ]
-  },
   "products/discovery/examples/starter/dev.yaml": {
     "after": [],
     "before": []
@@ -2077,6 +1976,22 @@
           },
           "scopes": [
             "documents:own"
+          ]
+        }
+      },
+      {
+        "person": "operations",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "operations-console",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-operations"
+          },
+          "scopes": [
+            "documents:operate"
           ]
         }
       },
@@ -2444,6 +2359,7 @@
             "client_id": "licensing-workbench",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "administrator",
             "sub": "administrator"
           },
           "scopes": [
@@ -2495,6 +2411,7 @@
             "client_id": "licensing-workbench",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "reviewer",
             "sub": "reviewer"
           },
           "scopes": [
@@ -2513,6 +2430,7 @@
             "client_id": "licensing-workbench",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "administrator",
             "sub": "administrator"
           },
           "scopes": [
@@ -2564,6 +2482,7 @@
             "client_id": "licensing-workbench",
             "registry_actor_kind": "human",
             "registry_posture": "development",
+            "registry_principal": "reviewer",
             "sub": "reviewer"
           },
           "scopes": [

@@ -5360,7 +5360,7 @@ mod tests {
         }
     }
 
-    /// Coordinator relies on these rules of the policy an institution copies.
+    /// A procedure can rely on these rules when an office copies the example policy.
     #[test]
     fn the_office_question_example_answers_as_a_procedure_expects() {
         let schema = include_bytes!(

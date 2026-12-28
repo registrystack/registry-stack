@@ -1,9 +1,11 @@
 # Registry Flow from source
 
 Registry Flow checks process files and decision tables, packages the reviewed
-sources, and runs a checked package against installed products. This preview
+sources, and runs a checked package against installed products. This single-office preview
 uses a local development host. It does not include production deployment or
 release artifacts.
+
+Start with the [permit tutorial](https://docs.registrystack.org/dev/start/flow/) to check both approval and refusal and fix a missing proof of approval.
 
 ## Check a project offline
 
@@ -50,9 +52,13 @@ loader. Re-run both commands if you rebuild directly with Cargo.
 export FLOW_PG_BIN="$(pg_config --bindir)"
 export FLOW_BIN="$HOME/.local/registry-flow/bin"
 scripts/install-local.sh --only flow --profile dev --install-dir "$FLOW_BIN"
+export PATH="$FLOW_BIN:$PATH"
 products/flow/integration/build.sh
 python3 -u products/flow/integration/hosted.py permits --flow-bin-dir "$FLOW_BIN" --bin-dir "${CARGO_TARGET_DIR:-$PWD/target}/debug"
 ```
+
+The installer adds `flow-runtime` and `flow-host` alongside the `flow` checker.
+The change to your command path lasts for this shell.
 
 The launcher creates disposable databases and local identities. A clerk
 submits each application to Base Registry. A service reads the submitted
@@ -71,6 +77,7 @@ An elapsed local timer alone cannot establish expiry.
 
 ## Operate a development host
 
+If you installed only the checker, repeat the installer command with `--only flow` as shown in the [local permit exercise](#run-a-local-permit-decision).
 `flow-runtime` serves standalone decisions. Use `flow-host` when a checked
 project needs product operations or a signed event source. Keep credentials
 and service endpoints in a trusted installation outside the project.

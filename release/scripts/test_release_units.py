@@ -48,6 +48,8 @@ class ReleaseUnitsTest(TestCase):
             },
             set(registry.names),
         )
+        self.assertEqual("retired", registry.get("coordinator").status)
+        self.assertEqual("coordinator", registry.artifact_owner("coordinator-v0.62.0-linux-amd64"))
         self.assertEqual("discovery", registry.require_pilot("discovery").name)
         for held in set(registry.names) - {"discovery"}:
             with self.subTest(unit=held):

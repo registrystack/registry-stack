@@ -23,7 +23,6 @@ registry-compact /path/to/service.yaml
 
 - [Decide, start, watch and stop](../../docs/site/src/content/docs/operate/one-process.mdx)
 - [Accepted security risks](../../docs/site/src/content/docs/security/index.mdx#running-several-products-in-one-process)
-- [Production Compose example](../../deploy/examples/business-registration/reviewed-notice/README.md#run-the-four-products-in-one-process)
 - [Comparison and qualification harness](../../prototypes/compact/README.md)
 
 ## Source

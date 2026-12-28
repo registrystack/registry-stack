@@ -20,8 +20,8 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::destination::{
-    breg_item_code, DeliverableItem, DeliveryFamily, DeliveryIdentity, HandOffOutcome,
-    JobDestination, PreparedDelivery, MAPPING_REFUSED,
+    breg_item_code, DeliverableItem, DeliveryIdentity, HandOffOutcome, JobDestination,
+    PreparedDelivery, MAPPING_REFUSED,
 };
 
 const DESTINATION_AUTHORITY: &str = "adapter.job.breg-authority-unavailable";
@@ -192,7 +192,6 @@ impl<'a> PreparedDelivery<'a> {
             };
         }
         Self::mapped(
-            DeliveryFamily::Breg,
             receiver,
             mapper
                 .map(item)

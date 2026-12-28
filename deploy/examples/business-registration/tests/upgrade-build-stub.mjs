@@ -6,7 +6,6 @@
 //
 //   upgrade-build-stub.mjs YAML_MODULE compose exec ... --command SQL
 //   upgrade-build-stub.mjs YAML_MODULE run [--volume SOURCE:TARGET[:ro]]... breg-admin ARGS...
-//   upgrade-build-stub.mjs YAML_MODULE tool PROGRAM ARGS...
 import { createPublicKey, verify } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -15,15 +14,9 @@ import { pathToFileURL } from 'node:url'
 const [yaml, kind, ...args] = process.argv.slice(2)
 const { parse } = await import(pathToFileURL(yaml))
 const digest = 'sha256:' + '0'.repeat(64)
-if (kind === 'tool') {
-  if (args[0].endsWith('/caseworkctl') && args[1] === 'check') {
-    console.log(JSON.stringify({ policyBindings: [{ id: 'application-review', version: '1', digest }] }))
-  }
-  process.exit(0)
-}
 const database = process.env.STUB_TEST_DATABASE
 if (kind === 'compose') {
-  if (!/^DROP DATABASE (IF EXISTS )?(applications|business)_schema_test$/u.test(args.at(-1))) throw new Error('An unexpected statement.')
+  if (!/^DROP DATABASE (IF EXISTS )?business_schema_test$/u.test(args.at(-1))) throw new Error('An unexpected statement.')
   rmSync(database)
   process.exit(0)
 }

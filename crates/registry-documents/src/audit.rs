@@ -400,11 +400,6 @@ mod tests {
                 client: client.into(),
                 caller_role: role.clone(),
             },
-            CallContextService::Coordinator {
-                client: client.into(),
-                caller_role: role.clone(),
-                run: run.clone(),
-            },
             CallContextService::Schedule {
                 client: client.into(),
                 caller_role: role.clone(),

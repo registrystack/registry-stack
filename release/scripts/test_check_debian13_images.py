@@ -18,7 +18,6 @@ POLICY = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(POLICY)
 
 BASE_NOSSL_IMAGES = (
-    Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
@@ -133,7 +132,6 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.casework"),
                 Path("release/docker/Dockerfile.scheduling"),
                 Path("release/docker/Dockerfile.messaging"),
-                Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.registry-service-runtime"),
                 Path("release/docker/Dockerfile.registry-compact"),
@@ -155,7 +153,6 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.casework"),
                 Path("release/docker/Dockerfile.scheduling"),
                 Path("release/docker/Dockerfile.messaging"),
-                Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.registry-service-runtime"),
                 Path("release/docker/Dockerfile.registry-compact"),
@@ -662,7 +659,6 @@ class ReleaseImagePolicyTests(unittest.TestCase):
 
     def test_base_nossl_images_bind_their_exposed_port(self) -> None:
         for relative, exposed in (
-            (Path("release/docker/Dockerfile.coordinator"), "EXPOSE 8108"),
             (Path("release/docker/Dockerfile.documents"), "EXPOSE 8116"),
         ):
             self.assertEqual(exposed, POLICY.HTTP_PROBE_DOCKERFILES[relative]["expose"])
@@ -882,7 +878,6 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.casework"): "caseworkctl",
                 Path("release/docker/Dockerfile.scheduling"): "schedulingctl",
                 Path("release/docker/Dockerfile.messaging"): "messagingctl",
-                Path("release/docker/Dockerfile.coordinator"): "coordinatorctl",
                 Path("release/docker/Dockerfile.adapter"): "adapterctl",
                 Path("release/docker/Dockerfile.documents"): "documentsctl",
             },

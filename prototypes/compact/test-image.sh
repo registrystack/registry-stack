@@ -19,22 +19,22 @@ if [[ "$metadata" != '65532:65532 ["/usr/local/bin/service-runtime"] null' ]]; t
 fi
 
 expect_refusal() {
-	local reason="$1" output status=0
-	shift
+	local expected="$1" reason="$2" output status=0
+	shift 2
 	output="$(docker run --rm --pull=never --network=none --read-only \
 		--cap-drop=ALL --security-opt=no-new-privileges \
 		--mount "type=bind,src=$preview,dst=/service,readonly" \
 		"$image" "$@" 2>&1)" || status=$?
-	if [[ "$status" != 1 || "$output" != "registry-compact stopped: $reason"* ]]; then
+	if [[ "$status" != "$expected" || "$output" != "registry-compact stopped: $reason"* ]]; then
 		printf 'Expected the host to refuse startup (%s), got status %s\n' "$reason" "$status" >&2
 		exit 1
 	fi
 }
 
-expect_refusal 'expected service.yaml'
+expect_refusal 2 'expected service.yaml'
 for product in breg casework; do
 	# The public preview has no prepared runtimes. Each process must ask for its own.
-	expect_refusal "$product: cannot read its runtime.yaml" --development /service/service.yaml --external-functions --only "$product"
+	expect_refusal 1 "$product: cannot read its runtime.yaml" --development /service/service.yaml --only "$product"
 done
-expect_refusal 'product is not declared or selected' --development /service/service.yaml --external-functions --only evidence
+expect_refusal 1 'product is not declared or selected' --development /service/service.yaml --only evidence
 docker image inspect --format 'Passed for {{.Id}} ({{.Os}}/{{.Architecture}}, {{.Size}} bytes)' "$image"

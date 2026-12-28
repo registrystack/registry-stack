@@ -1,7 +1,5 @@
-# Casework owns the permit review: who may decide, the queue officers work,
-# and the one producer it trusts to ask for a review. The Coordinator is that
-# producer. Its issuer below is the logical name `rstack dev` rebinds to the
-# run issuer under the exact guards in dev.yaml.
+# The review policy needs a trusted producer. Its external issuer has no
+# connection to the preview issuer, and no preview actor has this profile.
 apiVersion: id.registrystack.org/formats/casework/project/v1
 kind: CaseworkProject
 project:
@@ -27,7 +25,7 @@ accessProfiles:
     principalClaim: sub
     requiredScopes: [casework:permit:apply]
     actsAs: requester
-  coordinator-producer:
+  permit-producer:
     principalClaim: sub
     requiredScopes: [casework:permit:review]
     actsAs: requester
@@ -73,14 +71,11 @@ reviewPolicies:
         reasonRequired: true
         publicReason: required
 trustedProducers:
-  coordinator:
-    profile: coordinator-producer
+  external-register:
+    profile: permit-producer
     issuer: https://identity.permit-review.example.test
-    subject: coordinator-producer
+    subject: permit-producer
     sourceNamespaces: [permits]
     reviewPolicies: [permit-review]
     retention:
       receiptRetentionDays: 30
-    completion:
-      destinationId: coordinator-wake
-      recipientBinding: coordinator-v1

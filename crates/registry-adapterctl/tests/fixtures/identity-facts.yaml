@@ -4,7 +4,7 @@ product: adapter
 issuer: https://primary.example.test
 audience: urn:registry:adapter-api
 allowedClients:
-- coordinator-payments
+- direct-service
 claims:
   adapter_scopes: string-array
 accessProfiles:
@@ -12,7 +12,7 @@ accessProfiles:
   scopes:
   - payments:collect
   requesterClients:
-  - coordinator-payments
+  - direct-service
   selectedBy:
     adapter_scopes:
     - payments:collect

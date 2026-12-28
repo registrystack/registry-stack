@@ -45,10 +45,6 @@ Read the catalogue with the catalogue reader's token. Booking authority is a sep
 
 Use the custodian caller and read the configured custody policies. The staff profile is separate from the custodian's document access. Keep the policy identifier for a subsequent reservation.
 
-## coordinator
-
-Use the admitted caller for the starter workflow and read the published workflow metadata. Keep the workflow identifier and version when creating or reading a run.
-
 ## adapter
 
 Start the fixture source and use an allowed caller. Read the effective contract on the managed path. Submit the starter JSON request to the configured operation on the own-provider path. The facade uses its own binding when it calls the source.
@@ -64,10 +60,6 @@ Use the generated starter index and the public read route. This publication has 
 ## breg-keep
 
 Create a contact with the editor, wait for the signed creation event and retain its record identifier. Restart the managed process and read that same contact back using the editor's new token.
-
-## coordinator-keep
-
-Start a run with the pinned workflow version and a caller-chosen idempotency key. Restart the managed process and read the previously created run by its returned identifier.
 
 ## documents-keep
 

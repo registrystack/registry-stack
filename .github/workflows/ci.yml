@@ -61,7 +61,6 @@ env:
     adapter_native_boundaries
     adapter_native_payment
     adapter_openbao
-    coordinator
     session_gateway
     release_tool
     release_source_proof
@@ -147,7 +146,6 @@ jobs:
       adapter_native_boundaries: ${{ steps.filter.outputs.adapter_native_boundaries }}
       adapter_native_payment: ${{ steps.filter.outputs.adapter_native_payment }}
       adapter_openbao: ${{ steps.filter.outputs.adapter_openbao }}
-      coordinator: ${{ steps.filter.outputs.coordinator }}
       session_gateway: ${{ steps.filter.outputs.session_gateway }}
       release_tool: ${{ steps.filter.outputs.release_tool }}
       release_source_proof: ${{ steps.filter.outputs.release_source_proof }}
@@ -1082,9 +1080,6 @@ jobs:
         if: needs.changes.outputs.release_tool != 'true'
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_check_gates_inventory.py
 
-      - name: Test Coordinator dependency gate
-        run: python3 -m unittest discover -s products/coordinator/scripts -p 'test_*.py'
-
       - name: Test MCP dependency boundaries
         run: |
           python3 -m unittest discover -s products/platform/scripts -p 'test_check_mcp_dependencies.py'
@@ -1101,11 +1096,6 @@ jobs:
             python -m unittest -v test_calendar_busy.py
           python3 -m unittest discover -s products/scheduling/integrations/finite-series -p 'test_*.py'
           python3 -m unittest discover -s products/scheduling/integrations/operational-reporting -p 'test_*.py'
-
-      - name: Coordinator dependency direction
-        # Runs on every Rust change, so a crate that starts depending on a
-        # Coordinator crate is refused wherever it lives.
-        run: python3 products/coordinator/scripts/check_dependency_direction.py
 
       - name: Flow dependency direction
         run: |
@@ -1240,7 +1230,6 @@ jobs:
             -p registry-messagingctl \
             -p registry-schedulingctl \
             -p registry-documentsctl \
-            -p registry-coordinator \
             -p registry-adapterctl \
             -p registry-render \
             -p registry-discoveryctl
@@ -2231,7 +2220,7 @@ jobs:
     # containers. Each Adapter PostgreSQL suite is its own job, apart from
     # the contract script and from each other, so they run in parallel,
     # each keeps its own 40-minute budget, and a timeout names the suite
-    # that ran long. The native part drives BReg and Coordinator binaries it
+    # that ran long. The native part drives BReg binaries it
     # builds itself, so it runs beside the other suites.
     timeout-minutes: 40
     strategy:
@@ -2502,142 +2491,6 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           OPENBAO_PULL: "true"
         run: products/adapter/scripts/test-payments-openbao.sh
-
-      - name: Compile cache report
-        if: always()
-        uses: ./.github/actions/compile-cache-finish
-        with:
-          index: ${{ strategy.job-index }}
-
-  coordinator-postgres:
-    name: Coordinator PostgreSQL (${{ matrix.part }})
-    needs: changes
-    if: needs.changes.outputs.coordinator == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      # The office journeys build Casework and wait for its real polling
-      # intervals, the register and events journeys build BReg, and the recovery
-      # scripts load backups, so each runs beside the runtime suite instead of
-      # after it.
-      matrix:
-        part: [register, runtime, office, events, recovery]
-    services:
-      postgres:
-        image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
-        env:
-          POSTGRES_DB: coordinator
-          POSTGRES_USER: coordinator
-          POSTGRES_PASSWORD: coordinator_test
-        options: >-
-          --health-cmd "pg_isready -U coordinator -d coordinator"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432/tcp
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          submodules: false
-      - name: Relax durability of the disposable PostgreSQL service
-        env:
-          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
-        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
-      - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          shared-key: workspace-registry
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Compile cache
-        uses: ./.github/actions/compile-cache
-
-      # The suites compose with real Messaging, Scheduling and Casework
-      # runtimes, which each need a database of their own beside the
-      # Coordinator's.
-      - name: Prepare the product test databases
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: ${{ job.services.postgres.ports['5432'] }}
-          PGUSER: coordinator
-          PGPASSWORD: coordinator_test
-        run: |
-          createdb coordinator_messaging
-          createdb coordinator_scheduling
-          createdb coordinator_casework
-      - name: Verify coordinator restart, fencing, and native product recovery
-        if: matrix.part == 'runtime'
-        env:
-          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
-          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
-          COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
-        run: products/coordinator/scripts/test-postgres.sh --runtime
-      - name: Ask, answer and withdraw through a real Casework and Messaging
-        if: matrix.part == 'office'
-        env:
-          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
-          COORDINATOR_CASEWORK_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_casework
-          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
-        run: |
-          products/coordinator/scripts/test-office-answer.sh
-          products/coordinator/scripts/test-office-answer.sh --reminder
-      - name: Change a real BReg register through reviewed decisions
-        if: matrix.part == 'register'
-        env:
-          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
-          COORDINATOR_CASEWORK_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_casework
-        run: products/coordinator/scripts/test-office-answer.sh --disposition
-      - name: Change a real BReg register through actions and events
-        if: matrix.part == 'events'
-        env:
-          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
-          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
-        run: python3 products/coordinator/scripts/test-breg-action.py
-      - name: Install the PostgreSQL client of the server's version
-        if: matrix.part == 'recovery'
-        # The runner's pg_dump 16 refuses to read a PostgreSQL 17 server.
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash .github/scripts/install-apt-packages.sh --postgresql postgresql-client-17
-      - name: Hold Coordinator back after a restored backup
-        if: matrix.part == 'recovery'
-        shell: bash
-        env:
-          COORDINATOR_PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
-          COORDINATOR_PSQL: /usr/lib/postgresql/17/bin/psql
-          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
-          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
-        run: |
-          set -euo pipefail
-          script=products/coordinator/scripts/test-restore.sh
-          "$script" | tee "${RUNNER_TEMP}/coordinator-restore.log"
-          # A filter that selects no test still exits 0.
-          [[ "$(grep -c '^test result: ok\. 1 passed' "${RUNNER_TEMP}/coordinator-restore.log")" == "$(grep -c -e '--exact' "$script")" ]] || { echo "::error::expected one passing test for each command of ${script}"; exit 1; }
-      # The script starts a primary, a standby and a copy of its own.
-      - name: Hold Coordinator back on a promoted standby
-        if: matrix.part == 'recovery'
-        shell: bash
-        env:
-          COORDINATOR_TEST_POSTGRES_IMAGE: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
-        run: |
-          set -euo pipefail
-          script=products/coordinator/scripts/test-standby.sh
-          "$script" | tee "${RUNNER_TEMP}/coordinator-standby.log"
-          # A filter that selects no test still exits 0.
-          [[ "$(grep -c '^test result: ok\. 1 passed' "${RUNNER_TEMP}/coordinator-standby.log")" == "$(grep -c -e '--exact' "$script")" ]] || { echo "::error::expected one passing test for each command of ${script}"; exit 1; }
-      - name: Verify the library, procedure drafts and native Scheduling
-        if: matrix.part == 'recovery'
-        env:
-          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
-          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
-          COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
-        run: products/coordinator/scripts/test-postgres.sh --rest
 
       - name: Compile cache report
         if: always()
@@ -3182,11 +3035,9 @@ jobs:
           export PROVISION_TEST_DATABASE_URL="postgresql://breg:breg_test@localhost:${DATABASE_PORT}/postgres?sslmode=verify-full"
           export PROVISION_TEST_DATABASE_CA="${BREG_TEST_TLS_CA_PEM_PATH}"
           packages=(
-            registry-coordinator registry-documentsctl registry-messagingctl registry-schedulingctl
+            registry-documentsctl registry-messagingctl registry-schedulingctl
             registry-adapterctl registry-bregctl registry-caseworkctl registry-evidencectl
           )
-          cargo test --locked -p registry-coordinator --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-coordinator.log"
           cargo test --locked -p registry-documentsctl --features postgres-test --test provision_postgres \
             | tee "${RUNNER_TEMP}/provision-journey-registry-documentsctl.log"
           cargo test --locked -p registry-messagingctl --features postgres-test --test provision_postgres \
@@ -3524,7 +3375,7 @@ jobs:
         run: >-
           cargo build --locked --bins
           -p registry-bregctl -p registry-caseworkctl -p registry-schedulingctl
-          -p registry-coordinator -p registry-flowctl
+          -p registry-flowctl
           -p registry-messagingctl -p registry-discoveryctl -p registry-render
           -p registry-documentsctl -p registry-adapterctl
           -p registry-evidence -p registry-evidencectl -p registry-manifest-cli
@@ -3593,9 +3444,6 @@ jobs:
 
       - name: Compile cache
         uses: ./.github/actions/compile-cache
-
-      - name: Check Coordinator configuration schemas
-        run: products/coordinator/scripts/check-schemas.sh
 
       - name: Check the rstack dev plan and scenario schemas
         run: products/platform/scripts/check-dev-schemas.sh
@@ -3695,7 +3543,6 @@ jobs:
       - adapter-native-boundaries
       - adapter-native-payment
       - adapter-openbao
-      - coordinator-postgres
       - session-gateway
       - config-conformance
       - config-schemas
@@ -4137,7 +3984,6 @@ jobs:
             --include-messaging \
             --include-scheduling \
             --include-render \
-            --include-coordinator \
             --python-profile ci \
             --output-dir "${out_dir}" \
             --work-dir "${RUNNER_TEMP}/client-assembly" \
@@ -5014,7 +4860,6 @@ jobs:
           -p registry-adapter -p registry-adapter-job -p registry-adapterctl
           -p registry-breg -p registry-breg-mcp -p registry-breg-review -p registry-bregctl
           -p registry-casework -p registry-caseworkctl
-          -p registry-coordinator
           -p registry-discovery -p registry-discoveryctl
           -p registry-documents -p registry-documentsctl
           -p registry-evidence -p registry-evidence-oid4vci -p registry-evidence-oid4vp -p registry-evidencectl
@@ -5169,17 +5014,6 @@ jobs:
           --bin-dir "${GITHUB_WORKSPACE}/target/debug"
           --expected products/platform/journeys/expected-failures.yaml --strict
           --out "${RUNNER_TEMP}/journeys/rstack-dev"
-
-      # Reuses this leg's binaries: committed BReg writes start Coordinator
-      # runs through the run's own wiring, also across a restart.
-      - name: Verify that BReg hooks start Coordinator workflows
-        if: matrix.leg == 'rstack-dev'
-        run: >-
-          uv run --no-project --with PyYAML==6.0.2 python3
-          products/platform/scripts/test-rstack-dev.py
-          --bin-dir "${GITHUB_WORKSPACE}/target/debug"
-          --scratch-parent "${RUNNER_TEMP}"
-          --hook-delivery
 
       - name: Report disk usage
         if: always()
@@ -5409,7 +5243,6 @@ jobs:
             crates/registry-casework-client-node/package-lock.json
             crates/registry-messaging-client-node/package-lock.json
             crates/registry-scheduling-client-node/package-lock.json
-            crates/registry-coordinator-client-node/package-lock.json
             crates/registry-render-client-node/package-lock.json
             crates/registry-documents-client-node/package-lock.json
             crates/registry-stack-client-node/package-lock.json
@@ -5429,7 +5262,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for client in registry-discovery-client-node registry-evidence-client-node registry-breg-client-node registry-casework-client-node registry-messaging-client-node registry-scheduling-client-node registry-coordinator-client-node registry-render-client-node registry-documents-client-node; do
+          for client in registry-discovery-client-node registry-evidence-client-node registry-breg-client-node registry-casework-client-node registry-messaging-client-node registry-scheduling-client-node registry-render-client-node registry-documents-client-node; do
             (
               cd "crates/${client}"
               npm ci
@@ -5453,7 +5286,7 @@ jobs:
         run: |
           set -euo pipefail
           # Each suite's bootstrap builds and imports its own locked extension.
-          for client in registry-discovery-client-py registry-evidence-client-py registry-breg-client-py registry-casework-client-py registry-messaging-client-py registry-scheduling-client-py registry-coordinator-client-py registry-render-client-py; do
+          for client in registry-discovery-client-py registry-evidence-client-py registry-breg-client-py registry-casework-client-py registry-messaging-client-py registry-scheduling-client-py registry-render-client-py; do
             (
               cd "crates/${client}"
               python3 -m unittest discover -s tests/python -v
@@ -5497,11 +5330,6 @@ jobs:
           fi
           uv run --locked --with "${wheels[0]}" \
             python -m unittest discover -s tests -v
-
-      - name: Test released-client Coordinator example
-        if: matrix.suite == 'installed'
-        working-directory: products/coordinator/examples/reviewed-notice
-        run: uv run --locked python -m unittest discover -s tests -v
 
       - name: Compile cache report
         if: always()
@@ -5556,7 +5384,6 @@ jobs:
             crates/registry-casework-client-node/package-lock.json
             crates/registry-messaging-client-node/package-lock.json
             crates/registry-scheduling-client-node/package-lock.json
-            crates/registry-coordinator-client-node/package-lock.json
             crates/registry-render-client-node/package-lock.json
             crates/registry-documents-client-node/package-lock.json
             crates/registry-stack-client-node/package-lock.json
@@ -5575,7 +5402,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for client in discovery evidence breg casework messaging scheduling coordinator render documents; do
+          for client in discovery evidence breg casework messaging scheduling render documents; do
             client_dir="${GITHUB_WORKSPACE}/crates/registry-${client}-client-node"
             (cd "${client_dir}" && npm ci)
             release/scripts/build-linux-node-client \
@@ -5583,7 +5410,7 @@ jobs:
               --target "${{ matrix.target }}" \
               --napi-platform "${{ matrix.napi_platform }}" \
               --zig-python "${RUNNER_TEMP}/maturin/bin/python"
-            if [[ "${client}" == breg || "${client}" == casework || "${client}" == messaging || "${client}" == scheduling || "${client}" == coordinator || "${client}" == render || "${client}" == documents ]]; then
+            if [[ "${client}" == breg || "${client}" == casework || "${client}" == messaging || "${client}" == scheduling || "${client}" == render || "${client}" == documents ]]; then
               class_name=BaseRegistryClient
               base_url=https://registry.invalid
               if [[ "${client}" == casework ]]; then
@@ -5601,9 +5428,6 @@ jobs:
               elif [[ "${client}" == documents ]]; then
                 class_name=DocumentsClient
                 base_url=https://documents.invalid
-              elif [[ "${client}" == coordinator ]]; then
-                class_name=CoordinatorClient
-                base_url=https://coordinator.invalid
               fi
               node -e "const Client = require('${client_dir}/client')['${class_name}']; new Client({ baseUrl: '${base_url}' })"
               continue
@@ -5618,7 +5442,7 @@ jobs:
           done
           client_dir="${GITHUB_WORKSPACE}/crates/registry-stack-client-node"
           platform_dir="${client_dir}/npm/${{ matrix.napi_platform }}"
-          for client in discovery evidence breg casework messaging scheduling coordinator render documents; do
+          for client in discovery evidence breg casework messaging scheduling render documents; do
             cp "${GITHUB_WORKSPACE}/crates/registry-${client}-client-node/${client}-client.${{ matrix.napi_platform }}.node" \
               "${platform_dir}/"
           done
@@ -5765,7 +5589,6 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/compact"
           install -d -m 0700 "$TMPDIR"
           uv run --frozen --project prototypes/compact python -m unittest discover -s prototypes/compact
-          node --test prototypes/compact/functions.test.mjs
 
       - name: Setup Deno
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -5860,8 +5683,6 @@ jobs:
           RSTACK_BREGCTL_BIN: ${{ runner.temp }}/ci-binaries/bregctl
           RSTACK_CASEWORK_BIN: ${{ runner.temp }}/ci-binaries/casework
           RSTACK_CASEWORKCTL_BIN: ${{ runner.temp }}/ci-binaries/caseworkctl
-          RSTACK_COORDINATOR_BIN: ${{ runner.temp }}/ci-binaries/coordinator
-          RSTACK_COORDINATORCTL_BIN: ${{ runner.temp }}/ci-binaries/coordinatorctl
           RSTACK_DOCUMENTS_BIN: ${{ runner.temp }}/ci-binaries/documents
           RSTACK_DOCUMENTSCTL_BIN: ${{ runner.temp }}/ci-binaries/documentsctl
           RSTACK_SCHEDULING_BIN: ${{ runner.temp }}/ci-binaries/scheduling
@@ -5991,7 +5812,7 @@ jobs:
         run: >-
           cargo build --locked --bins --features registry-breg/runtime
           -p registry-adapter -p registry-adapterctl -p registry-breg -p registry-bregctl
-          -p registry-casework -p registry-caseworkctl -p registry-coordinator
+          -p registry-casework -p registry-caseworkctl
           -p registry-discovery -p registry-discoveryctl -p registry-documents
           -p registry-documentsctl -p registry-evidence -p registry-evidence-oid4vci
           -p registry-evidence-oid4vp -p registry-evidencectl -p registry-mcp
@@ -6070,11 +5891,11 @@ jobs:
           cargo build --locked --profile ci --bins --features registry-breg/runtime \
             -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
             -p registry-casework -p registry-caseworkctl \
-            -p registry-coordinator -p registry-messaging -p registry-messagingctl \
+            -p registry-messaging -p registry-messagingctl \
             -p registry-documents -p registry-documentsctl \
             -p registry-scheduling -p registry-schedulingctl
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
-          for binary in rstack registry-session breg bregctl casework caseworkctl coordinator coordinatorctl messaging messagingctl documents documentsctl scheduling schedulingctl; do
+          for binary in rstack registry-session breg bregctl casework caseworkctl messaging messagingctl documents documentsctl scheduling schedulingctl; do
             install -s -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
           # A tar keeps the executable bits an artifact upload would drop.
@@ -6159,23 +5980,14 @@ jobs:
     runs-on: ubuntu-24.04
     # Every profile runs the binaries the ci-binaries and ci-image-binaries
     # jobs built once, so none compiles. Release-profile binaries are proven
-    # by the release workflows. The workflow profile runs the reviewed-notice
-    # service (BReg, Casework, Coordinator and Messaging) and drives no
-    # browser. The workflow-image and workflow-process profiles repeat it in
-    # the common service image and in one shared process. The two
-    # workflow-online profiles then back up that process without a stop and
-    # run one part of the restore drill each, which workflow-process leaves to
-    # them. The coordinator-image profile repeats the coordinator run in the
-    # common service image. The
-    # workflow-upgrade profile installs a published release and upgrades it to
-    # this source. The breg-ledger profile repeats the breg run without a
-    # claim. The source profile runs Casework reading BReg live through
-    # Session's review door, and drives no browser either.
+    # by the release workflows. The casework-image profile exercises the
+    # same review through the shared service image. The BReg ledger profile
+    # runs without a claim and the source profile checks live BReg reads.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [workflow-online-held, workflow-online-released, workflow-upgrade, breg, breg-ledger, casework, coordinator, coordinator-image, workflow, workflow-image, workflow-process, source]
+        profile: [breg, breg-ledger, casework, casework-image, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -6209,14 +6021,14 @@ jobs:
           tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
 
       - name: Download the shared image binaries
-        if: matrix.profile == 'coordinator-image' || startsWith(matrix.profile, 'workflow-')
+        if: matrix.profile == 'casework-image'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-image-binaries
           path: ${{ runner.temp }}
 
       - name: Unpack the shared image binaries
-        if: matrix.profile == 'coordinator-image' || startsWith(matrix.profile, 'workflow-')
+        if: matrix.profile == 'casework-image'
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/ci-image-binaries"
@@ -6230,7 +6042,7 @@ jobs:
           npm --prefix "$client" run build
 
       - name: Install Chromium for browser receipts
-        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator' || matrix.profile == 'breg-ledger' || matrix.profile == 'coordinator-image'
+        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'breg-ledger' || matrix.profile == 'casework-image'
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Verify the function egress proxy
@@ -6263,7 +6075,7 @@ jobs:
           uv run --script "$proof" --bregctl "$binaries/bregctl" --breg "$binaries/breg"
 
       - name: Run the reference host and verify its browser receipt
-        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
+        if: matrix.profile == 'breg' || matrix.profile == 'casework'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -6274,9 +6086,9 @@ jobs:
           REFERENCE_YAML_MODULE="$client/node_modules/yaml/dist/index.js" \
             node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs" \
             "$recipe/tests/relays.test.mjs" "$recipe/tests/prepare-inputs.test.mjs" \
-            "$recipe/tests/operator-steps.test.mjs" "$recipe/tests/coordinator.test.mjs" \
+            "$recipe/tests/operator-steps.test.mjs" \
             "$recipe/tests/door-probe.test.mjs" "$recipe/tests/provided-ledger.test.mjs" \
-            "$recipe/tests/ledger-logs.test.mjs"
+            "$recipe/tests/jwks-diff.test.mjs" "$recipe/tests/ledger-logs.test.mjs"
           # Service functions on the reference host, and their parity with rstack dev.
           REFERENCE_CLIENT_PACKAGE="$client" \
             python3 -B -m unittest discover -s "$recipe/tests" -p test_host_node.py
@@ -6302,20 +6114,8 @@ jobs:
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 
-      - name: Run the reviewed-notice workflow journey
-        if: matrix.profile == 'workflow'
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
-          yaml_module="$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"
-          REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-notice-inputs.test.mjs" \
-            "$recipe/tests/jwks-diff.test.mjs"
-          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
-            "$RUNNER_TEMP/reference-host-receipt.json"
-
       - name: Repeat the journey with the common service image
-        if: matrix.profile == 'coordinator-image' || matrix.profile == 'workflow-image'
+        if: matrix.profile == 'casework-image'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -6338,117 +6138,16 @@ jobs:
           client="$GITHUB_WORKSPACE/clients/typescript"
           export REFERENCE_SERVICE_RUNTIME_IMAGE="$image"
           receipt="$RUNNER_TEMP/reference-host-service-runtime-receipt.json"
-          if [[ "$REFERENCE_PROFILE" == workflow-image ]]; then
-            bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
-              "$client/node_modules/yaml/dist/index.js" "$receipt"
-          else
-            bash "$recipe/tests/run-reference.sh" coordinator "$RUNNER_TEMP/ci-binaries" \
-              "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" "$receipt"
-          fi
+          export REFERENCE_SERVICE_RUNTIME_CRASH=1
+          bash "$recipe/tests/run-reference.sh" casework "$RUNNER_TEMP/ci-binaries" \
+            "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" "$receipt"
 
       - name: Upload the common image journey receipt
-        if: matrix.profile == 'coordinator-image' || matrix.profile == 'workflow-image'
+        if: matrix.profile == 'casework-image'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-service-runtime-receipt
           path: ${{ runner.temp }}/reference-host-service-runtime-receipt.json
-          if-no-files-found: error
-
-      - name: Build the shared process image
-        id: compact-image
-        if: matrix.profile == 'workflow-process' || startsWith(matrix.profile, 'workflow-online-') || matrix.profile == 'workflow-upgrade'
-        run: |
-          set -euo pipefail
-          context=$(mktemp -d "$RUNNER_TEMP/compact-image.XXXXXX")
-          mkdir -p "$context/dist/image-bin" "$context/release/scripts"
-          install -m 0755 "$RUNNER_TEMP/ci-image-binaries/registry-compact" "$context/dist/image-bin/"
-          install -m 0755 release/scripts/install-runtime-packages.sh "$context/release/scripts/"
-          install -m 0644 LICENSE THIRD_PARTY_NOTICES "$context/"
-          tag="localhost/registry-compact:ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          docker buildx build --load --provenance=false --tag "$tag" \
-            --file release/docker/Dockerfile.registry-compact "$context"
-          image=$(docker image inspect "$tag" | jq -er '
-            select(length == 1) | .[0] | select(.Config.User == "65532" and
-            .Config.Entrypoint == ["/usr/local/bin/registry-compact"]) |
-            .Id | select(test("^sha256:[0-9a-f]{64}$"))')
-          printf 'image=%s\n' "$image" >>"$GITHUB_OUTPUT"
-
-      # One run proves the overlay, and the change to native containers and back.
-      - name: Repeat the journey with one shared process
-        if: matrix.profile == 'workflow-process'
-        timeout-minutes: 15
-        env:
-          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}
-          REFERENCE_COMPACT_ROLLBACK: "1"
-          REFERENCE_RECOVERY: stopped
-        run: |
-          set -euo pipefail
-          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
-          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
-            "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
-            "$RUNNER_TEMP/reference-host-compact-receipt.json"
-
-      # The rest of the recovery of the same instance. Each part has a host of
-      # its own. With `stopped` above, the parts are the default run together.
-      - name: Back up the shared process without a stop and run the restore drill
-        if: startsWith(matrix.profile, 'workflow-online-')
-        timeout-minutes: 15
-        env:
-          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}
-          PROFILE: ${{ matrix.profile }}
-        run: |
-          set -euo pipefail
-          # online-held or online-released
-          export REFERENCE_RECOVERY="${PROFILE#workflow-}"
-          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
-          bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
-            "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
-            "$RUNNER_TEMP/reference-host-compact-receipt.json"
-
-      - name: Upload the shared process journey receipt
-        if: matrix.profile == 'workflow-process' || startsWith(matrix.profile, 'workflow-online-')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reference-host-${{ matrix.profile }}-receipt
-          path: ${{ runner.temp }}/reference-host-compact-receipt.json
-          if-no-files-found: error
-
-      - name: Install cosign for the upgrade rehearsal
-        if: matrix.profile == 'workflow-upgrade'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v3.0.6
-
-      # upgrade-from.txt names the old release, so a publication alone cannot
-      # change the result of this job.
-      - name: Rehearse the upgrade from a published release
-        if: matrix.profile == 'workflow-upgrade'
-        timeout-minutes: 20
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NEW_IMAGE: ${{ steps.compact-image.outputs.image }}
-          NEW_PROGRAMS_COMMIT: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
-          tag=$(<"$recipe/tests/upgrade-from.txt")
-          source="$RUNNER_TEMP/upgrade-source"
-          git fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
-          python3 release/scripts/rehearse-upgrade.py --fetch-only --compact-set --from-tag "$tag" \
-            --platform linux-amd64 --work-dir "$source" --report "$source.json"
-          old_image=$(jq -er .compactImage "$source.json")
-          docker pull --quiet "$old_image"
-          bash "$recipe/tests/rehearse-upgrade.sh" "$tag" "$source/from-bin" "$old_image" \
-            "$RUNNER_TEMP/ci-binaries" "$NEW_IMAGE" \
-            "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
-            "$RUNNER_TEMP/reference-host-upgrade-report.json"
-
-      - name: Upload the upgrade report
-        if: matrix.profile == 'workflow-upgrade'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reference-host-workflow-upgrade-report
-          path: ${{ runner.temp }}/reference-host-upgrade-report.json
           if-no-files-found: error
 
       - name: Run the reviewed-source journey
@@ -6464,7 +6163,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Upload the checked browser receipt
-        if: matrix.profile != 'coordinator-image' && !startsWith(matrix.profile, 'workflow-')
+        if: matrix.profile != 'casework-image'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-receipt
@@ -6550,7 +6249,6 @@ jobs:
       - adapter-native-boundaries
       - adapter-native-payment
       - adapter-openbao
-      - coordinator-postgres
       - session-gateway
       - messaging-smtp
       - breg-contracts
@@ -6645,7 +6343,6 @@ jobs:
       - adapter-native-boundaries
       - adapter-native-payment
       - adapter-openbao
-      - coordinator-postgres
       - session-gateway
       - config-conformance
       - config-schemas

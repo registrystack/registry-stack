@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
+import { workspacePackageVersion } from './archive-lock.mjs';
 import { coordinatorRetirementRedirects } from '../src/lib/coordinator-retirement-redirects.mjs';
 import { headingSlugs } from './check-draft-links.mjs';
 
@@ -1013,11 +1014,16 @@ test('the release check leads from the signature to an installation of exactly t
     '\n## 5. ', '--asset-dir "$PWD" breg', 'rstack --asset-dir "$PWD" update --release',
   ], 'release check');
 
+  const version = workspacePackageVersion(readFileSync(resolve(siteRoot, '../../Cargo.toml'), 'utf8'));
   const products = JSON.parse(execFileSync('python3', ['-B', '-c', [
-    'import json, rstack_components',
+    'import json, sys, release_roster, rstack_components',
+    'version = release_roster.parse_version(sys.argv[1])',
     'print(json.dumps({name: [*product["baseline"], *product["optional"]]',
-    '  for name, product in rstack_components.PRODUCTS.items()}))',
-  ].join('\n')], { cwd: resolve(siteRoot, '../../release/scripts'), encoding: 'utf8' }));
+    '  for name, product in rstack_components.PRODUCTS.items()',
+    '  if name != "coordinator" or release_roster.coordinator_binaries_in_release(version)}))',
+  ].join('\n'), version], { cwd: resolve(siteRoot, '../../release/scripts'), encoding: 'utf8' }));
+  const documented = [...page.matchAll(/^\| `([^`]+)` \|/gm)].map(([, name]) => name);
+  assert.deepEqual(documented.sort(), Object.keys(products).sort());
   for (const [name, programs] of Object.entries(products)) {
     const row = page.split('\n').find((line) => line.startsWith('| `' + name + '` |'));
     assert.ok(row, name);
@@ -1681,7 +1687,7 @@ test('keeps source-assurance artifacts out of the adopter navigation', () => {
   assert.match(configSource, /'\/journeys\/': internalRedirect\('\/'\)/);
 });
 
-test('only Flow docsets redirect retired Coordinator pages and Markdown to migration guidance', () => {
+test('only Flow docsets redirect retired Coordinator pages and Markdown to installation guidance', () => {
   const retirement = '...coordinatorRetirementRedirects(selectedDocset, internalRedirect)';
   assert.ok(configSource.indexOf(retirement) > configSource.indexOf('...foldedPageRedirects(internalRedirect)'));
   for (const base of ['', '/dev', '/v/1.0.0']) {
@@ -1698,7 +1704,7 @@ test('only Flow docsets redirect retired Coordinator pages and Markdown to migra
       '/reference/cli/coordinatorctl/connection/add/',
     ]) {
       for (const source of [route, route.slice(0, -1) + '.md']) {
-        assert.equal(redirects[source], local('/start/flow/#moving-from-coordinator'), source);
+        assert.equal(redirects[source], local('/start/flow/#existing-coordinator-cases'), source);
       }
     }
     assert.equal(redirects['/start/flow/'], undefined);

@@ -222,7 +222,7 @@ Expect about 3 KB of disk per stored session. Above 100,000, measure sign-in lat
 ### Configure call context signing
 
 Set `functions.serviceId` whenever you declare `functions`.
-If any function admits a `page`, `machine`, `coordinator` or `webhook` caller, Session requires a key to sign the call context.
+If any function admits a `page`, `machine` or `webhook` caller, Session requires a key to sign the call context.
 With public callers only or no functions, you can omit the key unless people need to [act for a party](#act-for-a-party).
 Add this top-level block to the runtime file when you need signing:
 
@@ -278,7 +278,6 @@ A verifier still holding only the current set answers `400 call-context.invalid`
 3. Mount the combined set and restart every instance of each product that sets `authentication.callContext`:
    - [Base Registry Engine (BReg)](../../operate/breg/#verify-session-call-contexts)
    - [Registry Casework](../../reference/casework-configuration/#signed-call-context)
-   - Registry Coordinator in existing deployments
    - [Document Store](../../operate/documents/#verify-session-call-contexts), including the mandate register behind it
    - [Evidence](../../operate/evidence-audit/#caller-authentication)
    - [Registry Messaging](../../reference/messaging-configuration/#verify-session-calls)
@@ -296,7 +295,7 @@ If a verifier answers `400 call-context.invalid` after the switch, restore the c
     crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config, CallContextKeySet::from_jwks_bytes, UnknownKeyId, CallContextVerificationError::reason;
     crates/registry-session/src/store.rs Store;
     crates/registry-platform-oidc/src/call_context.rs MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
-    crates/registry-breg/src/runtime_config.rs; crates/registry-casework/src/config.rs; crates/registry-coordinator/src/access.rs;
+    crates/registry-breg/src/runtime_config.rs; crates/registry-casework/src/config.rs;
     crates/registry-documents/src/config.rs; crates/registry-evidence/src/runtime.rs; crates/registry-messaging/src/runtime.rs;
     crates/registry-render/src/auth.rs callers; crates/registry-scheduling/src/config.rs call_context_verifier; crates/registry-adapter/src/serve.rs;
     docs/site/src/content/docs/operate/documents.mdx. */}
@@ -480,8 +479,8 @@ Session makes no mandate decision and looks nothing up at the register. Each pro
 While a party is chosen, Session decides by each destination module's declared `product` alone:
 
 - Direct page calls and `asCaller` function swaps carry the party (a signed `Txn-Token` and `Registry-Acting-For`) only to modules declaring `product: breg` or `product: documents`.
-- `asService` function swaps carry `tctx.actingFor` in `Txn-Token` only to `product: coordinator`, without `Registry-Acting-For`, and omit the party on other products.
-- Direct page calls or `asCaller` swaps to any other module, including `coordinator` or a module that omits `product`, and Casework review reads fail with `403 acting-for.unsupported` before forwarding.
+- `asService` function swaps omit the party.
+- Direct page calls or `asCaller` swaps to any other module, including a module that omits `product`, and Casework review reads fail with `403 acting-for.unsupported` before forwarding.
 - Leave `Registry-Acting-For`, `Registry-Acting-For-Actor`, and `Txn-Token` to Session. If a page or function host supplies any of them, Session answers `403 session.refused`.
 
 :::caution[Do not clear the party around a call to an unsupported module]
@@ -744,7 +743,7 @@ Session admits each verified copy. Make the handler safe to repeat and give it o
 ## Streamed answers
 
 In `functions.entries`, set `stream: {}` on a page, public or machine function to use the defaults.
-Omit `stream` for webhook or Coordinator callers. Without it, the whole answer must finish within `timeoutSeconds`.
+Omit `stream` for webhook callers. Without it, the whole answer must finish within `timeoutSeconds`.
 
 | Runtime setting | Deadline | Envoy route timeout |
 | --- | --- | --- |

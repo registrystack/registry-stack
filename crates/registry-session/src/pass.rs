@@ -157,8 +157,6 @@ pub enum PassHolder {
         client_id: String,
         /// The role named in the function's caller declaration.
         role: Option<String>,
-        /// Coordinator's validated run fields.
-        run: Option<RunCorrelation>,
     },
     /// An unsigned visitor. Only the exact function's service authority
     /// and declaration apply.
@@ -200,14 +198,6 @@ impl PassHolder {
             Self::Public { .. } => None,
         }
     }
-}
-
-/// Coordinator run fields carried through the pass's end.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RunCorrelation {
-    pub id: String,
-    pub step: String,
-    pub attempt: u32,
 }
 
 /// A product a pass reaches as the caller, and the module that reaches it.
@@ -299,15 +289,6 @@ impl CallTimes {
                 first_byte
             },
             bound: maximum + RELEASE_MARGIN,
-        }
-    }
-
-    /// The same times, none of them later than `until`.
-    pub(crate) fn capped(self, until: Instant) -> Self {
-        Self {
-            first_byte: self.first_byte.min(until),
-            deadline: self.deadline.min(until),
-            bound: self.bound.min(until),
         }
     }
 }
@@ -1133,17 +1114,6 @@ pub(crate) mod tests {
                 bound: admitted + Duration::from_secs(302),
             }
         );
-        // A Coordinator run caps every time, in order.
-        let capped = stream.capped(admitted + Duration::from_secs(4));
-        let four = admitted + Duration::from_secs(4);
-        assert_eq!(
-            capped,
-            CallTimes {
-                first_byte: four,
-                deadline: four,
-                bound: four
-            }
-        );
     }
 
     /// With `productCalls`, the pass works for the whole stream, while the
@@ -1419,17 +1389,11 @@ pub(crate) mod tests {
         );
     }
 
-    pub(crate) fn service_holder(
-        client: &str,
-        client_id: &str,
-        role: Option<&str>,
-        run: Option<RunCorrelation>,
-    ) -> PassHolder {
+    pub(crate) fn service_holder(client: &str, client_id: &str, role: Option<&str>) -> PassHolder {
         PassHolder::Service {
             client: client.to_owned(),
             client_id: client_id.to_owned(),
             role: role.map(str::to_owned),
-            run,
         }
     }
 
@@ -1440,7 +1404,7 @@ pub(crate) mod tests {
         let captured = ends.clone();
         table.on_end(Box::new(move |ended| captured.lock().unwrap().push(ended)));
         let mut pending = grant(&clock, "a", 1);
-        pending.holder = service_holder("client-pseudonym", "scheduler-client", None, None);
+        pending.holder = service_holder("client-pseudonym", "scheduler-client", None);
         let first_byte = pending.deadline;
         let pass = table.reserve_machine(pending).expect("reserved slot");
         assert_eq!(table.lookup(pass.expose()), Lookup::Ended);
@@ -1719,21 +1683,11 @@ pub(crate) mod tests {
                     "person-looking-pseudonym",
                     "scheduler-client",
                     Some("scheduler"),
-                    None,
                 ),
                 Some(CallContextCallerKind::Service),
             ),
             (
-                service_holder(
-                    "person-looking-pseudonym",
-                    "coordinator-client",
-                    None,
-                    Some(RunCorrelation {
-                        id: "00000000-0000-4000-8000-000000000001".to_owned(),
-                        step: "review".to_owned(),
-                        attempt: 1,
-                    }),
-                ),
+                service_holder("person-looking-pseudonym", "default-client", None),
                 Some(CallContextCallerKind::Service),
             ),
             (
@@ -1752,9 +1706,7 @@ pub(crate) mod tests {
     fn pass_holder_debug_retains_variant_and_omits_all_fields_transitively() {
         const MARKER: &str = "synthetic-holder-canary";
         const CLIENT_ID_MARKER: &str = "synthetic-client-id-canary";
-        const ATTEMPT: u32 = 3_987_654_321;
 
-        let attempt = ATTEMPT.to_string();
         let (clock, table) = table(16, 4096);
         let cases = [
             (
@@ -1775,11 +1727,6 @@ pub(crate) mod tests {
                     &format!("{MARKER}-client"),
                     CLIENT_ID_MARKER,
                     Some(&format!("{MARKER}-role")),
-                    Some(RunCorrelation {
-                        id: format!("{MARKER}-run-id"),
-                        step: format!("{MARKER}-run-step"),
-                        attempt: ATTEMPT,
-                    }),
                 ),
             ),
             (
@@ -1849,9 +1796,7 @@ pub(crate) mod tests {
                 assert!(
                     !rendered.contains(MARKER)
                         && !rendered.contains(CLIENT_ID_MARKER)
-                        && !rendered.contains(&attempt)
                         && !rendered.contains("SessionKey")
-                        && !rendered.contains("RunCorrelation")
                         && !rendered.contains("ActingForContext"),
                     "{surface} debug for {variant} leaked holder field"
                 );

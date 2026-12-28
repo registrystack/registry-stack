@@ -59,29 +59,20 @@ SUITES = {
         "binaries": {
             "ADAPTER_BREG_BIN": "breg",
             "ADAPTER_BREGCTL_BIN": "bregctl",
-            "ADAPTER_COORDINATOR_BIN": "coordinator",
-            "ADAPTER_COORDINATORCTL_BIN": "coordinatorctl",
-            "ADAPTER_CASEWORK_BIN": "casework",
-            "ADAPTER_CASEWORKCTL_BIN": "caseworkctl",
         },
         "build": [
             "cargo", "build", "--locked",
             "-p", "registry-breg", "-p", "registry-bregctl",
-            "-p", "registry-coordinator",
-            "-p", "registry-casework", "-p", "registry-caseworkctl",
-            "--features", "registry-breg/runtime,registry-breg/postgres-test,registry-casework/postgres-test,registry-caseworkctl/postgres-test",
+            "--features", "registry-breg/runtime,registry-breg/postgres-test",
             "--bin", "breg", "--bin", "bregctl",
-            "--bin", "coordinator", "--bin", "coordinatorctl",
-            "--bin", "casework", "--bin", "caseworkctl",
             "--message-format", "json-render-diagnostics",
         ],
         "test": [
             "cargo", "test", "--locked", "--no-fail-fast",
             "-p", "registry-adapter-job",
             "--features",
-            "job-postgres,native-test-support,postgres-test,signed-coordinator-event",
+            "job-postgres,native-test-support,postgres-test",
             "--test", "direct_breg_native",
-            "--test", "signed_coordinator_event_native",
             "--", "--ignored", "--nocapture", "--test-threads=1",
         ],
     },
@@ -89,13 +80,8 @@ SUITES = {
 
 
 def native_fixture():
-    # Reuse the coordinator runner's shared build helpers (a private build
-    # directory, rendered diagnostics, and the exact FIPS library path on
-    # macOS) without provisioning its unrelated composition. Its module
-    # imports its own sibling fixtures, so their directory joins sys.path.
-    sys.path.insert(0, str(REPO / "products/coordinator/scripts"))
     spec = importlib.util.spec_from_file_location(
-        "coordinator_native_services", REPO / "products/coordinator/scripts/test-real-services.py")
+        "adapter_native_build", Path(__file__).with_name("adapter_native_build.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

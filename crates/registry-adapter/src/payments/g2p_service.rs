@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! G2P custody orchestration for the HTTP and Coordinator-facing operations.
+//! G2P custody orchestration for the payment HTTP operations.
 
 use super::{
     g2p_model::{
@@ -941,7 +941,6 @@ impl G2pService {
                 .await?;
             if !view.awaits_first_send(&attempt) {
                 // A confirmed instruction is held for reconciliation.
-                // Coordinator holds this answer as uncertain.
                 return Err(if view.state == G2pInstructionState::ProviderConfirmed {
                     G2pError::RecoveryHeld
                 } else {
@@ -1123,14 +1122,14 @@ mod tests {
     fn confirmation_request_digest_binds_scope_and_disbursement() {
         let first = Uuid::parse_str("00000000-0000-4000-8000-000000000201").unwrap();
         let second = Uuid::parse_str("00000000-0000-4000-8000-000000000202").unwrap();
-        let digest = confirmation_request_digest("g2p", "coordinator", first).unwrap();
+        let digest = confirmation_request_digest("g2p", "payment-service", first).unwrap();
         assert_eq!(
             digest,
-            confirmation_request_digest("g2p", "coordinator", first).unwrap()
+            confirmation_request_digest("g2p", "payment-service", first).unwrap()
         );
         assert_ne!(
             digest,
-            confirmation_request_digest("g2p-renamed", "coordinator", first).unwrap()
+            confirmation_request_digest("g2p-renamed", "payment-service", first).unwrap()
         );
         assert_ne!(
             digest,
@@ -1138,7 +1137,7 @@ mod tests {
         );
         assert_ne!(
             digest,
-            confirmation_request_digest("g2p", "coordinator", second).unwrap()
+            confirmation_request_digest("g2p", "payment-service", second).unwrap()
         );
     }
 }

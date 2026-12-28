@@ -40,41 +40,18 @@ async function call(path: string, init: { method?: string; body?: unknown; heade
 const alert = element('error')
 const status = element('status')
 
-type ApplicationAttempt = {
-  applicationKey: string
-  startKey: string
-  recordId?: string
-  startBody?: { workflow: string; workflowRevision: string; input: { applicationId: string } }
-}
-
 async function applicant() {
   element('applicant').hidden = false
   const form = element<HTMLFormElement>('application')
   const submit = element<HTMLButtonElement>('submit')
-  const retryStatus = element<HTMLButtonElement>('retry-status')
-  // Editing the form and returning to the same details resumes the original attempt.
-  const attempts = new Map<string, ApplicationAttempt>()
+  // Returning to the same details after an uncertain submission reuses its key.
+  const attempts = new Map<string, string>()
   let submitting = false
-  let runId: string | undefined
-
-  async function showRun(currentRunId: string) {
-    retryStatus.hidden = true
-    alert.textContent = ''
-    try {
-      await follow(currentRunId)
-    } catch {
-      alert.textContent = 'We could not check the review status. Try again.'
-      retryStatus.hidden = false
-    }
-  }
-
-  retryStatus.addEventListener('click', () => {
-    if (runId && !retryStatus.hidden) void showRun(runId)
-  })
+  let complete = false
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
-    if (submitting || runId !== undefined) return
+    if (submitting || complete) return
     alert.textContent = ''
     const data = new FormData(form)
     const activity = text(data.get('activity'), 160)
@@ -86,57 +63,30 @@ async function applicant() {
 
     const input = { activity, site }
     const submission = JSON.stringify(input)
-    let attempt = attempts.get(submission)
-    if (!attempt) {
-      attempt = { applicationKey: crypto.randomUUID(), startKey: crypto.randomUUID() }
-      attempts.set(submission, attempt)
-    }
+    const key = attempts.get(submission) ?? crypto.randomUUID()
+    attempts.set(submission, key)
     submitting = true
     submit.disabled = true
     try {
-      if (attempt.recordId === undefined) {
-        status.textContent = 'Submitting the application.'
-        const submitted = await call('/registry/permits/v1/actions/submit-application', {
-          method: 'POST', headers: { 'Idempotency-Key': attempt.applicationKey },
-          body: { input },
-        })
-        const recordId = field(submitted.body, 'results', 'application', 'recordId')
-        if (submitted.status !== 200 || typeof recordId !== 'string' || !recordId) throw new Error('submit')
-        attempt.recordId = recordId
-      }
-
-      status.textContent = 'Starting the review.'
-      // A retry after an ambiguous start must replay the selected revision.
-      if (attempt.startBody === undefined) {
-        const contract = await call('/registry/permit-flow/v1/workflows/permit-flow')
-        const workflowRevision = field(contract.body, 'workflowRevision')
-        if (contract.status !== 200 || typeof workflowRevision !== 'string' || !workflowRevision) throw new Error('workflow')
-        // The run names only the application. The Coordinator reads it under
-        // its own profile and reviews and decides only what it read.
-        attempt.startBody = { workflow: 'permit-flow', workflowRevision, input: { applicationId: attempt.recordId } }
-      }
-      const started = await call('/registry/permit-flow/v1/runs', {
-        method: 'POST', headers: { 'Idempotency-Key': attempt.startKey }, body: attempt.startBody,
+      status.textContent = 'Submitting the application.'
+      const submitted = await call('/registry/permits/v1/actions/submit-application', {
+        method: 'POST', headers: { 'Idempotency-Key': key },
+        body: { input },
       })
-      const startedRunId = field(started.body, 'runId')
-      if (started.status !== 200 || typeof startedRunId !== 'string' || !startedRunId) throw new Error('start')
-      runId = startedRunId
-
-      element('application-id').textContent = attempt.recordId
-      element('run-id').textContent = runId
+      const recordId = field(submitted.body, 'results', 'application', 'recordId')
+      if (submitted.status !== 200 || typeof recordId !== 'string' || !recordId) throw new Error('submit')
+      complete = true
+      element('application-id').textContent = recordId
       element('submitted').hidden = false
       form.hidden = true
       attempts.clear()
     } catch {
-      alert.textContent = attempt.recordId === undefined
-        ? 'We could not confirm the application submission. Submit the same details to retry.'
-        : 'We could not confirm the review started. Submit the same details to retry the review.'
+      alert.textContent = 'We could not confirm the application submission. Submit the same details to retry.'
     } finally {
       status.textContent = ''
       submitting = false
-      submit.disabled = runId !== undefined
+      submit.disabled = complete
     }
-    if (runId !== undefined) await showRun(runId)
   })
 
   // The applicant's own attempt to decide: Casework, not the page, refuses it.
@@ -153,23 +103,6 @@ async function applicant() {
       ? 'Casework refused the decision (403).'
       : 'Casework answered ' + decided.status + '.'
   })
-}
-
-async function follow(runId: string) {
-  for (;;) {
-    const run = await call('/registry/permit-flow/v1/runs/' + runId)
-    const state = field(run.body, 'state')
-    if (run.status !== 200 || typeof state !== 'string' || !state) throw new Error('poll')
-    element('run-step').textContent = String(field(run.body, 'step') ?? '')
-    element('run-state').textContent = state
-    // Every state but these two is terminal or needs an operator.
-    if (state !== 'running' && state !== 'cancel-requested') {
-      element('run-outcome').textContent = String(field(run.body, 'outcome') ?? '')
-      element('run-assessment').textContent = String(field(run.body, 'output', 'assessment') ?? '')
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 1000))
-  }
 }
 
 function line(label: string, value: unknown) {
@@ -205,12 +138,14 @@ async function officer() {
   const list = element('tasks')
   element<HTMLButtonElement>('refresh').addEventListener('click', async () => {
     alert.textContent = ''
+    status.textContent = ''
     const tasks = await queuedTasks().catch(() => undefined)
     if (!tasks) {
       alert.textContent = 'We could not load all tasks. Try again.'
       return
     }
     list.replaceChildren()
+    status.textContent = tasks.length ? '' : 'No tasks are waiting for review.'
     for (const task of tasks) {
       const taskId = field(task, 'taskId')
       if (typeof taskId !== 'string') continue

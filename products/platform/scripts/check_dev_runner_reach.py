@@ -18,7 +18,6 @@ ALLOWLIST = {
         "registry-bregctl": "Hosts BReg development runs.",
         "registry-caseworkctl": "Hosts Casework development runs.",
         "registry-cli-docs": "Reads CLI command trees from development command hosts.",
-        "registry-coordinator": "Hosts Coordinator development runs in coordinatorctl.",
         "registry-discoveryctl": "Hosts Discovery development runs.",
         "registry-documentsctl": "Hosts Document Store development runs.",
         "registry-evidencectl": "Hosts Evidence development runs.",
@@ -36,7 +35,6 @@ ALLOWLIST = {
         "registry-bregctl": "Authors BReg identity configuration and local sessions.",
         "registry-caseworkctl": "Authors Casework identity configuration.",
         "registry-cli-docs": "Reads CLI command trees from identity authoring hosts.",
-        "registry-coordinator": "Authors Coordinator identity configuration in coordinatorctl.",
         "registry-discoveryctl": "Hosts development function signing through the development runner.",
         "registry-documentsctl": "Authors Document Store identity configuration.",
         "registry-evidencectl": "Authors Evidence identity configuration.",
@@ -61,7 +59,6 @@ RUNNER_REFERENCE = re.compile(
 )
 
 RUNTIME_REFERENCES = {
-    "registry-coordinator": {"cli.rs", "project_check.rs"},
     "registry-render": {"main.rs", "cli.rs", "bundle.rs", "check.rs"},
     "registry-compact": set(),
     "registry-service-runtime": set(),
@@ -93,13 +90,6 @@ def dependency_violations(metadata: dict, *, default_features: bool = False) -> 
                 if dependency_id in seen:
                     continue
                 target = packages[dependency_id]["name"]
-                # Cargo reports coordinatorctl and the server as one package.
-                # Check these CLI edges at their owner. Leave any other route
-                # to the same tooling visible, including direct declarations.
-                if chain in ([host, "registry-coordinator"] for host in SERVING_HOSTS) and target in (
-                    DEV_RUNNER, "registry-thunderid-tooling"
-                ):
-                    continue
                 seen.add(dependency_id)
                 next_chain = [*chain, target]
                 if target in ALLOWLIST and name not in ALLOWLIST[target] and target not in reported:

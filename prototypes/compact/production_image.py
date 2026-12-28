@@ -120,11 +120,7 @@ def fixture_command(name, network, args):
 
 
 def run(args):
-    review = None
-    if args.reviewed_notice_receipt:
-        review = permit.from_receipt(
-            json.loads(args.reviewed_notice_receipt.read_bytes()), args.image
-        )
+    review = {"applicationId": str(uuid4()), "outcome": permit.ACCEPTED} if args.permit_review else None
     name = "evidence-probe-" + uuid4().hex
     subnet = ["--subnet", args.subnet] if args.subnet else []
     with ExitStack() as cleanup:
@@ -178,7 +174,7 @@ def run(args):
             raise RuntimeError("Evidence audit or fixture teardown failed")
     if review:
         print(
-            "Verified signed permit review from an offline journey receipt, synthetic rejection and permit grant denial."
+            "Verified signed permit review from a synthetic approval, synthetic rejection and permit grant denial."
         )
     print(
         "Signed Evidence, access and release audit, denials and clean shutdown verified."
@@ -204,8 +200,7 @@ if __name__ == "__main__":
             "--subnet", help="An unused RFC 1918 subnet for the internal Docker network"
         )
         parser.add_argument(
-            "--reviewed-notice-receipt",
-            type=Path,
-            help="Replay a completed disposable production journey against the same image",
+            "--permit-review", action="store_true",
+            help="Check synthetic permit approval, rejection and grant denial",
         )
         run(parser.parse_args())

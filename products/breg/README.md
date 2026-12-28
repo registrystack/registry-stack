@@ -308,9 +308,8 @@ verify stored values and existing action authority and concurrency contracts.
 For current native Proposal context pairing and independent application authority,
 use the [canonical Casework review](../casework/examples/canonical-review/README.md).
 The status service and human context reader have separate purpose-specific grants.
-The [committed product events](../coordinator/examples/product-events/README.md)
-journey shows record and Action effects starting independently authorized
-Coordinator work through the shared signed event contract.
+The [reviewed notice register](acceptance/reviewed-notice/registry.yaml)
+keeps the recipient address separate from the facts a reviewer may read.
 
 After installing the build prerequisite in [Build, run, and test](#build-run-and-test),
 run the current deterministic contract checks with:

@@ -18,7 +18,7 @@ const SYNTHETIC_INLINE_WEBHOOK_SUB: &str =
 const SYNTHETIC_TRUST_DOMAIN: &str = "https://service.example";
 const SYNTHETIC_ATH: &str = "synthetic-base64url-sha256-ath";
 const SYNTHETIC_AUDIENCE: &str = "https://breg.example/api";
-const SYNTHETIC_COORDINATOR_AUDIENCE: &str = "https://coordinator.example/api";
+const SYNTHETIC_OTHER_AUDIENCE: &str = "https://other.example/api";
 const SYNTHETIC_ISSUER: &str = "https://issuer.example";
 const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 const SYNTHETIC_BEARER: &str = "canary.synthetic.bearer";
@@ -169,19 +169,6 @@ fn machine_claims() -> CallContextClaims {
         ),
         "sync-records",
     )
-}
-
-fn coordinator_claims() -> CallContextClaims {
-    let mut claims = with_function_claims(
-        base_claims(
-            SYNTHETIC_CLIENT_SUB,
-            CallContextCallerKind::Service,
-            CallVia::Coordinator,
-        ),
-        "issue-certificate",
-    );
-    claims.tctx.run = Some(synthetic_run("run-synthetic-01", "verify_record", 2));
-    claims
 }
 
 fn scheduled_round_claims() -> CallContextClaims {
@@ -637,11 +624,11 @@ fn person_function_as_service_round_trips_exact_json() {
 
     assert_wire_round_trip(&ordinary_service_call, &expected_ordinary);
 
-    let mut coordinator_start_with_party = ordinary_service_call;
-    coordinator_start_with_party.tctx.audience = SYNTHETIC_COORDINATOR_AUDIENCE.to_owned();
-    coordinator_start_with_party.tctx.acting_for = Some(synthetic_acting_for());
+    let mut other_service_call_with_party = ordinary_service_call;
+    other_service_call_with_party.tctx.audience = SYNTHETIC_OTHER_AUDIENCE.to_owned();
+    other_service_call_with_party.tctx.acting_for = Some(synthetic_acting_for());
 
-    let expected_coordinator_start = json!({
+    let expected_other_service_call = json!({
         "txn": SYNTHETIC_TXN,
         "sub": SYNTHETIC_PERSON_SUB,
         "aud": SYNTHETIC_TRUST_DOMAIN,
@@ -651,7 +638,7 @@ fn person_function_as_service_round_trips_exact_json() {
         "scope": "submit-application",
         "req_wl": "permits-portal",
         "tctx": {
-            "audience": SYNTHETIC_COORDINATOR_AUDIENCE,
+            "audience": SYNTHETIC_OTHER_AUDIENCE,
             "declarationDigest": SYNTHETIC_DIGEST,
             "serviceRole": "lookup",
             "actingFor": {
@@ -667,7 +654,7 @@ fn person_function_as_service_round_trips_exact_json() {
         }
     });
 
-    assert_wire_round_trip(&coordinator_start_with_party, &expected_coordinator_start);
+    assert_wire_round_trip(&other_service_call_with_party, &expected_other_service_call);
 }
 
 #[test]
@@ -745,37 +732,6 @@ fn machine_call_round_trips_exact_json() {
     });
 
     assert_wire_round_trip(&with_both_roles, &expected_with_both_roles);
-}
-
-#[test]
-fn coordinator_step_round_trips_exact_json() {
-    let claims = coordinator_claims();
-
-    let expected = json!({
-        "txn": SYNTHETIC_TXN,
-        "sub": SYNTHETIC_CLIENT_SUB,
-        "aud": SYNTHETIC_TRUST_DOMAIN,
-        "iat": SYNTHETIC_IAT,
-        "exp": SYNTHETIC_EXP,
-        "ath": SYNTHETIC_ATH,
-        "scope": "issue-certificate",
-        "req_wl": "permits-portal",
-        "tctx": {
-            "audience": SYNTHETIC_AUDIENCE,
-            "declarationDigest": SYNTHETIC_DIGEST,
-            "run": {
-                "id": "run-synthetic-01",
-                "step": "verify_record",
-                "attempt": 2
-            }
-        },
-        "rctx": {
-            "callerKind": "service",
-            "via": "coordinator"
-        }
-    });
-
-    assert_wire_round_trip(&claims, &expected);
 }
 
 #[test]
@@ -929,7 +885,7 @@ fn rejects_unknown_enum_values() {
         );
     }
 
-    for bad_via in ["public", "cron", "api", "Page", ""] {
+    for bad_via in ["coordinator", "public", "cron", "api", "Page", ""] {
         let payload = json!({
             "txn": SYNTHETIC_TXN,
             "sub": SYNTHETIC_CLIENT_SUB,
@@ -1052,7 +1008,6 @@ fn closed_enum_as_str_matches_wire_spellings() {
     for (variant, expected) in [
         (CallVia::Page, "page"),
         (CallVia::Machine, "machine"),
-        (CallVia::Coordinator, "coordinator"),
         (CallVia::Schedule, "schedule"),
         (CallVia::Webhook, "webhook"),
     ] {
@@ -1084,7 +1039,7 @@ fn debug_redacts_subject_bearer_hash_and_party() {
 
 #[test]
 fn admissible_rows_pass_structural_validation() {
-    let rows: [(&str, CallContextClaims, ClaimsMutator); 26] = [
+    let rows: [(&str, CallContextClaims, ClaimsMutator); 22] = [
         (
             "direct page call with party",
             direct_page_party_claims(),
@@ -1109,7 +1064,7 @@ fn admissible_rows_pass_structural_validation() {
             "person function asService with party",
             person_function_as_service_claims("submit-application"),
             |c| {
-                c.tctx.audience = SYNTHETIC_COORDINATOR_AUDIENCE.to_owned();
+                c.tctx.audience = SYNTHETIC_OTHER_AUDIENCE.to_owned();
                 c.tctx.acting_for = Some(synthetic_acting_for());
             },
         ),
@@ -1129,33 +1084,6 @@ fn admissible_rows_pass_structural_validation() {
             machine_claims(),
             |c| {
                 c.rctx.caller_role = Some("batch-importer".to_owned());
-                c.tctx.service_role = Some("lookup".to_owned());
-            },
-        ),
-        (
-            "coordinator step without roles",
-            coordinator_claims(),
-            |_| {},
-        ),
-        (
-            "coordinator step with callerRole only",
-            coordinator_claims(),
-            |c| {
-                c.rctx.caller_role = Some("runner-role".to_owned());
-            },
-        ),
-        (
-            "coordinator step with serviceRole only",
-            coordinator_claims(),
-            |c| {
-                c.tctx.service_role = Some("lookup".to_owned());
-            },
-        ),
-        (
-            "coordinator step with callerRole and serviceRole",
-            coordinator_claims(),
-            |c| {
-                c.rctx.caller_role = Some("runner-role".to_owned());
                 c.tctx.service_role = Some("lookup".to_owned());
             },
         ),
@@ -1266,11 +1194,8 @@ fn admissible_rows_pass_structural_validation() {
 
 #[test]
 fn disallowed_caller_kind_via_pairs_are_refused() {
-    let cases: [(&str, CallContextClaims, ClaimsMutator); 5] = [
+    let cases: [(&str, CallContextClaims, ClaimsMutator); 4] = [
         ("person with machine", machine_claims(), |c| {
-            c.rctx.caller_kind = CallContextCallerKind::Person;
-        }),
-        ("person with coordinator", coordinator_claims(), |c| {
             c.rctx.caller_kind = CallContextCallerKind::Person;
         }),
         ("person with schedule", scheduled_round_claims(), |c| {
@@ -1352,7 +1277,6 @@ fn partial_and_missing_function_claims_are_refused() {
 
     for (label, claims) in [
         ("machine missing function claims", machine_claims()),
-        ("coordinator missing function claims", coordinator_claims()),
         ("schedule missing function claims", scheduled_round_claims()),
         (
             "queued webhook missing function claims",
@@ -1490,7 +1414,6 @@ fn page_sign_in_direct_party_and_optional_field_rules_are_enforced() {
 fn acting_for_is_confined_to_person_calls() {
     for (label, claims) in [
         ("machine with actingFor", machine_claims()),
-        ("coordinator with actingFor", coordinator_claims()),
         ("schedule with actingFor", scheduled_round_claims()),
         ("queued webhook with actingFor", queued_webhook_claims()),
         ("inline webhook with actingFor", inline_webhook_claims()),
@@ -1505,13 +1428,13 @@ fn acting_for_is_confined_to_person_calls() {
 }
 
 #[test]
-fn machine_coordinator_schedule_and_webhook_combinations_are_enforced() {
+fn machine_schedule_and_webhook_combinations_are_enforced() {
     let cases: [(
         &str,
         CallContextClaims,
         ClaimsMutator,
         CallContextValidationError,
-    ); 19] = [
+    ); 15] = [
         (
             "machine with run",
             machine_claims(),
@@ -1550,39 +1473,6 @@ fn machine_coordinator_schedule_and_webhook_combinations_are_enforced() {
             machine_claims(),
             |c| c.rctx.sign_in_issuer = Some(SYNTHETIC_ISSUER.to_owned()),
             CallContextValidationError::DisallowedClaim("rctx.signInIssuer"),
-        ),
-        (
-            "coordinator without run",
-            coordinator_claims(),
-            |c| c.tctx.run = None,
-            CallContextValidationError::MissingRequiredClaim("tctx.run"),
-        ),
-        (
-            "coordinator with schedule",
-            coordinator_claims(),
-            |c| {
-                c.tctx.schedule = Some(ScheduleContext {
-                    occurrence: SYNTHETIC_OCCURRENCE.to_owned(),
-                });
-            },
-            CallContextValidationError::DisallowedClaim("tctx.schedule"),
-        ),
-        (
-            "coordinator with webhook",
-            coordinator_claims(),
-            |c| {
-                c.tctx.webhook = Some(WebhookContext {
-                    event_id: "evt-1".to_owned(),
-                    delivery: WebhookDelivery::Queued,
-                });
-            },
-            CallContextValidationError::DisallowedClaim("tctx.webhook"),
-        ),
-        (
-            "coordinator with signIn",
-            coordinator_claims(),
-            |c| c.rctx.sign_in = Some("citizen".to_owned()),
-            CallContextValidationError::DisallowedClaim("rctx.signIn"),
         ),
         (
             "schedule without run",
@@ -1731,8 +1621,8 @@ fn invalid_claim_values_are_refused_with_value_free_errors() {
             "tctx.serviceRole",
         ),
         (
-            "control char in serviceRole on coordinator",
-            coordinator_claims(),
+            "control char in serviceRole on schedule",
+            scheduled_round_claims(),
             |c| c.tctx.service_role = Some("canary-service-role\n".to_owned()),
             "tctx.serviceRole",
         ),
@@ -1773,8 +1663,8 @@ fn invalid_claim_values_are_refused_with_value_free_errors() {
             "rctx.callerRole",
         ),
         (
-            "blank callerRole on coordinator",
-            coordinator_claims(),
+            "blank callerRole on schedule",
+            scheduled_round_claims(),
             |c| c.rctx.caller_role = Some("  ".to_owned()),
             "rctx.callerRole",
         ),
@@ -1792,19 +1682,19 @@ fn invalid_claim_values_are_refused_with_value_free_errors() {
         ),
         (
             "empty run.id",
-            coordinator_claims(),
+            scheduled_round_claims(),
             |c| c.tctx.run = Some(synthetic_run("", "verify_record", 1)),
             "tctx.run.id",
         ),
         (
             "blank run.step",
-            coordinator_claims(),
+            scheduled_round_claims(),
             |c| c.tctx.run = Some(synthetic_run("run-1", "   ", 1)),
             "tctx.run.step",
         ),
         (
             "zero run.attempt",
-            coordinator_claims(),
+            scheduled_round_claims(),
             |c| c.tctx.run = Some(synthetic_run("run-1", "verify_record", 0)),
             "tctx.run.attempt",
         ),
@@ -2246,7 +2136,7 @@ fn lifetime_bounds_refuse_excessive_zero_negative_and_overflow_with_value_free_r
                 }
             }
 
-            for claims in [direct_page_party_claims(), coordinator_claims()] {
+            for claims in [direct_page_party_claims(), scheduled_round_claims()] {
                 assert_refused(
                     case,
                     claims,
@@ -2527,7 +2417,7 @@ fn clock_rules_enforce_fixed_leeway_and_strict_lifetime_without_leaking_timestam
 
     for (expected_error, cases) in refused {
         for &(case, iat, exp, nbf, now) in cases {
-            for mut claims in [direct_page_party_claims(), coordinator_claims()] {
+            for mut claims in [direct_page_party_claims(), scheduled_round_claims()] {
                 claims.iat = iat;
                 claims.exp = exp;
                 claims.nbf = nbf;

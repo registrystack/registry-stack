@@ -23,9 +23,9 @@ from deployment import STOP_SECONDS
 from evidence_fixture import evidence_fixture
 from inventory import prepare_service
 from messaging_fixture import messaging_fixture
-from services import breg_fixture, coordinator_fixture, role, sql
+from services import breg_fixture, role, sql
 
-PRODUCTS = ("breg", "casework", "coordinator", "messaging", "evidence")
+PRODUCTS = ("breg", "casework", "messaging", "evidence")
 LAYOUTS = ("standalone", "split", "compact", "isolated")
 
 
@@ -429,7 +429,7 @@ def trial(bins, copies, layout, args):
 
 
 @contextmanager
-def environment(bins, products, *, peer=False, seed_layout="standalone", function=None):
+def environment(bins, products, *, seed_layout="standalone"):
     if not __debug__:
         raise RuntimeError("enable Python assertions")
     os.umask(0o077)
@@ -442,11 +442,6 @@ def environment(bins, products, *, peer=False, seed_layout="standalone", functio
             directory.mkdir()
             if p == "breg":
                 fixtures[p] = breg_fixture(directory, bins, db[p])
-            elif p == "coordinator":
-                kwargs = {"register": fixtures["breg"], "stack": stack} if peer else {}
-                fixtures[p] = coordinator_fixture(
-                    directory, bins, db[p], function=function, **kwargs
-                )
             elif p == "casework":
                 fixtures[p] = stack.enter_context(
                     casework_fixture(
@@ -461,12 +456,7 @@ def environment(bins, products, *, peer=False, seed_layout="standalone", functio
                 )
             else:
                 fixtures[p] = stack.enter_context(evidence_fixture(directory, bins))
-        service = prepare_service(
-            root, fixtures, peer=peer, function=function is not None
-        )
-        fixtures = PreparedService(
-            service, fixtures, external_functions=function is not None
-        )
+        fixtures = PreparedService(prepare_service(root, fixtures), fixtures)
         # Seed the durable state once. Exclude setup and first-time dispatch from all trials.
         seed = launches(bins, fixtures, seed_layout)
         with servers(seed, fixtures):

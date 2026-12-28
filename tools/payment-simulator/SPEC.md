@@ -18,7 +18,7 @@ outbound callbacks and production deployment machinery are deferred.
 Allow programme authors to register payment destinations, submit a batch, and
 reconcile each instruction through the same HTTP contract they will use with
 a real provider. The simulator owns mappings, accepted commands, simulated
-payment state. It has no knowledge of Coordinator
+payment state. It has no knowledge of programme
 workflows, eligibility rules, registry records, or human approvals.
 
 The initial service has five public business operations:
@@ -553,22 +553,15 @@ There is no unauthenticated data API or remotely exposed reset/fault API.
 This development authentication profile does not model full GovStack
 deployment security, bulk signatures, or production payment authorization.
 
-## Coordinator integration boundary
-
-The Coordinator provides generic `external.command/v1` and `external.get/v1`
-operations. A workflow project defines payment schemas, mappings, interpretation,
-and completion in YAML/Rhai. No payment-specific runtime operation or simulator database access is required.
-As written, those operations cannot call this profile: they send no tenant, institution, correlation
-or callback header, and a command POSTs one JSON object to one exact path with no query string.
+## Consumer integration boundary
 
 An integration must save the original command before dispatch, use
 same-command recovery, validate complete per-instruction results, and respect
-Coordinator's observation budgets and original deadline. It must not claim
+the observation budgets and original deadline. It must not claim
 read-only original-key receipt recovery that this profile does not provide.
 One response-page interpreter cannot prove completion of a multipage batch;
 the integration must either collect bounded pages durably or enforce an
-explicit single-page batch limit. The maintained disbursement example durably observes two
-50-row pages and checks an empty third page, covering the profile's 100-instruction ceiling.
+explicit single-page batch limit.
 
 Provider selection, endpoint, credential references, and provider-specific
 translation belong to the connection/adapter. Programme workflows contain

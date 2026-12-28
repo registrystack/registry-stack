@@ -7,10 +7,9 @@ real KoboToolbox 2.026.37c server: a submission reached a direct BReg Proposal,
 a distinct human Casework approval, and one applied record. An unchanged repeat
 skipped, while an edit that reused the same source identity was held and did not
 create a second registration. No run record is committed, so treat this as
-unverified until your own pilot repeats it. It covers the direct job only; the
-Coordinator flow has not completed an equivalent run.
+unverified until your own pilot repeats it.
 
-All three jobs reuse the same pinned `kobotoolbox` provider pack and its
+Both jobs reuse the same pinned `kobotoolbox` provider pack and its
 `kobo-submissions` source route.
 Choose exactly one job and runtime pair for each form:
 
@@ -19,8 +18,6 @@ Choose exactly one job and runtime pair for each form:
   `register-household.mapping.yaml`), then starts and submits a
   Base Registry Engine (BReg) Proposal directly. Its operator bindings are in
   `job-runtime.example.yaml`.
-- `job.coordinator.yaml` signs the same projection for a named Coordinator
-  workflow. Its operator bindings are in `job-runtime.coordinator.example.yaml`.
 - `job.hook.yaml` runs the direct job from the same interval and may also be
   woken early by a Basic-authenticated Kobo webhook. Its operator bindings are
   in `job-runtime.hook.example.yaml`; the [webhook ingress](https://docs.registrystack.org/configure/adapter-jobs/#webhook-ingress) page owns the ingress and
@@ -30,16 +27,11 @@ Do not run more than one job against one form.
 A destination refusal never falls back to the other job.
 Use the direct job only when each submission maps to one BReg operation
 without lookup or choice.
-Use the Coordinator job when the workflow must resolve a target, choose an
-operation, wait, or reach a person.
 
-Use the Coordinator job for any form whose submissions are edited after they
-are sent. The direct job holds every correction: an edit changes the
-submission's revision, the Adapter holds the item with its earlier Proposal
-reference, and nothing releases it, so BReg keeps the uncorrected value and the
-held count grows. If supervisors routinely correct submissions in Kobo, choose
-`job.coordinator.yaml` and let its workflow resolve the earlier record. Use the
-direct job for forms that are submitted once and not edited.
+Use these jobs for forms submitted once. After a hand-off, a correction in
+Kobo changes the revision. The Adapter holds the item with its earlier
+Proposal reference if known. Resolve any correction in BReg. Repeated
+rescans do not apply the edit or release the hold.
 
 ## Editing the direct mapping
 
@@ -135,7 +127,7 @@ BReg `int64` field. Unsupported types and invalid integer strings refuse.
 provider pack, the local profile and project, and the matching runtime config.
 It performs the source endpoint's credential preflight, using synthetic values
 in the maintained contract check, but does not contact an endpoint or activate
-either destination credential.
+the BReg destination credential.
 
 Follow [Operate the Adapter](https://docs.registrystack.org/operate/adapter/) to
 initialize the store, preview one source page, run bounded passes, and inspect

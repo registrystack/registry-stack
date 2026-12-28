@@ -162,7 +162,10 @@ def includes_render(version: str, *, include_render: bool = False) -> bool:
 
 
 def includes_coordinator(version: str, *, include_coordinator: bool = False) -> bool:
-    return include_coordinator or release_roster.coordinator_client_in_release(release_version(version))
+    parsed = release_version(version)
+    if include_coordinator and parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
+        raise ClientRegistryError("Coordinator retired in v0.63.0")
+    return include_coordinator or release_roster.coordinator_client_in_release(parsed)
 
 
 def includes_documents(version: str, *, include_documents: bool = False) -> bool:

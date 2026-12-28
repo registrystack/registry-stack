@@ -29,7 +29,6 @@ LIVE_BASELINES = (
     ROOT / "release/security/evidence-oid4vci-advisory-baseline.json",
     ROOT / "release/security/messaging-advisory-baseline.json",
     ROOT / "release/security/registry-render-advisory-baseline.json",
-    ROOT / "release/security/coordinator-advisory-baseline.json",
     ROOT / "release/security/registry-session-advisory-baseline.json",
     ROOT / "release/security/evidence-oid4vp-advisory-baseline.json",
     ROOT / "release/security/documents-advisory-baseline.json",
@@ -48,7 +47,6 @@ LIVE_REFERENCE_IMAGE_DIGESTS = {
     "evidence-oid4vci": "sha256:89c7c3292d6c55052a38033519c0a85c57b045836799c6ea096b34da738fc68f",
     "messaging": "sha256:05b98fd375177145bda97878ccdf9f08b681b52055e111bb697e07630b9f387f",
     "registry-render": "sha256:54d84edb3c4c3e594de5024582ef7989a3fc502dd6f4c3cc0b1a77773b6f4f6d",
-    "coordinator": "sha256:5e68cb44b93b64ceee665146b522d57ed8589c92ca599fb24580acb06bd64a05",
     "registry-session": "sha256:0cdb66c714e07c8867174603f40f3a4a59a4a8e3864088d7b4d463cf733a2137",
     "evidence-oid4vp": "sha256:140b402a592812ca7d94f8aca6877d3251e73890487ce3bc537f44ede044b48a",
     "documents": "sha256:59c3dc59c1dbd7482117777c43722796cbb17939d36e3e9bde3cdfef184efc61",
@@ -74,7 +72,6 @@ LIVE_REFERENCE_PROVENANCE = {
     "evidence-oid4vci": "local_reproduction",
     "messaging": "local_reproduction",
     "registry-render": "local_reproduction",
-    "coordinator": "local_reproduction",
     "registry-session": "local_reproduction",
     "evidence-oid4vp": "local_reproduction",
     "documents": "local_reproduction",
@@ -92,7 +89,6 @@ LIVE_EXECUTABLES = {
     "evidence-oid4vci": ("/usr/local/bin/evidence-oid4vci",),
     "messaging": ("/usr/local/bin/messaging",),
     "registry-render": ("/usr/local/bin/registry-render",),
-    "coordinator": ("/usr/local/bin/coordinator", "/usr/local/bin/coordinatorctl"),
     "registry-session": ("/usr/local/bin/registry-session",),
     "evidence-oid4vp": ("/usr/local/bin/evidence-oid4vp",),
     "documents": ("/usr/local/bin/documents", "/usr/local/bin/documentsctl"),
@@ -100,7 +96,7 @@ LIVE_EXECUTABLES = {
     "registry-compact": ("/usr/local/bin/registry-compact",),
 }
 LIVE_BASE_NOSSL_IMAGES = {
-    "coordinator", "registry-session", "evidence-oid4vp", "documents",
+    "registry-session", "evidence-oid4vp", "documents",
     "registry-service-runtime", "registry-compact",
 }
 

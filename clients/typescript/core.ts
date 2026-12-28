@@ -666,7 +666,7 @@ function sessionFailure(raw: Uint8Array, media: string, headers: Headers, status
   if (status === 401 && sessionProblem(raw, media, headers, 'expired', status)) {
     return { kind: 'refused', reason: 'sign-in-expired', notForwarded: true }
   }
-  const timedOut = status === 504 ? sessionProblem(raw, media, headers, 'coordinator-timeout', status) : undefined
+  const timedOut = status === 504 ? sessionProblem(raw, media, headers, 'function-timeout', status) : undefined
   if (timedOut) return { kind: 'unreachable', reason: 'timeout', notForwarded: true, problem: timedOut }
   const unavailable = status === 503 ? sessionProblem(raw, media, headers, 'unavailable', status) : undefined
   if (unavailable) return { kind: 'unreachable', reason: 'status', notForwarded: true, problem: unavailable }

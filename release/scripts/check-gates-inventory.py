@@ -101,33 +101,16 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "uv run --frozen --project prototypes/compact python -m unittest discover -s prototypes/compact\n",
     ),
     (
-        "Compact Functions host tests",
-        "node --test prototypes/compact/functions.test.mjs",
+        "Shared process host build",
+        "cargo build --locked --profile ci --bin registry-compact -p registry-compact",
     ),
     (
-        "Shared process journey",
-        "          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}\n"
-        '          REFERENCE_COMPACT_ROLLBACK: "1"\n'
-        "          REFERENCE_RECOVERY: stopped\n"
-        "        run: |\n"
-        "          set -euo pipefail\n"
-        '          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"\n'
-        '          bash "$recipe/tests/run-reviewed-notice.sh"',
+        "Casework common image journey",
+        'export REFERENCE_SERVICE_RUNTIME_IMAGE="$image"',
     ),
     (
-        "Shared process online backup and restore drill",
-        "          REFERENCE_COMPACT_IMAGE: ${{ steps.compact-image.outputs.image }}\n"
-        "          PROFILE: ${{ matrix.profile }}\n"
-        "        run: |\n"
-        "          set -euo pipefail\n"
-        "          # online-held or online-released\n"
-        '          export REFERENCE_RECOVERY="${PROFILE#workflow-}"\n'
-        '          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"\n'
-        '          bash "$recipe/tests/run-reviewed-notice.sh"',
-    ),
-    (
-        "Shared process upgrade rehearsal",
-        'bash "$recipe/tests/rehearse-upgrade.sh" "$tag" "$source/from-bin" "$old_image"',
+        "Reviewed-source journey",
+        'bash "$recipe/tests/run-reviewed-source.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module"',
     ),
     (
         "Advisory exposure policy tests",
@@ -451,23 +434,15 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ),
     (
         "Render Python client binding coverage",
-        "registry-coordinator-client-py registry-render-client-py",
+        "registry-scheduling-client-py registry-render-client-py",
     ),
     (
         "Render Node client binding coverage",
-        "registry-coordinator-client-node registry-render-client-node",
+        "registry-scheduling-client-node registry-render-client-node",
     ),
     (
         "Document Store Node client binding coverage",
         "registry-render-client-node registry-documents-client-node",
-    ),
-    (
-        "Coordinator Python client binding coverage",
-        "registry-scheduling-client-py registry-coordinator-client-py",
-    ),
-    (
-        "Coordinator Node client binding coverage",
-        "registry-scheduling-client-node registry-coordinator-client-node",
     ),
     (
         "Scheduling contract path filter",
@@ -656,14 +631,6 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     (
         "Document Store verifier, metrics and refusal PostgreSQL suites",
         "cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard",
-    ),
-    (
-        "Coordinator dependency-direction guard",
-        "run: python3 products/coordinator/scripts/check_dependency_direction.py",
-    ),
-    (
-        "Coordinator dependency gate tests",
-        "run: python3 -m unittest discover -s products/coordinator/scripts -p 'test_*.py'",
     ),
     (
         "Messaging security contract validation",

@@ -218,8 +218,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                                                     {"required": ["webhook"]}
                                                 ]},
                                                 "properties": {
-                                                    "machine": {"maxItems": 0},
-                                                    "coordinator": {"maxItems": 0}
+                                                    "machine": {"maxItems": 0}
                                                 }
                                             }
                                         }
@@ -293,8 +292,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                     "callers": {
                         "not": {"anyOf": [{"required": ["page"]}, {"required": ["webhook"]}]},
                         "properties": {
-                            "machine": {"maxItems": 0},
-                            "coordinator": {"maxItems": 0}
+                            "machine": {"maxItems": 0}
                         }
                     }
                 }
@@ -1081,9 +1079,6 @@ mod tests {
         let machine_with_key = with_machine_entries(
             "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
         );
-        let coordinator_with_key = with_machine_entries(
-            "    step:\n      prefix: /api/functions/step\n      callers:\n        coordinator:\n          - {clientId: coordinator-client}\n",
-        );
         let mixed_public_and_page_without_key = public_only.replace(
             "pages:\n",
             "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n",
@@ -1104,10 +1099,10 @@ mod tests {
                 true,
             ),
             (
-                "public-only with empty machine and coordinator lists",
+                "public-only with an empty machine list",
                 public_only.replace(
                     "callers: {public: {}}",
-                    "callers: {public: {}, machine: [], coordinator: []}",
+                    "callers: {public: {}, machine: []}",
                 ),
                 true,
             ),
@@ -1131,16 +1126,6 @@ mod tests {
             (
                 "machine without callContext",
                 without_call_context(&machine_with_key),
-                false,
-            ),
-            (
-                "coordinator with callContext",
-                coordinator_with_key.clone(),
-                true,
-            ),
-            (
-                "coordinator without callContext",
-                without_call_context(&coordinator_with_key),
                 false,
             ),
             (

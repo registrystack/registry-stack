@@ -2228,15 +2228,6 @@ mod tests {
             let inline = "urn:registry:service:notices:function:preview";
             for (service, via, client) in [
                 (
-                    CallContextService::Coordinator {
-                        client: MACHINE.into(),
-                        caller_role: Some("runner".into()),
-                        run: run.clone(),
-                    },
-                    "coordinator",
-                    MACHINE,
-                ),
-                (
                     CallContextService::Schedule {
                         client: MACHINE.into(),
                         caller_role: Some("runner".into()),

@@ -24,8 +24,6 @@ def metadata(edges: dict[str, list[str]]) -> dict:
         "casework-core": "registry-casework-core",
         "evidence-client": "registry-evidence-client",
         "messaging-client": "registry-messaging-client",
-        "coordinator": "registry-coordinator",
-        "coordinator-client": "registry-coordinator-client",
         "documents-core": "registry-documents-core",
         "discovery": "registry-discovery",
         "discovery-client": "registry-discovery-client",
@@ -327,7 +325,7 @@ class DependencyDirectionTests(unittest.TestCase):
                     failures,
                 )
 
-    def test_a_scheduling_crate_reaching_the_coordinator_is_rejected(self):
+    def test_no_scheduling_crate_can_reach_discovery_or_its_client(self):
         for crate, name in (
             ("core", "registry-scheduling-core"),
             ("client", "registry-scheduling-client"),
@@ -336,67 +334,28 @@ class DependencyDirectionTests(unittest.TestCase):
             ("runtime", "registry-scheduling"),
             ("ctl", "registry-schedulingctl"),
         ):
-            for coordinator in ("coordinator", "coordinator-client"):
-                with self.subTest(crate=crate, coordinator=coordinator):
-                    edges = {
-                        "core": ["serde"],
-                        "client": ["core"],
-                        "client-node": ["client"],
-                        "client-py": ["client"],
-                        "runtime": ["core"],
-                        "ctl": ["core"],
-                        "coordinator": [],
-                        "coordinator-client": [],
-                        "serde": [],
-                    }
-                    edges[crate] = [*edges[crate], coordinator]
-                    failures = "\n".join(MODULE.violations(metadata(edges)))
+            for product in ("discovery", "discovery-client"):
+                with self.subTest(crate=crate, product=product):
                     self.assertIn(
                         f"{name} transitively depends on other-product package(s): "
-                        f"registry-{coordinator}",
-                        failures,
+                        f"registry-{product}",
+                        MODULE.violations(metadata({crate: [product]})),
                     )
 
-    def test_the_coordinator_may_use_the_scheduling_client_and_core(self):
-        graph = metadata(
-            {
-                "core": ["serde"],
-                "client": ["core"],
-                "runtime": ["core"],
-                "ctl": ["runtime", "core"],
-                "coordinator": ["client", "core", "breg-client"],
-                "coordinator-client": ["platform"],
-                "breg-client": [],
-                "platform": [],
-                "serde": [],
-            }
-        )
-        self.assertEqual(MODULE.violations(graph), [])
-
-    def test_the_coordinator_reaching_the_scheduling_runtime_is_rejected(self):
-        for coordinator, name in (
-            ("coordinator", "registry-coordinator"),
-            ("coordinator-client", "registry-coordinator-client"),
-        ):
-            for runtime, reached in (
+    def test_discovery_cannot_reach_scheduling_through_the_unified_client(self):
+        for product in ("discovery", "discovery-client"):
+            for target, reached in (
+                ("client", "registry-scheduling-client"),
+                ("core", "registry-scheduling-core"),
                 ("runtime", "registry-scheduling"),
-                ("ctl", "registry-scheduling, registry-schedulingctl"),
+                ("ctl", "registry-schedulingctl"),
             ):
-                with self.subTest(coordinator=coordinator, runtime=runtime):
-                    graph = metadata(
-                        {
-                            "core": ["serde"],
-                            "client": ["core"],
-                            "runtime": ["core"],
-                            "ctl": ["runtime", "core"],
-                            coordinator: ["client", runtime],
-                            "serde": [],
-                        }
-                    )
-                    failures = "\n".join(MODULE.violations(graph))
+                with self.subTest(product=product, target=target):
+                    graph = metadata({product: ["stack-client"], "stack-client": [target]})
                     self.assertIn(
-                        f"{name} transitively depends on Scheduling runtime package(s): {reached}",
-                        failures,
+                        f"registry-{product} transitively depends on Scheduling package(s): "
+                        f"{reached}",
+                        MODULE.violations(graph),
                     )
 
     def test_discovery_and_render_boundaries_are_checked_in_both_directions(self):

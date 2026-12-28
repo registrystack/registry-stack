@@ -187,7 +187,6 @@ pub mod auth {
     };
 }
 
-pub use registry_coordinator_client as coordinator;
 pub use registry_render_client as render;
 
 #[cfg(test)]

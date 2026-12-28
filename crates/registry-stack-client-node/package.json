@@ -16,8 +16,7 @@
     "casework",
     "messaging",
     "scheduling",
-    "render",
-    "coordinator"
+    "render"
   ],
   "publishConfig": {
     "access": "public",
@@ -40,10 +39,6 @@
       "types": "./render/client.d.ts",
       "default": "./render/client.js"
     },
-    "./coordinator": {
-      "types": "./coordinator/client.d.ts",
-      "default": "./coordinator/client.js"
-    },
     "./documents": {
       "types": "./documents/client.d.ts",
       "default": "./documents/client.js"
@@ -61,7 +56,6 @@
     "messaging",
     "scheduling",
     "render",
-    "coordinator",
     "documents"
   ],
   "engines": {

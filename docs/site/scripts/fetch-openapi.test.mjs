@@ -375,6 +375,8 @@ test('OID4VCI OpenAPI is published by the current docset and by release docsets 
   const evidenceOutput = join(root, 'openapi/registry-evidence.openapi.json');
   try {
     await mkdir(join(source, 'products/evidence/generated'), { recursive: true });
+    await mkdir(join(source, 'products/breg/generated/facility/generated'), { recursive: true });
+    await writeFile(join(source, bregPath), '{"info":{"version":"breg"}}\n');
     await mkdir(data, { recursive: true });
     await run('git', ['init', '--quiet', source]);
     await writeFile(join(source, evidencePath), '{"info":{"version":"evidence"}}\n');
@@ -415,7 +417,7 @@ test('OID4VCI OpenAPI is published by the current docset and by release docsets 
       return log;
     }
 
-    await fetch('latest');
+    assert.match(await fetch('latest'), /Fetched registry-breg OpenAPI spec at HEAD \(local\)/);
     assert.equal(JSON.parse(await readFile(output, 'utf8')).info.version, 'checkout');
     assert.equal(JSON.parse(await readFile(evidenceOutput, 'utf8')).info.version, 'evidence');
 

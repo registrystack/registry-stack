@@ -83,8 +83,8 @@ Use straight quotes in anything a reader might copy.
 
 | Context | Use |
 | --- | --- |
-| Formal product names | Base Registry Engine (BReg), Registry Evidence, Registry Casework, Registry Discovery, Registry Document Store, Registry Messaging, Registry Scheduling, Registry Coordinator, Registry Adapter, Registry Render and Registry Manifest |
-| Later mentions | BReg, Evidence, Casework, Discovery, the Document Store, Messaging, Scheduling, Coordinator, Adapter, Render and Manifest |
+| Formal product names | Base Registry Engine (BReg), Registry Evidence, Registry Casework, Registry Discovery, Registry Document Store, Registry Messaging, Registry Scheduling, Registry Flow, Registry Adapter, Registry Render and Registry Manifest |
+| Later mentions | BReg, Evidence, Casework, Discovery, the Document Store, Messaging, Scheduling, Flow, Adapter, Render and Manifest |
 | BReg terms | Use Record type, Record, Action, Plan, Proposal and ActionReceipt when naming the corresponding product concepts. |
 | Technical names | Use the spelling in the product, glossary or standard. Distinguish the executable from the product, for example `bregctl` and BReg. |
 
