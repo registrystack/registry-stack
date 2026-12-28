@@ -24,6 +24,7 @@ use std::{
 };
 
 mod assertion;
+mod dependencies;
 mod operations;
 mod source;
 use source::{Identity, Source};
