@@ -191,10 +191,52 @@ async fn reserve_business(
         }
     }
     identities.push((request.step.clone(), key.to_owned()));
-    // A fixed lock order also covers concurrent reversed pairs.
-    identities.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    reserve_claims(
+        tx,
+        request.run,
+        identities
+            .into_iter()
+            .map(|(step, key)| BusinessClaim {
+                provider,
+                action,
+                destination: &request.destination,
+                key,
+                step,
+            })
+            .collect(),
+    )
+    .await
+}
+
+/// The same owner, action and installed destination own each exclusive key
+/// across activations. Order all claims before taking any database locks.
+#[derive(Ord, PartialOrd, PartialEq, Eq)]
+struct BusinessClaim<'a> {
+    provider: &'a str,
+    action: &'a str,
+    destination: &'a str,
+    key: String,
+    step: String,
+}
+
+async fn reserve_claims(
+    tx: &Transaction<'_>,
+    run: Uuid,
+    mut claims: Vec<BusinessClaim<'_>>,
+) -> Result<bool> {
+    if claims.is_empty() {
+        return Ok(true);
+    }
+    claims.sort_unstable();
     tx.batch_execute("SAVEPOINT business_claims").await?;
-    for (step, key) in identities {
+    for BusinessClaim {
+        provider,
+        action,
+        destination,
+        key,
+        step,
+    } in claims
+    {
         let inserted = tx
             .execute(
                 "INSERT INTO flow_business_identities
@@ -203,14 +245,7 @@ async fn reserve_business(
                  FROM flow_exclusive_targets c JOIN flow_runs r USING(activation_id)
                  WHERE r.run_id=$2 AND r.trigger_id=c.trigger_id AND c.provider=$4
                     AND c.action=$5 AND c.destination=$6 ON CONFLICT DO NOTHING",
-                &[
-                    &key,
-                    &request.run,
-                    &step,
-                    &provider,
-                    &action,
-                    &request.destination,
-                ],
+                &[&key, &run, &step, &provider, &action, &destination],
             )
             .await?;
         if inserted == 1 {
@@ -221,14 +256,7 @@ async fn reserve_business(
                 "SELECT 1 FROM flow_business_identities
                  WHERE provider=$1 AND action=$2 AND destination=$3
                     AND key_digest=$4 AND run_id=$5 AND step=$6",
-                &[
-                    &provider,
-                    &action,
-                    &request.destination,
-                    &key,
-                    &request.run,
-                    &step,
-                ],
+                &[&provider, &action, &destination, &key, &run, &step],
             )
             .await?;
         if original.is_none() {
@@ -237,6 +265,8 @@ async fn reserve_business(
             return Ok(false);
         }
     }
+    tx.batch_execute("RELEASE SAVEPOINT business_claims")
+        .await?;
     Ok(true)
 }
 

@@ -744,7 +744,7 @@ impl Body {
     }
 }
 
-fn check_result<S: Copy + Into<TimedReviewResultStatus>>(
+pub(crate) fn check_result<S: Copy + Into<TimedReviewResultStatus>>(
     receipt: &ReviewAcceptance,
     result: &ReviewResult<S>,
 ) -> Result<()> {

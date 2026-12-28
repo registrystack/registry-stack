@@ -429,18 +429,43 @@ impl Flow {
                 receipt: digest(&e.get::<_, Value>("evidence"))?,
             };
         }
-        let Ok(change) = compiled.decide(
+        let change = match compiled.decide(
             &state,
             now.timestamp_millis().max(state.logical_time),
             event,
-        ) else {
-            return block(tx, ticket, "unverified-result").await;
+        ) {
+            Ok(change) => change,
+            Err(d) if d.code == "flow.exclusive.conflict" => {
+                return block(tx, ticket, "duplicate-business-key").await
+            }
+            Err(_) => return block(tx, ticket, "unverified-result").await,
         };
         let state = change.state;
         if state.stopping {
             suppress(&tx, run).await?;
         }
         tx.batch_execute("SAVEPOINT occurrence_intents").await?;
+        let mut claims = Vec::with_capacity(change.claims.len());
+        for (at, process, value) in change.claims {
+            let step = &compiled.processes[&process].steps[&at.step];
+            let op = compiled.operation(step).ok_or(Error::Incompatible)?;
+            let alias = step.reference.split_once('.').ok_or(Error::Invalid)?.0;
+            let binding = plan
+                .package()
+                .bindings
+                .get(&step.reference)
+                .ok_or(Error::Incompatible)?;
+            claims.push(BusinessClaim {
+                provider: &compiled.contracts[alias].provider,
+                action: op.settings.get("action").ok_or(Error::Invalid)?,
+                destination: &binding.destination,
+                key: digest(&value)?,
+                step: at.key().map_err(|_| Error::Invalid)?,
+            });
+        }
+        if !reserve_claims(&tx, run, claims).await? {
+            return block(tx, ticket, "duplicate-business-key").await;
+        }
         for intent in &change.intents {
             match freeze(&tx, row, plan, &state, intent).await {
                 Ok(()) => {}
@@ -714,9 +739,26 @@ impl Flow {
         .await?;
         tx.commit().await?;
         drop(client);
+        // Only a committed send reservation supplies the attempt number. It
+        // belongs to this dispatch, never to the frozen request or a lookup.
+        let mut invocation;
+        let observed_request = if handed
+            && binding.kind == Kind::Other
+            && matches!(
+                operation.activity,
+                registry_flow_core::Activity::CallExternal
+                    | registry_flow_core::Activity::HttpRequest
+            ) {
+            invocation = request.clone();
+            invocation.protected["dispatchAttempt"] = json!(attempts + 1);
+            &invocation
+        } else {
+            &request
+        };
         let observation = tokio::time::timeout(
             policy.attempt_timeout,
-            self.owner.observe(&request, mode, accepted.as_ref()),
+            self.owner
+                .observe(observed_request, mode, accepted.as_ref()),
         )
         .await
         .unwrap_or(Observation::Unknown);
