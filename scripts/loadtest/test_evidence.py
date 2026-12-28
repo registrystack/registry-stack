@@ -19,6 +19,41 @@ SPEC.loader.exec_module(evidence)
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_git_tree_is_bound_to_the_recorded_commit_and_preserves_dirty_state(self) -> None:
+        commit = "a" * 40
+        tree = "b" * 40
+        with mock.patch.object(evidence, "_command_output", side_effect=[commit, " M file", tree]) as run:
+            metadata = evidence._git_metadata(Path("repo"))
+        self.assertEqual(metadata, {"revision": commit, "tree": tree, "dirty": True})
+        self.assertEqual(run.call_args.args[0][-1], f"{commit}^{{tree}}")
+        with mock.patch.object(evidence, "_command_output", side_effect=[commit, "", None]):
+            with self.assertRaises(evidence.EvidenceError):
+                evidence._git_metadata(Path("repo"))
+
+    def test_iteration_latency_includes_all_requests_and_is_separate_per_scenario(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "samples.json"
+            points = [
+                ("http_req_duration", 4, "decisions"),
+                ("http_req_duration", 8, "decisions"),
+                ("iteration_duration", 17, "decisions"),
+                ("iteration_duration", 3, "inbox"),
+                ("iteration_duration", 7, "inbox"),
+                ("iteration_duration", 1000, None),
+                ("http_req_duration", 1, "legacy"),
+            ]
+            with path.open("w", encoding="utf-8") as samples:
+                for metric, value, scenario in points:
+                    tags = {"scenario": scenario} if scenario else {}
+                    data = {"value": value, "tags": tags}
+                    samples.write(json.dumps({"type": "Point", "metric": metric, "data": data}) + "\n")
+            phases = evidence._sample_summary(path)["phaseResults"]
+        self.assertEqual(set(phases), {"decisions", "inbox", "legacy"})
+        self.assertEqual(phases["decisions"]["latency"]["count"], 2)
+        self.assertEqual(phases["decisions"]["iterationLatency"]["p99Ms"], 17)
+        self.assertEqual(phases["inbox"]["iterationLatency"]["p50Ms"], 5)
+        self.assertIsNone(phases["legacy"]["iterationLatency"]["p99Ms"])
+
     def test_empty_db_wait_samples_do_not_claim_zero_waits(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "waits.jsonl"

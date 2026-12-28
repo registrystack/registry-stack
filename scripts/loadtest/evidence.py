@@ -90,7 +90,11 @@ def _git_metadata(repository: Path) -> dict[str, Any]:
     status = _command_output(["git", "-C", str(repository), "status", "--porcelain"])
     if not revision or status is None:
         raise EvidenceError(f"cannot resolve Git revision for {repository}")
-    return {"revision": revision, "dirty": bool(status)}
+    # Resolve the committed tree from that exact revision, even if HEAD moves.
+    tree = _command_output(["git", "-C", str(repository), "rev-parse", f"{revision}^{{tree}}"])
+    if not tree:
+        raise EvidenceError(f"cannot resolve Git tree for {repository}")
+    return {"revision": revision, "tree": tree, "dirty": bool(status)}
 
 
 def _parameters(values: Iterable[str]) -> dict[str, str]:
@@ -216,6 +220,7 @@ def _sample_seconds(value: Any) -> float | None:
 def _sample_summary(path: Path) -> dict[str, Any]:
     latencies: dict[str, list[float]] = defaultdict(list)
     phase_latencies: dict[str, list[float]] = defaultdict(list)
+    iteration_latencies: dict[str, list[float]] = defaultdict(list)
     phase_counts: dict[str, dict[str, int]] = defaultdict(
         lambda: {"operations": 0, "httpRequests": 0, "droppedOperations": 0, "failedRequests": 0, "timeouts504": 0}
     )
@@ -250,6 +255,10 @@ def _sample_summary(path: Path) -> dict[str, Any]:
                 value = float(data["value"])
                 latencies[str(tags.get("name", "unnamed"))].append(value)
                 phase_latencies[phase].append(value)
+            elif metric == "iteration_duration" and "scenario" in tags:
+                # A list with a continuation or a decision flow spans several
+                # requests. Keep the entire client iteration separate from HTTP.
+                iteration_latencies[phase].append(float(data["value"]))
             elif metric == "http_reqs":
                 count = int(float(data.get("value", 0)))
                 status = str(tags.get("status", "unknown"))
@@ -269,7 +278,7 @@ def _sample_summary(path: Path) -> dict[str, Any]:
             elif metric == "http_req_failed":
                 phase_counts[phase]["failedRequests"] += int(float(data.get("value", 0)))
     phases = {}
-    for name in sorted(set(phase_latencies) | set(phase_counts)):
+    for name in sorted(set(phase_latencies) | set(phase_counts) | set(iteration_latencies)):
         # The window runs from the first to the last completed operation, so a
         # phase with a single operation has no measurable rate.
         first, last = phase_windows.get(name, (0.0, 0.0))
@@ -281,6 +290,7 @@ def _sample_summary(path: Path) -> dict[str, Any]:
                 round(phase_counts[name]["operations"] / window_seconds, 3) if window_seconds > 0 else None
             ),
             "latency": _latency_summary(phase_latencies[name]),
+            "iterationLatency": _latency_summary(iteration_latencies[name]),
         }
     return {
         "operations": {name: _latency_summary(values) for name, values in sorted(latencies.items())},
