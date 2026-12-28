@@ -797,6 +797,11 @@ fn operations_require_exact_grants_and_a_separate_authenticated_participant() {
     op = serde_json::from_value(raw.clone()).unwrap();
     check_contract(&site, &op, "evidence.authority").unwrap();
     assert_eq!(scopes(&op), &["evidence:operate"]);
+    // A restart late in the original window must still allow lookup.
+    let mut existing = approved.clone();
+    existing["operations"]["availableUntil"] = json!(Utc::now().timestamp() + 40);
+    let draining: Config = serde_json::from_value(existing).unwrap();
+    check_contract(&draining, &op, "evidence.authority").unwrap();
     for (key, value) in [
         ("channel", json!("other")),
         ("expirySeconds", json!(301)),
@@ -892,13 +897,14 @@ async fn native_operation() {
         ));
     }
     let mode = match action {
-        "dispatch" | "lost" => Mode::Dispatch,
+        "dispatch" | "lost" | "draining" => Mode::Dispatch,
         "prevent" | "settle" => Mode::Close,
         _ => Mode::Lookup,
     };
     let observed = owner.observe(&req, mode, saved.as_ref()).await;
     let expected = value("expected");
     match observed {
+        Observation::Denied => assert_eq!(expected, "denied"),
         Observation::NoReceipt => assert_eq!(expected, "absent"),
         Observation::Accepted(a) => {
             assert_eq!(expected, "accepted");
