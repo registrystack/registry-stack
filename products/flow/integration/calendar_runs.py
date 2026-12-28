@@ -107,7 +107,7 @@ def installation(owners, endpoint, env, raw):
     assert worker == dict(client=WORKER, subject=WORKER, roles=[PROFILE])
     meta = owners.request("breg", "/v1/registry?accessProfile=inventory_case", "case-worker")[1]
     snapshot = register_runs.stocktaking_variants(meta)["snapshot"]
-    assert snapshot["register"]["collection"]["request"] == dict(kind="query", snapshot=True, equals={})
+    assert snapshot["register"]["collection"]["request"] == dict(type="query", snapshot=True, equals={})
     live = owners.request("breg", "/v1/registry?accessProfile=inventory_read", "read-worker")[1]
     [operation] = json.loads(raw)["operations"]["read"]
     assert live["id"] == operation["native"]["project"] == "inventory"
@@ -117,9 +117,6 @@ def installation(owners, endpoint, env, raw):
     grant = dict(hosted.grant(PROFILE, WORKER, "READ_TOKEN"), variants=[snapshot])
     register = dict(provider="breg.inventory", contractRef="secret:env/REGISTER_EXPORT", expectedDigest=digest(raw),
                     endpoint=endpoint, audience="urn:example:inventory", operations=dict(read=grant))
-    # Schedules and the tagged collection request use the same v1alpha2 envelope.
-    request = snapshot["register"]["collection"]["request"]
-    request["type"] = request.pop("kind")
     return dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                 kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
                 providers=dict(register=register), hooks={}, schedules=dict(monday_stock=dict(state="enabled")),

@@ -18,8 +18,6 @@ pub(crate) struct Variant {
     pub settings: Settings,
     pub register: Option<crate::register::Config>,
     pub human: Option<crate::human::Config>,
-    #[serde(default, deserialize_with = "crate::installation::selectors::optional")]
-    #[cfg_attr(feature = "schema", schemars(!default))]
     pub delivery: Option<crate::delivery::Config>,
     pub notification: Option<Notification>,
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -45,7 +43,7 @@ impl<'de> Deserialize<'de> for Variant {
             return Err(serde::de::Error::custom(
                 registry_platform_yaml::Invalid::expected(
                     "exactly one component for this variant",
-                    "Choose one of register, human, delivery or notification.",
+                    "Select one component supported by this installation version.",
                 ),
             ));
         }
@@ -160,6 +158,12 @@ impl Variant {
             + usize::from(self.human.is_some())
             + usize::from(self.delivery.is_some())
             + usize::from(self.notification.is_some())
+            + usize::from(self.external.is_some())
+            + usize::from(self.function.is_some())
+            + usize::from(self.direct_http.is_some())
+            + usize::from(self.adapter.is_some())
+            + usize::from(self.evidence.is_some())
+            + usize::from(self.commands.is_some())
             == 1
     }
 
@@ -201,24 +205,7 @@ impl Variant {
                 return false;
             }
         }
-        if [
-            self.register.is_some(),
-            self.human.is_some(),
-            self.delivery.is_some(),
-            self.notification.is_some(),
-            self.external.is_some(),
-            self.function.is_some(),
-            self.direct_http.is_some(),
-            self.adapter.is_some(),
-            self.evidence.is_some(),
-            self.commands.is_some(),
-        ]
-        .into_iter()
-        .filter(|v| *v)
-        .count()
-            != 1
-            || !self.matches_export(op)
-        {
+        if !self.has_one_component() || !self.matches_export(op) {
             return false;
         }
         match op.activity {
@@ -417,7 +404,7 @@ fn test_collection_identity() {
         "source":"licensing","registryRevision": op.native.as_ref().unwrap().revision,
         "collection":{"recordType":"site","route":"sites","dataset":"licensing","output":"sites",
         "status":"current","identity":"site","version":"version","fields":{"name":"name"},
-        "request":{"kind":"relationship","sourceRecordType":"licence","sourceRoute":"licences",
+        "request":{"type":"relationship","sourceRecordType":"licence","sourceRoute":"licences",
         "path":"sites","route":"sites","from":"licence"},"maximumItems":2,
         "maximumBytes":32768,"maximumPages":1,"pageSize":2}}});
     let matches = |v| serde_json::from_value::<Variant>(v).unwrap().accepts(op);

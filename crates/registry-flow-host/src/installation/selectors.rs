@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer};
 use std::{cell::Cell, path::Path};
 
 thread_local! {
-    static USE_TYPE: Cell<bool> = const { Cell::new(false) };
+    static EXTENDED_SETTLEMENT: Cell<bool> = const { Cell::new(false) };
 }
 
 type Loaded = Result<cfg::LoadedRuntimeConfig<Installation>, cfg::RuntimeConfigError>;
@@ -41,10 +41,10 @@ pub(super) fn decode(
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            USE_TYPE.set(self.0);
+            EXTENDED_SETTLEMENT.set(self.0);
         }
     }
-    let _restore = Restore(USE_TYPE.replace(current));
+    let _restore = Restore(EXTENDED_SETTLEMENT.replace(current));
     read(loader)
 }
 
@@ -56,43 +56,9 @@ where
     T: Deserialize<'de>,
     Typed<T>: Deserialize<'de>,
 {
-    if USE_TYPE.get() {
+    if EXTENDED_SETTLEMENT.get() {
         Typed::<T>::deserialize(de).map(|selection| selection.0)
     } else {
         T::deserialize(de)
     }
 }
-
-pub(crate) fn optional<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-    Typed<T>: Deserialize<'de>,
-{
-    if USE_TYPE.get() {
-        Option::<Typed<T>>::deserialize(de).map(|value| value.map(|selection| selection.0))
-    } else {
-        Option::<T>::deserialize(de)
-    }
-}
-
-// Derive the platform reader's external enum visitor from the same fields as
-// the original enum. Its legacy decoder and delivery pin serializer stay intact.
-macro_rules! versioned {
-    ($(#[$attr:meta])* $vis:vis enum $model:ident { $($fields:tt)* }) => {
-        $(#[$attr])* $vis enum $model { $($fields)* }
-        const _: () = {
-            type Target = $model;
-            #[derive(::serde::Deserialize)]
-            #[serde(remote = "Target", deny_unknown_fields, rename_all = "kebab-case", rename_all_fields = "camelCase")]
-            enum Members { $($fields)* }
-            impl $crate::installation::selectors::Typed<Target> {
-                fn deserialize<'de, D: ::serde::Deserializer<'de>>(de: D) -> ::std::result::Result<Self, D::Error> {
-                    Members::deserialize(de).map(Self)
-                }
-            }
-            registry_platform_yaml::tagged_union!($crate::installation::selectors::Typed<Target>);
-        };
-    };
-}
-pub(crate) use versioned;

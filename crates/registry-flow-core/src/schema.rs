@@ -361,21 +361,6 @@ fn document<T: JsonSchema>(
                 .retain(|key| key != "sources" && key != "localOutputs");
             v["$defs"]["Comparison"]["properties"]["previousDigest"] =
                 json!({"$ref":"#/$defs/Digest"});
-            // The original report exposes these names with underscores.
-            let each = &mut v["$defs"]["Local"]["oneOf"][1]["properties"]["each"];
-            for (legacy, published) in [
-                ("maximum_items", "maximumItems"),
-                ("maximum_bytes", "maximumBytes"),
-            ] {
-                let fields = each["properties"].as_object_mut().unwrap();
-                let field = fields.remove(legacy).unwrap();
-                fields.insert(published.into(), field);
-                for key in each["required"].as_array_mut().unwrap() {
-                    if key == legacy {
-                        *key = json!(published);
-                    }
-                }
-            }
         }
     }
     if version == V2 && name == "mapping" {

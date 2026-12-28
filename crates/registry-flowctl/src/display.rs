@@ -67,44 +67,30 @@ pub(super) fn diagnostic(out: &mut impl Write, d: &Diagnostic) -> io::Result<()>
 
 pub(super) fn examples(
     out: &mut impl Write,
-    traces: &serde_json::Map<String, Value>,
+    body: &Value,
     diagnostics: &[Diagnostic],
 ) -> io::Result<()> {
-    // A failed simulation can have several findings or no trace.
-    let failed = diagnostics
-        .iter()
-        .flat_map(|d| &d.examples)
-        .collect::<BTreeSet<_>>();
-    let mut passed = 0;
-    for (file, progress) in traces {
-        let status = if failed.contains(file) {
-            " (failed)"
-        } else {
-            passed += 1;
-            ""
-        };
-        writeln!(
-            out,
-            "{file} (simulated) → {}{status}",
-            progress["end"].as_str().unwrap_or("waiting")
-        )?;
-    }
-    for file in &failed {
-        if !traces.contains_key(*file) {
-            writeln!(out, "{file} (simulated) → failed")?;
+    if let Some(results) = body["simulation"]["results"].as_array() {
+        for entry in results {
+            let file = entry["file"].as_str().unwrap_or_default();
+            if let Some(end) = entry["end"].as_str() {
+                writeln!(out, "{file} (simulated) → {end}")?;
+            } else {
+                let reason = entry["diagnostics"][0]
+                    .as_u64()
+                    .and_then(|i| diagnostics.get(i as usize))
+                    .map(|d| d.message.as_str())
+                    .unwrap_or("See the example diagnostics.");
+                writeln!(out, "{file} (simulation failed) {reason}")?;
+            }
+            if let Some(lines) = body["trace"][file].as_array() {
+                for line in lines.iter().filter_map(Value::as_str) {
+                    writeln!(out, "  {line}")?;
+                }
+            }
         }
     }
-    let failed = failed.len();
-    let run = passed + failed;
-    let simulation = if run == 0 {
-        "No examples simulated"
-    } else {
-        "Examples simulated locally"
-    };
-    writeln!(
-        out,
-        "{simulation}. {run} run, {passed} passed, {failed} failed. No external calls."
-    )
+    Ok(())
 }
 
 pub(super) fn summary(out: &mut impl Write, report: &Value) -> io::Result<()> {
@@ -504,7 +490,10 @@ mod tests {
 
     #[test]
     fn multiple_mismatches_count_as_one_failed_example() {
-        let traces = json!({"a.json": {"end": "received"}, "b.json": {"end": "received"}});
+        let report = json!({"simulation": {"results": [
+            {"file":"a.json","end":"received"},
+            {"file":"b.json","diagnostics":[0,1]}
+        ]}});
         let mut mismatch = Diagnostic::from(registry_platform_yaml::Diagnostic::error(
             "flow.example.mismatch",
             "",
@@ -513,14 +502,18 @@ mod tests {
         ));
         mismatch.examples.push("b.json".into());
         let mut out = Vec::new();
-        examples(
-            &mut out,
-            traces.as_object().unwrap(),
-            &[mismatch.clone(), mismatch],
-        )
-        .unwrap();
+        examples(&mut out, &report, &[mismatch.clone(), mismatch]).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("2 run, 1 passed, 1 failed"), "{text}");
+        assert_eq!(
+            text.matches("a.json (simulated) → received").count(),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("b.json (simulation failed)").count(),
+            1,
+            "{text}"
+        );
     }
 
     #[test]

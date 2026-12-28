@@ -55,7 +55,7 @@ def check_snapshot(expected, output, evidence):
 def collection():
     return dict(recordType="building", route="buildings", dataset="licensing", output="buildings",
                 status="current", identity="building", version="version", fields=dict(name="name", exits="exits"),
-                request=dict(kind="query", snapshot=True, equals=dict(licenceId="licence")),
+                request=dict(type="query", snapshot=True, equals=dict(licenceId="licence")),
                 maximumItems=3, maximumPages=3, pageSize=1, maximumBytes=32768)
 
 
@@ -200,7 +200,7 @@ def install(args, root, stack):
     original = query.copy()
     for change in (dict(fields=dict(name="name", exits="licenceId")),
                    dict(request=dict(query["request"], snapshot=False)),
-                   dict(request=dict(kind="relationship", sourceRecordType="licence", sourceRoute="licences",
+                   dict(request=dict(type="relationship", sourceRecordType="licence", sourceRoute="licences",
                                      path="buildings", route="buildings", **{"from": "licence"}))):
         query.update(change)
         write(path, config)

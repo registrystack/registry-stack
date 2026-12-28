@@ -222,6 +222,7 @@ fn owner(cfg: &Config, b: &Binding, port: u16, token: &str) -> Result<Arc<dyn Ow
             token: Arc::new(StaticToken::new(token).unwrap()),
             peer: PeerPolicy::AcceptDevelopmentPeer,
             database: None,
+            proposed: true,
             resolver: Arc::new(registry_platform_config::SecretResolver::disabled()),
             connections: &Default::default(),
         },

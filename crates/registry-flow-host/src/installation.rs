@@ -715,41 +715,9 @@ fn component_schemas(defs: &mut serde_json::Value) {
     ] {
         for choice in defs[owner]["oneOf"].as_array_mut().unwrap() {
             type_maps(choice);
-            let tag = choice["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("kind")
-                .unwrap();
-            choice["properties"]["type"] = tag;
-            for key in choice["required"].as_array_mut().unwrap() {
-                if key == "kind" {
-                    *key = json!("type");
-                }
-            }
         }
     }
     // Settings name the provider's exported members, including camelCase keys.
     defs["Variant"]["properties"]["settings"]["propertyNames"] =
         json!({"$ref":"#/$defs/ExternalId"});
-
-    // Optional selectors allow omission. A selected member must match the
-    // concrete, closed component, never the null branch of its declaration.
-    for owner in ["Variant", "RegisterConfig"] {
-        let mut choices = defs[owner]["oneOf"].take();
-        for choice in choices.as_array_mut().unwrap() {
-            let Some(fields) = choice.get_mut("properties") else {
-                continue;
-            };
-            for (name, selection) in fields.as_object_mut().unwrap() {
-                *selection = defs[owner]["properties"][name]["anyOf"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|schema| schema.get("$ref").is_some())
-                    .expect("component reference")
-                    .clone();
-            }
-        }
-        defs[owner]["oneOf"] = choices;
-    }
 }

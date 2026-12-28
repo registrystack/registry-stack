@@ -543,6 +543,7 @@ impl Site {
                             .transpose()?,
                         peer: PeerPolicy::from_posture(self.posture.posture),
                         database,
+                        proposed,
                         resolver: self.resolver.clone(),
                         connections: &connections,
                     };

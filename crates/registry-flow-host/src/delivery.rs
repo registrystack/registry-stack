@@ -83,7 +83,6 @@ impl Config {
     }
 }
 
-crate::installation::selectors::versioned! {
 #[derive(Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "DeliveryConfig", !remote, tag = "type"))]
@@ -119,14 +118,13 @@ pub enum Config {
         access: Option<Access>,
     },
 }
-}
 
 registry_platform_yaml::tagged_union!(Config);
 
 impl Config {
     // The reviewed flow-delivery-v2 pin uses "kind" independently of the
     // operator file's discriminator. Keep the complete serialized variant.
-    fn pin_value(&self) -> Result<Value> {
+    pub(crate) fn pin_value(&self) -> Result<Value> {
         let Value::Object(entries) = Config::serialize(self, serde_json::value::Serializer)? else {
             return Err(Error::Invalid);
         };

@@ -625,13 +625,33 @@ impl FlowExample {
                 continue;
             };
             let at = &b.step;
-            if ordered && (a.step != b.step || a.operation != b.operation || a.policy != b.policy
-                || a.initiator != b.initiator || a.deadline_seconds != b.deadline_seconds) {
-                errors.push(difference(
-                    &format!("{at}.call"), None, None, false,
-                    Some((format!("/expect/calls/{i}/{}", if a.step != b.step {"step"} else if a.operation != b.operation {"operation"} else if a.policy != b.policy {"policy"} else if a.initiator != b.initiator {"initiator"} else {"deadlineSeconds"}),format!("Call {} to {} at {at} differs from the expected call.", i+1,b.operation))),
-                ));
-                break;
+            if ordered {
+                if let Some((field, _)) = [
+                    ("step", a.step != b.step),
+                    ("operation", a.operation != b.operation),
+                    ("policy", a.policy != b.policy),
+                    ("initiator", a.initiator != b.initiator),
+                    ("deadlineSeconds", a.deadline_seconds != b.deadline_seconds),
+                ]
+                .into_iter()
+                .find(|(_, differs)| *differs)
+                {
+                    errors.push(difference(
+                        &format!("{at}.call"),
+                        None,
+                        None,
+                        false,
+                        Some((
+                            format!("/expect/calls/{i}/{field}"),
+                            format!(
+                                "Call {} to {} at {at} differs in {field}.",
+                                i + 1,
+                                b.operation
+                            ),
+                        )),
+                    ));
+                    break;
+                }
             }
             if a.step != b.step {
                 errors.push(difference(

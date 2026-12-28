@@ -52,7 +52,7 @@
         },
         "expiryHours": {
           "format": "uint32",
-          "maximum": 87600,
+          "maximum": 720,
           "minimum": 1,
           "type": "integer"
         },
@@ -2067,41 +2067,21 @@
       "additionalProperties": false,
       "oneOf": [
         {
-          "properties": {
-            "read": {
-              "$ref": "#/$defs/RegisterRead"
-            }
-          },
           "required": [
             "read"
           ]
         },
         {
-          "properties": {
-            "action": {
-              "$ref": "#/$defs/RegisterAction"
-            }
-          },
           "required": [
             "action"
           ]
         },
         {
-          "properties": {
-            "collection": {
-              "$ref": "#/$defs/RegisterCollection"
-            }
-          },
           "required": [
             "collection"
           ]
         },
         {
-          "properties": {
-            "proposal": {
-              "$ref": "#/$defs/RegisterProposal"
-            }
-          },
           "required": [
             "proposal"
           ]
@@ -2109,44 +2089,16 @@
       ],
       "properties": {
         "action": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RegisterAction"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/RegisterAction"
         },
         "collection": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RegisterCollection"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/RegisterCollection"
         },
         "proposal": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RegisterProposal"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/RegisterProposal"
         },
         "read": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RegisterRead"
-            },
-            {
-              "type": "null"
-            }
-          ],
+          "$ref": "#/$defs/RegisterRead",
           "description": "Select exactly one operation. An omitted operation grants nothing."
         },
         "registryRevision": {
@@ -2764,41 +2716,21 @@
       "additionalProperties": false,
       "oneOf": [
         {
-          "properties": {
-            "register": {
-              "$ref": "#/$defs/RegisterConfig"
-            }
-          },
           "required": [
             "register"
           ]
         },
         {
-          "properties": {
-            "human": {
-              "$ref": "#/$defs/HumanConfig"
-            }
-          },
           "required": [
             "human"
           ]
         },
         {
-          "properties": {
-            "delivery": {
-              "$ref": "#/$defs/DeliveryConfig"
-            }
-          },
           "required": [
             "delivery"
           ]
         },
         {
-          "properties": {
-            "notification": {
-              "$ref": "#/$defs/Notification"
-            }
-          },
           "required": [
             "notification"
           ]
@@ -2842,14 +2774,7 @@
           "$ref": "#/$defs/ProposalBinding"
         },
         "delivery": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DeliveryConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/DeliveryConfig"
         },
         "directHttp": {
           "$ref": "#/$defs/DirectHttp"
@@ -2864,34 +2789,13 @@
           "$ref": "#/$defs/Function"
         },
         "human": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/HumanConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/HumanConfig"
         },
         "notification": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Notification"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/Notification"
         },
         "register": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RegisterConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/RegisterConfig"
         },
         "settings": {
           "additionalProperties": {

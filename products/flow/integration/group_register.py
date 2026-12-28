@@ -60,7 +60,7 @@ def sites_variant(meta):
     """The Flow worker reads one bounded relationship through its existing read grant."""
     if meta["id"] != "licensing":
         raise ValueError("unexpected register")
-    request = dict(kind="relationship", sourceRecordType="licence", sourceRoute="licences",
+    request = dict(type="relationship", sourceRecordType="licence", sourceRoute="licences",
                    path="sites", route="sites", **{"from": "licence"})
     sites = dict(recordType="site", route="sites", dataset="licensing", output="sites", status="current",
                  identity="site", version="version", fields=dict(name="name"), request=request,

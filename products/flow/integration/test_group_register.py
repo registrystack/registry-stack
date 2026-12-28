@@ -76,7 +76,7 @@ class RegisterDefinition(unittest.TestCase):
             recordType="site", route="sites", dataset="licensing", output="sites", status="current",
             identity="site", version="version", fields=dict(name="name"), maximumItems=2,
             maximumBytes=32768, maximumPages=1, pageSize=2, request={
-                "kind": "relationship", "sourceRecordType": "licence", "sourceRoute": "licences",
+                "type": "relationship", "sourceRecordType": "licence", "sourceRoute": "licences",
                 "path": "sites", "route": "sites", "from": "licence"}))
         with self.assertRaises(ValueError):
             group.sites_variant(dict(meta, id="other"))

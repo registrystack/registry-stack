@@ -170,7 +170,7 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
         }
     }
     if non_regular {
-        project_manifest(&files)?;
+        project_manifest(&files, true)?;
         return Err(error());
     }
     Ok(files)
@@ -466,26 +466,16 @@ fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
     std::str::from_utf8(data).map_err(|_| vec![file_error(name)])
 }
 
-fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Errors> {
-    let bytes = files.get(ROOT).ok_or_else(|| vec![file_error(ROOT)])?;
-    let decoded = decode::<FlowProject>(ROOT, bytes, &PROJECT_FORMAT).map_err(|mut errors| {
-        // The schema closes these mappings to LocalId keys. Serde reports a
-        // rejected map key as an invalid value, unlike a rejected struct key.
-        for error in &mut errors {
-            let Some((parent, key)) = error.path.rsplit_once('/') else {
-                continue;
-            };
-            if error.code == "config.invalid-value"
-                && matches!(parent, "/processes" | "/connections" | "/copies")
-                && !local(key)
-            {
-                error.finding.code = "config.unknown-key".into();
-            }
-        }
-        errors
-    })?;
+fn project_manifest(
+    files: &Index<Vec<u8>>,
+    non_regular: bool,
+) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
+    let bytes = files.get(ROOT).ok_or_else(|| unavailable(ROOT))?;
+    let (decoded, composition) = manifest(bytes)?;
     for (id, process) in &decoded.value.processes {
-        if !named(&process.file, "processes/", ".bpmn") || !files.contains_key(&process.file) {
+        if !named(&process.file, "processes/", ".bpmn")
+            || non_regular && !files.contains_key(&process.file)
+        {
             return Err(vec![decoded.document.diagnostic_at_value(
                 Severity::Error,
                 "config.invalid-value",
@@ -495,7 +485,7 @@ fn project_manifest(files: &Index<Vec<u8>>) -> Result<Decoded<FlowProject>, Erro
             ).into()]);
         }
     }
-    Ok(decoded)
+    Ok((decoded, composition))
 }
 
 pub(crate) const fn project_version(format: FormatSpec<'static>) -> ApiVersion<'static> {
@@ -549,7 +539,26 @@ pub(crate) fn manifest(
         .map_err(report)?;
     let (value, composition) = match document.envelope().api_version.as_deref() {
         Some(name) if name == versions[0].name => {
-            (project_manifest(&files)?.value, None)
+            (
+                document.decode::<FlowProject>().map_err(|report_in| {
+                    let mut errors = report(report_in);
+                    // The schema closes these mappings to LocalId keys. Serde reports a
+                    // rejected map key as an invalid value, unlike a rejected struct key.
+                    for error in &mut errors {
+                        let Some((parent, key)) = error.path.rsplit_once('/') else {
+                            continue;
+                        };
+                        if error.code == "config.invalid-value"
+                            && matches!(parent, "/processes" | "/connections" | "/copies")
+                            && !local(key)
+                        {
+                            error.finding.code = "config.unknown-key".into();
+                        }
+                    }
+                    errors
+                })?,
+                None,
+            )
         }
         Some(name) if name == versions[1].name => {
             let value = document.decode::<crate::ProjectV2>().map_err(report)?;
@@ -650,8 +659,7 @@ pub(crate) fn load_analyzed(
     {
         return Err(fail());
     }
-    let root = files.get(ROOT).ok_or_else(|| unavailable(ROOT))?;
-    let (decoded, composition) = manifest(root)?;
+    let (decoded, composition) = project_manifest(&files, false)?;
     let v2 = composition.is_some();
     let manifest = decoded.value;
     let mut consumed = BTreeSet::from([ROOT.to_string()]);

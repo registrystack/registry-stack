@@ -25,8 +25,8 @@ import licensing
 import proposal_address as address
 from proposal_address import ACTION, HANDLE, PROCESS, REGISTER, SETTINGS, WORKER
 import upgrade
-from admission import check_admission
-from issuance_evidence import replay, replay_listener
+from admission import check_admission, replay_event
+from issuance_evidence import replay_listener
 from projects import read, write
 from receiver import wait_for
 
@@ -377,7 +377,7 @@ def exercise(args):
             assert wait["proof"]["effectDigest"] == submitted["effectDigest"] and wait["proof"]["current"]
             revised = check_command(rows["revise"], submitted, handle, binding, draft=True)
             receipt(service, returned, "revise", rows["revise"])
-            replay(service, host, reference, admission)
+            replay_event(service, host, reference, admission)
             assert host.status(admission)["receipt"] == terminal["receipt"]
             assert address.effects(ledger, admission, plan, activation) == rows
         check_owners(service, submitted, revised, request, ask, content.encode())

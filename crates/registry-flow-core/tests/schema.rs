@@ -18,6 +18,7 @@ fn report_uses_shared_digests_and_the_same_collection_keys_as_the_cli() {
         maximum_bytes: 4096,
         columns: Default::default(),
         projections: Default::default(),
+        calculations: Default::default(),
     };
     let value = serde_json::to_value(map).unwrap();
     let each = schema["$defs"]["Local"]["oneOf"]
@@ -211,7 +212,7 @@ fn ordered_examples_accept_checked_occurrence_paths_and_require_payload_objects(
     }
     let v1: Value = serde_json::from_slice(&docs["example.schema.json"]).unwrap();
     assert_eq!(
-        v1["$defs"]["Expectation"]["properties"]["rule"]["propertyNames"]["$ref"],
+        v1["$defs"]["Expectation"]["properties"]["rule"]["propertyNames"]["anyOf"][0]["$ref"],
         "#/$defs/LocalId"
     );
 }

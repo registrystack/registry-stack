@@ -122,7 +122,9 @@ fn successor(
             && result.submission_digest == previous.submission_digest
             && result.subject == previous.subject,
     )?;
-    config.project(&result)?;
+    // Changes requested releases only the signed outcome. There are no
+    // reviewer fields to grant or forward into a successor request.
+    config.project(&result, &registry_flow_core::Fields::new())?;
     Ok(())
 }
 

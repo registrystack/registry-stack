@@ -3,7 +3,7 @@
 //! eligibility, grant or route selection rules.
 mod target;
 
-use super::{report_limits, Action, Diagnostic, Finding, Project};
+use super::{Action, Diagnostic, Finding, Project};
 use registry_flow_core::{
     authoring,
     simulation::{empty_diagnostic, Simulation, Status},
@@ -167,7 +167,6 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
     }
     body["plan"] = json!(p.plan);
     body["objects"] = json!(p.objects());
-    report_limits(body);
     body["examples"] = json!(r.examples);
     for entry in &simulation.results {
         if let Some(progress) = body["examples"].get_mut(&entry.file) {

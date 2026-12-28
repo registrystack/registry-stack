@@ -4,7 +4,7 @@ use registry_review_protocol::{work_submission_digest, ReviewWorkSubmission};
 use uuid::Uuid;
 
 fn config() -> (Value, Value) {
-    let conf = json!({"kind":"message","transport":"sms-reports","directory":{
+    let conf = json!({"type":"message","transport":"sms-reports","directory":{
         "entriesRef":"secret:file/readers","entriesDigest":digest(&"readers").unwrap()},
         "data":{"instructions":"reason"}});
     let op = json!({

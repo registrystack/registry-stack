@@ -29,39 +29,6 @@ fn parent_or_here(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-// Keep the original plan serializer byte-compatible with approved packages.
-// Only the v1alpha2 report publishes camelCase names for these two limits.
-fn report_limits(body: &mut Value) {
-    fn normalize(step: &mut Value) {
-        if let Some(fields) = step
-            .pointer_mut("/local/each")
-            .and_then(Value::as_object_mut)
-        {
-            for (legacy, published) in [
-                ("maximum_items", "maximumItems"),
-                ("maximum_bytes", "maximumBytes"),
-            ] {
-                if let Some(value) = fields.remove(legacy) {
-                    fields.insert(published.into(), value);
-                }
-            }
-        }
-    }
-    if let Some(processes) = body
-        .pointer_mut("/plan/processes")
-        .and_then(Value::as_object_mut)
-    {
-        for process in processes.values_mut() {
-            if let Some(steps) = process["steps"].as_object_mut() {
-                steps.values_mut().for_each(normalize);
-            }
-        }
-    }
-    if let Some(objects) = body["objects"].as_object_mut() {
-        objects.values_mut().for_each(normalize);
-    }
-}
-
 fn procedure(action: Procedure, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
     body["apiVersion"] = json!(ID_V2);
     match action {
@@ -258,26 +225,7 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
             display::review(&mut out, &body["review"])?;
         }
     }
-    if let Some(results) = body["simulation"]["results"].as_array() {
-        for entry in results {
-            let file = entry["file"].as_str().unwrap_or_default();
-            if let Some(end) = entry["end"].as_str() {
-                writeln!(out, "{file} (simulated) → {end}")?;
-            } else {
-                let reason = entry["diagnostics"][0]
-                    .as_u64()
-                    .and_then(|i| diagnostics.get(i as usize))
-                    .map(|d| d.message.as_str())
-                    .unwrap_or("See the example diagnostics.");
-                writeln!(out, "{file} (simulation failed) {reason}")?;
-            }
-            if let Some(lines) = body["trace"][file].as_array() {
-                for line in lines.iter().filter_map(Value::as_str) {
-                    writeln!(out, "  {line}")?;
-                }
-            }
-        }
-    }
+    display::examples(&mut out, body, diagnostics)?;
     if let Some(changed) = body["export"]["changed"].as_bool() {
         writeln!(out, "Provider export changed {changed}")?;
         if let Some(keys) = body["export"]["changedOperations"].as_array() {

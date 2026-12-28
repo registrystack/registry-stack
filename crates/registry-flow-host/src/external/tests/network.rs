@@ -209,6 +209,7 @@ fn fixture(
                 .then(|| token.clone() as Arc<dyn TokenProvider>),
             peer: PeerPolicy::RefuseDevelopmentPeer,
             database: None,
+            proposed: true,
             resolver: Arc::new(resolver),
             connections: &connections,
         },

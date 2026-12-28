@@ -541,6 +541,7 @@ fn only_a_checked_by_key_decision_can_return_and_never_its_receipt_or_result() {
 
 #[test]
 fn returned_decision_releases_only_the_original_outcome_time_and_selected_public_reason() {
+    let outputs = registry_flow_core::Fields::new();
     let (mut config, _) = returning();
     let request = body("inspect", None);
     let receipt = acceptance(&config, &request);
@@ -563,16 +564,16 @@ fn returned_decision_releases_only_the_original_outcome_time_and_selected_public
         .insert("corrections".parse().unwrap(), "raw".parse().unwrap());
     let mut expected = json!({"status":"changes-requested","response":"revise",
         "answeredAt":"2026-03-15T10:00:45Z","message":"Confirm the date."});
-    assert_eq!(config.project(&result).unwrap(), expected);
+    assert_eq!(config.project(&result, &outputs).unwrap(), expected);
     config.public_reason = None;
     expected.as_object_mut().unwrap().remove("message");
-    assert_eq!(config.project(&result).unwrap(), expected);
+    assert_eq!(config.project(&result, &outputs).unwrap(), expected);
     result.outcome = Some("pass".into());
-    assert!(config.project(&result).is_err());
+    assert!(config.project(&result, &outputs).is_err());
     result.status = ReviewResultStatus::Approved;
     result.result = None;
     assert_eq!(
-        config.project(&result).unwrap()["approval"],
+        config.project(&result, &outputs).unwrap()["approval"],
         json!(result.result_id)
     );
 }

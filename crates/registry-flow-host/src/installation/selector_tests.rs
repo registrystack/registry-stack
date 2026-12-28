@@ -38,10 +38,10 @@ fn read(envelope: cfg::RuntimeEnvelope, text: &str) -> Result<(), cfg::RuntimeCo
 
 #[test]
 fn selectors_follow_the_checked_installation_version_even_after_a_failure() {
-    let prior = fixture(ENVELOPE, "kind");
+    let prior = fixture(ENVELOPE, "type");
     let current = fixture(ENVELOPE_V2, "type");
     read(ENVELOPE, &prior).unwrap();
-    assert!(read(ENVELOPE, &fixture(ENVELOPE, "type")).is_err());
+    assert!(read(ENVELOPE, &fixture(ENVELOPE, "kind")).is_err());
     assert!(read(ENVELOPE_V2, &fixture(ENVELOPE_V2, "kind")).is_err());
     read(ENVELOPE, &prior).unwrap();
     read(ENVELOPE_V2, &current).unwrap();
@@ -79,7 +79,7 @@ fn nested_or_interrupted_reads_restore_the_outer_version() {
     let current = cfg::RuntimeConfigLoader::new_without_posture(ENVELOPE_V2);
     let prior = cfg::RuntimeConfigLoader::new_without_posture(ENVELOPE);
     decode(&current, |reader| {
-        read(ENVELOPE, &fixture(ENVELOPE, "kind"))?;
+        read(ENVELOPE, &fixture(ENVELOPE, "type"))?;
         assert!(std::panic::catch_unwind(|| {
             let _ = decode(&prior, |_| panic!("interrupted read"));
         })
@@ -110,8 +110,10 @@ fn published_installations_still_decode_as_typed_documents() {
 
 #[test]
 fn legacy_delivery_pins_keep_their_serialized_form() {
-    let doc: Value = serde_json::from_str(&fixture(ENVELOPE, "kind")).unwrap();
+    let doc: Value = serde_json::from_str(&fixture(ENVELOPE, "type")).unwrap();
     let raw = &doc["providers"]["test"]["operations"]["work"]["variants"][0]["delivery"];
     let pin: crate::delivery::Config = serde_json::from_value(raw.clone()).unwrap();
-    assert_eq!(serde_json::to_value(pin).unwrap(), *raw);
+    let mut expected = raw.clone();
+    expected["kind"] = expected.as_object_mut().unwrap().remove("type").unwrap();
+    assert_eq!(pin.pin_value().unwrap(), expected);
 }

@@ -916,6 +916,23 @@
     "Diagnostic": {
       "additionalProperties": false,
       "description": "One problem, in the shape every checking command reports (CFG-DIAG-1).\n\nMessages name keys, paths, accepted values, bounds, and the expected\nenvelope without repeating rejected scalar values (CFG-SEC-3). Warning\nacceptance metadata separately identifies the resource and carries the\nproject's deliberately authored reason.",
+      "else": {
+        "properties": {
+          "affected": false,
+          "counterexample": false,
+          "examples": false,
+          "field": false,
+          "file": false,
+          "objectId": false
+        }
+      },
+      "if": {
+        "properties": {
+          "code": {
+            "pattern": "^flow[.]"
+          }
+        }
+      },
       "properties": {
         "acceptedReason": {
           "description": "The project's reason for accepting this advisory warning.",
@@ -988,12 +1005,16 @@
         "code",
         "path",
         "message",
-        "suggestedAction",
-        "objectId",
-        "field",
-        "file",
-        "examples"
+        "suggestedAction"
       ],
+      "then": {
+        "required": [
+          "objectId",
+          "field",
+          "file",
+          "examples"
+        ]
+      },
       "type": "object"
     },
     "Digest": {

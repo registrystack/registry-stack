@@ -59,7 +59,7 @@ class Nested(unittest.TestCase):
 
     def test_snapshot_is_complete_and_filtered_by_the_filing(self):
         query = nested.collection()
-        self.assertEqual(query["request"], dict(kind="query", snapshot=True, equals={"licenceId": "licence"}))
+        self.assertEqual(query["request"], dict(type="query", snapshot=True, equals={"licenceId": "licence"}))
         self.assertEqual(query["fields"], dict(name="name", exits="exits"))
         self.assertEqual((query["pageSize"], query["maximumPages"], query["maximumItems"]), (1, 3, 3))
 

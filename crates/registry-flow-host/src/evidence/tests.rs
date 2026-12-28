@@ -573,6 +573,7 @@ async fn native_evidence() {
                 token: token.clone(),
                 peer: PeerPolicy::AcceptDevelopmentPeer,
                 database: None,
+                proposed: true,
                 resolver: Arc::new(
                     SecretResolver::new([SecretProvider::File], path.parent().unwrap()).unwrap(),
                 ),
@@ -860,6 +861,7 @@ async fn native_operation() {
             token: Arc::new(StaticToken::new(value("token")).unwrap()),
             peer: PeerPolicy::AcceptDevelopmentPeer,
             database: None,
+            proposed: true,
             resolver: Arc::new(SecretResolver::new([SecretProvider::File], &root).unwrap()),
             connections: &BTreeMap::new(),
         },

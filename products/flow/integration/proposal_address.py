@@ -20,8 +20,8 @@ import hosted
 import issuance_runs
 import licensing
 import upgrade
-from admission import check_admission
-from issuance_evidence import replay, replay_listener
+from admission import check_admission, replay_event
+from issuance_evidence import replay_listener
 from projects import PRODUCTS, bind_hook, closed, read, write
 from receiver import wait_for
 
@@ -621,7 +621,7 @@ def hosted_change(service, case, submitted, host, ledger, plan, activation, admi
         message = host.output(terminal)["message"]
         rows = effects(ledger, admission, plan, activation)
         assert all(rows[step]["key"] == effect["key"] for step, effect in prior.items())
-        replay(service, host, reference, admission)
+        replay_event(service, host, reference, admission)
         assert host.status(admission)["receipt"] == terminal["receipt"]
         assert effects(ledger, admission, plan, activation) == rows
         check_outcome(service, case, submitted, ready, item, rows, plan["bindingRevision"], message, ledger)
@@ -675,7 +675,7 @@ def exercise(args, case):
         if args.owner_control:
             owner_control(service, case, submitted)
             with upgrade.worker(host, plan):
-                replay(service, host, reference, admission)
+                replay_event(service, host, reference, admission)
                 assert host.status(admission)["receipt"] == terminal["receipt"]
                 assert effects(ledger, admission, plan, activation) == current
             print("Installed current projection and signed replay passed. No hosted Proposal wait or Apply tested.")
