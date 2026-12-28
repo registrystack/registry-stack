@@ -1,16 +1,22 @@
 # Registry Coordinator
 
-Use Registry Coordinator when your institution needs a reviewed sequence of calls to continue
-across durable waits, outages, and worker restarts. One optional Rust service executes finite
-workflows with a checked return path for application corrections. PostgreSQL stores encrypted progress and prepared commands. Receiving products
-retain authority and ownership of every effect.
+Registry Coordinator will be removed before Registry Stack 1.0.
+[Registry Flow](../flow/README.md) takes its place in the [1.0 compatibility promise](../../docs/site/src/content/docs/reference/api-stability.mdx).
+Flow's current formats, HTTP API and clients remain experimental.
 
-The [Coordinator overview](https://docs.registrystack.org/start/coordinator/) defines the
-boundary; [Deploy Registry Coordinator](https://docs.registrystack.org/operate/coordinator/) covers
-installation, custody, activation, and recovery.
-Coordinator is one of the six products the Registry Stack 1.0 compatibility promise covers: the
-workflow model, run API, and `coordinator` client namespace. Before 1.0, use one source version's
-binaries, packages and configuration together.
+If you run Coordinator, keep the binaries, packages and configuration from the same
+source version together. [Protect open cases](../../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#protect-open-coordinator-cases-before-upgrading)
+before replacing a database. Flow cannot resume a Coordinator run.
+
+Coordinator runs reviewed sequences of calls across waits, outages and worker restarts.
+It supports a checked return path for application corrections.
+PostgreSQL stores encrypted progress and prepared commands.
+Receiving products retain authority and ownership of every effect.
+
+The Coordinator guides below cover v0.62.0.
+For another release, select that version in the documentation.
+The [Coordinator overview](https://docs.registrystack.org/v/0.62.0/start/coordinator/) explains what the service does.
+[Deploy Registry Coordinator](https://docs.registrystack.org/v/0.62.0/operate/coordinator/) covers installation, custody, activation and recovery.
 
 Start a new installation in an unused PostgreSQL namespace. The first `apply`
 creates protected state schema 11 and records the activation in one transaction.
@@ -25,7 +31,7 @@ Numbered releases publish the `coordinator` and `coordinatorctl` binaries for Li
 arm64 and macOS arm64 with their installer, and the `coordinator` namespace of the unified Node.js
 and Python client packages, from v0.44.0. The container image joins numbered releases from v0.52.0.
 Install the verified release assets as the
-[deployment guide](https://docs.registrystack.org/operate/coordinator/#install-and-package)
+[deployment guide](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#install-and-package)
 describes. To build the service, operator CLI, client, and bindings from source instead, follow the
 same guide and the client crate instructions.
 To [verify a published release with the reviewed notice workflow](examples/reviewed-notice/verify-release.md),
@@ -77,7 +83,7 @@ Run `coordinatorctl author COPY --draft` with the path to your copy.
 Start with **Application submitted**, choose **Request a decision on the application**
 and select the office. Connect only **Permit approved** to **Check whether the fee is paid**.
 Decide who follows up if the wait expires. Casework can still have an open task.
-Check the [policy and routes](https://docs.registrystack.org/reference/coordinator-configuration/#activities)
+Check the [policy and routes](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#activities)
 before using the procedure. Recording a decision leaves the register unchanged.
 
 To let an owner write a question for an office, with instructions and answers
@@ -120,7 +126,7 @@ From a Registry Stack source checkout, run each command through
 Init accepts a new or empty directory. The starter
 contains `workflow.yaml`, `functions.rhai`, `runtime.yaml`, starter fixtures under `fixtures/`, and a `.gitignore`
 for local `.coordinator/` state.
-[Author a Coordinator workflow](https://docs.registrystack.org/configure/coordinator/) covers the
+[Author a Coordinator workflow](https://docs.registrystack.org/v/0.62.0/configure/coordinator/) covers the
 project, its mappings, waits, and checks.
 
 ## Start from a maintained project
@@ -183,7 +189,7 @@ project, its mappings, waits, and checks.
 
 ## Exchange a procedure with another modeller
 
-Use the [supported BPMN 2.0 profile](https://docs.registrystack.org/reference/coordinator-configuration/#bpmn-procedures).
+Use the [supported BPMN 2.0 profile](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#bpmn-procedures).
 A project has one executable process in `procedure.bpmn`. Sequence flows,
 conditions and timers determine the routes. Keep the matching `workflow.yaml`,
 operation contracts, local releases, examples and any Transform sources together.
@@ -217,10 +223,10 @@ coordinatorctl types ./my-follow-up --language python --output ./follow_up.py
 ```
 
 Package refuses existing output and failing scenarios. The deployment guide covers
-[the package digest, activation, and access profiles](https://docs.registrystack.org/operate/coordinator/#apply-and-start),
-[run recovery](https://docs.registrystack.org/operate/coordinator/#recover-a-run), and
-[backup and restore](https://docs.registrystack.org/operate/coordinator/#back-up-and-restore).
-[Registry Coordinator configuration reference](https://docs.registrystack.org/reference/coordinator-configuration/)
+[the package digest, activation, and access profiles](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#apply-and-start),
+[run recovery](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run), and
+[backup and restore](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#back-up-and-restore).
+[Registry Coordinator configuration reference](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/)
 lists the file contracts and connections.
 
 ## Monitor outstanding work

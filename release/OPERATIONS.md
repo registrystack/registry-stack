@@ -18,12 +18,15 @@ its source because the nightly version marker makes the bytes distinct.
 
 ## Independent Discovery tooling, deferred until after 1.0
 
-Registry Stack 1.0 is one Stack cut: the six promised products (Base Registry
-Engine, Evidence, Casework, Coordinator, Discovery, and Manifest, as listed in the
-[API stability promise](../docs/site/src/content/docs/reference/api-stability.mdx))
-graduate together under the Stack version and `vMAJOR.MINOR.PATCH` tag. Keep Discovery
-on that release train through 1.0. The independent-unit machinery below is
-retained for a later pilot; it is not the 1.0 publication path.
+Registry Stack 1.0 covers Base Registry Engine, Evidence, Casework, Flow,
+Discovery and Manifest under one Stack version and `vMAJOR.MINOR.PATCH` tag.
+Flow replaces Coordinator before 1.0. Check the
+[API stability promise](../docs/site/src/content/docs/reference/api-stability.mdx)
+for the scope of coverage. Flow's current formats, HTTP API and clients remain
+experimental. For a Beta release, use that version's release roster.
+
+Keep Discovery on the Stack release train through 1.0.
+The independent-unit tooling below is for a later pilot.
 
 When that pilot is activated, the same candidate and publication transaction
 with `--unit discovery` can publish Discovery separately. Discovery and

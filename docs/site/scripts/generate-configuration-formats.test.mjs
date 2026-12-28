@@ -130,7 +130,7 @@ test('lists experimental Registry Flow files for operators and authors without g
   ]);
 });
 
-test('publishes Coordinator formats with their stability and check commands', async () => {
+test('keeps Coordinator checks available without promising its formats at 1.0', async () => {
   const document = await buildConfigurationFormats();
   const coordinator = document.products.find((product) => product.id === 'coordinator');
   assert.equal(coordinator.checkPage, 'reference/configuration-files');
@@ -138,12 +138,12 @@ test('publishes Coordinator formats with their stability and check commands', as
   const checkProject = 'coordinatorctl check <project>';
   const author = 'coordinatorctl author <project>';
   assert.deepEqual(coordinator.formats.map(({ id, stability, check }) => [id, stability, check]), [
-    ['coordinator/project', 'promised', checkProject],
-    ['coordinator/runtime', 'promised', 'coordinatorctl check --runtime-config <file>'],
+    ['coordinator/project', 'unpromised', checkProject],
+    ['coordinator/runtime', 'unpromised', 'coordinatorctl check --runtime-config <file>'],
     ['coordinator/dependencies', 'experimental', author],
     ['coordinator/pack', 'experimental', author],
     ['coordinator/service', 'experimental', author],
-    ['coordinator/fixture', 'promised', checkProject],
+    ['coordinator/fixture', 'unpromised', checkProject],
   ]);
   for (const format of coordinator.formats) {
     const name = format.id.split('/')[1];
