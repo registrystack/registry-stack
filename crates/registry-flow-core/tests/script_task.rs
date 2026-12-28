@@ -319,9 +319,14 @@ fn callable_import_carries_only_the_reviewed_script_and_transitive_requirement()
           <flow:input name="excused" from="attendance.excused"/>
         </extensionElements>
       </callActivity>
+      <task id="accounted"><extensionElements><flow:prepare>
+        <flow:input name="days" from="assess.credited"/>
+        <flow:project name="days" from="days"/>
+      </flow:prepare></extensionElements></task>
       <endEvent id="done"/>
       <sequenceFlow id="entered" sourceRef="attendance" targetRef="assess"/>
-      <sequenceFlow id="finished" sourceRef="assess" targetRef="done"/>
+      <sequenceFlow id="returned" sourceRef="assess" targetRef="accounted"/>
+      <sequenceFlow id="finished" sourceRef="accounted" targetRef="done"/>
     </process></definitions>"#
         )
         .into_bytes(),
@@ -342,7 +347,8 @@ fn callable_import_carries_only_the_reviewed_script_and_transitive_requirement()
         .plan
         .decide(&waiting.state, 1000, Stimulus::Wake)
         .unwrap();
-    assert_eq!(done.state.progress.values["assess.credited"], 21);
+    assert_eq!(done.state.progress.end.as_deref(), Some("done"));
+    assert_eq!(done.state.progress.values["accounted.days"], 21);
     assert!(done.intents.is_empty() && waiting.intents.is_empty());
     files.get_mut(vendor).unwrap().push(b' ');
     assert!(load_sources(files).is_err());
