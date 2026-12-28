@@ -2889,11 +2889,9 @@ fn service_role_generation_requires_owning_facts_and_admission() {
 }
 
 #[test]
-fn coordinator_function_deployment_checks_for_a_client_per_project() {
+fn retired_function_caller_is_refused_before_projecting_identity() {
     let refusal = machine_service_deployment(
         |_, service, _| {
-            service["products"] =
-                json!({"coordinator": {"projects": {"notices": {"path": "notices"}}}});
             service["functions"]["draft-notice"]["callers"]["coordinator"] = json!({});
         },
         |_, _| {},
@@ -2901,8 +2899,8 @@ fn coordinator_function_deployment_checks_for_a_client_per_project() {
     .unwrap_err();
     let report = refusal.report().expect("positioned deployment refusal");
     assert!(report.diagnostics().iter().any(|diagnostic| diagnostic.code
-        == "identity.deployment.coordinator-client-required"
-        && diagnostic.message.contains("notices")));
+        == "config.removed-key"
+        && diagnostic.path == "/functions/draft-notice/callers/coordinator"));
 }
 
 #[test]
@@ -2942,12 +2940,8 @@ fn identity_deployment_reserves_the_default_caller_id_for_named_only_functions()
 #[test]
 fn function_deployment_refuses_ambiguous_callers_and_unsafe_bindings() {
     let cases = [
-        "duplicate-coordinator-client",
-        "unknown-coordinator-project",
-        "function-caller-overlap",
         "function-client-id-collision",
         "function-audience-collision",
-        "function-client-role",
         "invalid-public-origin",
         "public-origin-mismatch",
         "public-origin-required",
@@ -2956,25 +2950,7 @@ fn function_deployment_refuses_ambiguous_callers_and_unsafe_bindings() {
     for finding in cases {
         let refusal = machine_service_deployment(
             |deployment, service, fixture| {
-                let coordinator = |service: &mut Value| {
-                    service["products"] =
-                        json!({"coordinator": {"projects": {"notices": {"path": "notices"}}}});
-                    service["functions"]["draft-notice"]["callers"]["coordinator"] = json!({});
-                };
                 match finding {
-                    "duplicate-coordinator-client" => {
-                        coordinator(service);
-                        deployment["clients"][0]["coordinatorProject"] = json!("notices");
-                        deployment["clients"][1]["coordinatorProject"] = json!("notices");
-                    }
-                    "unknown-coordinator-project" => {
-                        coordinator(service);
-                        deployment["clients"][1]["coordinatorProject"] = json!("unknown");
-                    }
-                    "function-caller-overlap" => {
-                        coordinator(service);
-                        deployment["clients"][0]["coordinatorProject"] = json!("notices");
-                    }
                     "function-client-id-collision" => {
                         deployment["clients"][0]["id"] = json!("permits-functions-caller")
                     }
@@ -2982,10 +2958,6 @@ fn function_deployment_refuses_ambiguous_callers_and_unsafe_bindings() {
                         fixture.facts[0].1 = fixture.facts[0]
                             .1
                             .replace("urn:breg:example", "urn:registry:service:permits:functions")
-                    }
-                    "function-client-role" => {
-                        coordinator(service);
-                        deployment["clients"][2]["coordinatorProject"] = json!("notices");
                     }
                     "invalid-public-origin" => {
                         deployment["publicOrigin"] = json!("https://portal.example.test/path")
@@ -3029,83 +3001,6 @@ fn function_deployment_refuses_ambiguous_callers_and_unsafe_bindings() {
         };
         assert!(matches, "{finding}: {refusal}");
     }
-}
-
-#[test]
-fn coordinator_only_function_deployment_projects_service_actor_kind() {
-    let mut facts = facts_file::IdentityFacts::new(
-        "coordinator",
-        "https://issuer.example.test",
-        "urn:example:coordinator",
-        facts_file::Admission::Clients(vec!["run-producer".to_owned()]),
-    );
-    facts.access_profiles.push(AccessProfile {
-        id: "start".to_owned(),
-        requester_clients: None,
-        scopes: vec!["coordinator:start".to_owned()],
-        purposes: Vec::new(),
-        exchange: None,
-        selected_by: BTreeMap::new(),
-        actor_kind: None,
-        required_claims: Vec::new(),
-        admitted_actor_kinds: Vec::new(),
-        refused_claims: Vec::new(),
-    });
-    let facts = facts.to_yaml().unwrap();
-    let deployment = br#"{
-      "apiVersion":"id.registrystack.org/formats/platform/identity-deployment/v1",
-      "kind":"PlatformIdentityDeployment",
-      "organizationUnit":{"handle":"default","name":"Registry"},
-      "publicOrigin":"https://portal.example.test",
-      "clients":[{"id":"coordinator-functions","coordinatorProject":"notices",
-                  "publicJwksFile":"coordinator.jwks.json"}]
-    }"#;
-    let service = br#"{
-      "apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1",
-      "kind":"RStackService",
-      "service":{"publicService":"permits","manifest":"manifest.yaml"},
-      "products":{"coordinator":{"projects":{"notices":{"path":"notices"}}}},
-      "roles":{"producer":{"actorKind":"service","accessProfiles":{"coordinator":["start"]}}},
-      "functions":{
-        "draft-notice":{"callers":{"coordinator":{}}},
-        "send-reminder":{"callers":{"coordinator":{}}},
-        "staff-only":{"callers":{"page":{}}}
-      }
-    }"#;
-    let jwks = BTreeMap::from([(
-        "coordinator.jwks.json".to_owned(),
-        fixture("keys/case-portal.jwks.json").into_bytes(),
-    )]);
-    let generated = generate(&Inputs {
-        deployment: Source {
-            label: "identity-deployment.yaml",
-            bytes: deployment,
-        },
-        service: Source {
-            label: "service.yaml",
-            bytes: service,
-        },
-        facts: &[Source {
-            label: "coordinator-facts.yaml",
-            bytes: facts.as_bytes(),
-        }],
-        public_jwks: &jwks,
-    })
-    .unwrap();
-    let agent = agent_for(&generated, "coordinator-functions");
-    assert_eq!(
-        grants_for(&resources(&generated), &agent["id"]),
-        BTreeMap::from([(
-            "urn:registry:service:permits:functions",
-            json!(["function:draft-notice", "function:send-reminder"])
-        )])
-    );
-    assert_eq!(agent["attributes"][ACTOR_KIND], "service");
-    assert_eq!(
-        agent["inboundAuthConfig"][0]["config"]["token"]["accessToken"]["clientConfig"]
-            ["attributes"],
-        json!([ACTOR_KIND])
-    );
 }
 
 #[test]

@@ -13,8 +13,9 @@ Follow the [build and qualification instructions](README.md#build-and-check-the-
 The [launcher](deployment.py) needs Python 3.11 or later on Unix and the compact inspector, whichever layout you choose.
 The default `compact` layout runs all the declared products, including Evidence, in one process.
 Name `--layout isolated` to keep Evidence in a process of its own, so that code in another product cannot reach its signing access.
-You can also run the individual servers directly. Only Functions need Node.
-A version manager's Node shim on your path works, and the plan records the digest of the Node executable behind it.
+You can also run the individual servers directly.
+This launcher accepts only services without functions. For a service with functions,
+run the Functions host separately and use the [compact binary](README.md#what-decides-which-products-run) directly.
 
 For your own test service, prepare the native packages, apply migrations and activate the products first.
 Keep the checkout, binaries and inputs trusted and read-only throughout review and execution.
@@ -27,10 +28,10 @@ python3 "$lab/deployment.py" plan --development "$service" --binaries "$bins" \
   --runtimes "$runtime_dir" --layout split
 ```
 
-The [inspector](README.md#what-decides-which-products-run) checks the inventory, packages, workflow bindings, listeners and audit destinations without `dev.yaml`.
+The [inspector](README.md#what-decides-which-products-run) checks the inventory, packages, listeners and audit destinations without `dev.yaml`.
 For other directory layouts, replace `--runtimes` with repeated `--runtime PRODUCT /absolute/runtime.yaml` arguments.
 
-Review the project names, addresses, executable and package digests, placement and optional Functions host.
+Review the project names, addresses, executable and package digests, and placement.
 Set `approved` to the top-level `digest` you accepted.
 If anything changes, inspect the new plan before accepting it.
 
@@ -56,24 +57,6 @@ These advisory locks cover the same files on one host.
 A copied runtime, direct product startup or another machine can bypass them.
 They provide no database fencing.
 The socket check releases its sockets before the servers bind, so a bind race can still abort startup after other workers have started.
-
-### Include a Registry Function
-
-The supported test case is the [permit digest](../../products/platform/examples/service-previews/permit-review/functions/digest-application).
-It allows only Coordinator calls and grants no product access to the handler.
-Follow the [Node 24 setup](README.md#run-a-registry-function-alongside-the-five).
-Declare the function in `service.yaml` and prepare Coordinator's `digester` connection with a fixed loopback URL and a private `hostKeyRef`.
-The planner includes the checked bundle and host hashes.
-It refuses unrecognised handlers and grants.
-Run `--unit functions` separately for independent restarts.
-Pass the same disposable development key through a private stdin pipe and close the pipe without a trailing newline.
-Use no command-line argument or environment variable for the key.
-
-The Functions test uses a direct development connection.
-Production calls still require the existing gateway and Session controls in the [reference deployment](../../deploy/examples/business-registration/README.md).
-The digest lets a local operator detect a changed plan.
-It gives no signature, secret-version guarantee or isolation between processes sharing a user account.
-Keep production signing authority out of this launcher.
 
 ## Build and test a minimal image offline
 
@@ -121,7 +104,7 @@ uv run --frozen --project "$lab" python "$lab/image_size.py" --binaries "$bins"
 ```
 
 The test runs on a private loopback network with no published ports.
-It checks authenticated replies from all five products, an incorrect caller, a Coordinator read through BReg and a signed Evidence answer across placements.
+It checks authenticated replies from all four products, an incorrect caller, a scoped BReg read and a signed Evidence answer across placements.
 The fixture alone mounts PostgreSQL data.
 Each candidate uses the fixture account and shares the synthetic service tree, including test credentials.
 This verifies the entrypoint and service behavior. Qualify credential isolation separately.

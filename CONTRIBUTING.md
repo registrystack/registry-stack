@@ -98,10 +98,8 @@ The ui group also runs public functions, and the probes group runs Session
 probes and the offline DHIS2 export. The unfiltered command still runs the full source
 suite, and release smoke still uses the delivered examples.
 
-The reference host backs up one shared process and restores it on three
-runners. `REFERENCE_RECOVERY` names the part that each one runs, and
-`run-reviewed-notice.sh` runs all of them when it is not set. Put a step of the
-online drill behind `in_part` only when the other part does not need it.
+The reference host exercises BReg and Casework with the shared binaries.
+The Casework image check also verifies recovery after the service runtime stops.
 
 The tutorial jobs share one runner. Its tests run once, in the Tutorial runner
 tests job, whenever one of those jobs is selected.
@@ -162,12 +160,7 @@ wrong.
 ### Jobs and shared suites
 
 Two jobs share a suite only when each runs tests the other cannot. The
-Coordinator PostgreSQL job runs the database tests of the library and the
-procedure drafts, and the package tests run the rest. Other parts of that job
-run the office journeys against a built Casework and Messaging, the reviewed
-register journeys and the action and event journeys against a built Base
-Registry Engine, and the recovery scripts, which need PostgreSQL programs of
-the server's version. The Casework PostgreSQL job leaves the schema checks to
+The Casework PostgreSQL job leaves the schema checks to
 the Casework package tests whenever CI selects them. The Base Registry Engine
 contracts lane likewise leaves the test targets of its contract check to the
 package tests, which run every target with the schema feature on. Name every
@@ -524,7 +517,7 @@ Keep changes focused on the owning area:
 
 Private planning, release evidence that is not already public, credentials,
 hosted deployment details, and internal review notes do not belong in this
-repository. BReg, Casework, Coordinator, Documents, Evidence, Messaging,
+repository. BReg, Casework, Documents, Evidence, Messaging,
 Render, and Scheduling each publish a security model page on the docs site
 (for example [BReg](https://docs.registrystack.org/security/breg/)): trust
 boundaries, operator obligations, and accepted residuals. Other products

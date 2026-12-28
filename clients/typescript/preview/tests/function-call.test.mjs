@@ -147,7 +147,7 @@ async function functionRun(t, {
   const internal = await startCallListener({ passes, log })
   t.after(() => internal.close())
   const host = await startFunctionHost(new Map(Object.entries(handlers)), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(),
+    authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(),
     machineFunctions: new Set(Object.keys(machine?.functions ?? {})), functionTimeouts, log,
   })
   t.after(() => host.close())
@@ -1709,28 +1709,21 @@ test('the page invoker calls a function through the gateway, and tries a busy ca
   assert.equal(answer.idempotencyKey, sent[0][1])
 })
 
-test('a Coordinator call to the function host carries no pass and names its own caller and time left', async t => {
+test('the host refuses direct bearer calls even with forged call headers', async t => {
   const seen = []
   const host = await startFunctionHost(new Map([['publish', request => {
     seen.push(Object.fromEntries(request.headers))
     return new Response(null, { status: 204 })
   }]]), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(['publish']), machineFunctions: new Set(['publish']), log: () => {},
+    authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(['publish']), machineFunctions: new Set(['publish']), log: () => {},
   })
   t.after(() => host.close())
   const forged = Object.fromEntries([...Object.values(functionCallHeaders), 'Registry-Call-Round'].map(name => [name, 'forged']))
   const answer = await fetch(host.origin + '/functions/publish/sub', {
     method: 'DELETE', headers: { ...forged, authorization: 'Bearer ' + hostKey },
   })
-  assert.equal(answer.status, 204)
-  const [headers] = seen
-  assert.equal(headers.authorization, undefined)
-  assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-')).sort(),
-    [functionCallHeaders.caller, functionCallHeaders.id, functionCallHeaders.timeout].sort())
-  assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator' })
-  assert.match(headers[functionCallHeaders.id], callIdShape)
-  assert.match(headers.traceparent, new RegExp('^00-' + headers[functionCallHeaders.id] + '-[0-9a-f]{16}-01$', 'u'))
-  assert.equal(headers[functionCallHeaders.timeout], '10000')
+  assert.equal(answer.status, 401)
+  assert.deepEqual(seen, [])
 })
 
 test('the function host compares its key by fixed-size digests, whatever length is presented', t => {
@@ -1747,7 +1740,7 @@ test('the function host compares its key by fixed-size digests, whatever length 
   })
   const authorize = functionHostAuthorizer(hostKey)
   const request = headers => new Request('http://127.0.0.1/functions/publish', { headers })
-  assert.equal(authorize(request({ authorization: 'Bearer ' + hostKey })), 'coordinator')
+  assert.equal(authorize(request({ authorization: 'Bearer ' + hostKey })), false)
   assert.equal(authorize(request({ authorization: 'Bearer short' })), false)
   assert.equal(authorize(request({ authorization: 'Bearer ' + hostKey + '-longer' })), false)
   assert.equal(authorize(request({})), false)
@@ -1763,11 +1756,13 @@ test('the function host answers a handler that fails or runs past its deadline, 
     ['slow', () => delay(300).then(() => new Response('late'))],
     ['patient', () => delay(300).then(() => new Response('in time'))],
   ]), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['broken', 'slow', 'patient']),
+    authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(), machineFunctions: new Set(['broken', 'slow', 'patient']),
     functionTimeouts: { slow: 100 }, log: message => logs.push(message),
   })
   t.after(() => host.close())
-  const call = name => fetch(host.origin + '/functions/' + name, { method: 'POST', headers: { authorization: 'Bearer ' + hostKey } })
+  const call = name => fetch(host.origin + '/functions/' + name, { method: 'POST', headers: {
+    'x-registry-preview-function': hostKey, 'registry-call-id': newCallId(),
+  } })
   assert.equal((await call('broken')).status, 500)
   assert.equal((await call('slow')).status, 504)
   // Each function has its own timeout, and one without a declared timeout has the default.
@@ -1806,7 +1801,7 @@ test('the gateway and the host refuse a function timeout they would not run at',
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   const host = functionTimeouts => startFunctionHost(new Map([['who', () => new Response(null)]]), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(), functionTimeouts,
+    authorize: functionHostAuthorizer(hostKey), machineOnly: new Set(), machineFunctions: new Set(), functionTimeouts,
   })
   const gateway = functionTimeouts => startPreviewGateway({
     origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
@@ -1837,12 +1832,12 @@ test('the gateway transport allows the longest function budget and keeps a tight
   for (const { functionTimeouts, functionLimits } of [
     {},
     { functionTimeouts: { page: 60_000 } },
-    { functionTimeouts: { page: 60_000, workflow: 900_000 } },
-    { functionTimeouts: { page: 1000, workflow: 60_000 }, functionLimits: { page: streamLimits(30, 120) } },
+    { functionTimeouts: { page: 60_000, publish: 900_000 } },
+    { functionTimeouts: { page: 1000, publish: 60_000 }, functionLimits: { page: streamLimits(30, 120) } },
   ]) {
     const gateway = await startPreviewGateway({
       port: 0, application: 'http://127.0.0.1:9', publicDirectory: root,
-      preview: { page: '/', functions: ['page'], coordinatorFunctions: ['workflow'], actors: { officer: {} } },
+      preview: { page: '/', functions: ['page'], machineOnlyFunctions: ['publish'], actors: { officer: {} } },
       functionLimits, ...signedInOfficer(), functionTimeouts,
     })
     await gateway.close()

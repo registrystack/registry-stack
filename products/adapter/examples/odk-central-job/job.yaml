@@ -26,7 +26,7 @@
 apiVersion: id.registrystack.org/formats/adapter/job/v1alpha1
 kind: AdapterJob
 job:
-  id: odk-central-submissions-example
+  id: odk-central-proposals-example
   version: "1"
 source:
   pack:
@@ -35,13 +35,18 @@ source:
     digest: sha256:5aed8640633d2b2e8cb9cccfca63bef75b593a3e245efafa6e81131f4215d9b0
   route: odk-submissions
 destination:
-  type: signed-coordinator-event
-  binding: submissions-workflow
-  workflow: register-household
-  trigger: submission-received
-  source: urn:registry-adapter:job:odk-central-submissions-example
-  eventType: org.openspp.registry.household-submitted.v1
-  dataSchema: urn:registry-adapter:schema:household-submitted:v1
+  type: direct-breg
+  binding: household-registry
+  accessProfile: ingestion
+  action: register-household
+  mode: proposal
+  mapping:
+    file: register-household.rhai
+    entrypoint: map_submission
+    digest: sha256:94db21803b5e61576d91e97ae76b509f7d9cfc09cec952ec599d99d76fbabd00
+  receiptRetentionDays: 7
+# The example submits a BReg Proposal for review. Each source row must
+# match the Action input types in the job-owned mapping.
 # The projection names members every submission entity carries: the
 # OData key, a top-level answer, and an answer inside a group.
 projection:

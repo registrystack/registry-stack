@@ -339,7 +339,7 @@ class LintTest(ChartTest):
 
 
 class ServiceRuntimeTest(ChartTest):
-    PRODUCTS = ("breg", "casework", "coordinator", "messaging", "evidence")
+    PRODUCTS = ("breg", "casework", "messaging", "evidence")
     IMAGE = "registry.example/service-runtime"
     DECLARATION = "c" * 64
 
@@ -1199,6 +1199,11 @@ class ExtensionTest(ChartTest):
 
 
 class SchemaRefusalTest(ChartTest):
+    def test_retired_workloads_and_routes_are_refused(self):
+        self.assert_refused(["--set", "coordinator.enabled=false"], "coordinator")
+        self.assert_refused(["--set-json", 'session.upstreams=[{"cluster":"workflow","listenPort":8510,"target":"coordinator"}]'],
+                            "target")
+
     """Each refusal names the values path and the rule that failed."""
 
     def test_digests_must_be_sha256(self):
@@ -2301,7 +2306,7 @@ class FunctionsConnectionsTest(ChartTest):
 
     PROVISION_NAME = "pilot-registry-stack-functions-provision-001"
     PRODUCTS = (FIXTURE, WORKFLOW, DOCUMENTS)
-    INACTIVE = NO_SERVE + ["--set", "coordinator.serve=false,messaging.serve=false,documents.serve=false"]
+    INACTIVE = NO_SERVE + ["--set", "messaging.serve=false,documents.serve=false"]
 
     def operation_docs(self, args=None, values=(ONE_HOST,)):
         docs = render(provision_args() if args is None else args, FUNCTIONS_JOB, values=values)
@@ -2485,7 +2490,7 @@ class FunctionsConnectionsTest(ChartTest):
 
     def test_provisioning_job_uses_the_first_enabled_product_image_and_tool(self):
         args = self.INACTIVE + provision_args()
-        for product, digit in (("breg", "a"), ("casework", "e"), ("coordinator", "8"),
+        for product, digit in (("breg", "a"), ("casework", "e"),
                                ("messaging", "4"), ("documents", "6")):
             with self.subTest(product=product):
                 settings = {
@@ -2842,123 +2847,6 @@ class OneHostTest(ChartTest):
         )
         self.assertEqual([(p["name"], p["containerPort"]) for p in relay["ports"]],
                          [("http", 8080), ("health", 8081)])
-
-    def test_coordinator_route_uses_loopback_and_scoped_network_policy(self):
-        # Helm replaces a list passed with --set, so supply the whole list.
-        upstreams = [
-            {"cluster": "registry", "listenPort": 8100, "target": "breg"},
-            {"cluster": "pages", "listenPort": 8200, "target": "pages"},
-            {"cluster": "functions", "listenPort": 8300, "target": "functions"},
-            {"cluster": "workflows", "listenPort": 8510, "target": "coordinator"},
-        ]
-        args = [
-            "--set", "coordinator.ingress.enabled=false",
-            "--set-json", "session.upstreams=" + json.dumps(upstreams),
-        ]
-        values = (FIXTURE, WORKFLOW, ONE_HOST)
-        docs = render(args, values=values)
-        coordinator = "pilot-registry-stack-coordinator"
-        session = named(docs, "Deployment", self.SESSION)
-        routes = relay_routes(relay_config(container(session, "relay")))
-        self.assertEqual(routes[("127.0.0.1", 8510)], (coordinator + self.SVC, 8108))
-        self.assertNotIn(("0.0.0.0", 8510), routes)
-        ingress = named(docs, "NetworkPolicy", coordinator)["spec"]["ingress"]
-        self.assertIn({"podSelector": self.selector("session")}, ingress[0]["from"])
-        self.assertEqual(rule_port_numbers(ingress[0]), {8108})
-        egress = named(docs, "NetworkPolicy", self.SESSION)["spec"]["egress"]
-        self.assertIn({
-            "to": [{"podSelector": self.selector("coordinator")}],
-            "ports": [{"protocol": "TCP", "port": 8108}],
-        }, egress)
-        refused = helm_template(args + ["--set", "coordinator.serve=false"], values=values)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("targets coordinator, which this release does not serve", refused.stderr)
-
-    def test_an_unrouted_coordinator_changes_only_the_policies_of_products_it_calls(self):
-        # A project that serves Coordinator but routes no Session upstream to
-        # it renders every other component exactly as a project without
-        # Coordinator does: the route alone opens Session to Coordinator.
-        # The products Coordinator calls admit it as a client whatever Session
-        # routes, so exactly their NetworkPolicies differ.
-        values = (FIXTURE, WORKFLOW, ONE_HOST)
-        base = ["--set", "coordinator.ingress.enabled=false"]
-        called = {("NetworkPolicy", f"pilot-registry-stack-{product}")
-                  for product in ("breg", "casework", "messaging")}
-
-        def others(args):
-            result = helm_template(base + args, values=values)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            documents = {}
-            for text in result.stdout.split("\n---\n"):
-                kind = re.search(r"^kind: (\S+)$", text, re.MULTILINE)
-                name = re.search(r"^metadata:\n(?:  .*\n)*?  name: (\S+)$", text, re.MULTILINE)
-                if kind is None or name is None or "coordinator" in name.group(1):
-                    continue
-                self.assertNotIn((kind.group(1), name.group(1)), documents)
-                documents[(kind.group(1), name.group(1))] = text
-            return documents
-
-        unrouted = others([])
-        absent = others(["--set", "coordinator.enabled=false", "--set", "coordinator.serve=false"])
-        self.assertIn(("Deployment", self.SESSION), unrouted)
-        self.assertEqual(sorted(unrouted), sorted(absent))
-        changed = {key for key, text in unrouted.items() if text != absent[key]}
-        self.assertEqual(changed, called)
-        docs = render(base, values=values)
-
-        def admitted(name):
-            policy = named(docs, "NetworkPolicy", name)
-            return [peer for rule in policy["spec"]["ingress"] for peer in rule.get("from", [])]
-
-        for _, name in called:
-            with self.subTest(policy=name):
-                self.assertIn({"podSelector": self.selector("coordinator")}, admitted(name))
-        self.assertNotIn({"podSelector": self.selector("session")},
-                         admitted("pilot-registry-stack-coordinator"))
-
-    def test_coordinator_gets_the_time_to_finish_its_calls(self):
-        deployment = "pilot-registry-stack-coordinator"
-
-        def period(*args):
-            docs = render(args, values=(FIXTURE, WORKFLOW, ONE_HOST))
-            workload = named(docs, "Deployment", deployment)
-            return pod_spec(workload)["terminationGracePeriodSeconds"]
-
-        self.assertEqual(period(), 31)
-        self.assertEqual(period("--set", "coordinator.terminationGracePeriodSeconds=141"), 141)
-        refused = helm_template(
-            ["--set", "coordinator.terminationGracePeriodSeconds=24"],
-            values=(FIXTURE, WORKFLOW, ONE_HOST))
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("terminationGracePeriodSeconds", refused.stderr)
-
-    def test_coordinator_route_requires_both_network_policies(self):
-        for component in ("session", "coordinator"):
-            with self.subTest(component=component):
-                result = helm_template([
-                    "--set-json", 'session.upstreams=[{"cluster":"workflow","listenPort":8510,"target":"coordinator"}]',
-                    "--set", "application.enabled=false",
-                    "--set", "application.serve=false",
-                    "--set", f"{component}.networkPolicy.enabled=false",
-                ], values=(FIXTURE, WORKFLOW, ONE_HOST))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"{component}.networkPolicy.enabled", result.stderr)
-
-    def test_coordinator_initial_job_uses_guard_and_separate_migration_inputs(self):
-        docs = render(
-            ["--set", "coordinator.serve=false",
-             *operation("coordinator", "review-apply-initial", "apply-initial",
-                        "--set-string", "coordinator.operation.operatorReference=CHANGE-1")],
-            "templates/coordinator-operation-job.yaml",
-            values=(FIXTURE, WORKFLOW),
-        )
-        job = of_kind(docs, "Job")[0]
-        self.assertEqual(container(job, "coordinatorctl")["args"][-4:],
-                         ["apply", "--initial-only", "--operator-reference", "CHANGE-1"])
-        self.assertNotIn("ttlSecondsAfterFinished", job["spec"])
-        volumes = pod_spec(job)["volumes"]
-        self.assertIn("coordinator-migration-inputs",
-                      [v.get("secret", {}).get("secretName") for v in volumes])
 
     def test_session_health_reaches_only_the_health_routes(self):
         session = named(self.docs, "Deployment", self.SESSION)
@@ -3996,24 +3884,12 @@ class CaseworkReviewDoorTest(ChartTest):
                             values=(*self.VALUES, CASEWORK_SENDER))
 
 
-class WorkflowModulesTest(ChartTest):
-    """Coordinator and Messaging serving beside BReg and Casework."""
+class MessagingModuleTest(ChartTest):
+    """Messaging serving beside BReg and Casework."""
 
     VALUES = (FIXTURE, WORKFLOW)
-    COORDINATOR = "pilot-registry-stack-coordinator"
     MESSAGING = "pilot-registry-stack-messaging"
     EXPECTED = {
-        "coordinator": {
-            "image": "ghcr.io/registrystack/coordinator@sha256:" + "8" * 64,
-            "args": ["--runtime-config", "/etc/registry-coordinator/runtime.yaml"],
-            "port": 8108,
-            "mounts": {
-                "runtime-private": "/etc/registry-coordinator/runtime.yaml",
-                "secret-private": "/etc/registry-coordinator/secrets",
-                "package": "/var/lib/registry-coordinator/package",
-                "audit": "/var/lib/registry-coordinator/audit",
-            },
-        },
         "messaging": {
             "image": "ghcr.io/registrystack/messaging@sha256:" + "4" * 64,
             "args": ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"],
@@ -4057,15 +3933,14 @@ class WorkflowModulesTest(ChartTest):
 
     def test_modules_are_off_by_default(self):
         names = {d["metadata"]["name"] for d in render()}
-        self.assertNotIn(self.COORDINATOR, names)
+        self.assertNotIn("pilot-registry-stack-coordinator", names)
         self.assertNotIn(self.MESSAGING, names)
 
     def test_resource_inventory(self):
         found = sorted((d["kind"], d["metadata"]["name"]) for d in self.docs
-                       if d["metadata"]["name"] in (self.COORDINATOR, self.MESSAGING))
+                       if d["metadata"]["name"] == self.MESSAGING)
         self.assertEqual(found, sorted(
-            [(kind, self.COORDINATOR) for kind in ("Deployment", "Service", "Ingress", "NetworkPolicy")]
-            + [(kind, self.MESSAGING) for kind in ("Deployment", "Service", "NetworkPolicy")]
+            [(kind, self.MESSAGING) for kind in ("Deployment", "Service", "NetworkPolicy")]
         ))
 
     def test_serving_pods(self):
@@ -4086,25 +3961,11 @@ class WorkflowModulesTest(ChartTest):
                 service = named(self.docs, "Service", f"pilot-registry-stack-{part}")
                 self.assertEqual(service["spec"]["type"], "ClusterIP")
                 self.assertEqual(service["spec"]["ports"][0]["port"], expected["port"])
-        coordinator = container(named(self.docs, "Deployment", self.COORDINATOR), "coordinator")
-        self.assertEqual(env(coordinator), {"SSL_CERT_FILE": "/etc/registry-coordinator/secrets/https-ca.pem"})
 
-    def test_workflow_paths_are_admitted(self):
-        ingress_system = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}
-        # Coordinator: the listed peers and Casework's completion hook.
-        self.assertEqual(self.ingress_ports("coordinator"), [(8108, [ingress_system, self.peer("casework")])])
-        # Messaging: only Coordinator sends notices.
-        self.assertEqual(self.ingress_ports("messaging"), [(8107, [self.peer("coordinator")])])
-        # BReg and Casework admit Coordinator beside their listed peers.
-        self.assertIn(self.peer("coordinator"), self.ingress_ports("breg")[0][1])
-        self.assertIn(self.peer("coordinator"), self.ingress_ports("casework")[0][1])
-        # Coordinator reaches each served product at its Pod port.
-        for component, port in (("breg", 8080), ("casework", 8100), ("messaging", 8107)):
-            self.assertEqual(self.egress_to("coordinator", component), [[{"protocol": "TCP", "port": port}]])
-        self.assertEqual(self.egress_to("casework", "coordinator"), [[{"protocol": "TCP", "port": 8108}]])
-
-    def test_without_coordinator_nothing_is_admitted_for_it(self):
-        docs = render(["--set", "coordinator.serve=false"], values=self.VALUES)
+    def test_messaging_admits_only_explicit_peers(self):
+        self.assertEqual(self.ingress_ports("messaging"), [])
+        self.assertEqual(self.egress_to("casework", "coordinator"), [])
+        docs = self.docs
         for name in ("breg", "casework", "messaging"):
             policy = named(docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
             self.assertNotIn(self.peer("coordinator"), [p for r in policy["spec"]["ingress"] for p in r["from"]])
@@ -4122,16 +3983,6 @@ class WorkflowModulesTest(ChartTest):
             ("messaging", "apply"): ["/usr/local/bin/messagingctl", "apply", "--runtime-config",
                                      "/etc/registry-messaging/runtime.yaml", "--format", "json",
                                      "--operator-reference", "CHANGE-1"],
-            ("coordinator", "plan"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
-                                      "/etc/registry-coordinator/runtime.yaml", "plan"],
-            ("coordinator", "doctor"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
-                                        "/etc/registry-coordinator/runtime.yaml", "doctor"],
-            ("coordinator", "deployment-status"): ["/usr/local/bin/coordinatorctl", "--format", "json",
-                                                   "--runtime-config", "/etc/registry-coordinator/runtime.yaml",
-                                                   "deployment-status"],
-            ("coordinator", "apply"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
-                                       "/etc/registry-coordinator/runtime.yaml", "apply",
-                                       "--operator-reference", "CHANGE-1"],
         }
         for (product, kind), argv in cases.items():
             with self.subTest(product=product, kind=kind):
@@ -4145,20 +3996,12 @@ class WorkflowModulesTest(ChartTest):
                 migration = f"{product}-migration-inputs"
                 self.assertEqual(migration in secret_names(job), kind == "apply")
                 named(docs, "NetworkPolicy", f"pilot-registry-stack-{product}-op1")
-        # A Coordinator apply without an operator reference records none.
-        job = named(self.operation("coordinator", "apply"), "Job", "pilot-registry-stack-coordinator-op1")
-        [main] = containers(job)
-        self.assertNotIn("--operator-reference", main["args"])
 
     def test_refusals(self):
         cases = [
-            (["--set-string", "coordinator.image.digest="], "/coordinator"),
             (["--set-string", "messaging.package.existingClaim="], "/messaging"),
             (["--set", "messaging.operation.enabled=true", "--set-string", "messaging.operation.name=op1"],
              "/messaging"),
-            (["--set", "coordinator.serve=false", "--set", "coordinator.operation.enabled=true",
-              "--set-string", "coordinator.operation.name=op1",
-              "--set-string", "coordinator.operation.kind=provision"], "/coordinator"),
             (["--set", "messaging.serve=false", "--set", "messaging.operation.enabled=true",
               "--set-string", "messaging.operation.name=op1", "--set-string", "messaging.migrationSecrets.secretName=",
               "--set-string", "messaging.operation.kind=apply"], "/messaging"),
@@ -4269,7 +4112,6 @@ class DocumentsModuleTest(ChartTest):
         self.assertEqual(named(docs, "NetworkPolicy", self.NAME)["spec"]["ingress"], [])
 
     def test_no_chart_workload_reaches_it(self):
-        # Coordinator calls the products it serves beside, but not the Document Store.
         docs = render(values=(FIXTURE, WORKFLOW, DOCUMENTS))
         self.assert_invariants(docs, "documents with workflow")
         port = {"protocol": "TCP", "port": 8116}
@@ -4388,47 +4230,6 @@ class OperatorValues(ChartTest):
 
 class OperatorRenderTest(OperatorValues):
     """The operator's own values render with Session and the host enabled."""
-
-    def test_reviewed_coordinator_job_names_fit_the_kubernetes_label_limit(self):
-        review = self.args.values.parent
-        operation_dir = review / "operations"
-        operation_dir.mkdir()
-        self.args.bundle_review = review
-        self.args.bundle_manifest_sha256 = "a" * 64
-        initial_names = set()
-        for release in (RELEASE, "a" * 52 + "b", "a" * 52 + "c"):
-            self.args.release = release
-            installation = self.installation()
-            for kind in self.operator.COORDINATOR_BUNDLE_OPERATIONS:
-                with self.subTest(release=release, kind=kind):
-                    # The bundle renders the activation with the placeholder
-                    # the operator replaces.
-                    reference = ["--set-string", "coordinator.operation.operatorReference="
-                                 + self.operator.BUNDLE_CHANGE_REFERENCE] if kind == "apply-initial" else []
-                    result = helm_template(
-                        ["--set", "coordinator.serve=false",
-                         "--set", "coordinator.networkPolicy.enabled=true",
-                         *operation("coordinator", "review-" + kind, kind, *reference)],
-                        "templates/coordinator-operation-job.yaml",
-                        values=(FIXTURE, WORKFLOW), release=release,
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    (operation_dir / f"coordinator-{kind}.yaml").write_text(result.stdout)
-                    job, policy, _ = installation.render_job(kind, product="coordinator")
-                    name = job["metadata"]["name"]
-                    self.assertRegex(name, r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$")
-                    self.assertLessEqual(len(name), 63)
-                    self.assertEqual(policy["metadata"]["name"], name)
-                    operation_id = job["metadata"]["labels"][self.operator.OPERATION_ID]
-                    self.assertEqual(
-                        policy["spec"]["podSelector"]["matchLabels"][self.operator.OPERATION_ID],
-                        operation_id,
-                    )
-                    if kind == "apply-initial":
-                        retry, _, _ = installation.render_job(kind, product="coordinator")
-                        self.assertEqual(retry["metadata"]["name"], name)
-                        initial_names.add(name)
-        self.assertEqual(len(initial_names), 3)
 
     def installation(self):
         installation = self.operator.Installation(self.args)
@@ -4823,10 +4624,10 @@ esac
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         record = Path(directory.name)
-        # The reader keeps Coordinator and Messaging off until BReg is adopted.
+        # The reader keeps Messaging off until BReg is adopted.
         layer = record / "overrides.json"
         layer.write_text(json.dumps(
-            overrides or {"coordinator": {"serve": False}, "messaging": {"serve": False}}))
+            overrides or {"messaging": {"serve": False}}))
         self.values = (*base, layer)
         k3s = record / "k3s"
         k3s.write_text(self.K3S.replace('"$CONVERT"', shlex.join(self.CONVERSIONS[conversion])))

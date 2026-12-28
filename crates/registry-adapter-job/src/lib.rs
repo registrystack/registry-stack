@@ -11,12 +11,9 @@
 //! the hand-offs through the [`destination::JobDestination`] seam, and
 //! the saved position. A trigger decides only when a pass starts.
 //!
-//! The seam is the hand-off point later destinations plug into: a direct
-//! destination that maps the projection to one product operation, or an
-//! event destination that signs the projection for a coordinator. Both
-//! derive their retry identity from `(job id, item key, sequence,
-//! digest)`, and neither ever sees the raw source item, only the
-//! declared projection.
+//! Direct delivery maps the declared projection to one BReg operation.
+//! The retry identity is derived from the job id, item key, sequence
+//! and digest. The destination never sees the raw source item.
 
 pub mod destination;
 #[cfg(feature = "direct-breg")]
@@ -34,8 +31,6 @@ pub mod runtime_destination;
 pub mod serve;
 #[cfg(feature = "job-sftp")]
 pub mod sftp_source;
-#[cfg(feature = "signed-coordinator-event")]
-pub mod signed_coordinator_event;
 pub mod store;
 #[cfg(feature = "job-rabbitmq")]
 pub mod tls_provider;

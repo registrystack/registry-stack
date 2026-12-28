@@ -112,13 +112,13 @@ fn job() -> AdapterJob {
             "route": "kobo-submissions"
         },
         "destination": {
-            "type": "signed-coordinator-event",
-            "binding": "case-coordinator",
-            "workflow": "register-household",
-            "trigger": "submission-received",
-            "source": "urn:registry-adapter:job:kobo-daily",
-            "eventType": "org.openspp.registry.household-submitted.v1",
-            "dataSchema": "urn:registry-adapter:schema:household-submitted:v1"
+            "type": "direct-breg",
+            "binding": "registry",
+            "accessProfile": "writer",
+            "action": "register-household",
+            "mode": "proposal",
+            "receiptRetentionDays": 7,
+            "mapping": {"file":"map.rhai","entrypoint":"map_item","digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"}
         },
         "projection": {
             "fields": ["answers.age"],
@@ -257,4 +257,18 @@ fn a_defective_job_refuses_beside_a_clean_workspace() {
         codes(&findings).contains(&"adapter.job.profile-endpoint-bound".to_string()),
         "a profile tighter than the ledger endpoint refuses: {findings:?}"
     );
+}
+
+#[test]
+fn retired_event_destination_cannot_select_a_registry_write() {
+    let retired = r#"{
+            "type": "signed-coordinator-event",
+            "binding": "old-events",
+            "workflow": "register-household",
+            "trigger": "submission-received",
+            "source": "urn:registry-adapter:job:kobo-daily",
+            "eventType": "org.openspp.registry.household-submitted.v1",
+            "dataSchema": "urn:registry-adapter:schema:household-submitted:v1"
+        }"#;
+    assert!(serde_json::from_str::<registry_adapter_core::JobDestination>(retired).is_err());
 }

@@ -18,7 +18,7 @@ examples, and product-local verification scripts. Read the workspace
   `contracts/recorded-decisions.yaml`, with the tests that hold it. An entry
   records the behaviour; the reasoning belongs in the pull request description.
 - Preserve the product boundary: no Messaging crate, directly or through any
-  shared dependency, reaches a Base Registry Engine, Casework, Coordinator,
+  shared dependency, reaches a Base Registry Engine, Casework,
   Scheduling, or Evidence crate, and none of those products reach the Messaging
   runtime or `messagingctl`. The core depends on no other Messaging crate and
   the client never reaches the runtime. Run

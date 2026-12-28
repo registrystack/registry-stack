@@ -112,6 +112,26 @@ test('the current-source preview uses the run issuer and a single service invent
   assert.deepEqual(dev.audiences, { breg: 'urn:example:facility-registry', casework: 'urn:example:facility-review' })
 })
 
+test('permit submissions and Casework reviews have separate authority', async () => {
+  const { parse } = createRequire(new URL('../../../clients/typescript/package.json', import.meta.url))('yaml')
+  const project = new URL('../examples/service-previews/permit-review/', import.meta.url)
+  const yaml = async file => parse(await readFile(new URL(file, project), 'utf8'))
+  const service = await yaml('service.yaml')
+  const dev = await yaml('dev.yaml')
+  const register = await yaml('project/registry.yaml')
+  const review = await yaml('casework/casework.yaml')
+  assert.deepEqual(Object.keys(service.products), ['breg', 'casework'])
+  assert.deepEqual(Object.keys(register.actions), ['submit-application'])
+  assert.deepEqual(Object.keys(register.accessProfiles), ['permit-applicant', 'permit-reader'])
+  assert.equal(dev.bindings, undefined)
+  assert.deepEqual(dev.preview.actors.neighbour, {})
+  for (const producer of Object.values(review.trustedProducers)) {
+    assert.equal(producer.completion, undefined)
+    assert.ok(Object.values(service.roles).every(role => !role.accessProfiles.casework?.includes(producer.profile)))
+    assert.ok(Object.values(dev.people).every(person => person.subject !== producer.subject))
+  }
+})
+
 test('the permit page shows the officer every page of the queue, or says that it could not', async () => {
   const nodes = {}
   const node = () => ({
@@ -147,6 +167,11 @@ test('the permit page shows the officer every page of the queue, or says that it
     delete pages[list + '&cursor=second']
     await nodes.refresh.listeners.click()
     assert.equal(nodes.error.textContent, 'We could not load all tasks. Try again.')
+
+    pages[list] = { items: [] }
+    await nodes.refresh.listeners.click()
+    assert.equal(nodes.status.textContent, 'No tasks are waiting for review.')
+    assert.deepEqual(nodes.tasks.children, [])
   } finally {
     Object.assign(globalThis, previous)
   }

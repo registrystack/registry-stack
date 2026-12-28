@@ -42,11 +42,15 @@ allowedPrivateCidrs:
   # refused unless their range is listed here.
   - 10.0.0.0/8
 destinations:
-  submissions-workflow:
-    type: signed-coordinator-event
-    baseUrl: https://coordinator.example.invalid
-    hmacSha256KeyRef: secret:env/COORDINATOR_EVENT_KEY
-    # previousHmacSha256KeyRef: secret:env/COORDINATOR_PREVIOUS_EVENT_KEY
+  household-registry:
+    type: direct-breg
+    baseUrl: https://breg.example.invalid
+    tokenEndpoint: https://identity.example.invalid/oauth2/token
+    clientAssertionAudience: https://identity.example.invalid
+    clientId: adapter-odk-ingestion
+    privateKeyRef: secret:env/BREG_PRIVATE_KEY
+    scopes: [registry:write]
+    resource: urn:example:base-registry
     attemptTimeoutMilliseconds: 5000
 store:
   runtimeUrlRef: secret:env/ADAPTER_JOB_DB

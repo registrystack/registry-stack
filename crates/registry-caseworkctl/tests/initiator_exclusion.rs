@@ -235,7 +235,6 @@ fn every_maintained_project_declares_its_choice() {
         "products/casework/examples/stage-outcomes",
         "products/casework/examples/standalone-decision",
         "products/breg/acceptance/reviewed-evidence-journey/casework",
-        "products/coordinator/examples/reviewed-notice-service/casework",
         "products/platform/examples/licensing/casework",
         "products/platform/examples/service-previews/permit-review/casework",
     ] {

@@ -67,16 +67,12 @@ pub const CALL_TIMEOUT_HEADER: &str = "registry-call-timeout";
 /// "issuer", "signInKind", "claims"}}` for a page's call.
 pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
 
-pub const RUN_HEADERS: [&str; 4] = [
+/// Reserved legacy headers. Strip them before forwarding to a function.
+pub(crate) const RUN_HEADERS: [&str; 4] = [
     "registry-run-id",
     "registry-run-step",
     "registry-run-attempt",
     "registry-run-timeout",
-];
-pub const CALL_RUN_HEADERS: [&str; 3] = [
-    "registry-call-run-id",
-    "registry-call-run-step",
-    "registry-call-run-attempt",
 ];
 pub(crate) const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 pub(crate) const MACHINE_REMOVES: &str =
@@ -125,15 +121,11 @@ pub const CALL_CONTEXT_HEADERS: [&str; 3] =
 pub const CALL_CONTEXT_UPSTREAM_HEADERS: [&str; 2] = [TXN_TOKEN_HEADER, ACTING_FOR_HEADER];
 
 /// The request headers the gateway forwards to the machine door: the bearer,
-/// idempotency key, Coordinator run headers, and the party and signed-context
+/// idempotency key, and the party and signed-context
 /// headers, which the door reads only to refuse them.
-pub const MACHINE_CHECK_REQUEST_HEADERS: [&str; 9] = [
+pub const MACHINE_CHECK_REQUEST_HEADERS: [&str; 5] = [
     "authorization",
     IDEMPOTENCY_KEY_HEADER,
-    RUN_HEADERS[0],
-    RUN_HEADERS[1],
-    RUN_HEADERS[2],
-    RUN_HEADERS[3],
     ACTING_FOR_HEADER,
     ACTING_FOR_ACTOR_HEADER,
     TXN_TOKEN_HEADER,
@@ -233,15 +225,14 @@ pub enum ProblemKind {
     CallEnded,
     Restarted,
     DeclarationMismatch,
-    CoordinatorRunHeaders,
-    CoordinatorTimeout,
+    FunctionTimeout,
     ActingForUnsupported,
     ActingForInvalid,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -254,8 +245,7 @@ impl ProblemKind {
         Self::CallEnded,
         Self::Restarted,
         Self::DeclarationMismatch,
-        Self::CoordinatorRunHeaders,
-        Self::CoordinatorTimeout,
+        Self::FunctionTimeout,
         Self::ActingForUnsupported,
         Self::ActingForInvalid,
     ];
@@ -268,12 +258,12 @@ impl ProblemKind {
             Self::DeclarationMismatch => 409,
             Self::Expired => 401,
             Self::Unavailable | Self::Busy | Self::Restarted => 503,
-            Self::ReturnRefused | Self::CoordinatorRunHeaders | Self::ActingForInvalid => 400,
+            Self::ReturnRefused | Self::ActingForInvalid => 400,
             Self::RateLimited => 429,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Internal => 500,
-            Self::CoordinatorTimeout => 504,
+            Self::FunctionTimeout => 504,
         }
     }
 
@@ -288,12 +278,12 @@ impl ProblemKind {
             Self::CallEnded | Self::ActingForUnsupported => &[403],
             Self::DeclarationMismatch => &[409],
             Self::Unavailable | Self::Busy | Self::Restarted => &[503],
-            Self::ReturnRefused | Self::CoordinatorRunHeaders | Self::ActingForInvalid => &[400],
+            Self::ReturnRefused | Self::ActingForInvalid => &[400],
             Self::RateLimited => &[429],
             Self::NotFound => &[404],
             Self::MethodNotAllowed => &[405],
             Self::Internal => &[500],
-            Self::CoordinatorTimeout => &[504],
+            Self::FunctionTimeout => &[504],
         }
     }
 
@@ -321,10 +311,7 @@ impl ProblemKind {
                 "The call pass is from before the session service restarted. Retry the call after \
                  the seconds Retry-After gives."
             }
-            Self::CoordinatorRunHeaders => {
-                "Coordinator must send one valid registry-run-id, registry-run-step, registry-run-attempt and registry-run-timeout header."
-            }
-            Self::CoordinatorTimeout => "The function call has no time left to start.",
+            Self::FunctionTimeout => "The function call has no time left to start.",
             Self::DeclarationMismatch => {
                 "The function was built from another declaration of the service than the session \
                  service holds. Deploy the function and the session service's configuration from \
@@ -358,8 +345,7 @@ impl ProblemKind {
             Self::CallEnded => "call-ended",
             Self::Restarted => "restarted",
             Self::DeclarationMismatch => "declaration-mismatch",
-            Self::CoordinatorRunHeaders => "coordinator-run-headers",
-            Self::CoordinatorTimeout => "coordinator-timeout",
+            Self::FunctionTimeout => "function-timeout",
             Self::ActingForUnsupported => ACTING_FOR_UNSUPPORTED_CODE,
             Self::ActingForInvalid => "acting-for-invalid",
         }
@@ -399,8 +385,7 @@ impl ProblemKind {
             Self::CallEnded => "Call ended",
             Self::Restarted => "Session service restarted",
             Self::DeclarationMismatch => "Declaration mismatch",
-            Self::CoordinatorRunHeaders => "Invalid Coordinator run headers",
-            Self::CoordinatorTimeout => "Function call timed out",
+            Self::FunctionTimeout => "Function call timed out",
             Self::ActingForUnsupported => "Acting for a party not supported",
             Self::ActingForInvalid => "Invalid acting-for choice",
         }
@@ -628,12 +613,7 @@ mod tests {
                 "declaration-mismatch",
                 409,
             ),
-            (
-                ProblemKind::CoordinatorRunHeaders,
-                "coordinator-run-headers",
-                400,
-            ),
-            (ProblemKind::CoordinatorTimeout, "coordinator-timeout", 504),
+            (ProblemKind::FunctionTimeout, "function-timeout", 504),
             (ProblemKind::ActingForInvalid, "acting-for-invalid", 400),
         ];
         let mut seen_codes = std::collections::HashSet::new();
@@ -704,7 +684,7 @@ mod tests {
             }
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 16);
+        assert_eq!(seen.len(), ProblemKind::ALL.len());
     }
 
     /// A busy answer, and a pass from before a restart, say when to try

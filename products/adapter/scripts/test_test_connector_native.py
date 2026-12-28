@@ -20,8 +20,18 @@ SPEC = importlib.util.spec_from_file_location("adapter_native_runner", SCRIPT)
 RUNNER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUNNER)
 
-
 class NativeRunnerTests(unittest.TestCase):
+    def test_native_build_uses_the_shared_cargo_runtime_selector(self):
+        module = RUNNER.native_fixture()
+        with patch.object(module.cargo_runtime, "resolve_aws_lc_fips_artifacts",
+                          return_value=Path("/fixture/lib")) as resolve:
+            messages = [{"reason": "build-script-executed",
+                         "package_id": "aws-lc-fips-sys@1",
+                         "linked_libs": ["dylib=aws_lc_fips_test_crypto"]}]
+            self.assertEqual(module.exact_fips_library(messages),
+                             Path("/fixture/lib/libaws_lc_fips_test_crypto.dylib"))
+            resolve.assert_called_once()
+
     def native_module(self, target, messages, build_calls):
         def cargo_metadata(environment):
             return {"target_directory": str(target)}
@@ -54,7 +64,7 @@ class NativeRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = root / "target"
-            names = ("breg", "bregctl", "coordinator", "coordinatorctl", "casework", "caseworkctl")
+            names = ("breg", "bregctl")
             messages = self.executable_messages(target, names)
             build_calls = []
             module = self.native_module(target, messages, build_calls)
@@ -69,9 +79,7 @@ class NativeRunnerTests(unittest.TestCase):
                 "CARGO_TARGET_DIR": str(target),
                 "ADAPTER_TEST_DATABASE_URL": "postgresql://fixture@127.0.0.1:55432/adapter",
                 "ADAPTER_BREG_BIN": "/stale/breg",
-                "ADAPTER_COORDINATOR_BIN": "/stale/coordinator",
-                "ADAPTER_CASEWORK_BIN": "/stale/casework",
-                "ADAPTER_CASEWORKCTL_BIN": "/stale/caseworkctl",
+                "ADAPTER_BREGCTL_BIN": "/stale/bregctl",
             }
             with patch.dict(os.environ, environment, clear=True), \
                     patch.object(RUNNER, "native_fixture", return_value=module), \
@@ -84,12 +92,8 @@ class NativeRunnerTests(unittest.TestCase):
             self.assertEqual(build_command, [
                 "cargo", "build", "--locked",
                 "-p", "registry-breg", "-p", "registry-bregctl",
-                "-p", "registry-coordinator",
-                "-p", "registry-casework", "-p", "registry-caseworkctl",
-                "--features", "registry-breg/runtime,registry-breg/postgres-test,registry-casework/postgres-test,registry-caseworkctl/postgres-test",
+                "--features", "registry-breg/runtime,registry-breg/postgres-test",
                 "--bin", "breg", "--bin", "bregctl",
-                "--bin", "coordinator", "--bin", "coordinatorctl",
-                "--bin", "casework", "--bin", "caseworkctl",
                 "--message-format", "json-render-diagnostics",
             ])
             self.assertEqual(build_environment["CARGO_TARGET_DIR"], str(target))
@@ -100,9 +104,8 @@ class NativeRunnerTests(unittest.TestCase):
             self.assertEqual(test_command, [
                 "cargo", "test", "--locked", "--no-fail-fast",
                 "-p", "registry-adapter-job",
-                "--features", "job-postgres,native-test-support,postgres-test,signed-coordinator-event",
+                "--features", "job-postgres,native-test-support,postgres-test",
                 "--test", "direct_breg_native",
-                "--test", "signed_coordinator_event_native",
                 "--", "--ignored", "--nocapture", "--test-threads=1",
             ])
             test_environment = test_options["env"]
@@ -173,7 +176,7 @@ class NativeRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = root / "target"
-            messages = self.executable_messages(target, ("breg", "bregctl", "coordinator"))
+            messages = self.executable_messages(target, ("breg",))
             module = self.native_module(target, messages, [])
             environment = {
                 "PATH": os.environ["PATH"],
@@ -183,7 +186,7 @@ class NativeRunnerTests(unittest.TestCase):
             with patch.dict(os.environ, environment, clear=True), \
                     patch.object(RUNNER, "native_fixture", return_value=module), \
                     patch.object(RUNNER.subprocess, "run") as run, \
-                    self.assertRaisesRegex(SystemExit, "coordinatorctl"):
+                    self.assertRaisesRegex(SystemExit, "bregctl"):
                 RUNNER.run(None, "job-destinations")
             run.assert_not_called()
 
@@ -192,7 +195,7 @@ class NativeRunnerTests(unittest.TestCase):
             root = Path(directory)
             target = root / "target"
             messages = self.executable_messages(
-                target, ("breg", "bregctl", "coordinator", "coordinatorctl", "casework", "caseworkctl")
+                target, ("breg", "bregctl")
             )
             build_calls = []
             module = self.native_module(target, messages, build_calls)
@@ -310,12 +313,11 @@ class JobPostgresGateTests(unittest.TestCase):
             # Keep the file host's SFTP refusal and the hook-only build intact.
             # Each pair of compatible targets shares one serial Cargo invocation.
             groups = [
-                ("job-file,postgres-test,signed-coordinator-event",
-                 "signed_coordinator_event_postgres --test job_file_host"),
-                ("job-postgres,postgres-test,signed-coordinator-event", "postgres_source_host"),
+                ("job-file,postgres-test,direct-breg", "job_file_host"),
+                ("job-postgres,postgres-test,direct-breg", "postgres_source_host"),
                 ("job-hook,postgres-test", "hook_ingress_postgres"),
-                ("job-sftp,postgres-test,signed-coordinator-event", "sftp_cli_host"),
-                ("job-rabbitmq,rabbitmq-test-plaintext,postgres-test,signed-coordinator-event,job-file",
+                ("job-sftp,postgres-test,direct-breg", "sftp_cli_host"),
+                ("job-rabbitmq,rabbitmq-test-plaintext,postgres-test,direct-breg,job-file",
                  "rabbitmq_source --test rabbitmq_pass"),
             ]
             self.assertCountEqual(

@@ -15,12 +15,12 @@ use registry_platform_config::service_compiler::{
 };
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
-    clean_prefix, page_gateway_route_name, prefix_holds, CoordinatorCaller, FunctionCallers,
-    FunctionStream, FunctionWebhook, MachineCaller, PageCaller, PageMatch, PassCaps, ProductModule,
-    PublicCaller, ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity,
-    SessionFunction, SessionFunctionsBlock, SessionModule, SessionView, WebhookDelivery,
-    FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, SESSION_PREFIX,
-    SESSION_RUNTIME_FORMAT, WEBHOOK_FUNCTIONS_PREFIX,
+    clean_prefix, page_gateway_route_name, prefix_holds, FunctionCallers, FunctionStream,
+    FunctionWebhook, MachineCaller, PageCaller, PageMatch, PassCaps, ProductModule, PublicCaller,
+    ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
+    SessionFunctionsBlock, SessionModule, SessionView, WebhookDelivery, FUNCTIONS_PREFIX,
+    MACHINE_FUNCTIONS_PREFIX, RELEASE_PATH, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
+    WEBHOOK_FUNCTIONS_PREFIX,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider, SecretReference};
 use registry_platform_yaml::{
@@ -41,6 +41,11 @@ pub(super) const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
 // retired-key rules before that projection so removed members are refused.
 const SESSION_INPUT_FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: &[
+        RemovedKey {
+            pointer: "/functions/entries/*/callers/coordinator",
+            replacement:
+                "Coordinator is retired. Keep existing cases on their original installation.",
+        },
         RemovedKey {
             pointer: "/modules/*/sourcePair",
             replacement: "Configure sourceReads on the Casework module.",
@@ -171,6 +176,21 @@ pub(super) fn read_session_view_bytes(
         .with_hook(&mut AuthoredExpressions)
         .read(bytes, &Expect::one(&SESSION_INPUT_FORMAT))?;
     let view = document.decode::<SessionView>()?;
+    for (index, module) in view.modules.iter().enumerate() {
+        if module
+            .product
+            .as_ref()
+            .is_some_and(|product| product.as_str() == "coordinator")
+        {
+            return Err(Report::new(vec![document.diagnostic_at_value(
+                Severity::Error,
+                "config.invalid-value",
+                &format!("/modules/{index}/product"),
+                "Coordinator is retired.",
+                "Keep existing cases on their original installation. Remove the retired module from new configurations.",
+            )]));
+        }
+    }
     Ok((document, view))
 }
 
@@ -281,7 +301,7 @@ pub(crate) fn session_functions_block(
     let has_machine = compiled
         .compiled_functions
         .iter()
-        .any(|function| function.callers.machine.is_some() || function.callers.coordinator);
+        .any(|function| function.callers.machine.is_some());
     let machine_audience =
         has_machine.then(|| format!("urn:registry:service:{service_id}:functions"));
     if bindings.machine_audience != machine_audience {
@@ -305,10 +325,9 @@ pub(crate) fn session_functions_block(
             public: _,
             public_browse: _,
             machine,
-            coordinator,
             webhook,
         } = &function.callers;
-        page.is_some() || machine.is_some() || *coordinator || webhook.is_some()
+        page.is_some() || machine.is_some() || webhook.is_some()
     });
     let call_context_key = call_context_wiring(session_doc, requires_call_context)?;
     let preview_root = session_doc
@@ -399,7 +418,7 @@ const MACHINE_DOOR: CheckDoor = CheckDoor {
     port: "machineCheckPort",
     listener_problem: [
         "function-machine-check-listener",
-        "a distinct loopback machineCheckListener is required exactly when machine or Coordinator callers are configured",
+        "a distinct loopback machineCheckListener is required exactly when machine callers are configured",
         "Set machineCheckListener to a separate loopback socket when the service admits those callers.",
     ],
     port_problem: [
@@ -694,7 +713,6 @@ impl Generation<'_> {
             .map(|page| self.page(page, &at))
             .transpose()?;
         let machine = self.machine(function, service_id, &at)?;
-        let coordinator = self.coordinator(function, &at)?;
         let webhook = function
             .callers
             .webhook
@@ -709,7 +727,6 @@ impl Generation<'_> {
         if !machine
             .iter()
             .map(|caller| &caller.client_id)
-            .chain(coordinator.iter().map(|caller| &caller.client_id))
             .all(|client| clients.insert(client))
         {
             return Err(problem(
@@ -748,7 +765,6 @@ impl Generation<'_> {
                 page,
                 public: function.callers.public.then_some(PublicCaller {}),
                 machine,
-                coordinator,
                 webhook,
             },
             as_caller,
@@ -900,47 +916,6 @@ impl Generation<'_> {
         }
         callers.sort_by(|left, right| left.client_id.cmp(&right.client_id));
         Ok(callers)
-    }
-
-    fn coordinator(
-        &self,
-        function: &CompiledFunction,
-        at: &str,
-    ) -> Result<Vec<CoordinatorCaller>, Report> {
-        if !function.callers.coordinator {
-            return Ok(Vec::new());
-        }
-        let mut callers = Vec::new();
-        for project in self
-            .compiled
-            .products
-            .iter()
-            .filter(|product| product.product == "coordinator")
-        {
-            let mut candidates = self.identity.clients.iter().filter(|(_, client)| {
-                client.kind == ClientKind::Machine
-                    && client.coordinator_project.as_ref() == Some(&project.id)
-            });
-            if let (Some((id, _)), None) = (candidates.next(), candidates.next()) {
-                callers.push(CoordinatorCaller {
-                    client_id: id.clone(),
-                });
-            } else {
-                return Err(self.coordinator_refusal(at));
-            }
-        }
-        if callers.is_empty() {
-            return Err(self.coordinator_refusal(at));
-        }
-        Ok(callers)
-    }
-
-    fn coordinator_refusal(&self, at: &str) -> Report {
-        problem(
-            self.compiled.document(), "function-coordinator-client", &format!("{at}/callers/coordinator"),
-            "each Coordinator project needs exactly one client in the identity receipt",
-            "Declare one client with coordinatorProject for each Coordinator project and regenerate identity.",
-        )
     }
 
     fn service_identity(

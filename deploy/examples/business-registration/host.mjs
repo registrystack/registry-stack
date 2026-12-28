@@ -1087,9 +1087,9 @@ function requestedFunction(request, modules) {
   return modules.has(name) ? name : null
 }
 
-// The ways Session names a service caller: a machine, Coordinator or a verified webhook delivery.
+// The ways Session names a service caller: a machine or a verified webhook delivery.
 // A service caller's timeout is retryable, as the binding answers it.
-const serviceVias = new Set(['machine', 'coordinator', 'webhook'])
+const serviceVias = new Set(['machine', 'webhook'])
 
 function timeoutAnswer(caller, callId, outcomeUnknown) {
   const retryable = serviceVias.has(caller)
@@ -1707,7 +1707,7 @@ if (isMain) {
   } else {
     try {
       if (Object.hasOwn(process.env, 'FUNCTION_HOST_KEY_FILE')) {
-        throw new HostError("Remove FUNCTION_HOST_KEY_FILE. Coordinator calls Session's machine door.")
+        throw new HostError("Remove FUNCTION_HOST_KEY_FILE. Machine clients use Session's machine door.")
       }
       process.umask(0o077)
       for (const [legacy, current] of [

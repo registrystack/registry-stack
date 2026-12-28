@@ -68,6 +68,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import breg_answers  # noqa: E402
+import release_roster  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,9 +108,9 @@ BINARIES = (
     "evidence", "evidencectl", "messaging", "messagingctl", "breg", "bregctl",
     "casework", "caseworkctl", "scheduling", "schedulingctl",
 )
-# The programs of the reviewed-notice host, whose services run in one image.
+# Compact predecessors before retirement also shipped Coordinator.
 COMPACT_BINARIES = (
-    "rstack", "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl",
+    "rstack", "breg", "bregctl", "casework", "caseworkctl",
     "messaging", "messagingctl", "registry-session",
 )
 PLATFORMS = ("linux-amd64", "macos-arm64")
@@ -3361,7 +3362,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="download and authenticate the previous release's binaries "
                              "into WORK_DIR/from-bin, check their versions, and stop")
     parser.add_argument("--compact-set", action="store_true",
-                        help="with --fetch-only: fetch the programs of the reviewed-notice "
+                        help="with --fetch-only: fetch the programs of the compact "
                              "host instead, and report its image by digest")
     parser.add_argument("--casework-v053-migration", action="store_true",
                         help="also prove migration 203 with a verified v0.53.0 Casework fixture")
@@ -3429,6 +3430,8 @@ def main(argv: list[str]) -> int:
         for product, reason in omitted.items():
             print(f"omitting {product}: {reason}", flush=True)
         binaries = COMPACT_BINARIES if args.compact_set else product_binaries(products)
+        if args.compact_set and release_roster.coordinator_binaries_in_release(parse_tag(from_tag)):
+            binaries += ("coordinator", "coordinatorctl")
         if args.from_bin_dir is None:
             from_bin, download = work / "from-bin", work / "download"
             if args.compact_set:

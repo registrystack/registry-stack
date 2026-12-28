@@ -31,8 +31,8 @@ const platform = {
   'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
   traceparent: `00-${callId}-b7ad6b7169203331-01`,
 }
-const coordinatorHeader = Buffer.from(JSON.stringify({
-  kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator',
+const machineHeader = Buffer.from(JSON.stringify({
+  kind: 'service', via: 'machine', role: 'test-service', clientId: 'test-machine',
 })).toString('base64url')
 const limit = 4 * 1024 * 1024
 
@@ -637,9 +637,9 @@ test('function error diagnostics scrub mounted secrets and credential patterns',
   assert.ok(problem.stack.includes('at sendNotice (fixture.mjs:12:3)'))
 })
 
-test('a Coordinator call preserves the platform headers from Session without a pass or bearer', async t => {
+test('a machine call preserves the platform headers from Session without a pass or bearer', async t => {
   const host = await start(t, await fixture(t))
-  const headers = { ...platform, 'registry-call-caller': coordinatorHeader }
+  const headers = { ...platform, 'registry-call-caller': machineHeader }
   delete headers['registry-call-pass']
   const response = await fetch(host.functionsOrigin + '/api/functions/register-business', {
     method: 'POST', body: '{}', headers,

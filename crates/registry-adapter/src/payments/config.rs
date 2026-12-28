@@ -330,10 +330,8 @@ impl ConfigError {
     pub const INVALID: Self = Self("adapter.payment.configuration");
     pub const FAILURE_REPORT: Self = Self("adapter.payment.failure-report-binding");
     /// Collections run only against the synthetic simulator until a live
-    /// collection provider is verified end to end. Coordinator repeats a
-    /// collection request that is in doubt only because of this. Whoever admits
-    /// a real provider decides again at `keeps_spent_key` in
-    /// `crates/registry-coordinator/src/protocol.rs`.
+    /// collection provider is verified end to end. Review uncertain-send
+    /// recovery before admitting any live provider.
     pub const COLLECTION_SIMULATION_ONLY: Self = Self("adapter.payment.collection-simulation-only");
 
     pub const fn code(self) -> &'static str {

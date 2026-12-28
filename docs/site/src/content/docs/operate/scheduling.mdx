@@ -368,8 +368,7 @@ If you lost the answer to an earlier confirmation, check whether Scheduling book
 An expired grant prevents another attempt but tells you nothing about the first one.
 Release an unused hold or wait for it to expire before making a new one.
 
-{/* Evidence: crates/registry-coordinator/tests/scheduling_grant_native.rs,
-    a_booking_stays_in_doubt_when_its_grant_ended_before_the_repeat. */}
+{/* Evidence: crates/registry-scheduling/tests/postgres_commitments.rs a_booking_stays_observable_by_reference_after_its_grant_expires. */}
 
 {/* Evidence: crates/registry-scheduling/src/store.rs, check_held_offerings, CommitError::PolicyStale;
     crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs,

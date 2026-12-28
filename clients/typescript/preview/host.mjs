@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
 import { defaultFunctionBodyBytes } from './config.mjs'
 import {
-  callTraceparent, callerHeader, coordinatorCaller, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, publicCallerHeader,
+  functionCallHeaders, functionTimeoutFor, publicCallerHeader,
 } from './call-pass.mjs'
 
 export const maxRequestBodySize = defaultFunctionBodyBytes
@@ -21,31 +21,13 @@ function same(value, expected) {
   return timingSafeEqual(keyDigest(value ?? ''), expected)
 }
 
-// The gateway presents the host key with its private handoff. Each named
-// Coordinator presents its own bearer key and gets its own caller slots.
-export function functionHostAuthorizer(key, coordinatorKeys = undefined) {
+// The gateway presents the host key with its private handoff.
+export function functionHostAuthorizer(key) {
   if (typeof key !== 'string' || !hostKeyPattern.test(key)) {
     throw new TypeError('The function host needs a run host key.')
   }
   const relayed = keyDigest(key)
-  const coordinators = coordinatorKeys === undefined
-    ? [['coordinator', keyDigest('Bearer ' + key)]]
-    : Object.entries(coordinatorKeys).map(([id, value]) => {
-      if (typeof value !== 'string' || !hostKeyPattern.test(value)) {
-        throw new TypeError('The function host needs a key for each Coordinator project.')
-      }
-      return ['coordinator:' + id, keyDigest('Bearer ' + value)]
-    })
-  return request => {
-    const header = request.headers.get('x-registry-preview-function')
-    if (header !== null) return same(header, relayed) && 'gateway'
-    const presented = keyDigest(request.headers.get('authorization') ?? '')
-    let admitted = false
-    for (const [caller, expected] of coordinators) {
-      if (timingSafeEqual(presented, expected)) admitted = caller
-    }
-    return admitted
-  }
+  return request => same(request.headers.get('x-registry-preview-function'), relayed) && 'gateway'
 }
 
 // The handler's answer, or 504 once the call's deadline passes. The handler
@@ -93,9 +75,6 @@ function webhookCaller(value) {
   }
 }
 
-// The gateway reaches every function but those in `coordinatorOnly`, which no
-// page calls. Coordinator reaches only those in `machineFunctions`, which
-// declare a machine caller.
 function releaseAfterAnswer(answer, release) {
   if (answer.body === null) {
     release()
@@ -133,13 +112,13 @@ function releaseAfterAnswer(answer, release) {
 }
 
 export async function startFunctionHost(handlers, {
-  authorize, coordinatorOnly, machineFunctions, generations, port = 0, functionTimeouts, functionLimits, log = message => console.error(message),
+  authorize, machineOnly, machineFunctions, generations, port = 0, functionTimeouts, functionLimits, log = message => console.error(message),
 }) {
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
-  if (!(coordinatorOnly instanceof Set)) throw new TypeError('The private function host requires a Coordinator-only function set.')
+  if (!(machineOnly instanceof Set)) throw new TypeError('The private function host requires a machine-only function set.')
   if (!(machineFunctions instanceof Set)) {
-    throw new TypeError('The private function host requires the set of functions Coordinator may call.')
+    throw new TypeError('The private function host requires the set of functions machines may call.')
   }
   const active = new Map()
   const server = serve({
@@ -163,21 +142,20 @@ export async function startFunctionHost(handlers, {
         ? generations.get(Number(generationHeader)) : generations.current())
       const handler = (generations ? generation?.handlers : handlers)?.get(name)
       if (!handler) return new Response('Not Found', { status: 404 })
-      const coordinator = typeof caller === 'string' && (caller === 'coordinator' || caller.startsWith('coordinator:'))
-      if (!coordinator && caller !== 'gateway') {
+      if (caller !== 'gateway') {
         return new Response('Caller required', { status: 401 })
       }
-      const machine = coordinator || request.headers.get(previewMachineHeader) === '1'
+      const machine = request.headers.get(previewMachineHeader) === '1'
       // The gateway relays a webhook delivery only to a function with a
       // webhook caller, whatever its other callers.
       const webhook = !machine && webhookCaller(request.headers.get(functionCallHeaders.caller))
       if (machine ? !(generation?.machineFunctions ?? machineFunctions).has(name)
         : webhook ? !(generation?.policy.webhookFunctions ?? new Set()).has(name)
-          : (generation?.policy.coordinatorFunctions ?? coordinatorOnly).has(name)) {
+          : (generation?.policy.machineOnlyFunctions ?? machineOnly).has(name)) {
         return new Response('Not Found', { status: 404 })
       }
       const { headers } = request
-      const origin = caller === 'gateway' ? publicOrigin(headers.get('x-registry-preview-origin')) : undefined
+      const origin = publicOrigin(headers.get('x-registry-preview-origin'))
       headers.delete('x-registry-preview-function')
       headers.delete('x-registry-preview-origin')
       headers.delete(previewMachineHeader)
@@ -186,16 +164,6 @@ export async function startFunctionHost(handlers, {
       headers.delete(previewCallerHeader)
       headers.delete('authorization')
       headers.delete('registry-function-outcome')
-      // Coordinator reaches the host directly with the run key, not through a
-      // gateway, so it carries no pass. Its call headers are the host's own.
-      if (coordinator) {
-        for (const header of [...headers.keys()]) if (isCallHeader(header)) headers.delete(header)
-        const id = newCallId()
-        headers.set(functionCallHeaders.caller, callerHeader({ ...coordinatorCaller, clientId: caller }))
-        headers.set(functionCallHeaders.id, id)
-        headers.set('traceparent', callTraceparent(id))
-        headers.set(functionCallHeaders.timeout, String(generation?.functionTimeouts[name] ?? timeoutFor(name)))
-      }
       if (machine || webhook) {
         callerKey = serviceCallerKey(headers.get(functionCallHeaders.caller))
         if (callerKey === undefined) return new Response('Caller required', { status: 401 })
@@ -234,7 +202,6 @@ export async function startFunctionHost(handlers, {
         const releaseGeneration = generation && generations.hold(generation)
         try {
           if (!generation) return releaseAfterAnswer(await handler.handle(publicRequest), release)
-          if (coordinator) generations.warn()
           const budget = generation.functionTimeouts[name]
           const supplied = headers.get(functionCallHeaders.timeout)
           const deadline = supplied !== null && /^\d{1,6}$/u.test(supplied) ? Math.min(Number(supplied), budget) : budget

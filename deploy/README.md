@@ -3,6 +3,11 @@
 This folder is a reference. It shows one way to run Registry Stack on a single
 K3s server.
 
+Keep existing Registry Coordinator cases, data and backups on the original
+installation. Use its matching chart, operator and recovery guide. There is
+no supported migration to Registry Flow. Start new Flow projects separately.
+Flow is a single-office development preview built from source.
+
 It is outside the Registry Stack 1.0 compatibility promise. Release tags carry
 this folder in the source tree, and no packaged chart is published as a release
 artifact. Its values, templates, and scripts can change in any release with no
@@ -40,7 +45,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
 | Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
-| Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
+| Messaging | A same-release image, a sealed package, a PostgreSQL database, machine clients and the institution's mail relay |
 | Document Store | Same-release image (v0.57.0 and later), sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
@@ -273,7 +278,7 @@ When the issuer runs in this cluster behind its own ingress, as the [ThunderID r
 
 Session uses the same three settings: `session.hostAliases`, `session.caBundleKey` and `session.networkPolicy.dependencyEgress`.
 
-Pass the `--database-id` below the same value as `identity.databaseId` in `runtime.yaml`. The claim check refuses an install when the two differ. Pass `--operator-reference` with the change or ticket reference for this installation. BReg records a keyed hash of it with the first activation, so its runtime audit profile must be keyed. Coordinator, when the bundle includes it, records a keyed hash of it with its first activation too. Running `install` again later, for example to reopen after `stop`, activates nothing and needs no reference.
+Pass the `--database-id` below the same value as `identity.databaseId` in `runtime.yaml`. The claim check refuses an install when the two differ. Pass `--operator-reference` with the change or ticket reference for this installation. BReg records a keyed hash of it with the first activation, so its runtime audit profile must be keyed. Running `install` again later, for example to reopen after `stop`, activates nothing and needs no reference.
 
 Install in three steps, in this order. First prepare the database, storage and inputs:
 
@@ -311,7 +316,7 @@ Prepare their database, immutable configuration, Secrets and retained claims usi
 
 For App Kit, apply the state schema as its database owner and use the chart's documented host config paths. A runtime client gets only its own narrow role, audience and scope. Treat a generated App Kit UI model as an input to the image build and host configuration.
 
-PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging, the Document Store, App Kit and Session. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
+PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Messaging, the Document Store, App Kit and Session. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
 
 ### Seed a deployed synthetic registry
 
@@ -728,11 +733,10 @@ Use this command for a service that declares a BReg project and a UI in `service
 Use the chart, product images, `rstack` and `registry-session` from the same verified source.
 Install Helm and mikefarah yq v4 on the build workstation. The reference chart serves one project per product.
 
-Reviewed bundles can include BReg, Casework and Evidence. For a declared
-Coordinator, include `--coordinator-runtime` with its reviewed runtime file.
+Reviewed bundles can include BReg, Casework and Evidence.
 Use the ordinary chart procedure for Messaging, Document Store and the
 Evidence OpenID4VP verifier. Follow the shutdown order for in-flight work.
-[Chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
+[Chart inputs](helm/registry-stack/README.md#messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
 
 Prepare the deployment inputs on your build workstation.
 

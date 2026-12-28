@@ -98,7 +98,6 @@ PREFIXES = {
     "breg": "BReg",
     "rstack": "RStack",
     "casework": "Casework",
-    "coordinator": "Coordinator",
     "documents": "Documents",
     "scheduling": "Scheduling",
     "messaging": "Messaging",

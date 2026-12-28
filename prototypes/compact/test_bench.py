@@ -133,11 +133,11 @@ class Layouts(unittest.TestCase):
 
         files = {
             p: Path("/fixtures") / p
-            for p in ["breg", "casework", "coordinator", "messaging", "evidence"]
+            for p in ["breg", "casework", "messaging", "evidence"]
         }
         for layout, expected in (
-            ("standalone", 5),
-            ("split", 5),
+            ("standalone", 4),
+            ("split", 4),
             ("compact", 1),
             ("isolated", 2),
         ):

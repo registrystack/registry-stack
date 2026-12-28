@@ -612,7 +612,7 @@ fn stated_actor_grants_are_refused_while_own_membership_reads_stay_allowed() {
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id": "coordinator-for-guardians",
+            "id": "agent-for-guardians",
             "actorKind": "service",
             "requesterClients": [CLIENT],
             "requiredScopes": ["registry:facility:read"],
@@ -631,7 +631,7 @@ fn stated_actor_grants_are_refused_while_own_membership_reads_stay_allowed() {
         .unwrap()
         .last_mut()
         .unwrap();
-    added["requesterClients"] = json!(["coordinator-permits"]);
+    added["requesterClients"] = json!(["agent-permits"]);
     added["requiredScopes"] = json!(["registry:facility:stated"]);
     assert!(check(&unselected_stated).is_ok());
 }

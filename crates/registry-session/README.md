@@ -109,7 +109,7 @@ access tokens marked `registry_posture: development` on sign-in and renewal.
 ## Call context signing
 
 Every `functions` block needs `serviceId`. If any function admits a `page`,
-`machine`, `coordinator` or `webhook` caller, Session also requires the top-level
+`machine` or `webhook` caller, Session also requires the top-level
 `callContext.signingKeyRef`. With public callers only or no functions, you
 can omit the key unless you need [acting for a party](#acting-for-a-party).
 
@@ -187,8 +187,7 @@ Session problem outside the `session.` prefix, whose `type` URI is
 | `session.busy` | 503 | The store is full at sign-in or a function call finds its session, its function or the pass table at the `functions.passes` bounds. Carries `Retry-After: 1`. |
 | `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
 | `session.declaration-mismatch` | 409 | A swap on a live pass whose `registry-declaration-digest` is not the hex of `functions.declarationDigest`, or is missing or repeated: the function's bundle was built from another declaration of the service. |
-| `session.coordinator-run-headers` | 400 | A verified Coordinator caller supplied missing or malformed run headers. |
-| `session.coordinator-timeout` | 504 | A verified Coordinator caller had no time left to start. |
+| `session.function-timeout` | 504 | The function call had no time left to start. |
 | `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
 | `session.acting-for-invalid` | 400 | `PUT /session/acting-for` did not supply a valid JSON object (at most 4 KiB, exact `register` and `party` keys, no unknown or duplicate keys) naming a configured `breg` module's resolved audience and a canonical lowercase party UUID. |
@@ -364,17 +363,15 @@ module's declared `product` alone:
   `tctx.actingFor` into a per-request `Txn-Token` (60 s lifetime on direct
   calls, capped at `min(iat + 60, ceil(wall_now + remaining))` on pass swaps)
   and attach `Registry-Acting-For`.
-- `asService` pass swaps carry `tctx.actingFor` only to `coordinator`, with no
-  `Registry-Acting-For` header. `asService` swaps to other products omit the
-  party and proceed.
+- `asService` pass swaps omit the party from the signed context and headers.
 - Direct page calls or `asCaller` swaps to any other module (including
-  `coordinator` or a module with no declared `product`) and Casework
+  a module with no declared `product`) and Casework
   review-door reads refuse with `403 acting-for.unsupported` before forwarding.
 
 Session refuses caller-supplied `Registry-Acting-For`,
 `Registry-Acting-For-Actor`, or `Txn-Token` even when the value is empty.
 Pages, function hosts, and Casework review requests receive
-`403 session.refused`. Machine and Coordinator callers receive
+`403 session.refused`. Machine callers receive
 `401 session.refused` with `WWW-Authenticate: Bearer`. Every allow answer
 either sets Session's own value or removes each of the three headers
 (never both, and Session never sets `Registry-Acting-For-Actor`).
@@ -414,7 +411,7 @@ Session audits the allow or refusal on an index hit before it answers.
 
 ## Service functions
 
-Declared machine and Coordinator callers enter at `/api/machine/functions/`.
+Declared machine callers enter at `/api/machine/functions/`.
 The gateway checks their bearer on the separate loopback
 `machineCheckListener`, reached at `gateway.service.machineCheckPort`.
 The bearer needs the dedicated `functions.machineAudience` and the scope
@@ -426,7 +423,7 @@ HEAD. The default machine client can reach entries with no named machine role.
 Requests without a valid machine bearer receive 401 `session.refused` for
 any function name. After authenticating the bearer, Session returns 404
 `session.not-found` for an unknown function or one without a declared machine
-or Coordinator caller.
+caller.
 The 401 does not say why a bearer was refused. Session logs `request refused`
 with the reason in `failed_check`, such as `token-assertion-issuer` or
 `token-audience`, and a `remedy` where one exists. A verified bearer that the
@@ -558,7 +555,7 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
 | `timeoutSeconds` | The time to the answer's first byte, and the pass's lifetime: 1 to 60 with a page or public caller, 1 to 900 otherwise. Default 10. Without `stream` the whole answer must end in this time. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
-| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. With `productCalls: true` (default `false`) the pass works until `maximumSeconds` instead of `timeoutSeconds`. A streaming function has no `coordinator` or `webhook` caller. Omit it for a whole answer. |
+| `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. With `productCalls: true` (default `false`) the pass works until `maximumSeconds` instead of `timeoutSeconds`. A streaming function has no `webhook` caller. Omit it for a whole answer. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
 | `gateway.service.passCheckPort` | The port the gateway reaches `passCheckListener` at. |
 | `gateway.internalDoors.functions` | The address of the gateway's internal door, which the function host calls products through: `unix:<absolute path>`, or a numeric `<address>:<port>`. Required with a function and refused without one. |
@@ -667,9 +664,9 @@ Every answer to a signed-in page function call carries one `Registry-Call-Id`
 for the page to report: the host's answer carries the id the check gave the
 call, and each refusal of the service's own (`session.expired`,
 `session.refused`, `session.busy`, `session.unavailable`) carries a fresh one.
-Machine and Coordinator calls carry `Registry-Call-Id` on admitted calls (and
+Machine calls carry `Registry-Call-Id` on admitted calls (and
 gateway `function.*` answers after admission) and on audited post-authentication
-refusals (`session.coordinator-run-headers`, `session.coordinator-timeout`, and
+refusals (`session.function-timeout` and
 capacity `session.rate-limited`). The gateway removes any call id the host or a
 product writes. These paths carry no external `Registry-Call-Id`:
 
@@ -700,7 +697,7 @@ of the binding's own problems: `type`
 | `function.not-started` | 503 | The call never reached the host: the connection failed or was refused, no host was healthy, the cluster was full, or the host's name did not resolve. `outcomeUnknown: false`. Carries `Retry-After: 1`. |
 | `function.upstream-failed` | 502 | The connection was reset or ended, the call ran out of time, the host sent an invalid HTTP answer, or an answer exceeded the gateway's buffer. `outcomeUnknown: true`: the call may have acted. |
 
-For machine and Coordinator calls, the gateway serves `function.upstream-failed`
+For machine calls, the gateway serves `function.upstream-failed`
 as 503 with `Retry-After: 1` and `outcomeUnknown: true`.
 
 The gateway includes `registry-function-outcome: unknown` whenever its local problem
@@ -719,7 +716,7 @@ reaches the page as the gateway's `session.unavailable`, without
 The audit journal, schema `registry-session-audit/v1`, writes a request and
 a response entry with one correlation for each of these actions (per-call
 `function-admit`, `function-swap` and `function-end` entries apply to signed
-page, machine and Coordinator callers). Webhooks use `webhook-admit`, `function-swap` and `function-end`. Public functions use aggregate minute
+page and machine callers). Webhooks use `webhook-admit`, `function-swap` and `function-end`. Public functions use aggregate minute
 counts under `registry-session-public-audit/v1` as described below.
 
 | Action | Written |
@@ -729,7 +726,7 @@ counts under `registry-session-public-audit/v1` as described below.
 | `session-ended` | For some ends of a session without a sign-out, such as a renewal the issuer refused. |
 | `acting-for-set` | For each choice of a party, `ok`, written before the choice takes effect. `refused` if the session ended first. |
 | `acting-for-cleared` | For each clear, `ok`, written after it takes effect. Never refused for the journal: one the journal refuses is logged. |
-| `function-admit` | For a signed function call (page, machine or Coordinator), admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
+| `function-admit` | For a signed function call (page or machine), admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
 | `webhook-admit` | For a verified webhook delivery, admitted (`ok`) or refused at capacity (`busy`), before the check answers. A delivery that fails verification writes nothing. |
 | `function-swap` | For each swap presented with a live signed pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
 | `function-end` | Once per signed call, when the service lets it go: once the host gave the pass back and the pass's deadline passed, when the call's bound passed with no release, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
@@ -753,14 +750,13 @@ choice ends with the session. Records for a signed-in person name the
 | `reason` | admit, swap | When `outcome` is not `ok`: the suffix of the problem code the caller got, such as `refused` or `busy`. |
 | `credentialWithheldFor` | function or source swap | Correlation of the authorized swap if its pass or session stopped being live before the check could release the credential. A separate refusal carries this field. |
 | `function`, `callId` | all three | The function's id, and the call id the page and the host were given. |
-| `door` | all three | `cookie` for page admissions and ends, `machine` for machine and Coordinator admissions and ends, `webhook` for webhook admissions and ends, and `pass` for swaps. |
+| `door` | all three | `cookie` for page admissions and ends, `machine` for machine admissions and ends, `webhook` for webhook admissions and ends, and `pass` for swaps. |
 | `delivery` | webhook admit | `inline`. |
 | `webhookEvent` | webhook admit, swap and end | The delivery's event id: its `webhook-id`, or the call id for a path token. |
 | `callerKind` | all three | `person` or `service`. |
-| `via` | admit, machine end, webhook swap and end | `page`, `machine`, `coordinator` or `webhook`. |
+| `via` | admit, machine end, webhook swap and end | `page`, `machine` or `webhook`. |
 | `callerRole` | admit | The caller's declared machine role, when present. |
 | `serviceRole` | swap | The declared role used under service authority. |
-| `runId`, `runStep`, `runAttempt` | Coordinator admit and end | The caller's validated run fields, when present. |
 | `authority` | swap | The authority the binding named, when it named `caller` or `service`. |
 | `module`, `product` | swap | The module the product is reached through, and the kind of product it declares, when the pass reaches the product. |
 | `route` | swap | The route value of the path below `/products/<product>`, without the query, as the access log writes it: `/products/permits/records/bn-20261` gives `/records/{id}`. |
@@ -783,10 +779,9 @@ Party members appear on choice records and on party-bound function records:
 On `function-admit`, the party members appear whenever the session held a
 choice, including on journaled admission refusals. On `function-swap`, the
 party members appear only when Session signed that party into the swap's call
-context (`asCaller` to `breg` or `documents`, or `asService` to `coordinator`),
+context (`asCaller` to `breg` or `documents`),
 on both the `ok` record and any linked `credentialWithheldFor` refusal, and are
-absent on every other swap record (including `asService` swaps to other
-products, swaps refused with `acting-for.unsupported`, and signing refusals).
+absent on every other swap record (including `asService` swaps, swaps refused with `acting-for.unsupported`, and signing refusals).
 Like `principalPseudonym`, keyed party references use this journal's own audit
 key and do not compare across logs. `source-swap` (including review-door
 refusals with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`,
@@ -811,7 +806,7 @@ A page with `public: true` serves unsigned `GET` and `HEAD` requests without a
 session cookie (other methods are refused with `403 session.refused`). A
 function with `callers.public: {}` accepts unsigned callers without inheriting
 any browser session cookie or caller authority. It cannot declare `page`,
-`machine` or `coordinator` callers or `asCaller`, and its `timeoutSeconds` is 1
+`machine` callers or `asCaller`, and its `timeoutSeconds` is 1
 to 60. Instead it declares its own `asService` role with a dedicated issuer
 client reserved exclusively for public functions, reaching only declared BReg
 and Scheduling modules. Modules used only by a public function's service
@@ -968,7 +963,7 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.pass-check-listener-not-loopback` | `passCheckListener` is not a loopback address. |
 | `platform.session-runtime.pass-check-listener-not-distinct` | `passCheckListener` is the address of another listener. |
 | `platform.session-runtime.function-prefix-not-its-own` | A function's `prefix` is not `/api/functions/<id>`. |
-| `platform.session-runtime.function-stream-caller` | A function with `stream` has a `coordinator` or `webhook` caller. |
+| `platform.session-runtime.function-stream-caller` | A function with `stream` has a `webhook` caller. |
 | `platform.session-runtime.function-stream-range` | A function's `stream.maximumSeconds` is below its `timeoutSeconds`, or above 60 with a public caller. |
 | `platform.session-runtime.gateway-pass-check-port-missing` | The file declares functions, but `gateway.service` names no `passCheckPort`. |
 | `platform.session-runtime.gateway-pass-check-port-mismatch` | `gateway.service.passCheckPort` differs from the port of `passCheckListener`. |

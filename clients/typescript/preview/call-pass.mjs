@@ -35,9 +35,6 @@ export const newCallId = () => randomBytes(16).toString('hex')
 // The trace context a call's requests carry, in place of any other.
 export const callTraceparent = callId => '00-' + callId + '-' + randomBytes(8).toString('hex') + '-01'
 
-// The caller of a call Coordinator makes on the function host.
-export const coordinatorCaller = Object.freeze({ kind: 'service', via: 'coordinator', role: null })
-
 // The caller header's value: base64url, without padding, of the caller's JSON.
 export const callerHeader = caller => Buffer.from(JSON.stringify(caller)).toString('base64url')
 export const publicCallerHeader = callerHeader({ kind: 'public', via: 'public' })

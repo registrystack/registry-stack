@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A separately built BReg service for the connector's native tests,
-//! following the coordinator's own native BReg fixture: owned disposable
+//! with owned disposable
 //! databases and roles, migration through the operator, and a packaged
 //! project whose writer profile covers the connector's families. Only
 //! fixture-owned databases and roles are provisioned or removed here.

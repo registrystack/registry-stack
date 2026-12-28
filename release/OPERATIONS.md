@@ -18,12 +18,13 @@ its source because the nightly version marker makes the bytes distinct.
 
 ## Independent Discovery tooling, deferred until after 1.0
 
-Registry Stack 1.0 is one Stack cut: the six promised products (Base Registry
-Engine, Evidence, Casework, Coordinator, Discovery, and Manifest, as listed in the
-[API stability promise](../docs/site/src/content/docs/reference/api-stability.mdx))
-graduate together under the Stack version and `vMAJOR.MINOR.PATCH` tag. Keep Discovery
-on that release train through 1.0. The independent-unit machinery below is
-retained for a later pilot; it is not the 1.0 publication path.
+Registry Stack 1.0 is planned as one release of Base Registry Engine,
+Evidence, Casework, Flow, Discovery and Manifest under one Stack version and
+`vMAJOR.MINOR.PATCH` tag. Flow replaces Coordinator in the 1.0 plan. Its exact
+scope is undecided. Its current formats, HTTP API and clients are experimental.
+Check the [API stability promise](../docs/site/src/content/docs/reference/api-stability.mdx)
+and use the release roster for each Beta. Keep Discovery on the Stack train
+through 1.0. The independent-unit machinery below is for a later pilot.
 
 When that pilot is activated, the same candidate and publication transaction
 with `--unit discovery` can publish Discovery separately. Discovery and
@@ -173,9 +174,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, registry-session, functions-host, documents, registry-service-runtime, or registry-compact}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, or registry-compact}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session|functions-host|documents|registry-service-runtime|registry-compact) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-compact) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -245,7 +246,9 @@ binaries, installer pair and `rstack` component join from `v0.57.0` under
 Linux arm64 and macOS arm64 from `v0.51.0`. It is a standalone asset of the
 `session` release unit, not an `rstack` component, and has no installer.
 The Registry Session and Registry Coordinator images join the numbered roster
-from `v0.52.0`. The reference page and Functions host is selected from
+from `v0.52.0`. Coordinator leaves the roster at `v0.63.0` under
+`COORDINATOR_RETIREMENT_RELEASE`. Retain the package identities for historical
+verification and private candidate cleanup. The reference page and Functions host is selected from
 `v0.56.1` by `FUNCTIONS_HOST_IMAGE_FIRST_RELEASE`. Its source-built image
 requires its own package onboarding and reviewed advisory baseline. Review
 Node, its shared libraries, and the locked production dependencies when
@@ -389,33 +392,29 @@ version stays in the package and every applied run reports it again. GitHub
 documents one route for this limit, a GitHub Support request, so removing
 the version is a decision to file one, not a tooling change.
 
-### Session and Coordinator image onboarding
+### Session image onboarding
 
-The image roster starts with v0.52.0. Use the release manifest to find the
-images and exact digests published for a release.
+The Session image joined the numbered roster in v0.52.0. Use the manifest to
+find the exact digest for each release.
 
-1. Complete the package bootstrap above for `registry-session` and
-   `coordinator`. Make the final packages public, keep the candidate packages
-   private, and grant this repository Actions access to both pairs.
-2. After bootstrap, add the two private identities to `CANDIDATE_PACKAGES`,
-   its tests, and the matching pin in `check-gates-inventory.py`. Both final
-   names are in `PUBLIC_PACKAGES`. Missing-baseline rehearsal still checks these
-   identities.
+1. Complete the package bootstrap above for `registry-session`. Make the final
+   package public, keep the candidate package private, and grant this repository
+   Actions access to both.
+2. After bootstrap, add the private identity to `CANDIDATE_PACKAGES`, its tests,
+   and the matching pin in `check-gates-inventory.py`. Protect the final name
+   in `PUBLIC_PACKAGES`. Missing-baseline rehearsal still checks these identities.
 3. Dispatch the hosted evidence-only rehearsal from a clean, committed branch
-   with the intended v0.52.0 roster. Use `unit=stack`, `version=0.52.0`, a
-   unique `host-images-baseline-bootstrap-...` request ID, and
-   `advisory_evidence=true`. Omit `release_id`. This run has no publication
-   permission. Do not substitute a macOS binary, another service's
-   fingerprint, or an unreviewed placeholder baseline.
+   with the intended roster. Use `unit=stack`, the target version, a unique
+   request ID and `advisory_evidence=true`. Omit `release_id`. This run has no
+   publication permission.
 4. Review the exact source, OCI config and digest, Syft and Grype reports,
-   exported rootfs and exposure evidence for both images. Review the
-   `registry-session`, `coordinator` and `coordinatorctl` executables. Author
-   the two v4 baselines from that evidence and review any exception separately.
-   Keep advisory acceptance and package visibility decisions with the release
-   owner.
+   exported rootfs and exposure evidence for the image and its
+   `registry-session` executable. Author the v4 baseline from that evidence and
+   review any exception separately. Keep advisory acceptance and package
+   visibility decisions with the release owner.
 5. Run strict onboarding and the read-only rehearsal. The normal candidate
-   builds each image once and binds its digest and security evidence. Promote
-   those exact digests and run `verify-public`.
+   builds the image once and binds its digest and security evidence. Promote
+   that exact digest and run `verify-public`.
 
 The Document Store image, `documents` with `documentsctl` beside the runtime,
 joins the numbered roster from `v0.57.0` under `DOCUMENTS_IMAGE_FIRST_RELEASE`
@@ -524,7 +523,8 @@ the Node package is `@registrystack/client-node`, and the separate Fetch-based
 browser and edge package is `@registrystack/client`. Their product namespaces carry the
 version-selected APIs: `discovery`, `evidence`, and `breg` from v0.26.1,
 `casework` from v0.30.0, `messaging` from v0.38.0, and `scheduling` from
-v0.40.0. The client roster selects `coordinator` from v0.44.0; this is
+v0.40.0. The client roster selects `coordinator` from v0.44.0 until v0.63.0.
+This is
 independent of the Coordinator runtime image and is not proof of
 publication. Check that version's actual release manifest and package assets. Releases through
 v0.38.0 also carry a `relay` namespace; v0.39.0 removes it. The
@@ -747,6 +747,29 @@ yq '.external.thunderid.images' release/manifests/registry-stack-<release-id>.ya
 ```
 
 ### Record breaking migrations in the manifest
+
+For v0.63.0, include the [Coordinator retirement notice](notes/v0.63.0.md)
+under `## Compatibility and upgrade`. Record the removal of the installable
+component in the release manifest under `warnings` with this entry.
+
+```yaml
+- code: coordinator-retired
+  classification: breaking-product-retirement
+  surface: deployment
+  products: [adapter, platform]
+  detail: >-
+    Registry Stack retires Coordinator, its clients, the signed-coordinator-event
+    Adapter destination and the Coordinator caller for Session Functions.
+    There is no migration to Flow.
+  action: Keep existing Coordinator cases on their original installation.
+  notes: Registry Coordinator retirement
+  check:
+    - 'python3 release/scripts/release_roster.py coordinator-binaries-in-release 0.63.0'
+```
+
+The check prints `false`. There is no migration from Coordinator to Flow.
+Existing cases stay on the original installation. New Flow projects start
+separately.
 
 From `v0.60.0` onward, breaking migrations are recorded in both
 `release/notes/v<version>.md` (under `## Compatibility and upgrade`) and the
@@ -1256,9 +1279,8 @@ that comes from there aside. Then follow the first answer that fits:
 - **A difference that the release needs.** The new BReg then does not start on
   the old package, and a person decides about the rebuilt one. In one reviewed
   change, raise `BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR` in
-  `release/scripts/rehearse-upgrade.py` with the reason beside it, the same
-  version in `release-upgrade-rehearsal.yml`, and `unattended_from` in
-  `deploy/examples/business-registration/tests/rehearse-upgrade.sh`. Say in the
+  `release/scripts/rehearse-upgrade.py` with the reason beside it and update
+  the same version in `release-upgrade-rehearsal.yml`. Say in the
   release notes that operators build the package again first.
 
 BReg cannot list a changed generated file as expected. `RELEASE_STEPS` in
@@ -1268,7 +1290,7 @@ only after the rehearsal has passed from the published previous release.
 
 ### Rehearse the upgrade from the previous release
 
-Registry Flow first appears as a source preview. It has no previous
+Registry Flow is a single-office development preview built from source. It has no previous
 release binary. Include its [source upgrade steps](../products/flow/CHANGELOG.md)
 in the compatibility notes. When testing an earlier preview, use a copy
 of its project and installation. Rebuild the `classify` project, verify the
@@ -1592,13 +1614,6 @@ deployments** in that run. Add `--verbose-wait` to retain the raw `gh run watch`
 display when detailed live job output is useful.
 Omit either flag when another operator or monitor owns the corresponding wait.
 
-Add `--coordinator-reference-host` to request the Coordinator proof alongside
-the BReg and Casework reference host jobs. This option requires a Stack
-candidate that ships both the Session and Coordinator images. The request sends
-a JSON boolean and follows the same protected source, request ID, and run
-correlation as an ordinary candidate. Use `--print-request` to inspect the
-resolved dispatch command before submitting it.
-
 The request is accepted only when `source_sha` is the exact protected-main
 workflow revision. Before dispatch, the CLI also requires that exact commit to
 have a conventional subject and a Git-parseable `Signed-off-by` trailer matching
@@ -1660,17 +1675,12 @@ workflow then:
   package sealed from a separate production-posture schema test. The Casework
   browser checks that the same reviewer reads both products with one Session
   sign-in, verifies the two role refusals, and checks for browser Authorization
-  headers. The workflow profile runs the reviewed-notice service. The source
-  profile runs the reviewed-source service with Casework in session mode.
+  headers. The source profile runs the reviewed-source service with Casework in session mode.
   At the review door, Session verifies the reviewer's Casework bearer and
   returns the matching BReg bearer for the gateway to attach to the source
-  request. Both profiles use the same attempt's images and run without a
-  browser. When requested, the Coordinator profile runs `coordinator.test.mjs`
-  from the exact staged source and uses the same attempt's sealed
-  `coordinatorctl` and private Coordinator image. It runs the BReg browser
-  journey and reads a synthetic Coordinator completion from the private
-  runtime with a fixture producer token. Each job retains its checked receipt
-  for two days. Promotion requires a successful candidate workflow run.
+  request. This profile uses the same attempt's images and runs without a
+  browser. Each job retains its checked receipt for two days. Promotion
+  requires a successful candidate workflow run.
 
 ### Replay the candidate reference host locally
 
@@ -1680,8 +1690,7 @@ read access to its attestations. On a disposable Linux amd64 Docker host with
 Node.js 24 and noninteractive sudo, choose a new absolute staging directory.
 The host needs the Compose v2 plugin, Chromium's system libraries and unused
 loopback ports 8443 and 9443. Set `PROFILE` to `breg`, `casework`,
-`workflow`, `source`, or `coordinator`. Run one profile at a time with a fresh stage and receipt path
-for each.
+or `source`. Run one profile at a time with a fresh stage and receipt path.
 
 ```sh
 python3 release/scripts/candidate_host_inputs.py verify \
@@ -1697,9 +1706,7 @@ python3 release/scripts/candidate_host_inputs.py verify \
 With read access to the private candidate packages, pull the exact
 references from `jq -er '.images[]' "$STAGE/inputs.json"` for
 `linux/amd64`. Then run the staged driver with no GitHub credentials in its
-environment. For `coordinator`, the driver's runner also runs
-`coordinator.test.mjs` against the staged `yaml` package, so the staged
-workflow check fails rather than skips without it.
+environment.
 
 ```sh
 bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
@@ -1708,34 +1715,11 @@ bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
 
 Use a new absolute receipt path. The driver checks the local image digests and
 OCI source labels, runs the production-posture reference host with synthetic
-users and verifies the browser result. It writes the receipt only after
-teardown succeeds. The receipt binds the candidate, preview bundle, checked
-BReg package and gateway configuration to the selected profile's browser
-result. The Casework receipt also binds the Casework image and both Casework
-executables to the same manifest and candidate attempt.
-
-For `coordinator`, verify the completed receipt against the authenticated stage.
-
-```sh
-python3 release/scripts/candidate_host_inputs.py verify-coordinator-receipt \
-  --stage "$STAGE" --receipt "$RECEIPT"
-```
-
-The verifier checks the staged `coordinatorctl` hash and uses its offline
-`check PROJECT` report to derive the workflow ID and semantic revision from
-the staged source. The receipt's `coordinator` object records `workflow_id`,
-`workflow_revision`, `run_id`, and `state`. They must agree with the
-authenticated GET projection in `coordinator_runtime`, which records
-`workflow`, `workflowRevision`, `runId`, `state`, `outcome`, `output`,
-`uncertain`, and `restoreReviewRequired`. The expected completion is `finished`
-with outcome `issuer-checked` and both flags false. Its output has exactly three
-fields: `issuer`, the fixture issuer; `functionStatus`, the integer 403; and
-`functionMessage`, the empty string. `register-business` refuses a caller that
-is not a person with 403 and no body, before any registry call, and the
-workflow records that answer with an empty message, so the receipt shows the
-workflow reached the function host and the function ran. The top-level `package_digest` continues to identify the
-BReg browser package. The receipt records the protected job's checks against
-the attested candidate inputs.
+users and writes the receipt only after teardown succeeds. The browser
+receipts bind the candidate, preview bundle, checked BReg package and gateway
+configuration to the result. The Casework receipt also binds its image and both
+executables to the same manifest and candidate attempt. The source profile
+checks the reviewed read through Session without a browser.
 
 ### Renew an image advisory fingerprint
 
@@ -2064,11 +2048,8 @@ already merged or rides with it, and the publication record's PR when this bump
 merges first. A floor that already names that release, because the forward
 state path started there, needs no move. That PR sets `FORWARD_PATH_FLOOR` in
 `release/scripts/rehearse-upgrade.py` to that release, moves the tags
-`release/scripts/test_rehearse_upgrade.py` asserts on either side of it, names
-that release in
-`deploy/examples/business-registration/tests/upgrade-from.txt`, from which the
-`workflow-upgrade` profile of CI starts, and
-restates it where this file's rehearsal section and
+`release/scripts/test_rehearse_upgrade.py` asserts on either side of it, and
+restates the floor where this file's rehearsal section and
 `docs/site/src/content/docs/reference/api-stability.mdx` name the earliest
 release the rehearsal covers. `check_floor_is_current` in the same script refuses a
 floor older than the newest release manifest recorded as `status: released`
@@ -2134,14 +2115,6 @@ selector. If this step is skipped, the next release preparation fails `npm test`
 and `validate-docsets`, and the Pages deployment fails once a published release
 other than that newest candidate is newer than the selector, until every
 published release before it is promoted.
-
-Once the release is published, run the
-[reviewed notice release check](../products/coordinator/examples/reviewed-notice/verify-release.md)
-from the published assets, the published unified Python client and the
-release's source archive, once on Linux amd64 and once on macOS arm64. Record
-both results in the publication record PR. The preparation tests use fixtures,
-and the candidate reference host proves the same
-workflow from images on Linux only, so nothing else checks this path.
 
 ## Failure handling
 

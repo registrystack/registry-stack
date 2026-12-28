@@ -47,7 +47,7 @@ test('a function without callers is a page function', () => {
 })
 
 test('a function no page calls gets no browser route', () => {
-  const machine = { callers: { machine: { roles: ['coordinator-service'] } } }
+  const machine = { callers: { machine: { roles: ['digest-service'] } } }
   assert.deepEqual(
     declaredFunctionRoutes({ functions: { ...declaration.functions, 'digest-application': machine } }),
     declaredFunctionRoutes(declaration),
@@ -55,7 +55,7 @@ test('a function no page calls gets no browser route', () => {
 })
 
 test('the declaration must name its functions', () => {
-  const machineOnly = { functions: { digest: { callers: { machine: { roles: ['coordinator-service'] } } } } }
+  const machineOnly = { functions: { digest: { callers: { machine: { roles: ['digest-service'] } } } } }
   for (const broken of [{}, { functions: {} }, { functions: ['register-business'] }, { functions: { 'Bad Name': {} } }, machineOnly]) {
     assert.throws(() => declaredFunctionRoutes(broken), /function/)
   }

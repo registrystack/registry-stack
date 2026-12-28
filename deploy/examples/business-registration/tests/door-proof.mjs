@@ -189,7 +189,7 @@ function crashExercise() {
     assert.match(container, /^[0-9a-f]{12,64}$/u)
     return container
   }
-  const peers = () => ['breg', 'coordinator', 'gateway', 'session', 'function-relay'].map(service =>
+  const peers = () => ['breg', 'casework', 'gateway', 'session', 'function-relay'].map(service =>
     docker('inspect', '--format', '{{.Id}} {{.State.StartedAt}}', id(service)))
   const before = peers()
   const owner = id('application')

@@ -104,7 +104,7 @@ pub struct ServiceRoleBinding {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceProductBinding {
     pub kind: LocalId,
-    /// The inventory project for BReg, Coordinator and Evidence.
+    /// The inventory project for BReg and Evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub project: Option<LocalId>,
@@ -132,8 +132,6 @@ pub struct Client {
     pub sub: ExternalId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<UniqueList<LocalId>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinator_project: Option<LocalId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key_ref: Option<SecretReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

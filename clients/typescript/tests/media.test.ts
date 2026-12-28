@@ -6,7 +6,6 @@ import { Client as Documents } from '../generated/documents.ts'
 import { Client as Messaging } from '../generated/messaging.ts'
 import { Client as Scheduling } from '../generated/scheduling.ts'
 import { Client as Facility } from '../generated/breg-facility.ts'
-import { Client as Coordinator } from '../generated/coordinator.ts'
 import { Transport } from '../core.ts'
 import { validator } from '../schema.ts'
 import { generate } from '../generate.ts'
@@ -275,50 +274,27 @@ test('Scheduling receipt lookup needs the original key and sends exactly it as a
   assert.deepEqual(keys, ['original-key'])
 })
 
-test('a signed Coordinator event sends the signed bytes unchanged and no bearer credential', async () => {
+test('a signed review completion sends the signed bytes unchanged and no bearer credential', async () => {
   const signed = new TextEncoder().encode('{ "id" : "evt-1",\n  "type": "fixture" }\n')
   let asked = 0
   let seen: { path: string; body: unknown; authorization: string | null; credentials: unknown } | undefined
-  const coordinator = make(Coordinator, { baseUrl: 'https://registry.example', token: () => { asked++; return 'bearer' },
+  const registry = make(Facility, { baseUrl: 'https://registry.example', token: () => { asked++; return 'bearer' },
     fetch: async (url, init) => {
       seen = { path: new URL(String(url)).pathname, body: init?.body,
         authorization: new Headers(init?.headers).get('authorization'), credentials: init?.credentials }
       return new Response(null, { status: 204 })
     } })
-  const headers = { 'webhook-id': '00000000-0000-4000-8000-000000000001', 'webhook-timestamp': '1614265330', 'webhook-signature': 'v1,fixture' }
-  const answer = await coordinator.call('admitEvent', { path: { workflowId: 'w', triggerId: 't' }, headers, body: signed })
+  const headers = { 'Registry-Recipient-Binding': 'fixture', 'webhook-id': '00000000-0000-4000-8000-000000000001', 'webhook-timestamp': '1614265330', 'webhook-signature': 'v1,fixture' }
+  const answer = await registry.call('receiveReviewCompletion', { headers, body: signed })
   assert.equal(answer.status, 204)
   assert.ok(seen?.body instanceof Uint8Array)
-  assert.equal(seen.path, '/v1/events/w/t')
+  assert.equal(seen.path, '/v1/review-completions')
   assert.deepEqual(seen.body, signed)
   assert.equal(seen.authorization, null)
   assert.equal(seen.credentials, 'omit')
   assert.equal(asked, 0)
-  await assert.rejects(coordinator.call('admitEvent', { path: { workflowId: 'w', triggerId: 't' }, headers,
+  await assert.rejects(registry.call('receiveReviewCompletion', { headers,
     body: { id: 'evt-1' } as never }), { name: 'TypeError', message: 'Signed request body must be the signed bytes' })
-})
-
-test('Coordinator startRun recognizes call-context.required as a typed refusal', async () => {
-  const problem = {
-    type: 'https://id.registrystack.org/problems/registry-coordinator/call-context/required',
-    title: 'Call context required',
-    detail: 'Starting this workflow requires a verified call context naming the party.',
-    code: 'call-context.required', status: 400, traceId,
-  }
-  const headers = { 'content-type': 'application/problem+json', traceparent }
-  const call = (body: Record<string, unknown>) =>
-    make(Coordinator, fixture(async () => Response.json(body, { status: 400, headers })))
-      .call('startRun', {
-        idempotencyKey: 'fixture',
-        body: { workflow: 'fixture', workflowRevision: 'sha256:' + '0'.repeat(64), input: {} },
-      })
-  await assert.rejects(call(problem), {
-    kind: 'refused', status: 400, code: problem.code, traceId, problem, outcomeUnknown: false,
-  })
-  const { traceId: _traceId, ...withoutTrace } = problem
-  await assert.rejects(call(withoutTrace), {
-    kind: 'unexpected', status: 400, problem: undefined, code: undefined,
-  })
 })
 
 test('Scheduling getAppointment recognizes acting-for.unsupported as a typed refusal', async () => {

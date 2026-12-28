@@ -18,8 +18,8 @@ Scheduling** (bookable services over anchored supply, with holds and
 appointments decided inside one capacity transaction under a task grant),
 **Registry Messaging** (one message to one destination over one channel for
 an authorized caller, from a reviewed template through an operator-configured
-provider), **Registry Coordinator** (finite, reviewed workflows of product
-API calls separated by durable waits), **Document Store** (document bytes held
+provider), **Registry Flow** (a single-office development preview for checked
+processes and decisions), **Document Store** (document bytes held
 in custody for an owning system, with an exact, verified version released to
 the recipient a document grant names; released from v0.57.0), **Registry
 Discovery** (a curated, immutable index over public provider descriptions),
@@ -39,11 +39,9 @@ not products of their own.
 
 | Area | Owns |
 |---|---|
-| `crates/registry-coordinator` | Optional Coordinator runtime and operator CLI, durable workflow state and client adapters |
-| `crates/registry-coordinator-client` | Bounded Rust Coordinator client over the runtime's HTTP contract |
-| `crates/registry-coordinator-client-node` | Internal napi-rs binding assembled into the unified Node.js client from v0.44.0 |
-| `crates/registry-coordinator-client-py` | Internal PyO3 binding assembled into the unified Python client from v0.44.0 |
-| `products/coordinator` | Coordinator product contract, deployment runbook, example projects, generated schemas, OpenAPI and operation contracts, and contributor check and test scripts |
+| `crates/registry-flow-core`, `crates/registry-flowctl` | Offline process and decision checks, examples, packages and the `flow` CLI |
+| `crates/registry-flow`, `crates/registry-flow-host`, `crates/registry-flow-delivery` | Durable execution, product calls and receipt handling |
+| `products/flow` | Source preview, examples, owner contracts and hosted journeys |
 | `crates/registry-documents-core` | Source-neutral Document Store project model, problem codes, and wire constants |
 | `crates/registry-documents` | PostgreSQL-backed Document Store runtime and the `documents` binary |
 | `crates/registry-documentsctl` | Document Store operator tooling and the `documentsctl` binary |
@@ -57,7 +55,7 @@ not products of their own.
 | `crates/registry-adapter` | Adapter host: record-facade serving and custody over the shared engine, plus the optional typed payment module and its separate PostgreSQL attempts |
 | `crates/registry-payment-protocol` | Runtime-free exact-money payment intents, observations, receipts and problem vocabulary |
 | `crates/registry-payment-client` | Bounded typed HTTP client for the Adapter payment contract |
-| `crates/registry-payment-simulator-connector` | Standalone synthetic P2G provider connector; no Adapter, Coordinator or product runtime dependency |
+| `crates/registry-payment-simulator-connector` | Standalone synthetic P2G provider connector; no Adapter or product runtime dependency |
 | `crates/registry-payment-mifos-connector` | Bounded Mifos Payment Hub EE wire and legacy signature profile; key custody belongs to the payment host |
 | `crates/registry-adapterctl` | Adapter authoring and operator tooling and the `adapterctl` binary |
 | `crates/registry-adapter-job` | Adapter ingestion-job host and the `adapter-job` binary: item table, pass, interval and authenticated hook triggers, and destination seam; identity and position only, never payloads |
@@ -86,7 +84,7 @@ not products of their own.
 | `crates/registry-casework-client` | Rust Casework client and its bounded problem and recovery contract |
 | `crates/registry-casework-client-node` | Internal napi-rs binding used to assemble the unified Node.js client |
 | `crates/registry-casework-client-py` | Internal PyO3 binding used to assemble the unified Python client |
-| `crates/registry-review-protocol` | Runtime-free wire contract between review producers and providers such as Casework and Coordinator |
+| `crates/registry-review-protocol` | Runtime-free wire contract between review producers and providers such as Casework |
 | `crates/registry-review-client` | Product-neutral bounded client for the review handoff protocol, shared by the Casework client and BReg |
 | `crates/registry-scheduling-core` | Source-neutral Scheduling policy model, wire DTOs, problem codes, and authoring checks |
 | `crates/registry-scheduling` | PostgreSQL-backed Scheduling runtime and the `scheduling` binary |
@@ -150,7 +148,7 @@ Before editing an area, read its owning guide:
   `products/scheduling/AGENTS.md`
 - `registry-messaging*`, `registry-messagingctl`:
   `products/messaging/AGENTS.md`
-- `registry-coordinator*`: `products/coordinator/AGENTS.md`
+- `registry-flow*`: `products/flow/README.md` and the owning crate README
 - `registry-documents*`, `registry-documentsctl`:
   `products/documents/AGENTS.md`
 - `registry-adapter*`, `registry-adapterctl`, `registry-transform`:
@@ -295,27 +293,16 @@ and here together. Task-grant status checks over HTTP through
 provider calls, receipts, attempt history, payload retention, and its audit
 journal. Why and when to send, who the recipient is, and consent stay with the
 caller's source of record. No Messaging crate reaches a BReg, Casework,
-Scheduling, Coordinator, or Evidence crate, and no product crate reaches the
+Scheduling, or Evidence crate, and no product crate reaches the
 Messaging runtime or `messagingctl`: products call Messaging over its public
 HTTP contract like any external caller. Messaging inherits no authorization
 from a caller product; its own access profile decides.
 
-**Registry Coordinator** (`registry-coordinator`, `registry-coordinator-client`
-and its bindings) owns its reviewed workflow packages, durable run state,
-prepared commands, waits, and audit journal, and never product authority,
-data, eligibility, or capacity. A wait never renews an approval or creates
-downstream authority. The runtime may depend on product clients, product
-cores, `registry-record`, and `registry-platform-*`. It may depend directly on
-the runtime-free `registry-review-protocol` handoff contract and may reach
-`registry-payment-protocol` only through `registry-payment-client`; these do
-not admit other protocol crates. It never depends on a product runtime,
-adopter tooling, a supporting service, or a binding; it reaches
-Casework through `registry-casework-client` alone; its client reaches
-`registry-platform-*` only. Compact and the service runtime embed Coordinator.
-The unified client exposes the Coordinator client. `registry-cli-docs` reads
-the command trees for offline `rstack` help. The Casework, Scheduling, and
-Messaging gates refuse the Coordinator from their side. A run may submit its own Review
-request to Casework as a producer; Coordinator is not a Review provider.
+**Registry Flow** checks a process offline and runs a reviewed package on a
+local development host. Product owners still validate requests and issue the
+receipts that advance the run. The server and host use a separate Cargo
+workspace rooted at `crates/registry-flow/Cargo.toml`. Test both workspaces
+when a shared contract changes.
 
 **Document Store** (`registry-documents`, `registry-documents-core`,
 `registry-documentsctl`, `registry-documents-client`) owns its custody records,
@@ -324,7 +311,7 @@ why a document exists, who it concerns, and whether a recipient is entitled to
 it stay with the owning system. Its binaries and installer ship from v0.57.0
 under `DOCUMENTS_FIRST_RELEASE` in `release/scripts/release_roster.py`, and
 its image ships from v0.57.0 under `DOCUMENTS_IMAGE_FIRST_RELEASE`. No
-Document Store crate reaches a BReg, Casework, Coordinator, Evidence,
+Document Store crate reaches a BReg, Casework, Evidence,
 Messaging, or Scheduling crate, and no product crate reaches the Document
 Store runtime or `documentsctl`: products reach it over its public HTTP
 contract like any external caller, and its dependency-direction gate enforces
@@ -348,8 +335,7 @@ whose port table is the contract
 (`products/adapter/scripts/camel-port-table.yaml`); `adapterctl` is authoring and operator tooling. The connector crate
 reaches exactly `registry-breg-client` behind the job host's explicit
 off-by-default `direct-breg` feature, is linked by no engine or facade binary,
-never reaches a product runtime, CLI, database crate, or any Coordinator
-crate, and
+never reaches a product runtime, CLI or database crate, and
 `products/adapter/scripts/check_dependency_direction.py` enforces that
 split. The adapter inherits no authorization
 from any product. The optional payment module is a separate approved host
@@ -359,7 +345,7 @@ standalone simulator and Mifos provider connectors, and the public
 restricted binding and reporting Actions. The source-neutral core, engine and
 generic job host gain no payment dependencies.
 The payment host retains original attempt bindings and grants no authority
-to Coordinator or callers to assert financial facts. The record facade
+to callers to assert financial facts. The record facade
 inherits no authorization
 from any product and grants none to any source: upstream calls run under
 the deployment's own credential, or without an application credential for
@@ -435,7 +421,7 @@ Each owning guide lists its own gates. The entry points:
 | Casework | `products/casework/scripts/check-checkpoint.sh`, then `products/casework/README.md` for PostgreSQL | `products/casework/AGENTS.md` |
 | Scheduling | `products/scheduling/scripts/check-checkpoint.sh`, `check-contracts.sh`, the `postgres_commitments` suite | `products/scheduling/AGENTS.md`, `products/scheduling/README.md` |
 | Messaging | `products/messaging/scripts/check-checkpoint.sh`, `check-contracts.sh`, the `postgres_migrate` suite | `products/messaging/AGENTS.md`, `CONTRIBUTING.md` |
-| Coordinator | `products/coordinator/scripts/check_dependency_direction.py`, `check-schemas.sh`, `test-postgres.sh` | `products/coordinator/AGENTS.md` |
+| Flow | `products/flow/scripts/check_dependency_direction.py`, both Cargo workspaces and hosted journeys | `products/flow/README.md` |
 | Document Store | `products/documents/scripts/check-checkpoint.sh`, `check-contracts.sh`, the PostgreSQL suites (`postgres_journey` also needs `REGISTRY_RENDER_BIN`) | `products/documents/AGENTS.md`, `products/documents/README.md` |
 | Discovery | `products/discovery/scripts/check-contracts.sh`, `test-http.sh` | `products/discovery/AGENTS.md` |
 | Adapter | `products/adapter/scripts/check-contracts.sh`, `check-port-table.py`, `check_dependency_direction.py`, `test-postgres.sh` | `products/adapter/AGENTS.md` |
@@ -477,7 +463,7 @@ that still resolves in the pull request, not a rewritten or squashed SHA.
   operator obligation, or an accepted residual, update the product's security
   model page on the docs site
   (`docs/site/src/content/docs/security/<product>.mdx`; BReg, Casework,
-  Coordinator, Documents, Evidence, Messaging, Render, and Scheduling keep one)
+  Documents, Evidence, Messaging, Render, and Scheduling keep one)
   or, for other products, its security invariant matrix in the same change.
 - Generated outputs (site references, OpenAPI, release artifacts) must be
   reproduced by their documented generator commands, never hand-edited, and

@@ -42,7 +42,6 @@ PATH="$HOME/.cargo/bin:$PATH" cargo build --locked -p registry-breg --features r
 PATH="$HOME/.cargo/bin:$PATH" cargo build --locked -p registry-bregctl --bin bregctl
 PATH="$HOME/.cargo/bin:$PATH" cargo build --locked -p registry-adapter --bin adapter
 PATH="$HOME/.cargo/bin:$PATH" cargo build --locked -p registry-adapterctl --bin adapterctl
-PATH="$HOME/.cargo/bin:$PATH" cargo build --locked -p registry-coordinator --bin coordinator --bin coordinatorctl
 
 UV_PROJECT_ENVIRONMENT="${run_root}/simulator-venv" uv --directory tools/payment-simulator sync --locked
 readonly simulator_bin="${run_root}/simulator-venv/bin/payment-simulator"
@@ -72,7 +71,7 @@ binaries = {
         "features": [],
         "profile": "dev",
     }
-    for name in ("adapter", "adapterctl", "coordinator", "coordinatorctl")
+    for name in ("adapter", "adapterctl")
 }
 record = {
     "source": source,
@@ -81,7 +80,6 @@ record = {
         "cargo build --locked -p registry-bregctl --bin bregctl",
         "cargo build --locked -p registry-adapter --bin adapter",
         "cargo build --locked -p registry-adapterctl --bin adapterctl",
-        "cargo build --locked -p registry-coordinator --bin coordinator --bin coordinatorctl",
     ],
     "toolchain": {
         name: subprocess.check_output([name, "--version"], text=True).strip()

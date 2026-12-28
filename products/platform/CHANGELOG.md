@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- BREAKING: Service declarations and Session no longer accept Coordinator
+  projects or function callers. Keep any installation that still serves open
+  cases on its original version. Flow starts separate projects from source.
+  There is no case migration.
+
+  For a service that can run independently, remove the retired project and
+  any functions used only by it. Remove the corresponding runtime entries,
+  caller keys and development bindings. Keep the existing permissions of
+  other callers. For example, a function that already allowed a machine
+  caller can retain it.
+
+  ```yaml
+  # Before
+  callers: {machine: {roles: [dhis2-publisher]}, coordinator: {}}
+  ```
+
+  ```yaml
+  # After
+  callers: {machine: {roles: [dhis2-publisher]}}
+  ```
+
+  Check the revised file with `rstack service check service.yaml`. Verify
+  each retained caller in the access report before starting the service.
+  The [publisher example](examples/service-previews/dhis2-publisher/service.yaml)
+  shows a machine caller with this role.
+
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is

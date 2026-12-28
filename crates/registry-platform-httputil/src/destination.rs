@@ -8915,7 +8915,7 @@ mod tests {
                     timestamp: b"123",
                     signature: b"v1,signature",
                 },
-                b"coordinator-v1",
+                b"recipient-v1",
                 b"{}".to_vec(),
             )
             .unwrap();
@@ -8938,7 +8938,7 @@ mod tests {
                 ("webhook-id", b"event"),
                 ("webhook-timestamp", b"123"),
                 ("webhook-signature", b"v1,signature"),
-                ("registry-recipient-binding", b"coordinator-v1"),
+                ("registry-recipient-binding", b"recipient-v1"),
             ]
         );
         for (id, timestamp, signature, binding) in [
@@ -8998,7 +8998,7 @@ mod tests {
                     timestamp: b"123",
                     signature: b"v1,signature",
                 },
-                b"coordinator-v1",
+                b"recipient-v1",
                 b"{ \"nonCanonical\": true }".to_vec(),
             )
             .is_err());

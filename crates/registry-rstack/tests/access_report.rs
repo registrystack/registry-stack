@@ -16,16 +16,16 @@ products:
   breg:
     projects:
       permits: {path: register}
-  coordinator:
+  evidence:
     projects:
-      notices: {path: workflow}
+      checks: {path: checks}
 roles:
   clerk:
     actorKind: human
     accessProfiles: {breg: [read]}
   reader:
     actorKind: service
-    accessProfiles: {breg: [read], coordinator: [run]}
+    accessProfiles: {breg: [read], evidence: [run]}
   scheduler:
     actorKind: service
     accessProfiles: {breg: [read]}
@@ -34,12 +34,11 @@ connections:
 functions:
   daily:
     callers: {machine: {}}
-    asService: {role: reader, products: [coordinator]}
+    asService: {role: reader, products: [evidence]}
   renewal:
     callers:
       page: {roles: [clerk]}
       machine: {roles: [scheduler]}
-      coordinator: {}
     asCaller: [permits]
     asService: {role: reader, products: [permits]}
     secrets: [sms-api-key]
@@ -54,7 +53,7 @@ fn fixture() -> tempfile::TempDir {
     for file in [
         "manifest.yaml",
         "register/registry.yaml",
-        "workflow/workflow.yaml",
+        "checks/evidence.yaml",
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
         "functions/visit/index.ts",
@@ -94,7 +93,7 @@ fn report(root: &Path, args: &[&str]) -> Output {
 
 fn changed_service() -> String {
     SERVICE
-        .replace("products: [permits]", "products: [coordinator, permits]")
+        .replace("products: [permits]", "products: [evidence, permits]")
         .replace("    secrets: [sms-api-key]\n", "")
 }
 
@@ -187,7 +186,7 @@ fn an_expanded_access_report_over_the_read_limit_cannot_be_saved_as_json() {
     let fixture = fixture();
     let root = fixture.path();
     let mut service = SERVICE.to_owned();
-    for index in 0..4000 {
+    for index in 0..4500 {
         let id = format!("size-function-{index:04}");
         writeln!(service, "  {id}: {{}}").unwrap();
         let directory = root.join("functions").join(id);
@@ -196,7 +195,7 @@ fn an_expanded_access_report_over_the_read_limit_cannot_be_saved_as_json() {
     }
     fs::write(root.join("service.yaml"), service).unwrap();
     let human = stdout(report(root, &[]));
-    assert!(human.contains("Function size-function-3999"));
+    assert!(human.contains("Function size-function-4499"));
 
     let refusal = report(root, &["--format", "json"]);
     assert_eq!(
@@ -556,8 +555,8 @@ fn access_report_compares_json_and_historical_declarations() {
     let from_git = stdout(report(root, &["--since", "HEAD"]));
     assert_eq!(from_json, from_git);
     for expected in [
-        "widened: renewal adds service product coordinator",
-        "widened: renewal adds service access profile run for coordinator",
+        "widened: renewal adds service product evidence",
+        "widened: renewal adds service access profile run for evidence",
         "narrowed: renewal removes secret sms-api-key",
         "narrowed: function visit removed",
     ] {
@@ -786,11 +785,11 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
     let baseline: Value = serde_json::from_str(&baseline_json).unwrap();
     assert_eq!(
         baseline["identities"][0]["accessProfiles"],
-        serde_json::json!({"coordinator": ["run"], "permits": ["read"]})
+        serde_json::json!({"evidence": ["run"], "permits": ["read"]})
     );
     assert_eq!(
         baseline["functions"][0]["asService"]["accessProfiles"],
-        serde_json::json!({"coordinator": ["run"]})
+        serde_json::json!({"evidence": ["run"]})
     );
     assert_eq!(
         baseline["functions"][1]["asService"]["accessProfiles"],
@@ -801,14 +800,14 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
 
     // Profile-only widening: add write to reader's breg accessProfiles (order reversed to test sorting).
     let widened_service = SERVICE.replace(
-        "accessProfiles: {breg: [read], coordinator: [run]}",
-        "accessProfiles: {breg: [write, read], coordinator: [run]}",
+        "accessProfiles: {breg: [read], evidence: [run]}",
+        "accessProfiles: {breg: [write, read], evidence: [run]}",
     );
     fs::write(root.join("service.yaml"), &widened_service).unwrap();
 
     let human = stdout(report(root, &[]));
     assert!(
-        human.contains("Service identity reader (products: coordinator [run], permits [read, write] | functions: daily, renewal)"),
+        human.contains("Service identity reader (products: evidence [run], permits [read, write] | functions: daily, renewal)"),
         "{human}"
     );
     assert!(
@@ -816,7 +815,7 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
         "{human}"
     );
     assert!(
-        human.contains("As the service: reader (coordinator [run])"),
+        human.contains("As the service: reader (evidence [run])"),
         "{human}"
     );
 
@@ -875,8 +874,8 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
 
     // Profile-only replacement reports both widening and narrowing.
     let replaced_service = SERVICE.replace(
-        "accessProfiles: {breg: [read], coordinator: [run]}",
-        "accessProfiles: {breg: [issue], coordinator: [run]}",
+        "accessProfiles: {breg: [read], evidence: [run]}",
+        "accessProfiles: {breg: [issue], evidence: [run]}",
     );
     fs::write(root.join("service.yaml"), replaced_service).unwrap();
     let replaced_from_json = stdout(report(root, &["--against", "baseline.json"]));
@@ -913,8 +912,8 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
     fs::write(root.join("two-breg.json"), two_breg_json.to_string()).unwrap();
 
     let two_breg_widened = two_breg.replace(
-        "accessProfiles: {breg: [read], coordinator: [run]}",
-        "accessProfiles: {breg: [read, write], coordinator: [run]}",
+        "accessProfiles: {breg: [read], evidence: [run]}",
+        "accessProfiles: {breg: [read, write], evidence: [run]}",
     );
     fs::write(root.join("service.yaml"), two_breg_widened).unwrap();
     assert_eq!(
@@ -1073,11 +1072,11 @@ fn against_refuses_malformed_access_profiles_and_inconsistent_baselines() {
         ("/identities/0/accessProfiles", serde_json::json!({})),
         (
             "/identities/0/accessProfiles",
-            serde_json::json!({"coordinator": [], "permits": ["read"]}),
+            serde_json::json!({"evidence": [], "permits": ["read"]}),
         ),
         (
             "/identities/0/accessProfiles",
-            serde_json::json!({"coordinator": ["run", "run"], "permits": ["read"]}),
+            serde_json::json!({"evidence": ["run", "run"], "permits": ["read"]}),
         ),
         (
             "/identities/0/accessProfiles",
@@ -1085,7 +1084,7 @@ fn against_refuses_malformed_access_profiles_and_inconsistent_baselines() {
         ),
         (
             "/identities/0/accessProfiles",
-            serde_json::json!({"coordinator": ["Bad Profile"], "permits": ["read"]}),
+            serde_json::json!({"evidence": ["Bad Profile"], "permits": ["read"]}),
         ),
         (
             "/functions/1/asService/accessProfiles",
@@ -1134,25 +1133,25 @@ fn against_refuses_malformed_access_profiles_and_inconsistent_baselines() {
     for (pointer, replacement) in [
         (
             "/identities/0/accessProfiles",
-            serde_json::json!({"coordinator": ["run"]}),
+            serde_json::json!({"evidence": ["run"]}),
         ),
         (
             "/identities/0/accessProfiles",
-            serde_json::json!({"coordinator": ["run"], "permits": ["read"], "extra": ["read"]}),
+            serde_json::json!({"evidence": ["run"], "permits": ["read"], "extra": ["read"]}),
         ),
         (
             "/functions/1/asService/accessProfiles",
-            serde_json::json!({"coordinator": ["run"]}),
+            serde_json::json!({"evidence": ["run"]}),
         ),
         (
             "/functions/1/asService/accessProfiles",
-            serde_json::json!({"permits": ["read"], "coordinator": ["run"]}),
+            serde_json::json!({"permits": ["read"], "evidence": ["run"]}),
         ),
         ("/functions/0/personCanStartServiceCall", Value::Bool(true)),
         ("/functions/1/personCanStartServiceCall", Value::Bool(false)),
         (
             "/functions/2/callers",
-            serde_json::json!({"page": {"roles": []}, "coordinator": false, "publicBrowse": true}),
+            serde_json::json!({"page": {"roles": []}, "publicBrowse": true}),
         ),
     ] {
         let mut inconsistent = saved.clone();
@@ -1196,7 +1195,7 @@ fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
         assert!(
             refusal
                 .to_string()
-                .contains("coordinator [run], permits [read]"),
+                .contains("evidence [run], permits [read]"),
             "{refusal}"
         );
     }

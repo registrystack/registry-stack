@@ -152,12 +152,6 @@ pub enum CallContextService {
         client: String,
         caller_role: Option<String>,
     },
-    /// Coordinator step calling a function (`rctx.via = coordinator`).
-    Coordinator {
-        client: String,
-        caller_role: Option<String>,
-        run: RunCorrelation,
-    },
     /// Scheduled round calling a function (`rctx.via = schedule`).
     Schedule {
         client: String,
@@ -165,7 +159,7 @@ pub enum CallContextService {
         run: RunCorrelation,
         schedule: Option<ScheduleContext>,
     },
-    /// Queued webhook calling a function through a Coordinator run
+    /// Queued webhook calling a function through a run
     /// (`rctx.via = webhook`, `delivery = queued`).
     QueuedWebhook {
         client: String,
@@ -190,14 +184,6 @@ impl fmt::Debug for CallContextService {
                 .debug_struct("Machine")
                 .field("client", &"<redacted>")
                 .field("caller_role", caller_role)
-                .finish(),
-            Self::Coordinator {
-                caller_role, run, ..
-            } => formatter
-                .debug_struct("Coordinator")
-                .field("client", &"<redacted>")
-                .field("caller_role", caller_role)
-                .field("run", run)
                 .finish(),
             Self::Schedule {
                 caller_role,
@@ -351,16 +337,6 @@ impl CallContextSigningInput {
                         claims.sub = client.clone();
                         claims.rctx.via = CallVia::Machine;
                         claims.rctx.caller_role = caller_role.clone();
-                    }
-                    CallContextService::Coordinator {
-                        client,
-                        caller_role,
-                        run,
-                    } => {
-                        claims.sub = client.clone();
-                        claims.rctx.via = CallVia::Coordinator;
-                        claims.rctx.caller_role = caller_role.clone();
-                        claims.tctx.run = Some(run.clone());
                     }
                     CallContextService::Schedule {
                         client,

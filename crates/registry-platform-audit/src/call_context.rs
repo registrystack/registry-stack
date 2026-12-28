@@ -31,7 +31,6 @@ enum CallContextCallerKind {
 enum CallContextVia {
     Page,
     Machine,
-    Coordinator,
     Schedule,
     Webhook,
 }
@@ -84,14 +83,14 @@ impl fmt::Debug for CallContextActingFor<'_> {
 }
 
 /// Independent role metadata recorded on client-admitted service calls
-/// (`machine`, `coordinator`, `schedule`, and queued `webhook`).
+/// (`machine`, `schedule`, and queued `webhook`).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ServiceCallRoles<'a> {
     pub caller_role: Option<&'a str>,
     pub service_role: Option<&'a str>,
 }
 
-/// Verified run-correlation metadata recorded on Coordinator, scheduled, and
+/// Verified run-correlation metadata recorded on scheduled and
 /// queued-webhook call contexts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CallContextRun<'a> {
@@ -285,25 +284,6 @@ impl CallContextAudit {
         Ok(audit)
     }
 
-    /// Coordinator step calling a function (`via: coordinator`), recording
-    /// optional `callerRole` and `serviceRole` independently.
-    pub fn coordinator(
-        hasher: Option<&AuditKeyHasher>,
-        call: FunctionCallMeta<'_>,
-        client_id: &str,
-        run: CallContextRun<'_>,
-        roles: ServiceCallRoles<'_>,
-    ) -> Result<Self, CallContextAuditError> {
-        Self::service_with_run(
-            hasher,
-            CallContextVia::Coordinator,
-            call,
-            client_id,
-            run,
-            roles,
-        )
-    }
-
     /// Scheduled round calling a function (`via: schedule`), recording optional
     /// `callerRole` and `serviceRole` independently and omitting
     /// `tctx.schedule.occurrence`.
@@ -324,7 +304,7 @@ impl CallContextAudit {
         )
     }
 
-    /// Queued webhook calling a function through a Coordinator run
+    /// Queued webhook calling a function through a run
     /// (`via: webhook`), recording optional `callerRole` and `serviceRole`
     /// independently.
     pub fn queued_webhook(

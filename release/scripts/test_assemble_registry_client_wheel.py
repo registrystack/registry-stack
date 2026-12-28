@@ -18,7 +18,7 @@ from unittest import TestCase, main, mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "release/scripts/assemble-registry-client-wheel.py"
-PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render", "coordinator")
+PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render")
 TAG = "cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64"
 COMPATIBILITY = ROOT / "crates/registry-stack-client/compatibility.json"
 
@@ -92,7 +92,7 @@ class AssembleRegistryClientWheelTest(TestCase):
     def run_assembler(
         self, *, version: str | None = None, include_casework: bool = False,
         include_messaging: bool = False, include_scheduling: bool = False,
-        include_coordinator: bool = True, include_render: bool = True
+        include_render: bool = True
     ) -> subprocess.CompletedProcess[str]:
         command = [
             "python3",
@@ -104,8 +104,6 @@ class AssembleRegistryClientWheelTest(TestCase):
         ]
         if include_render:
             command.append("--include-render")
-        if include_coordinator:
-            command.append("--include-coordinator")
         if include_casework:
             command.append("--include-casework")
         if include_messaging:
@@ -142,9 +140,9 @@ class AssembleRegistryClientWheelTest(TestCase):
             self.assertNotIn(b'"render"', archive.read("registry_client/__init__.py"))
             self.assertNotIn(b"import render", archive.read("registry_client/__init__.pyi"))
 
-    def test_current_release_includes_coordinator_without_a_local_override(self) -> None:
+    def test_current_release_excludes_coordinator(self) -> None:
         previous = self.version
-        self.version = "0.44.0"
+        self.version = "0.63.0"
         for relative in ("pyproject.toml", "python/registry_client/__init__.py"):
             path = self.facade / relative
             path.write_text(path.read_text().replace(previous, self.version))
@@ -154,10 +152,11 @@ class AssembleRegistryClientWheelTest(TestCase):
                 for name in source.namelist():
                     target.writestr(name.replace(previous, self.version), source.read(name).replace(previous.encode(), self.version.encode()))
             self.wheels[product] = current
-        result = self.run_assembler(include_coordinator=False)
+        result = self.run_assembler(include_render=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         with zipfile.ZipFile(Path(result.stdout.strip())) as archive:
-            self.assertIn("registry_client/coordinator/native.abi3.so", archive.namelist())
+            self.assertFalse(any("coordinator" in name for name in archive.namelist()))
+            self.assertNotIn(b"coordinator", archive.read("registry_client/__init__.py"))
 
     def test_assembles_one_installable_distribution_identity(self) -> None:
         result = self.run_assembler()

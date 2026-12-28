@@ -41,7 +41,7 @@ fn mapped_collection(id: &str, pack_id: &str, digest: &str) -> Value {
         "id": id,
         "institutionId": "ministry",
         "serviceId": id,
-        "allowedClients": ["payment-coordinator"],
+        "allowedClients": ["payment-service"],
         "requiredScope": "payments:collections",
         "binding": {
             "providerPack": {"id": pack_id, "version": "1", "digest": digest},
@@ -664,7 +664,7 @@ fn payment_check_skips_an_unpinned_synthetic_connection_when_a_pack_is_supplied(
         .1
         .replace("licence-fees", "other-fees")
         .replace("licence-issuance", "other-service")
-        .replace("coordinator-payments", "other-coordinator");
+        .replace("direct-service", "another-client");
     let file = directory.path().join("payments.yaml");
     std::fs::write(&file, format!("{pinned}\n{synthetic}")).unwrap();
     let mut stdout = Vec::new();

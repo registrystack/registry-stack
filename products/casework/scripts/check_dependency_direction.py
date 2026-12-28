@@ -9,13 +9,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The Coordinator composes products through their public clients. It may use
-# the Casework client and what that client links, never the core directly, the
-# runtime, its tooling, or the BReg adapter. No Casework, review, or BReg crate
-# may reach a Coordinator crate, including through its own test dependencies.
-COORDINATOR_PREFIX = "registry-coordinator"
-CASEWORK_FOR_COORDINATOR = "registry-casework-client"
-
 # The runtime reaches a Document Store through its public client alone, and its
 # operator CLI links the runtime. Every other Casework or review crate stays
 # free of Document Store types, and none reaches its runtime or tooling.
@@ -138,36 +131,6 @@ def violations(metadata: dict) -> list[str]:
                 f"{package_name} transitively depends on Document Store package(s): "
                 f"{', '.join(forbidden)}"
             )
-
-    for package_id, package_name in sorted(names.items(), key=lambda item: item[1]):
-        reached = {names[item] for item in closure(package_id, every, linked)}
-        if package_name.startswith(("registry-casework", "registry-review-", "registry-breg")):
-            forbidden = sorted(
-                item for item in reached
-                if item.startswith(COORDINATOR_PREFIX)
-            )
-            if forbidden:
-                failures.append(
-                    f"{package_name} transitively depends on Coordinator package(s): "
-                    f"{', '.join(forbidden)}"
-                )
-        elif package_name.startswith(COORDINATOR_PREFIX):
-            # What the Casework client links is the client's to choose; every
-            # other path to a Casework package is refused.
-            client_ids = frozenset(ids_by_name.get(CASEWORK_FOR_COORDINATOR, []))
-            forbidden = sorted(
-                {
-                    names[item]
-                    for item in closure(package_id, every, linked, client_ids)
-                    if names[item].startswith("registry-casework")
-                    and names[item] != CASEWORK_FOR_COORDINATOR
-                }
-            )
-            if forbidden:
-                failures.append(
-                    f"{package_name} transitively depends on Casework package(s) other than "
-                    f"its client: {', '.join(forbidden)}"
-                )
     return failures
 
 

@@ -129,7 +129,7 @@ if (process.argv[2] === 'serve') {
     assert.equal(await unixResponse.text(), 'unix door')
     assert.equal(doorHits, 1)
 
-    const caller = Buffer.from(JSON.stringify({ kind: 'service', via: 'coordinator', role: null, clientId: 'egress-proof' })).toString('base64url')
+    const caller = Buffer.from(JSON.stringify({ kind: 'service', via: 'machine', role: 'test-service', clientId: 'egress-proof' })).toString('base64url')
     const call = async target => {
       const response = await fetch(running.host.functionsOrigin + '/api/functions/probe?target=' + encodeURIComponent(target), {
         headers: { 'registry-call-caller': caller },
@@ -250,7 +250,7 @@ if (process.argv[2] === 'serve') {
     const hostClient = new Agent()
     try {
       assert.equal(process.env.NO_PROXY, '127.0.0.1:8130,connection-reports:15432')
-      const caller = Buffer.from(JSON.stringify({ kind: 'service', via: 'coordinator', role: null, clientId: 'egress-proof' })).toString('base64url')
+      const caller = Buffer.from(JSON.stringify({ kind: 'service', via: 'machine', role: 'test-service', clientId: 'egress-proof' })).toString('base64url')
       const call = async target => {
         const response = await fetch(running.host.functionsOrigin + '/api/functions/probe?target=' + encodeURIComponent(target), {
           headers: { 'registry-call-caller': caller },

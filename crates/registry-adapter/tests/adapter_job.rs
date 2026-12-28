@@ -201,13 +201,16 @@ source:
     digest: {pack_digest}
   route: {route}
 destination:
-  type: signed-coordinator-event
-  binding: household-workflow
-  workflow: register-household
-  trigger: submission-received
-  source: urn:registry-adapter:job:test
-  eventType: org.example.submission-received.v1
-  dataSchema: urn:registry-adapter:schema:submission:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields:
     - id
@@ -284,6 +287,11 @@ fn write_fixture(
     )
     .expect("the project");
     let job = root.join("job.yaml");
+    std::fs::write(
+        root.join("map.rhai"),
+        "fn map_item(exchange) { exchange.body }\n",
+    )
+    .expect("the fixture mapping");
     std::fs::write(
         &job,
         job_yaml(&pack_digest, "submissions-page", page_deadline_milliseconds),
@@ -603,6 +611,11 @@ fn write_pack_fixture_with_runtime(pack_text: &str, route: &str, runtime_text: &
     )
     .expect("the project");
     let job = root.join("job.yaml");
+    std::fs::write(
+        root.join("map.rhai"),
+        "fn map_item(exchange) { exchange.body }\n",
+    )
+    .expect("the fixture mapping");
     std::fs::write(&job, job_yaml(&pack_digest, route, 60_000)).expect("the job");
     let runtime = root.join("runtime.yaml");
     std::fs::write(&runtime, runtime_text).expect("the runtime config");

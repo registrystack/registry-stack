@@ -18,7 +18,7 @@ NAMES = {
     "ctl": "registry-documentsctl",
     "breg": "registry-breg",
     "casework-core": "registry-casework-core",
-    "coordinator": "registry-coordinator",
+    "casework": "registry-casework",
     "evidence-client": "registry-evidence-client",
     "messaging-client": "registry-messaging-client",
     "scheduling-core": "registry-scheduling-core",
@@ -35,7 +35,7 @@ INTENDED = {
     "ctl": ["runtime", "core"],
     "breg": [],
     "casework-core": [],
-    "coordinator": [],
+    "casework": [],
     "evidence-client": [],
     "messaging-client": [],
     "scheduling-core": [],
@@ -48,7 +48,7 @@ DOCUMENTS_CRATES = ("core", "client", "runtime", "ctl")
 OTHER_PRODUCTS = (
     "breg",
     "casework-core",
-    "coordinator",
+    "casework",
     "evidence-client",
     "messaging-client",
     "scheduling-core",
@@ -148,12 +148,12 @@ class DependencyDirectionTests(unittest.TestCase):
                 )
 
     def test_dev_dependencies_are_part_of_the_boundary(self):
-        graph = metadata(coordinator=["runtime"])
-        node = next(n for n in graph["resolve"]["nodes"] if n["id"] == "coordinator")
+        graph = metadata(casework=["runtime"])
+        node = next(n for n in graph["resolve"]["nodes"] if n["id"] == "casework")
         node["deps"][0]["dep_kinds"] = [{"kind": "dev", "target": None}]
         failures = "\n".join(MODULE.violations(graph))
         self.assertIn(
-            "registry-coordinator transitively depends on Document Store runtime "
+            "registry-casework transitively depends on Document Store runtime "
             "package(s): registry-documents",
             failures,
         )

@@ -650,11 +650,15 @@ class ForwardPathFloorTest(unittest.TestCase):
                 self.assertEqual(run.call_count, attempts)
                 self.assertEqual(len(pauses), attempts - 1)
 
-    def fetch_compact_set(self, *, change=None, images=None, signature=True):
+    def fetch_compact_set(self, *, version="0.61.0", change=None, images=None, signature=True):
         """Run --fetch-only --compact-set against a stand-in release."""
-        tag, digest = "v0.61.0", "sha256:" + "a" * 64
-        assets = {f"{name}-{tag}-linux-amd64": f"#!/bin/sh\necho '{name} 0.61.0'\n"
-                  for name in MODULE.COMPACT_BINARIES}
+        tag, digest = f"v{version}", "sha256:" + "a" * 64
+        workspace = "0.64.0" if version == "0.63.0" else "0.62.0"
+        binaries = MODULE.COMPACT_BINARIES
+        if version == "0.61.0":
+            binaries += ("coordinator", "coordinatorctl")
+        assets = {f"{name}-{tag}-linux-amd64": f"#!/bin/sh\necho '{name} {version}'\n"
+                  for name in binaries}
         assets[f"registry-stack-{tag}-release-manifest.json"] = json.dumps(
             {"images": [{"name": "registry-compact", "digest": digest}] if images is None else images})
         sums = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in assets.items()}
@@ -684,8 +688,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as stderr, \
                 unittest.mock.patch.object(MODULE, "run", side_effect=command), \
-                unittest.mock.patch.object(MODULE, "FORWARD_PATH_FLOOR", (0, 61, 0)), \
-                unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.62.0"):
+                unittest.mock.patch.object(MODULE, "FORWARD_PATH_FLOOR", MODULE.parse_tag(tag)), \
+                unittest.mock.patch.object(MODULE, "workspace_version", return_value=workspace):
             work, report = Path(temporary) / "work", Path(temporary) / "report.json"
             status = MODULE.main(["--fetch-only", "--compact-set", "--from-tag", tag, "--platform",
                                   "linux-amd64", "--work-dir", str(work), "--report", str(report)])
@@ -698,8 +702,16 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(status, 0, stderr)
         self.assertEqual(document["compactImage"],
                          "ghcr.io/registrystack/registry-compact@sha256:" + "a" * 64)
-        self.assertEqual(installed, set(MODULE.COMPACT_BINARIES))
-        self.assertEqual(set(document["fromVersions"]), set(MODULE.COMPACT_BINARIES))
+        self.assertEqual(installed, {*MODULE.COMPACT_BINARIES, "coordinator", "coordinatorctl"})
+        self.assertEqual(set(document["fromVersions"]), {*MODULE.COMPACT_BINARIES, "coordinator", "coordinatorctl"})
+
+    def test_compact_fetch_after_retirement_needs_no_coordinator_assets(self) -> None:
+        status, document, installed, stderr = self.fetch_compact_set(version="0.63.0")
+        self.assertEqual(status, 0, stderr)
+        expected = {"rstack", "breg", "bregctl", "casework", "caseworkctl",
+                    "messaging", "messagingctl", "registry-session"}
+        self.assertEqual(installed, expected)
+        self.assertEqual(set(document["fromVersions"]), expected)
 
     def test_the_compact_set_refuses_what_the_signature_does_not_cover(self) -> None:
         manifest = "registry-stack-v0.61.0-release-manifest.json"
@@ -734,12 +746,11 @@ class ForwardPathFloorTest(unittest.TestCase):
                 MODULE.parse_args(["--compact-set", "--platform", "linux-amd64",
                                    "--work-dir", "/work", *extra])
 
-    def test_the_reviewed_notice_rehearsal_starts_from_a_supported_older_release(self) -> None:
-        # CI reads this file. Move it with FORWARD_PATH_FLOOR.
-        recorded = (MODULE.ROOT / "deploy/examples/business-registration/tests/upgrade-from.txt").read_text()
-        start = MODULE.parse_tag(recorded.removesuffix("\n"))
-        self.assertGreaterEqual(start, MODULE.FORWARD_PATH_FLOOR)
-        self.assertLess(start, MODULE.parse_version(MODULE.workspace_version(MODULE.ROOT)))
+    def test_default_rehearsal_selects_a_supported_release_from_the_recorded_manifests(self) -> None:
+        version = MODULE.workspace_version(ROOT)
+        published = [f"v{release}" for release in MODULE.released_versions(ROOT)]
+        start = MODULE.select_from_tag(published, version)
+        MODULE.check_forward_path(start, version)
 
     def test_names_one_asset_per_rehearsed_binary(self) -> None:
         linux = MODULE.asset_names("v0.33.0", "linux-amd64")

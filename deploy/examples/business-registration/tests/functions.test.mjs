@@ -19,7 +19,7 @@ import { bundleDigest, startHost } from '../host.mjs'
 import { clientPackage, permitReviewBundle, startSession, stubBreg } from './service-bundle.mjs'
 
 const skip = !clientPackage && 'Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.'
-const coordinatorCaller = { kind: 'service', via: 'coordinator', role: null, clientId: 'test-coordinator' }
+const machineCaller = { kind: 'service', via: 'machine', role: 'digest-service', clientId: 'test-machine' }
 // The bearer a page's own request may carry. Session's door never hands it on.
 const person = 'Bearer synthetic.person.token'
 // The actor's own BReg credential, which Session's door swaps a live pass for.
@@ -110,7 +110,7 @@ async function startDevConnectionsHost(t, {
       }))
       return {
         functions,
-        policy: { coordinatorFunctions: new Set() },
+        policy: { machineOnlyFunctions: new Set() },
         functionLimits,
         machineFunctions: new Set(),
         functionTimeouts,
@@ -121,7 +121,7 @@ async function startDevConnectionsHost(t, {
     await generations.start()
     const devHost = await startFunctionHost(undefined, {
       authorize: functionHostAuthorizer(hostKey),
-      coordinatorOnly: new Set(),
+      machineOnly: new Set(),
       machineFunctions: new Set(),
       generations,
     })
@@ -454,9 +454,9 @@ function page(name, { headers = {}, body = application, signal } = {}) {
   })
 }
 
-function coordinator(name, body = application, { signal } = {}) {
+function machineCall(name, body = application, { signal } = {}) {
   return session.call(host.functionsOrigin + path(name), name, {
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), caller: coordinatorCaller, signal,
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), caller: machineCaller, signal,
   })
 }
 
@@ -478,7 +478,7 @@ test('a pinned deployment retains one private listener, respects its budget and 
     manifestSha256: manifestDigest, report: outcome => seen.push(outcome),
   })
   const send = (name, timeout) => new Promise((resolve, reject) => {
-    const headers = session.prepareCall(name, { 'content-type': 'application/json' }, coordinatorCaller)
+    const headers = session.prepareCall(name, { 'content-type': 'application/json' }, machineCaller)
     if (timeout) headers.set('registry-call-timeout', timeout)
     const call = request({
       socketPath, path: path(name), method: 'POST', headers: Object.fromEntries(headers),
@@ -513,20 +513,20 @@ test('a pinned deployment retains one private listener, respects its budget and 
   t.after(restarted.close)
   assert.deepEqual(await send('digest-application'), accepted)
   assert.deepEqual(seen, [
-    { function: 'slow-answer', caller: 'coordinator', status: 503 },
-    { function: 'digest-application', caller: 'coordinator', status: 200 },
-    { function: 'digest-application', caller: 'coordinator', status: 200 },
+    { function: 'slow-answer', caller: 'machine', status: 503 },
+    { function: 'digest-application', caller: 'machine', status: 200 },
+    { function: 'digest-application', caller: 'machine', status: 200 },
   ])
 })
 
-test('the Coordinator calls digest-application through Session’s check', { skip }, async () => {
-  const response = await coordinator('digest-application')
+test('a machine client calls digest-application through Session’s check', { skip }, async () => {
+  const response = await machineCall('digest-application')
   assert.equal(response.status, 200)
   assert.match((await response.json()).digest, /^sha256:[0-9a-f]{64}$/u)
 })
 
 // Which functions a page may call is Session's check to decide: it never gives a pass for a
-// Coordinator-only function. The page listener trusts that check, so a call that reaches it
+// machine-only function. The page listener trusts that check, so a call that reaches it
 // runs whichever function of the bundle it names.
 test('the page listener leaves the page caller check to Session', { skip }, async () => {
   const response = await page('digest-application')
@@ -534,7 +534,7 @@ test('the page listener leaves the page caller check to Session', { skip }, asyn
   assert.match((await response.json()).digest, /^sha256:[0-9a-f]{64}$/u)
 })
 
-test('a page call reaches BReg through the functions door with its pass, and a Coordinator call reaches no product', { skip }, async t => {
+test('a page call reaches BReg through the functions door with its pass, and a machine call reaches no product', { skip }, async t => {
   const logged = t.mock.method(console, 'error', () => {})
   const before = breg.calls.length
   const response = await page('list-records', { headers: { authorization: person, cookie: 'session=browser' } })
@@ -545,9 +545,9 @@ test('a page call reaches BReg through the functions door with its pass, and a C
   assert.deepEqual(breg.calls.slice(before), [['GET', '/v1/records/licences', 'licence-officer', credential]])
   assert.deepEqual(session.refusals, [])
 
-  // A Coordinator call carries no pass, so the function's client for permits has no one to act
+  // A machine call carries no pass, so the function's client for permits has no one to act
   // as, and the function fails before it sends anything.
-  const machine = await coordinator('list-records')
+  const machine = await machineCall('list-records')
   assert.equal(machine.status, 500)
   const problem = await machine.json()
   assert.deepEqual([problem.code, problem.detail, problem.outcomeUnknown],
@@ -562,12 +562,12 @@ test('a page call reaches BReg through the functions door with its pass, and a C
 test('each call logs one outcome naming the function, its status and the caller kind', { skip }, async () => {
   outcomes.length = 0
   await page('assess-permit')
-  await coordinator('digest-application')
+  await machineCall('digest-application')
   await page('digest-application')
   await page('unknown')
   assert.deepEqual(outcomes, [
     { function: 'assess-permit', caller: 'page', status: 200 },
-    { function: 'digest-application', caller: 'coordinator', status: 200 },
+    { function: 'digest-application', caller: 'machine', status: 200 },
     { function: 'digest-application', caller: 'page', status: 200 },
     { function: null, caller: 'page', status: 404 },
   ])
@@ -600,7 +600,7 @@ test('a handler that answers past its deadline gets 504 function.timeout in abou
 test('a handler whose answer body never ends is cut at its deadline', { skip }, async t => {
   const calls = [
     ['page', signal => page('endless-answer', { body: {}, signal })],
-    ['Coordinator', signal => coordinator('endless-answer', {}, { signal })],
+    ['machine', signal => machineCall('endless-answer', {}, { signal })],
   ]
   for (const [caller, send] of calls) {
     await t.test(caller, async t => {
@@ -708,13 +708,13 @@ test('a call declined by the host gives back its Session pass slot while the adm
   }
 })
 
-test('a body past the manifest limit is 413 function.body-too-large before a page or Coordinator handler runs', { skip }, async () => {
+test('a body past the manifest limit is 413 function.body-too-large before a page or machine handler runs', { skip }, async () => {
   const { bodyBytes } = service.manifest.functions.find(item => item.id === 'list-records')
   const before = breg.calls.length
   const body = { pad: 'x'.repeat(bodyBytes - JSON.stringify({ pad: '' }).length) }
   assert.equal((await page('list-records', { body })).status, 200)
   const oversized = { pad: body.pad.replace('x', 'é') }
-  for (const response of [await page('list-records', { body: oversized }), await coordinator('list-records', oversized)]) {
+  for (const response of [await page('list-records', { body: oversized }), await machineCall('list-records', oversized)]) {
     const callId = response.headers.get('registry-call-id')
     assert.match(callId, callIdShape)
     assert.equal(response.status, 413)

@@ -21,11 +21,6 @@ PRODUCT_PREFIXES = (
     "registry-messaging",
 )
 
-# The Coordinator composes products through their public clients. It may use
-# the Scheduling client and core, never the runtime or adopter tooling, and no
-# scheduling crate may reach a Coordinator crate.
-COORDINATOR_PREFIX = "registry-coordinator"
-
 # The source-neutral scheduling crates: the model and evaluators, and the
 # caller-facing client. Their dependency closures must stay product-free and,
 # for the core, free of every other scheduling crate.
@@ -95,7 +90,7 @@ def product_violations(
         {
             names[item]
             for item in closure(package_id, every, linked)
-            if names[item].startswith((*PRODUCT_PREFIXES, COORDINATOR_PREFIX))
+            if names[item].startswith(PRODUCT_PREFIXES)
         }
     )
     if forbidden:
@@ -172,12 +167,8 @@ def violations(metadata: dict) -> list[str]:
                 f"{package_name} transitively depends on Scheduling package(s): {', '.join(forbidden)}"
             )
 
-    # The unified client may compose the Scheduling client beside other
-    # products' clients, and the Coordinator may use it to reach Scheduling
-    # over its public contract. Neither may reach the runtime or adopter
-    # tooling.
     for package_id, package_name in sorted(names.items(), key=lambda item: item[1]):
-        if not package_name.startswith((UNIFIED_CLIENT_PREFIX, COORDINATOR_PREFIX)):
+        if not package_name.startswith(UNIFIED_CLIENT_PREFIX):
             continue
         forbidden = sorted(
             {

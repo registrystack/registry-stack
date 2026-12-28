@@ -1,7 +1,6 @@
 # Check two private reads for one household question
 
-This synthetic Evidence project supports the
-[Coordinator household example](../../../coordinator/examples/household-membership/README.md).
+This synthetic Evidence project checks a household membership request.
 The request contains an established household selector and a candidate.
 Only the household selector reaches the resolver. Only the checked household
 ID reaches the roster endpoint. The candidate stays with Evidence for
@@ -31,9 +30,5 @@ the first household during resolution of the second must leave the roster
 endpoint untouched. A wrong reply after the correct request must withhold
 the answer. Only a complete, matching list can establish nonmembership.
 
-For the separate process test, follow the
-[service instructions](../../../coordinator/examples/household-membership/README.md#verify-the-service-boundary).
-The test creates local keys, selects loopback ports, activates the test
-authority and enrolls both subjects before starting Evidence. All identifiers
-and facts in the fixture are synthetic. The production trust and enrollment
+All identifiers and facts in the fixture are synthetic. The production trust and enrollment
 process remains outside this example.

@@ -17,29 +17,29 @@ import yaml
 from bench import PRODUCTS, environment, launches, servers
 
 
-def expect_refusal(command, reason, **extra_env):
+def expect_refusal(command, reason, *, usage=False, **extra_env):
     result = subprocess.run(
         command, env={**os.environ, **extra_env}, capture_output=True, timeout=40,
         check=False,
     )
     if (
-        result.returncode != 1
+        result.returncode != (2 if usage else 1)
         or f"registry-compact stopped: {reason}".encode() not in result.stderr
     ):
         raise RuntimeError("missing expected refusal: " + reason)
 
 
-def wrong_caller(register, flow):
-    with closing(HTTPConnection(flow.bind, timeout=5)) as client:
+def wrong_caller(register, casework):
+    with closing(HTTPConnection(urlsplit(casework.url).netloc, timeout=5)) as client:
         client.request(
             "GET",
-            f"/v1/runs/{flow.run_id}",
+            casework._inbox["path"],
             headers={"Authorization": "Bearer " + register.token},
         )
         response = client.getresponse()
         data = response.read()
-        if response.status != 401 or flow.run_id.encode() in data:
-            raise RuntimeError("Coordinator did not safely refuse the register token")
+        if response.status != 401 or casework._task["taskId"].encode() in data:
+            raise RuntimeError("Casework did not safely refuse the register token")
 
 
 def closed(fixtures):
@@ -58,9 +58,9 @@ class ExpectedExit(Exception):
 
 def qualify(bins):
     application = bins / "registry-compact"
-    expect_refusal([application], "expected service.yaml")
-    expect_refusal([application, "--development"], "expected service.yaml")
-    expect_refusal([application, "--development", "dev.yaml"], "expected service.yaml")
+    expect_refusal([application], "expected service.yaml", usage=True)
+    expect_refusal([application, "--development"], "expected service.yaml", usage=True)
+    expect_refusal([application, "--development", "dev.yaml"], "expected service.yaml", usage=True)
     expect_refusal(
         [
             application,
@@ -74,14 +74,16 @@ def qualify(bins):
             "/b",
         ],
         "expected one absolute runtime file per product",
+        usage=True,
     )
     expect_refusal(
         [application, "--development", "service.yaml"],
         "platform.posture.conflict: ",
+        usage=True,
         REGISTRY_STACK_POSTURE="production",
     )
     print("Explicit assignment and posture checks passed", flush=True)
-    with environment(bins, PRODUCTS, peer=True) as (fixtures, _):
+    with environment(bins, PRODUCTS) as (fixtures, _):
         full = launches(bins, fixtures, "compact")
         expect_refusal(
             [*full[0], "--only", "unknown"], "product is not declared or selected"
@@ -108,30 +110,6 @@ def qualify(bins):
         with socket.socket() as conflict:
             conflict.bind(("127.0.0.1", urlsplit(fixtures["casework"].url).port))
             conflict.listen()
-            trimmed = yaml.safe_load(original)
-            trimmed["products"]["coordinator"]["projects"].pop("read-contact")
-            try:
-                service.write_text(yaml.safe_dump(trimmed))
-                expect_refusal(
-                    full[0], "coordinator: workflows differ from service.yaml"
-                )
-            finally:
-                service.write_bytes(original)
-            workflow = service.parent / "coordinator/workflow/workflow.yaml"
-            contents = workflow.read_bytes()
-            revised = yaml.safe_load(contents)
-            revised["project"]["version"] = "2"
-            try:
-                workflow.write_text(yaml.safe_dump(revised))
-                expect_refusal(
-                    full[0], "coordinator: workflows differ from service.yaml"
-                )
-            finally:
-                workflow.write_bytes(contents)
-            print(
-                "Stale Coordinator membership and definition refused before bind",
-                flush=True,
-            )
             expect_refusal(full[0], "casework: could not bind")
         closed(fixtures)
         print(
@@ -139,7 +117,6 @@ def qualify(bins):
             flush=True,
         )
         register = fixtures["breg"]
-        flow = fixtures["coordinator"]
         single = yaml.safe_load(original)
         single["products"] = {"breg": single["products"]["breg"]}
         shutil.copyfile(register.config, service.parent / "breg/directory/runtime.yaml")
@@ -150,7 +127,7 @@ def qualify(bins):
                 closed({p: f for p, f in fixtures.items() if p != "breg"})
         finally:
             service.write_bytes(original)
-        print("BReg-only host left four other listeners closed", flush=True)
+        print("BReg-only host left three other listeners closed", flush=True)
         original = None
         casework = fixtures["casework"]
         finished = False
@@ -175,7 +152,7 @@ def qualify(bins):
                         raise ExpectedExit
                 except ExpectedExit:
                     closed(fixtures)
-                    print("Hard stop closed all five listeners", flush=True)
+                    print("Hard stop closed all four listeners", flush=True)
                 continue
             placement = "compact" if layout == "finish" else layout
             with servers(launches(bins, fixtures, placement), fixtures):
@@ -184,19 +161,18 @@ def qualify(bins):
                         casework.verify_finished()
                     else:
                         fixture.verify()
-                wrong_caller(register, flow)
-                flow.handoff()
+                wrong_caller(register, casework)
                 if layout == "finish":
                     casework.finish()
                     finished = True
-                current = (register.record_id, flow.run_id)
+                current = (register.record_id, register.revision_id)
                 if original is not None and current != original:
                     raise RuntimeError("durable work changed identity")
                 original = current
             closed(fixtures)
             print(
                 placement,
-                "passed all five checks, wrong caller refusal and peer read",
+                "passed all four checks, wrong caller refusal and scoped read",
                 flush=True,
             )
         print(

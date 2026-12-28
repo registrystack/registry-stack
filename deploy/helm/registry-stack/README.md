@@ -24,7 +24,7 @@ limits.
 upgrade from one release to the next. The walkthrough on a real amd64 server.
 Backup and restore on a live cluster or server. Pod kill, node failure, or a
 full volume. More than one server or replica. Any Kubernetes distribution other
-than K3s in k3d. Coordinator, Messaging, Evidence, Evidence OpenID4VP, Document
+than K3s in k3d. Messaging, Evidence, Evidence OpenID4VP, Document
 Store, App Kit, and extension endpoints are checked as rendered manifests only
 and are not run on a cluster.
 
@@ -54,7 +54,6 @@ This chart deploys nine independently controlled workloads:
 - Base Registry Engine (BReg) from a Registry Stack release image.
 - Registry Casework from the same Registry Stack release.
 - Registry Evidence from the same Registry Stack release.
-- Registry Coordinator from the same Registry Stack release.
 - Registry Messaging from the same Registry Stack release.
 - Registry Document Store, in Beta, from the same Registry Stack release.
 - One prebuilt Registry App Kit image supplied by the adopter.
@@ -98,7 +97,7 @@ by `.github/scripts/ci_changes.py` and do not run on every repository change.
   unit tests under `deploy/**/tests/`, and `tests/chart-contract.sh`
   (`tests/test_chart_contract.py`). The contract suite lints the chart and
   renders serving, inactive, and operation Job manifests for BReg, Casework,
-  Evidence, Evidence OpenID4VP, Coordinator, Messaging, Document Store, App
+  Evidence, Evidence OpenID4VP, Messaging, Document Store, App
   Kit, Session, the page and function host (including page-only mode), the
   function egress proxy, connection relays, and extension endpoints.
 - **Limitations:** starts no Kubernetes cluster, database, issuer, Transit
@@ -182,7 +181,7 @@ The following are not tested in CI:
   or a full volume.
 - Multi-node clusters or more than one replica per workload.
 - Any Kubernetes distribution other than K3s in `k3d`.
-- Cluster execution of Coordinator, Messaging, Evidence, Evidence OpenID4VP,
+- Cluster execution of Messaging, Evidence, Evidence OpenID4VP,
   Document Store, App Kit, or extension endpoints (checked as rendered
   manifests only).
 
@@ -201,8 +200,7 @@ requires all fourteen pieces of evidence:
    images and tools, for every workload the chart offers.
 3. An upgrade from the previous release to the candidate through
    `stack_operator.py`, including a product with migrated state.
-4. A backup and restore drill on the chart, including Coordinator's restore
-   hold.
+4. A backup and restore drill on the chart, including reconciliation of restored messages.
 5. Failure drills: pod kill, node reboot, an upgrade killed at each step, and
    a full volume.
 6. Egress proven on an enforcing network plugin in that same run, with the
@@ -238,7 +236,7 @@ the same chart as a separate release in its own namespace. Its reviewed
 images get their own Services, HTTPS routes and NetworkPolicies.
 
 The default full name is `<release>-registry-stack`. Serving resources append
-`-breg`, `-app-kit`, `-casework`, `-coordinator`, `-messaging`, `-documents`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
+`-breg`, `-app-kit`, `-casework`, `-messaging`, `-documents`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
 the component and explicit operation name.
 `fullnameOverride` replaces the full-name prefix. The chart emits resources
 into the Helm release namespace and never hard-codes one.
@@ -250,8 +248,7 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `breg.image.repository` and `breg.image.digest` from the Registry Stack
   release manifest.
 - `casework.image.repository` and `casework.image.digest` from that manifest.
-- `coordinator.image.repository` and `.digest`, and
-  `messaging.image.repository` and `.digest`, from that manifest.
+- `messaging.image.repository` and `.digest` from that manifest.
 - `documents.image.repository` and `.digest` from that manifest (Document
   Store images start with v0.57.0).
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
@@ -292,7 +289,7 @@ which the rule also accepts.
 
 ### One serving image with separate processes
 
-You can use one serving image digest for BReg, Casework, Coordinator,
+You can use one serving image digest for BReg, Casework,
 Messaging and Evidence. Each runs in its own Deployment. This changes how
 many serving images you maintain. The number of Pods, database roles,
 listeners and audit destinations stays the same. A fix to one product can
@@ -308,8 +305,8 @@ verify the build and its exact digest under your own deployment policy.
 With a UI or Functions, use the
 [reviewed service bundle](../../README.md#generate-and-review-a-helm-service-bundle)
 and its `--service-runtime-image` option. Its supported workload combinations
-still apply. The [Coordinator Compose example](../../examples/business-registration/README.md#run-with-a-local-service-runtime-image)
-exercises the same separation with a machine caller.
+still apply. The [Casework Compose example](../../examples/business-registration/README.md#run-with-a-local-service-runtime-image)
+exercises the same separation with BReg and Casework.
 
 For an API-only service, use Python 3, Helm 4 and a copy of `rstack`
 built from the same source as the runtime. No Node installation is needed. Set
@@ -354,7 +351,7 @@ Supply `--workspace-root` only when a declared project lives in a sibling
 directory inside that root. The selection enables one project per declared
 product. It leaves the `serve` and operation settings unchanged. For example,
 to add Messaging, declare `products.messaging.path` and its roles in
-`service.yaml`. Prepare the [Messaging inputs](#coordinator-and-messaging-input-contract)
+`service.yaml`. Prepare the [Messaging inputs](#messaging-input-contract)
 with `messaging.serve: false`. Regenerate the selection. It enables both
 products for you. Preview with both serving flags set to true.
 
@@ -741,70 +738,35 @@ enforces Layer 7 path separation:
   and `evidenceOid4vp.networkPolicy.dependencyEgress` (configured token issuer
   and JWKS endpoints only).
 
-## Coordinator and Messaging input contract
+## Messaging input contract
 
-Coordinator runs reviewed workflows across the other products, and Messaging
-sends their notices. Each serves one replica from the same release image as
-Casework does, and each has its own database roles. The inputs follow the
-Casework contract:
+Messaging sends notices. It serves one replica and uses its own database roles.
 
 | Value | Existing input | Pod path |
 | --- | --- | --- |
-| `<product>.runtimeConfig.configMapName` and `.key` | Runtime file | `/etc/registry-<product>/runtime.yaml` |
-| `<product>.runtimeSecrets.secretName` | Runtime database, audit and client secret files | `/etc/registry-<product>/secrets/*` |
-| `<product>.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-<product>/secrets/*` |
-| `<product>.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-<product>/package` read-only |
-| `<product>.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-<product>/audit` read-write |
+| `messaging.runtimeConfig.configMapName` and `.key` | Runtime file | `/etc/registry-messaging/runtime.yaml` |
+| `messaging.runtimeSecrets.secretName` | Runtime database, audit and client secret files | `/etc/registry-messaging/secrets/*` |
+| `messaging.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-messaging/secrets/*` |
+| `messaging.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-messaging/package` read-only |
+| `messaging.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-messaging/audit` read-write |
 
-`<product>` is `coordinator` or `messaging`. Coordinator listens on 8108 and
-Messaging on 8107. Use the runtime files the Compose reference host's
-reviewed-notice service uses, changed only where the chart differs:
+Messaging listens on 8107. Configure its runtime as follows.
 
-- the listener binds `0.0.0.0:<port>` with `networkExposure: container-private`;
-- `secretProviders.file.root`, the package root or roots, and the audit path
-  point at the Pod paths above;
-- each connection's `baseUrl` names the served product's Service, for example
-  `http://<release>-registry-stack-casework.<namespace>.svc:8100`, and
-  Casework's completion hook names Coordinator's;
-- Messaging's SMTP provider names the institution's relay with `tls: starttls`
-  or `implicit`, because the chart runs no relay in the Pod.
+- Bind the listener to `0.0.0.0:8107` with `networkExposure: container-private`.
+- Point `secretProviders.file.root`, the package roots and the audit path
+  at the Pod paths above.
+- Configure Messaging's SMTP provider to use the institution's relay with
+  `tls: starttls` or `implicit`. The chart runs no relay in the Pod.
 
-Kubernetes lets Coordinator finish its calls for
-`coordinator.terminationGracePeriodSeconds`, 31 by default. The chart cannot read
-`runtime.yaml`. If you raise `attemptTimeoutMilliseconds` of a connection above
-10,000, set this value to the new time in seconds plus 21, in the same change or
-before. A running Pod keeps the value that it started with, so a change that
-comes later cuts a long call, and its command waits for a person. Afterwards
-`shutdownGraceSeconds` in `coordinatorctl doctor` must be at least 10 less than
-this value.
-
-Provision each database before the first apply, as the database owner, with
-`coordinatorctl provision` or `messagingctl provision` and the administrator
+Provision the database before the first apply, as the database owner, with
+`messagingctl provision` and the administrator
 URL, or apply the script `--print-sql` prints. The chart holds no database
-administrator credential. `<product>.operation` then renders one Job:
-`plan`, `apply`, `apply-initial`, `deployment-status` or `doctor` for
-Coordinator, and `plan`, `apply` or `status` for Messaging. Set
-`serve: false` while it runs. The `apply-initial` Job ignores
-`ttlSecondsAfterFinished` and mounts the migration Secret, like `apply`.
-Set `coordinator.operation.operatorReference` to the change or ticket
-identifier for a Coordinator `apply` or `apply-initial`. The activation
-ledger records it as a keyed hash.
+administrator credential. Use `messaging.operation` to render a `plan`,
+`apply` or `status` Job. Set `messaging.serve: false` while it runs. The
+`apply` Job mounts the migration Secret.
 
-**Change an address, client, scope or limit of a connection.** Coordinator
-serves only the connections that were last applied. Create the changed runtime
-file as a ConfigMap with a new name and set
-`coordinator.runtimeConfig.configMapName` to it. Set `coordinator.serve: false`,
-run the `plan` Job and read `settingsChanged`, then run the `apply` Job. Then turn
-the operation off and set `serve: true`. Without `apply` the Pod does not start,
-and its log says `settings-not-applied`. `apply` refuses while open cases use the
-old connection.
-
-The network policies follow the workflow. When Coordinator is served, BReg,
-Casework and Messaging admit it, Casework may reach Coordinator's completion
-endpoint, and Coordinator reaches each served product at its Pod port.
-Coordinator's `networkPolicy.ingress` lists the callers that start runs.
-Each product's `dependencyEgress` admits PostgreSQL and the issuer, and
-Messaging's also admits the mail relay.
+Use `messaging.networkPolicy.ingress` to admit the intended callers.
+Messaging's `dependencyEgress` admits PostgreSQL, the issuer and the mail relay.
 
 ## Document Store input contract
 
@@ -919,13 +881,8 @@ never mounts it. Webhook deliveries arrive on the public origin under
 `/api/webhooks/functions/`, through the same ingress as pages.
 
 Each `session.upstreams` entry names a gateway cluster, its loopback port and
-a target of `breg`, `casework`, `coordinator`, `pages` or `functions`. The
-target component must be served by the same release. A Session module with
-`product: coordinator` uses its own Coordinator audience and the loopback
-host and port matching the entry. Keep the Coordinator Service private and
-enable its NetworkPolicy so only the configured callers can reach its Pod
-port. The chart renders this route with a reviewed service bundle or
-ordinary chart deployment.
+a target of `breg`, `casework`, `pages` or `functions`. The
+target component must be served by the same release.
 
 `pages` and `functions` both reach the
 application Pod, which runs the host on its own loopback ports 8200 and 8300
@@ -1011,10 +968,9 @@ The host serves every function the bundle's manifest names through the
 `defineFunction` binding each compiled function exports, as the [Compose
 reference host](../../examples/business-registration/README.md) does. To serve machine functions, stage the
 Session runtime and generated gateway with the machine check and each
-function's caller policy. Give Coordinator one service-function connection
-per function. Point it at Session's public HTTPS `/api/machine/` base,
-and request the functions resource and that function's `function:<id>`
-scope with Coordinator's own OAuth signing credential. The application's
+function's caller policy. Machine clients call Session's public HTTPS
+`/api/machine/` endpoint. Request the functions resource and the function's
+`function:<id>` scope with the client's OAuth credential. The application's
 listener and network policy are shared by calls that Session has admitted.
 
 Preload both claims before the release serves them. `prepare_local.py`
@@ -1178,8 +1134,8 @@ NetworkPolicy. The core workloads' own egress is not subject to this guard.
 
 The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
-label on BReg, Casework, Coordinator, Messaging, Document Store, App Kit and
-Session serving Pods. It also sets it on the BReg, Casework, Coordinator, Messaging
+label on BReg, Casework, Messaging, Document Store, App Kit and
+Session serving Pods. It also sets it on the BReg, Casework, Messaging
 and Document Store operation Pods, the function database provisioning Pod
 and every PostgreSQL relay Pod (mapped, provided or the service store's).
 Generic `tcp` relays do not declare a PostgreSQL destination and receive no
@@ -1232,9 +1188,6 @@ session:
       nginx.ingress.kubernetes.io/proxy-send-timeout: "65"
 ```
 
-If Coordinator reaches functions through this proxy, set both timeouts above
-the longest `attemptTimeoutMilliseconds` of its `service-function` connections,
-or give Coordinator the internal address.
 
 ## Configure function connections
 
@@ -1522,7 +1475,7 @@ on the reference server. Verify that the URL targets exactly
 egress rule cannot enforce a single server name.
 
 The Job uses the first enabled image in order of BReg, Casework,
-Coordinator, Messaging and Document Store. Pin that image to v0.60.0 or
+Messaging and Document Store. Pin that image to v0.60.0 or
 later for the hosted provisioning command. If none is enabled, use the
 workstation procedure. The Job connects directly with verified TLS and
 denies ingress. Its init container stages the manifest ConfigMap, admin

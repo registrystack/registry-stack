@@ -55,7 +55,7 @@ only `payment-adapter` and `payment-binder`, and the reporter profile only
 `payment-adapter` and `payment-reporter`, so the binder cannot report a
 receipt and the reporter cannot bind. Both Adapter profiles read and act only
 on bills whose `institution-id` equals the caller's `registry_institution`
-claim. The Coordinator profile is read-only and citizens
+claim. The bill reader profile is read-only and citizens
 have no profile. Once an attempt is bound, Adapter outcomes `pending` and
 `unknown` both remain BReg `attempt-bound`; neither creates a route to bind a
 second attempt. An exact retry uses the original BReg idempotency key. A new
@@ -98,7 +98,7 @@ under the invoke-only reporting grant. The receipt reporter sees
 The decision reporter may invoke only its own Action within its institution.
 BReg trusts this client to attest the provider decision. Keep its credential
 separate from the binder, receipt reporter and billing service. Neither
-Adapter nor Coordinator receives the billing service credential.
+Adapter nor the bill reader receives the billing service credential.
 
 ## Action routes and inputs
 
@@ -140,8 +140,8 @@ The HTTP input contracts use these authored camel-case names:
 The successor Action returns `successor`. The other Actions return `bill`. Exact readback uses profile `payment-adapter-reporter`, client
 `payment-adapter` or `payment-reporter`, and scope
 `registry:payment-receipt:report`. The read-only
-Coordinator profile is `coordinator-bill-reader`, client
-`service-coordinator`, scope `registry:fee-bill:read`; it receives no Action
+bill reader profile is `bill-reader`, client
+`bill-reader`, scope `registry:fee-bill:read`; it receives no Action
 permission.
 
 ## Payment protocol mapping
@@ -200,7 +200,7 @@ receipt reporter and billing service cannot read it. The binder, decision
 reporter and billing service cannot obtain target conditions for it. The journey
 reader intentionally refuses a requester client outside the selected profile
 even for an expected 404, so native acceptance separately probes the
-Coordinator credential and an unauthenticated citizen against the Adapter
+bill reader credential and an unauthenticated citizen against the Adapter
 and successor Actions. It checks each restricted client against all three
 other Actions. Compiler validation does
 not prove PostgreSQL uniqueness, authorization, transaction atomicity, or
@@ -234,7 +234,7 @@ through these environment variables:
 - `PAYMENT_FEE_LISTENER`: optional `127.0.0.1:PORT` override. Otherwise the
   helper chooses an available loopback port.
 - `PAYMENT_FEE_KEEP_RUNNING`: optional `0` or `1`, default `0`. Set it to `1`
-  for a joined Adapter and Coordinator run that must retain BReg after the
+  for an Adapter run that must retain BReg after the
   helper publishes its handoff.
 - `PAYMENT_FEE_BREG_FEATURE_PROFILE` and
   `PAYMENT_FEE_BREGCTL_FEATURE_PROFILE`: optional bounded provenance labels,
@@ -290,7 +290,7 @@ profiles, selected helper lifetime mode, and these credential references:
 - `secrets/issuance-service-token`: client `issuance-service`, purpose
   `service-issuance`, with only `registry:fee-bill:create` and
   `registry:paid-service:issue`.
-- `secrets/service-coordinator-token`: client `service-coordinator`, purpose
+- `secrets/bill-reader-token`: client `bill-reader`, purpose
   `service-orchestration`, with only `registry:fee-bill:read`.
 
 These are synthetic acceptance credentials, not deployment credentials. The
@@ -299,12 +299,12 @@ token owner-only, and issues JWTs for at most 7,200 seconds. Tokens bind the
 configured issuer and audience plus `client_id`, `sub`, `jti`,
 `registry_actor_kind`, `registry_principal`, `registry_purpose`, and the exact
 space-separated `scope` claim. Every Adapter and billing service token also carries
-`registry_institution: institution-a`. The Coordinator receives no bind or
+`registry_institution: institution-a`. The bill reader receives no bind or
 receipt scope. The issuer entry declares `actorKind: service`, because every
 client it signs for is a service; without it, a token that grants no scope is
 identity-only and the missing-scope steps cannot run. The runtime additionally
 checks cross-role admission refusals for the Adapter, billing service and
-Coordinator with `403 profile.not-authorized`, and that an unauthenticated caller
+bill reader with `403 profile.not-authorized`, and that an unauthenticated caller
 receives `401`.
 
 The schema test uses one-scope token files for each Action profile, including

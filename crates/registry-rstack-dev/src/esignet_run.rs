@@ -743,6 +743,15 @@ pub(super) fn check_preview_function_entries<'a>(
     let entries = functions
         .and_then(|functions| functions.get("entries"))
         .and_then(Value::as_object);
+    plan::require(
+        !entries
+            .into_iter()
+            .flatten()
+            .any(|(_, entry)| entry.pointer("/callers/coordinator").is_some()),
+        "/preview",
+        "Coordinator is retired. The Session file declares a Coordinator function caller.",
+        "Keep existing cases on their original installation.",
+    )?;
     if expected.is_empty() {
         return plan::require(
             entries.is_none_or(Map::is_empty),
@@ -756,20 +765,16 @@ pub(super) fn check_preview_function_entries<'a>(
         .and_then(|functions| functions.get("machineAudience"))
         .is_some_and(|value| !value.is_null());
     let machine_callers = entries.into_iter().flatten().any(|(_, entry)| {
-        ["/callers/machine", "/callers/coordinator"]
-            .iter()
-            .any(|field| {
-                entry
-                    .pointer(field)
-                    .and_then(Value::as_array)
-                    .is_some_and(|callers| !callers.is_empty())
-            })
+        entry
+            .pointer("/callers/machine")
+            .and_then(Value::as_array)
+            .is_some_and(|callers| !callers.is_empty())
     });
     plan::require(
         !machine_audience && !machine_callers,
         "/preview",
-        "The authored Session file includes machine or Coordinator function settings.",
-        "Use a Session file with page function callers for this preview. Keep local machine and Coordinator callers in service.yaml.",
+        "The authored Session file includes machine function settings.",
+        "Use a Session file with page function callers for this preview. Keep local machine callers in service.yaml.",
     )?;
 
     let mut details = Vec::new();
@@ -2111,14 +2116,18 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
             .to_string()
             .contains("Missing Session page callers for lookup."));
 
-        for caller in ["machine", "coordinator"] {
-            let mut with_machine = match_entry.clone();
-            with_machine["entries"]["lookup"]["callers"][caller] =
-                json!([{"clientId": "local-worker"}]);
-            let error = check_preview_function_entries(Some(&with_machine), [("lookup", false)])
-                .unwrap_err();
-            assert!(error.to_string().contains("machine or Coordinator"));
-        }
+        let mut retired = match_entry.clone();
+        retired["entries"]["lookup"]["callers"]["coordinator"] = json!([]);
+        let error =
+            check_preview_function_entries(Some(&retired), [("lookup", false)]).unwrap_err();
+        assert!(error.to_string().contains("Coordinator is retired"));
+
+        let mut with_machine = match_entry.clone();
+        with_machine["entries"]["lookup"]["callers"]["machine"] =
+            json!([{"clientId": "local-worker"}]);
+        let error =
+            check_preview_function_entries(Some(&with_machine), [("lookup", false)]).unwrap_err();
+        assert!(error.to_string().contains("machine function"));
         let public = json!({"entries": {"lookup": {"callers": {"public": {}}}}});
         check_preview_function_entries(Some(&public), [("lookup", true)]).unwrap();
         let error = check_preview_function_entries(Some(&public), [("lookup", false)]).unwrap_err();

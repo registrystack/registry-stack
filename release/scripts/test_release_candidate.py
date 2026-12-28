@@ -47,19 +47,7 @@ def json_bytes(value: object) -> bytes:
 
 
 def security_evidence_members(
-    image_names: tuple[str, ...] = (
-        "discovery",
-        "evidence",
-        "casework",
-        "breg",
-        "breg-mcp",
-        "breg-review",
-        "scheduling",
-        "messaging",
-        "evidence-oid4vci",
-        "registry-render",
-        "coordinator",
-    ),
+    image_names: tuple[str, ...],
 ) -> dict[str, bytes]:
     refs = {
         name: f"ghcr.io/registrystack/{name}-candidate@{IMAGE_DIGEST}"
@@ -604,7 +592,8 @@ class ReleaseCandidateTest(TestCase):
             image["final_ref"]: image["digest"]
             for image in verify_public_release.validate_release_manifest(document, **arguments)
         }
-        for name in ("registry-session", "coordinator", "registry-compact", "registry-service-runtime"):
+        self.assertNotIn("ghcr.io/registrystack/coordinator:v1.2.3", refs)
+        for name in ("registry-session", "registry-compact", "registry-service-runtime"):
             with self.subTest(name=name):
                 self.assertEqual(IMAGE_DIGEST, refs[f"ghcr.io/registrystack/{name}:v1.2.3"])
                 missing = {
@@ -1197,7 +1186,7 @@ class ReleaseCandidateTest(TestCase):
                         "casework": "caseworkctl",
                         "scheduling": "schedulingctl",
                         "messaging": "messagingctl",
-                        "coordinator": "coordinatorctl",
+                        **({"coordinator": "coordinatorctl"} if version == "0.57.0" else {}),
                         "documents": "documentsctl",
                     },
                     self.module.image_operator_tools(version),
@@ -1622,7 +1611,7 @@ class ReleaseCandidateTest(TestCase):
         # The Dockerfile, the staged binaries, the image recipe and the private
         # candidate package identity are in place; the reviewed advisory
         # baseline is the last onboarding input.
-        names = self.module._candidate_image_names("0.57.0")
+        names = self.module._candidate_image_names("0.63.0")
         self.assertIn("documents", names)
         root = self.root / "onboarding-documents"
         paths = [
@@ -1657,20 +1646,20 @@ class ReleaseCandidateTest(TestCase):
         self.assertEqual(
             names,
             self.module.check_image_onboarding(
-                root, "0.57.0", allow_missing_baseline=True
+                root, "0.63.0", allow_missing_baseline=True
             ),
         )
         with self.assertRaisesRegex(
             self.module.CandidateError, "documents advisory baseline is missing"
         ):
-            self.module.check_image_onboarding(root, "0.57.0")
+            self.module.check_image_onboarding(root, "0.63.0")
         self.without_candidate_packages(root, "documents")
         with self.assertRaisesRegex(
             self.module.CandidateError,
             "CANDIDATE_PACKAGES must contain documents-candidate",
         ):
             self.module.check_image_onboarding(
-                root, "0.57.0", allow_missing_baseline=True
+                root, "0.63.0", allow_missing_baseline=True
             )
 
     def test_document_store_binaries_and_image_ship_from_v0_57_0(
@@ -1913,7 +1902,7 @@ class ReleaseCandidateTest(TestCase):
         )
 
     def test_image_onboarding_accepts_every_current_version_roster(self) -> None:
-        for version in ("0.39.0",):
+        for version in ("0.39.0", "0.63.0"):
             with self.subTest(version=version):
                 self.assertEqual(
                     self.module._candidate_image_names(version),
@@ -2095,50 +2084,21 @@ class ReleaseCandidateTest(TestCase):
             ),
         )
 
-    @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
-    def test_coordinator_onboarding_stays_closed_until_external_setup(self) -> None:
-        root = self.onboarding_repository()
-        shutil.copy2(
-            ROOT / "release/docker/Dockerfile.coordinator",
-            root / "release/docker/Dockerfile.coordinator",
-        )
-        cleanup = root / "release/scripts/cleanup-release-candidates.py"
-        bootstrapped_cleanup = cleanup.read_text(encoding="utf-8")
-        self.without_candidate_packages(root, "coordinator")
-        with self.assertRaisesRegex(
-            self.module.CandidateError,
-            "coordinator advisory baseline is missing",
-        ):
-            self.module.check_image_onboarding(root, "0.42.0")
-        with self.assertRaisesRegex(
-            self.module.CandidateError,
-            "CANDIDATE_PACKAGES must contain coordinator-candidate",
-        ):
-            self.module.check_image_onboarding(
-                root, "0.42.0", allow_missing_baseline=True
-            )
-        cleanup.write_text(bootstrapped_cleanup, encoding="utf-8")
+    def test_coordinator_retirement_removes_only_its_payloads_images_and_evidence(self):
+        before = self.module._candidate_image_names("0.62.0")
+        after = self.module._candidate_image_names("0.63.0")
+        self.assertIn("coordinator", before)
+        self.assertEqual(after, before - {"coordinator"})
         self.assertEqual(
-            self.module._candidate_image_names("0.42.0"),
-            self.module.check_image_onboarding(
-                root, "0.42.0", allow_missing_baseline=True
-            ),
+            self.module._security_evidence_required_files(before)
+            - self.module._security_evidence_required_files(after),
+            {"image-sbom/coordinator.spdx.json", "syft/coordinator.syft.json",
+             "grype/coordinator.grype.json"},
         )
-        recipe = root / "release/scripts/build-release-binaries.sh"
-        recipe.write_text(
-            recipe.read_text(encoding="utf-8").replace(
-                "cp target/release/coordinatorctl dist/image-bin/coordinatorctl",
-                "cp target/release/coordinatorctl dist/image-bin/wrong-coordinatorctl",
-            ),
-            encoding="utf-8",
-        )
-        with self.assertRaisesRegex(
-            self.module.CandidateError,
-            "canonical binary recipe must stage dist/image-bin/coordinatorctl",
-        ):
-            self.module.check_image_onboarding(
-                root, "0.42.0", allow_missing_baseline=True
-            )
+        self.assertNotIn("coordinator", self.module.image_operator_tools("0.63.0"))
+        for version, count in (("0.62.0", 8), ("0.63.0", 0)):
+            inventory = self.module._release_payload_inventory(version)
+            self.assertEqual(sum(name.startswith("coordinator") for name in inventory), count)
 
     def test_breg_services_onboarding_stays_closed_until_external_setup(
         self,
@@ -2263,7 +2223,7 @@ class ReleaseCandidateTest(TestCase):
             # Holding the image takes no baseline, package or recipe with it.
             root = Path(__file__).resolve().parents[2]
             self.assertEqual(
-                images - {name}, self.module.check_image_onboarding(root, "0.61.0")
+                self.module._candidate_image_names("0.63.0"), self.module.check_image_onboarding(root, "0.63.0")
             )
             document = self.module.rstack_components.build_component_manifest(
                 "0.61.0",
@@ -2293,7 +2253,7 @@ class ReleaseCandidateTest(TestCase):
         jq_filter = match.group(1)
         sha = "a" * 40
         digest = "sha256:" + "b" * 64
-        for version in ("0.56.0", "0.56.1", "0.57.0", "0.58.0", "0.60.99", "0.61.0", "1.0.0"):
+        for version in ("0.56.0", "0.56.1", "0.57.0", "0.58.0", "0.60.99", "0.61.0", "0.62.0", "0.63.0", "1.0.0"):
             tag = f"v{version}"
             names = sorted(self.module._candidate_image_names(version))
             manifest = {
@@ -2801,7 +2761,7 @@ class ReleaseCandidateTest(TestCase):
     ) -> None:
         candidate, _, bundle_root, _ = self.make_v2_candidate()
         members = sorted(
-            security_evidence_members().items()
+            security_evidence_members(tuple(image["name"] for image in candidate["images"])).items()
         )
         cases = (
             (

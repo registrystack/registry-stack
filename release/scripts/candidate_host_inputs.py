@@ -32,7 +32,8 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = "deploy/examples/business-registration"
 PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
-PROFILES = ("breg", "casework", "coordinator", "workflow", "source")
+PROFILES = ("breg", "casework", "source")
+# Keep the offline verifier for receipts retained from earlier releases.
 MAX_COORDINATOR_RECEIPT_BYTES = 256 * 1024
 # The authenticated completion the machine-door workflow proof requires.
 COORDINATOR_OUTPUT = {
@@ -53,9 +54,6 @@ SOURCE_PATHS = (
     "clients/typescript/package-lock.json",
     "release/scripts/candidate-host.compose.yaml",
     "release/scripts/candidate-host-casework.compose.yaml",
-    "products/coordinator/examples/reviewed-notice",
-    "products/coordinator/examples/reviewed-notice-service",
-    "release/scripts/candidate-host-workflow.compose.yaml",
     "products/breg/acceptance/reviewed-evidence-journey",
     "release/scripts/candidate-host-smoke.sh",
 )
@@ -67,19 +65,12 @@ def host_inputs(manifest, profile):
     version = manifest["release"]["version"]
     binaries = ("rstack", "breg", "bregctl", "registry-session")
     image_names = ("breg", "registry-session")
-    if profile in ("casework", "workflow", "source"):
+    if profile in ("casework", "source"):
         binaries += ("casework", "caseworkctl")
         image_names += ("casework",)
-    if profile == "coordinator":
-        binaries += ("coordinatorctl",)
-        image_names += ("coordinator",)
-    if profile == "workflow":
-        binaries += ("coordinator", "coordinatorctl", "messaging", "messagingctl")
-        image_names += ("coordinator", "messaging")
     paths = {binary: f"{binary}-v{version}-linux-amd64" for binary in binaries}
-    # The workflow and source journeys drive no browser, so only the page
-    # profiles stage the web client.
-    if profile not in ("workflow", "source"):
+    # Only the page profiles stage the web client.
+    if profile != "source":
         web_client = web_npm_tarball(version)
         if web_client is None:
             raise CandidateError("candidate host requires the packaged web client")
@@ -102,18 +93,6 @@ def require_digest_match(path, expected):
     require_sha256(expected, "staged asset SHA-256")
     if sha256_file(path) != expected:
         raise CandidateError(f"candidate host input sha256 mismatch: {path.name}")
-
-
-def check_coordinator_tool_abi(path):
-    with path.open("rb") as binary:
-        header = binary.read(20)
-    # ELF64, little-endian, current ELF version, and EM_X86_64.
-    if header[:7] != b"\x7fELF\x02\x01\x01" or header[18:20] != b"\x3e\x00":
-        raise CandidateError("candidate host requires a Linux amd64 coordinatorctl executable")
-    subprocess.run(
-        [str(ROOT / "release/scripts/check-glibc-floor.sh"), str(path)],
-        check=True, timeout=30,
-    )
 
 
 def receipt_object(pairs):
@@ -291,8 +270,6 @@ def verify_and_stage(args):
             require_digest_match(destination, record["sha256"])
             destination.chmod(0o400 if name == "client.tgz" else 0o500)
             staged[name] = {"asset": asset, "sha256": record["sha256"]}
-        if args.profile == "coordinator":
-            check_coordinator_tool_abi(args.output / "coordinatorctl")
         tree = args.output / "source"
         tree.mkdir()
         archive = Path(work) / "source.tar"

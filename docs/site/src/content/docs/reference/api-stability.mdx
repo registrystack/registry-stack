@@ -15,29 +15,36 @@ Use this page to decide which Registry Stack surfaces you can build on across re
 
 ## Versioning
 
-Registry Stack 1.0 ships as one release under `vMAJOR.MINOR.PATCH` covering Base Registry Engine (BReg), Registry Evidence, Registry Casework, Registry Coordinator, Registry Discovery, and Registry Manifest (independent Discovery releases wait until after 1.0).
+Registry Stack 1.0 will ship the [six promised products](#promised-products) in one release under `vMAJOR.MINOR.PATCH`.
+Independent Registry Discovery releases wait until after 1.0.
 
 - **Across 1.x**: patches never break covered surfaces. Minors may remove HTTP or configuration surfaces deprecated in an earlier minor. Removing deprecated SDK methods requires a major release (Node and Python SDKs version one package per language, so breaking any promised namespace requires a major bump).
 - **Before 1.0**: breaking changes require a minor release, a `BREAKING:` note, concrete migration steps, and, from `v0.60.0`, a breaking entry in the release manifest. Patches stay compatible.
 
-{/* Evidence: release/units.yaml; release/scripts/release_distribution.py;
+{/* Evidence: release/OPERATIONS.md, Independent Discovery tooling;
+    release/units.yaml; release/scripts/release_distribution.py;
     release/scripts/registry-release, warnings_errors and WARNINGS_SCHEMA_MINIMUM_VERSION;
     crates/registry-discovery/Cargo.toml; crates/registry-discoveryctl/Cargo.toml. */}
 
 ## Promised products
 
-For each promised product, the promise covers its configuration (`apiVersion`/schema), HTTP API, OpenAPI document, problem `code` values, and its namespace in `@registrystack/client-node`, `registry-stack-client` (Python), and `registry-stack-client` (Rust, from release tag). If this page disagrees with a linked reference, the reference wins.
+The scope of the 1.0 promise for Registry Flow is still undecided.
+For the other five products, the promise covers the configuration (`apiVersion` and schema), HTTP API, OpenAPI document and problem `code` values.
+It also covers each of those products' namespaces in `@registrystack/client-node`, `registry-stack-client` (Python) and `registry-stack-client` (Rust, from the release tag).
+If this page disagrees with a linked reference, the reference wins.
 
 | Product | Configuration | HTTP API |
 | --- | --- | --- |
 | Base Registry Engine | [`registry.yaml`, `module.yaml`, `runtime.yaml`](../breg-configuration/), Rhai ABI `registry.action-plan/v1` | [Base Registry Engine API](../breg-api/), plus the `v1` [event record view](../../configure/breg-event-records/#project-the-client-event-record-view) |
 | Registry Evidence | Compiled [bundle and runtime files](../evidence-configuration/) (`EvidenceProject`, `EvidenceTarget`, `EvidenceTargetAuthority` authoring files stay outside the promise) | [Evidence API](../apis/registry-evidence/), [problem types](../evidence-problems/), versioned `/v1/evidence`, `/v1/evidence/batch`, `/v1/evidence-definitions`, and operational `/health`, `/ready`, `/openapi.json`, `/catalog.jsonld`, `/.well-known/*` (JWS, unsigned JSON, SD-JWT VC, holder-bound issuance) |
 | Registry Casework | [Casework policy](../../configure/casework/) and [runtime file](../../operate/casework/#write-the-runtime-file) | [Casework API](../apis/registry-casework/) |
-| Registry Coordinator | `v1` `workflow.yaml`, `runtime.yaml`, `fixtures/*.yaml` and 5-step workflow model | Coordinator API (generated OpenAPI file, versioned run/event/completion routes, operator routes, `/health`, `/ready`) |
+| Registry Flow | [Source preview](../../start/flow/) with experimental formats | Current API is experimental |
 | Registry Discovery | [Origins, evidence-type mappings, runtime file](../../configure/discovery/) (in 0.60, DCAT/DSP routes and origins are experimental) | [`GET /v1/services` and `POST /v1/evidence-types/resolve`](../../tutorials/publish-and-consume-discovery-index/#resolve-a-requirement) (planned 1.0 adds `/v1/participants`, `/v1/catalog`, `/v1/catalog.jsonld`, `/v1/operations`) |
 | Registry Manifest | [`registry-manifest/v1` metadata documents](../../products/registry-manifest/reference/) | None |
 
-A member of a promised SDK namespace that calls an [experimental surface](#experimental-surfaces) (such as BReg statistics, Casework `scheduling` bounds, or Coordinator Scheduling/Messaging operations) stays experimental with that surface. See [Client API reference](../client-api/).
+A member of a promised SDK namespace that calls an [experimental surface](#experimental-surfaces) stays experimental with that surface.
+Examples include Base Registry Engine (BReg) statistics and Casework `scheduling` bounds.
+See [Client API reference](../client-api/).
 
 ### Registry Evidence Version 1
 
@@ -45,15 +52,8 @@ A member of a promised SDK namespace that calls an [experimental surface](#exper
 
 {/* Evidence: products/platform/config-formats.yaml, the stability of evidence/project, evidence/target and evidence/target-authority;
     crates/registry-breg/src/contract.rs, evidence_providers, ACTION_PLAN_ABI_V1;
-    products/coordinator/generated/openapi/coordinator.openapi.json, paths;
-    crates/registry-coordinator/src/http.rs, router;
-    crates/registry-review-protocol/src/lib.rs, REVIEW_COMPLETIONS_PATH;
-    crates/registry-coordinator/src/authoring.rs, AuthoredStep;
-    crates/registry-coordinator/src/runtime.rs;
-    crates/registry-coordinator/src/definition.rs;
-    crates/registry-coordinator/src/scenarios.rs;
-    release/scripts/release_roster.py, COORDINATOR_BINARY_FIRST_RELEASE and COORDINATOR_FIRST_RELEASE;
-    release/manifests/registry-stack-beta-64.yaml;
+    release/OPERATIONS.md, Independent Discovery tooling;
+    products/flow/generated/registry-flow.openapi.json, paths;
     products/evidence/examples/public-check/README.md;
     crates/registry-evidence/src/public_check_tests.rs, an_unactivated_check_answers_exactly_as_an_unknown_route;
     crates/registry-discovery/src/server.rs, SERVICES_ROUTE and EVIDENCE_TYPES_ROUTE;
@@ -63,16 +63,26 @@ A member of a promised SDK namespace that calls an [experimental surface](#exper
     crates/registry-breg-client/src/event_record.rs, EVENT_RECORD_VIEW_CONTRACT;
     products/breg/contracts/event-record-view/EventRecordView.schema.json, contract. */}
 
+## Existing Coordinator installations
+
+Registry Stack no longer includes Registry Coordinator.
+Its configuration, API, operations and clients fall outside the 1.0 promise.
+[Protect open cases on the installed version](../../operate/advanced/upgrade-and-retire/#protect-open-coordinator-cases-before-upgrading) and [find the matching operating guide](../../start/flow/#existing-coordinator-cases).
+
+{/* Evidence: release/OPERATIONS.md and release/notes/v0.63.0.md Registry Coordinator retirement. */}
+
 ## Experimental surfaces
 
-These surfaces stay outside the 1.0 promise and may change or disappear in any minor release without deprecation.
+Experimental surfaces may change or disappear in any minor release without deprecation.
+The 1.0 promise excludes them while they remain experimental.
 Beta surfaces in numbered releases follow the [pre-1.0 versioning rules](#versioning).
 Check the [format identifier for each file](../configuration-files/#formats-by-product).
 For example, the Document Store uses `v1alpha2` for [projects](../../operate/documents/#migrate-a-v1alpha1-project-to-v1alpha2) and `v1alpha1` for [runtime configuration](../documents-configuration/#runtime-keys).
 
 - **Products and services**: Registry Scheduling, Registry Messaging, Registry Render (client packages held out of releases), Registry Document Store (Beta from `v0.57.0`), `registry-session` (binary from `v0.51.0`, image from `v0.52.0`, including its `PlatformSessionRuntimeConfig` runtime file, `PlatformSessionRouteInventory` route inventory, and check routes), `breg-mcp`, `breg-review`, and `evidence-oid4vci`.
   - Registry Adapter: the `adapter` facade, `adapterctl` CLI, `adapter-job` ingestion-job host, optional payment host, their HTTP contracts, and the Adapter configuration and contract formats (project, profile, pack, mapping, preview expectations, fixture, runtime, effective contract, ingestion job and job runtime, and payment connection, provider pack, and provider fixture files).
-  - Registry Flow installation, runtime, project, provider, example and command report formats.
+  - All current Registry Flow configuration formats, the HTTP API and clients are experimental.
+    The formats cover installation, runtime, project, provider, mapping, example and command report files.
   - `registry-mcp`, the source-built configurable MCP gateway over explicit product and Adapter bindings, including its `PlatformMcpRuntimeConfig` runtime file and routes.
   - `evidence-oid4vp`, the wallet-facing OpenID4VP verifier beside Registry Evidence, including its configuration, routes, problem codes, and command-line flags.
 - **SDK and authoring**: `scheduling`, `messaging`, `render`, `record`, and `auth` SDK namespaces, plus `service.yaml`, `dev.yaml`, and `dev-journeys.yaml`, together with the hosted function formats: `access-report.json` (`RStackAccessReport`), `function-caller.yaml` (`RStackFunctionCaller`), and deployment function `connections.yaml` (`PlatformConnectionsConfig`) with its `PlatformConnectionsCheckReport` check report.
@@ -82,11 +92,6 @@ For example, the Document Store uses `v1alpha2` for [projects](../../operate/doc
   - BReg ODRL export from `bregctl generate odrl`: `policies.jsonld`, `coverage.json` (`BRegOdrlCoverage`), and the `profile.jsonld` local profile.
   - Evidence `POST /v1/public-check` (`registry.evidence.public-check/v1alpha1`, `publicCheck` config).
   - Casework `scheduling` task-grant bounds.
-  - Coordinator operations with experimental integrations include the development-only signed Evidence request (`evidence.request-and-verify/v1`), Messaging (`messaging.submit-message/v1`), Scheduling (all 10 `scheduling.*` operations), the Registry Adapter payment host (`payments.request-collection/v1`, `payments.read-collection/v1`, `payments.record-receipt/v1`, `payments.request-disbursement/v1`, `payments.read-disbursement/v1`, and `payments.record-provider-confirmation/v1`), and the Functions host (`service.invoke-function/v1`). The catalogue operations that call BReg, Casework, an external HTTP service, or the evaluation host are promised.
-  - Coordinator's BPMN authoring profile and local activity releases are experimental.
-    This includes `dependencies.yaml`, `packs/*/pack.yaml` and `packs/*/service.yaml`.
-    Keep the reviewed release files with the project.
-    The status of the Evidence API itself is unchanged.
 
 Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#move-to-stable-format-identifiers) when upgrading from earlier `v1alpha1` formats. Historical `registry-discovery-v1alpha1` profile resources stay available for offline validation.
 
@@ -97,8 +102,7 @@ Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#
     rstack/access-report, rstack/function-caller, platform/connections,
     platform/connections-check-report, platform/mcp-runtime, platform/session-runtime,
     platform/session-route-inventory, evidence/oid4vp-runtime, breg/odrl-coverage,
-    coordinator/dependencies, coordinator/pack, coordinator/service,
-    flow/installation, flow/runtime, flow/project, flow/provider, flow/example, flow/report,
+    flow/installation, flow/runtime, flow/project, flow/provider, flow/mapping, flow/example, flow/report,
     adapter/project, adapter/payments and adapter/job-runtime;
     crates/registry-mcp/README.md, PlatformMcpRuntimeConfig;
     products/evidence/generated/registry-evidence-oid4vp.openapi.json;
@@ -110,12 +114,7 @@ Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#
     crates/registry-discovery-profile/src/lib.rs, PROFILE_ID;
     release/scripts/release_roster.py, RENDER_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE, SESSION_FIRST_RELEASE,
     SESSION_IMAGE_FIRST_RELEASE, ADAPTER_FIRST_RELEASE, EVIDENCE_OID4VP_FIRST_RELEASE;
-    crates/registry-stack-client/src/lib.rs, record, auth and render;
-    products/coordinator/generated/operations/catalog.json, the product of each operation
-    including service.invoke-function/v1;
-    crates/registry-coordinator/src/operations.rs, InvokeServiceFunction;
-    crates/registry-coordinator/src/external_http.rs, ServiceFunctionConfig;
-    crates/registry-coordinator/src/runtime.rs, ConnectionConfig::ServiceFunction. */}
+    crates/registry-stack-client/src/lib.rs, record, auth and render. */}
 
 ## Outside the promise
 
@@ -154,7 +153,6 @@ Removed configuration keys become refusals, never silently ignored. Pre-`1.0.0` 
 
 {/* Evidence: crates/registry-evidence/src/contracts.rs, RESPONSE_EMISSION_NOTE and RESPONSE_SCHEMA_FILES;
     products/evidence/generated/jwks-v1.schema.json, $comment;
-    products/coordinator/generated/openapi/coordinator.openapi.json;
     crates/registry-breg-client/src/client.rs, breg_problem and valid_unrecognized_problem;
     crates/registry-breg-client/tests/http_boundary.rs, unknown_problem_codes_fall_back_to_http_status_without_retaining_service_values;
     `crates/registry-breg-client-node/__test__/binding.test.js`;
@@ -176,7 +174,7 @@ Within a major version from `v1.0.0`, an item opened under one release can still
 - **Evidence** keeps authority and audit files across releases from `v0.49.0`.
   With credential status enabled, you must also preserve the PostgreSQL status ledger and the keys needed to use it.
   Follow [Restore Evidence](../../operate/advanced/back-up-and-restore/#restore-evidence) before resuming issuance.
-- **PostgreSQL-backed products**: BReg, Casework, Scheduling, Messaging, and Coordinator each migrate via `<product>ctl apply` (BReg skips rebuild/apply on releases that rebuild its sealed package to the same bytes and change no engine tables, checked by `bregctl plan` and `bregctl doctor`). Experimental surfaces keep a forward state path while shipped.
+- **PostgreSQL-backed products**: BReg, Casework, Scheduling and Messaging each migrate via `<product>ctl apply` (BReg skips rebuild/apply on releases that rebuild its sealed package to the same bytes and change no engine tables, checked by `bregctl plan` and `bregctl doctor`). Experimental surfaces keep a forward state path while shipped.
 - **Pre-1.0 fresh-install baselines and upgrade exceptions**. At a fresh baseline, keep the prior database and audit for reconciliation and deploy to a fresh database.
   - `v0.40.0`: stack-wide fresh baseline from `v0.39.0`.
   - `v0.42.0`: Evidence normalised project baseline, plus Messaging and Scheduling fresh schemas.
@@ -191,7 +189,8 @@ Within a major version from `v1.0.0`, an item opened under one release can still
   - `v0.57.0`: Coordinator schema v8 replaces v7 and earlier without conversion (`coordinator.command.schema-version` refusal).
   - `v0.60.0`: BReg accepts packages sealed by `v0.58.x` or `v0.59.x` in one activation ([upgrade BReg directly to v0.60.0](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600)). Complete any required intermediate upgrades for other products.
   - `v0.61.0`: Coordinator schema v10 replaces v8 without conversion, on a fresh namespace. [Finish the open cases first](../../operate/advanced/upgrade-and-retire/#replace-the-coordinator-database).
-  - `v0.63.0`: BReg does not start on a package that `v0.62.0` or earlier built. The database stays: [build the package again and activate it](../../operate/advanced/upgrade-and-retire/#upgrade-breg-to-v0630) before you start `breg`. [Protect open Coordinator cases](../../operate/advanced/upgrade-and-retire/#protect-open-coordinator-cases-before-upgrading) before replacing the database.
+  - `v0.62.0`: [Upgrade Coordinator on a fresh database](../../operate/advanced/upgrade-and-retire/#upgrade-coordinator-to-v0620). Open cases stay on the original installation.
+  - `v0.63.0`: BReg does not start on a package that `v0.62.0` or earlier built. The database stays: [build the package again and activate it](../../operate/advanced/upgrade-and-retire/#upgrade-breg-to-v0630) before you start `breg`.
   - Casework review-only replacement and BReg native Record/Action/Proposal replacement: fresh databases without in-place conversion.
 
 See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) for exact cutover procedures and [What you need](../../operate/breg/#what-you-need) for BReg deployment prerequisites.
@@ -200,7 +199,7 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
 
 - **Evidence contracts**: `products/evidence/scripts/check-contracts.sh` and `check-config-key-paths.sh` enforce byte-level parity on frozen artifacts and config docs.
 - **Manifest**: schema and renderer tests pin deterministic artifacts.
-- **Forward state rehearsal**: `release/scripts/rehearse-upgrade.py` (floor `v0.62.0`) rehearses Evidence, Messaging, BReg, Casework, and Scheduling upgrades from the newest published predecessor on every release-manifest PR, and fails when it cannot fetch that predecessor. Coordinator state transitions require separate verification.
+- **Forward state rehearsal**: `release/scripts/rehearse-upgrade.py` (floor `v0.62.0`) rehearses Evidence, Messaging, BReg, Casework, and Scheduling upgrades from the newest published predecessor on every release-manifest PR, and fails when it cannot fetch that predecessor.
 - **Release manifests**: from `v0.60.0`, `registry-release validate` checks structured `warnings` entries in the release manifest. Each breaking entry names its affected products, surface, migration steps, confirmation commands, and a `###` heading under `## Compatibility and upgrade` in the release note. Configuration entries also require a before-and-after example. For each product changelog, validation checks the matching version section when present, or `Unreleased` when that section is absent. If any selected section carries a `- BREAKING:` line, validation refuses a manifest with no breaking entry. The check does not match every changelog line or release-note heading one-to-one.
 
 {/* Evidence: CONTRIBUTING.md, predecessor readability and the v0.40.0 exception;
@@ -219,9 +218,6 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
     crates/registry-messaging/src/store.rs; products/scheduling/CHANGELOG.md, Unreleased;
     crates/registry-scheduling/src/store.rs; crates/registry-discovery/Cargo.toml;
     crates/registry-casework/src/store.rs; crates/registry-casework/migrations/0200_reviews.sql;
-    crates/registry-coordinator/src/store.rs, SCHEMA_VERSION and the schema-version refusal;
-    crates/registry-coordinator/src/deployment.rs, activation_ledger_statements;
-    products/coordinator/CHANGELOG.md, Unreleased;
     crates/registry-scheduling/migrations/0200_scheduling.sql;
     crates/registry-messaging/migrations/0101_dispatch_lease_expiry.sql;
     crates/registry-breg/src/startup.rs, StartupError::Pre1_0Schema;
@@ -229,7 +225,7 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
     products/casework/CHANGELOG.md, products/breg/CHANGELOG.md;
     release/notes/v0.45.0.md; release/notes/v0.46.0.md; release/notes/v0.47.0.md;
     release/notes/v0.49.0.md; release/notes/v0.54.0.md; release/notes/v0.55.0.md;
-    release/notes/v0.55.1.md; release/notes/v0.57.0.md. */}
+    release/notes/v0.55.1.md; release/notes/v0.57.0.md; release/notes/v0.61.0.md; release/notes/v0.62.0.md. */}
 
 ## Next
 

@@ -50,12 +50,6 @@ fn offline_role_checks_match_the_nine_owner_contracts() {
         ),
         (Product::Casework, Some(casework_generator_envelope())),
         (
-            Product::Coordinator,
-            Some(parse(include_bytes!(
-                "../../../../products/coordinator/examples/formats/ctl-report.json"
-            ))),
-        ),
-        (
             Product::Documents,
             Some(parse(include_bytes!(
                 "../../../../products/documents/examples/formats/ctl-report.json"

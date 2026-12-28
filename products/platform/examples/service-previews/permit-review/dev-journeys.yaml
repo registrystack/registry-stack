@@ -4,8 +4,7 @@ kind: RStackJourneys
 journeys:
   - id: staff-permit-officers
     steps:
-      # The officer decides only once Casework staffs the queue with that
-      # person under the run's issuer.
+      # Staff the queue under the run's issuer so the officer can list tasks.
       - id: staff-the-queue
         product: casework
         as: administrator

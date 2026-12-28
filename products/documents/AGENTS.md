@@ -19,7 +19,7 @@ PostgreSQL suites prove each one with real signed tokens. Do not add or
 widen a document route without the authorization, verification, and audit
 rules that govern it and the invariant rows in `contracts/` that prove them.
 
-- No Document Store crate reaches a BReg, Casework, Coordinator, Evidence,
+- No Document Store crate reaches a BReg, Casework, Evidence,
   Messaging, or Scheduling crate, and no product crate or the
   `registry-stack-client` facade reaches the Document Store runtime or
   `documentsctl`. Products reach the Document Store over its public HTTP

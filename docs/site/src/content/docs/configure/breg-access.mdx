@@ -404,13 +404,13 @@ recordTypes:
         until: valid-until
       profiles:
         - guardian
-        - coordinator-for-guardians
+        - permit-service-for-guardians
 
 accessProfiles:
-  coordinator-for-guardians:
+  permit-service-for-guardians:
     actorKind: service
     requesterClients:
-      - coordinator-permits
+      - permit-service
     principalClaim: sub
     requiredScopes:
       - registry:guardianship:service

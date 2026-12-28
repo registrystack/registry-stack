@@ -3,10 +3,8 @@
 //! Operational proof for the job host's default-off PostgreSQL source.
 //! The real `adapter-job` binary reads a bounded page from a disposable
 //! PostgreSQL source, records identity only in its separate store, and hands
-//! the declared projection through the destination seam. The two authored
-//! destination kinds run separately so source hosting cannot accidentally
-//! depend on either one. The loopback receiver is only a public seam fixture;
-//! native BReg and Coordinator behavior is proven in their own suites.
+//! the declared projection through the destination seam. The loopback
+//! receiver exercises the source. Native BReg has its own suite.
 
 #![cfg(all(feature = "job-postgres", feature = "postgres-test"))]
 
@@ -75,12 +73,6 @@ const DIRECT_MAPPING: &str = r#"fn map_proposal(exchange) {
     #{startInput: #{input: exchange.body}, submitBody: #{}}
 }
 "#;
-
-#[derive(Clone, Copy, Debug)]
-enum DestinationKind {
-    DirectBreg,
-    SignedCoordinatorEvent,
-}
 
 #[derive(Clone, Copy, Debug)]
 enum SourceQuery {
@@ -321,11 +313,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(
-        binding: &DatabaseBinding,
-        destination: DestinationKind,
-        query_kind: SourceQuery,
-    ) -> Self {
+    async fn new(binding: &DatabaseBinding, query_kind: SourceQuery) -> Self {
         // The real CLI cases each own a database schema and loopback receiver.
         // Keep one active at a time so process and socket pressure cannot turn
         // a source assertion into a destination-fixture failure.
@@ -470,7 +458,7 @@ impl Fixture {
         std::fs::write(&pack, &pack_text).expect("the pack");
         std::fs::write(&profile, PROFILE).expect("the profile");
         std::fs::write(&project, project_yaml(&profile_digest, &pack_digest)).expect("the project");
-        std::fs::write(&job, job_yaml(&pack_digest, destination, bounds)).expect("the job");
+        std::fs::write(&job, job_yaml(&pack_digest, bounds)).expect("the job");
         std::fs::write(&runtime, runtime_yaml(binding, query_kind)).expect("the runtime config");
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -710,10 +698,9 @@ bindings: []
     )
 }
 
-fn job_yaml(pack_digest: &str, destination: DestinationKind, bounds: SourceBounds) -> String {
-    let destination = match destination {
-        DestinationKind::DirectBreg => format!(
-            r#"destination:
+fn job_yaml(pack_digest: &str, bounds: SourceBounds) -> String {
+    let destination = format!(
+        r#"destination:
   type: direct-breg
   binding: breg-test
   accessProfile: writer
@@ -724,18 +711,8 @@ fn job_yaml(pack_digest: &str, destination: DestinationKind, bounds: SourceBound
     entrypoint: map_proposal
     digest: {}
   receiptRetentionDays: 7"#,
-            sha256_uri(DIRECT_MAPPING.as_bytes())
-        ),
-        DestinationKind::SignedCoordinatorEvent => r#"destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:ledger-daily
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1"#
-            .to_owned(),
-    };
+        sha256_uri(DIRECT_MAPPING.as_bytes())
+    );
     format!(
         r#"apiVersion: id.registrystack.org/formats/adapter/job/v1alpha1
 kind: AdapterJob
@@ -825,14 +802,17 @@ fn runtime_yaml(binding: &DatabaseBinding, query_kind: SourceQuery) -> String {
             "runtimeUrlRef": "secret:env/JOB_TEST_DB",
             "transport": "loopback-plaintext"
         },
-        "destinations": {
-            "coordinator-test": {
-                "type": "signed-coordinator-event",
-                "baseUrl": "http://127.0.0.1:9",
-                "hmacSha256KeyRef": "secret:env/JOB_TEST_SIGNING_KEY",
-                "attemptTimeoutMilliseconds": 1000
-            }
-        }
+        "destinations": {"breg-test": {
+            "type": "direct-breg",
+            "baseUrl": "http://127.0.0.1:9",
+            "tokenEndpoint": "http://127.0.0.1:9/token",
+            "clientAssertionAudience": "http://127.0.0.1:9",
+            "clientId": "ingestion",
+            "scopes": ["registry:write"],
+            "resource": "urn:example:registry",
+            "privateKeyRef": "secret:env/JOB_UNRESOLVED_DESTINATION_KEY",
+            "attemptTimeoutMilliseconds": 1000
+        }}
     }))
     .expect("the runtime config renders")
 }
@@ -869,12 +849,7 @@ async fn run_rescan(fixture: &Fixture, receiver: &FixtureReceiver) -> std::proce
 #[tokio::test]
 async fn actual_check_accepts_the_default_off_postgres_source_host() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::Rows,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::Rows).await;
     let output = run_check(&fixture);
     assert!(
         output.status.success(),
@@ -889,12 +864,7 @@ async fn actual_check_accepts_the_default_off_postgres_source_host() {
 #[tokio::test]
 async fn actual_check_refuses_a_non_loopback_plaintext_postgres_source() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::Rows,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::Rows).await;
     let mut runtime: Value =
         serde_json::from_slice(&std::fs::read(&fixture.runtime).unwrap()).unwrap();
     let sources = runtime["sources"]["postgres"].as_object_mut().unwrap();
@@ -914,57 +884,46 @@ async fn actual_check_refuses_a_non_loopback_plaintext_postgres_source() {
 }
 
 #[tokio::test]
-async fn actual_postgres_page_reaches_both_destination_seams_with_all_bounds_intact() {
+async fn actual_postgres_page_reaches_the_destination_seam_with_all_bounds_intact() {
     let database = DatabaseBinding::from_environment();
-    for destination in [
-        DestinationKind::DirectBreg,
-        DestinationKind::SignedCoordinatorEvent,
-    ] {
-        let fixture = Fixture::new(&database, destination, SourceQuery::Rows).await;
-        let receiver = FixtureReceiver::start(vec![
-            Scripted::Acknowledge { run_id: None },
-            Scripted::Acknowledge { run_id: None },
-        ])
-        .await;
-        let output = run_pass(&fixture, &receiver).await;
-        assert!(
-            output.status.success(),
-            "{destination:?} postgres pass failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report: Value =
-            serde_json::from_slice(&output.stdout).expect("the pass report is JSON");
-        assert_eq!(
-            report["itemsRead"], 2,
-            "the row bound stops the source page"
-        );
-        assert_eq!(report["itemsAcknowledged"], 2);
-        let requests = receiver.requests();
-        assert_eq!(requests.len(), 2, "two bounded rows cross the seam");
-        let first: Value =
-            serde_json::from_slice(&requests[0].body).expect("the first delivery is JSON");
-        let second: Value =
-            serde_json::from_slice(&requests[1].body).expect("the second delivery is JSON");
-        assert_eq!(
-            first["projected"],
-            json!({"id": "001", "status": "new", "note": "first"})
-        );
-        assert_eq!(
-            second["projected"],
-            json!({"id": "002", "status": "ready", "note": "second"})
-        );
-    }
+    let fixture = Fixture::new(&database, SourceQuery::Rows).await;
+    let receiver = FixtureReceiver::start(vec![
+        Scripted::Acknowledge { run_id: None },
+        Scripted::Acknowledge { run_id: None },
+    ])
+    .await;
+    let output = run_pass(&fixture, &receiver).await;
+    assert!(
+        output.status.success(),
+        "postgres pass failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("the pass report is JSON");
+    assert_eq!(
+        report["itemsRead"], 2,
+        "the row bound stops the source page"
+    );
+    assert_eq!(report["itemsAcknowledged"], 2);
+    let requests = receiver.requests();
+    assert_eq!(requests.len(), 2, "two bounded rows cross the seam");
+    let first: Value =
+        serde_json::from_slice(&requests[0].body).expect("the first delivery is JSON");
+    let second: Value =
+        serde_json::from_slice(&requests[1].body).expect("the second delivery is JSON");
+    assert_eq!(
+        first["projected"],
+        json!({"id": "001", "status": "new", "note": "first"})
+    );
+    assert_eq!(
+        second["projected"],
+        json!({"id": "002", "status": "ready", "note": "second"})
+    );
 }
 
 #[tokio::test]
 async fn actual_host_transaction_refuses_a_select_with_a_write_effect() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::SequenceWrite,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::SequenceWrite).await;
     let receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
     let output = run_pass(&fixture, &receiver).await;
     assert!(
@@ -992,12 +951,7 @@ async fn actual_host_refuses_field_row_and_aggregate_byte_overruns_before_delive
         SourceQuery::OversizedRow,
         SourceQuery::OversizedAggregate,
     ] {
-        let fixture = Fixture::new(
-            &database,
-            DestinationKind::SignedCoordinatorEvent,
-            query_kind,
-        )
-        .await;
+        let fixture = Fixture::new(&database, query_kind).await;
         let receiver = FixtureReceiver::start(vec![
             Scripted::Acknowledge { run_id: None },
             Scripted::Acknowledge { run_id: None },
@@ -1023,12 +977,7 @@ async fn actual_host_refuses_field_row_and_aggregate_byte_overruns_before_delive
 
 async fn assert_finite_float_result_is_retained(query_kind: SourceQuery) {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        query_kind,
-    )
-    .await;
+    let fixture = Fixture::new(&database, query_kind).await;
     let first_receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
     let first_output = run_pass(&fixture, &first_receiver).await;
     assert!(
@@ -1121,12 +1070,7 @@ finite_float_host_case!(
 
 async fn assert_non_finite_result_refuses(query_kind: SourceQuery) {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        query_kind,
-    )
-    .await;
+    let fixture = Fixture::new(&database, query_kind).await;
     let receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
     let output = run_pass(&fixture, &receiver).await;
     assert!(
@@ -1208,12 +1152,7 @@ non_finite_host_case!(
 #[tokio::test]
 async fn actual_named_parameters_bind_text_integer_float_and_boolean_values() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::ParameterizedRows,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::ParameterizedRows).await;
     let receiver = FixtureReceiver::start(vec![
         Scripted::Acknowledge { run_id: None },
         Scripted::Acknowledge { run_id: None },
@@ -1241,12 +1180,7 @@ async fn actual_named_parameters_refuse_missing_extra_and_incompatible_values() 
         (SourceQuery::ExtraParameter, "page-fault:egress.refused"),
         (SourceQuery::IncompatibleParameter, "page-fault:upstream"),
     ] {
-        let fixture = Fixture::new(
-            &database,
-            DestinationKind::SignedCoordinatorEvent,
-            query_kind,
-        )
-        .await;
+        let fixture = Fixture::new(&database, query_kind).await;
         let receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
         let output = run_pass(&fixture, &receiver).await;
         assert!(
@@ -1266,12 +1200,7 @@ async fn actual_named_parameters_refuse_missing_extra_and_incompatible_values() 
 #[tokio::test]
 async fn actual_source_edit_retains_key_and_advances_one_item_sequence() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::EditableRow,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::EditableRow).await;
     let first_receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
     let first_output = run_pass(&fixture, &first_receiver).await;
     assert!(
@@ -1333,12 +1262,7 @@ async fn actual_source_edit_retains_key_and_advances_one_item_sequence() {
 #[tokio::test]
 async fn actual_unused_route_credential_is_never_resolved() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::UnusedSource,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::UnusedSource).await;
     let receiver = FixtureReceiver::start(vec![
         Scripted::Acknowledge { run_id: None },
         Scripted::Acknowledge { run_id: None },
@@ -1356,12 +1280,7 @@ async fn actual_unused_route_credential_is_never_resolved() {
 #[tokio::test]
 async fn actual_check_refuses_an_undeclared_runtime_source_binding() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::UndeclaredSource,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::UndeclaredSource).await;
     let output = run_check(&fixture);
     assert!(
         !output.status.success(),
@@ -1381,12 +1300,7 @@ async fn actual_check_refuses_an_undeclared_runtime_source_binding() {
 #[tokio::test]
 async fn compiled_source_authority_survives_runtime_file_replacement() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::Rows,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::Rows).await;
     let _restore = RestoreEnvironment {
         name: "JOB_SOURCE_PASSWORD",
         prior: std::env::var_os("JOB_SOURCE_PASSWORD"),
@@ -1418,12 +1332,7 @@ async fn compiled_source_authority_survives_runtime_file_replacement() {
 #[tokio::test]
 async fn a_two_row_page_over_three_rows_delivers_the_third_row_on_the_second_pass() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::Rows,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::Rows).await;
     let mut delivered = Vec::new();
     for pass in 1..=3 {
         let receiver = FixtureReceiver::start(vec![
@@ -1459,12 +1368,7 @@ async fn a_two_row_page_over_three_rows_delivers_the_third_row_on_the_second_pas
 
 async fn typed_note_pass(expression: &'static str) -> (std::process::Output, Vec<Value>) {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::TypedNote(expression),
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::TypedNote(expression)).await;
     let receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
     let output = run_pass(&fixture, &receiver).await;
     let projected = receiver
@@ -1592,12 +1496,7 @@ async fn actual_host_names_the_column_whose_type_it_cannot_read() {
 #[tokio::test]
 async fn actual_host_refuses_a_null_key_column() {
     let database = DatabaseBinding::from_environment();
-    let fixture = Fixture::new(
-        &database,
-        DestinationKind::SignedCoordinatorEvent,
-        SourceQuery::NullKey,
-    )
-    .await;
+    let fixture = Fixture::new(&database, SourceQuery::NullKey).await;
     let receiver = FixtureReceiver::start(vec![Scripted::Acknowledge { run_id: None }]).await;
     let output = run_pass(&fixture, &receiver).await;
     assert!(!output.status.success(), "a null key must stop the pass");

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- BREAKING: Ingestion jobs reject the `signed-coordinator-event` destination
+  and its runtime binding. Keep jobs with outstanding deliveries on their
+  original installation. Remove completed jobs from the deployment and
+  remove their bindings. Do not redirect pending events to the register.
+  Authenticated webhook ingress still wakes the source reader.
+
+  Before retirement, an event job selected
+  `destination.type: signed-coordinator-event`. After retirement,
+  that job is absent. A separate job that should submit a BReg Proposal
+  needs its own permission, receiver and pinned mapping. See the
+  [ODK Central job](examples/odk-central-job/job.yaml) for a complete
+  `destination` with `type: direct-breg` and `mode: proposal`.
+
+  Check each retained job offline with its own pack and runtime. For example,
+  run this from the repository root with the example credential references configured.
+
+  ```sh
+  job=products/adapter/examples/odk-central-job
+  adapterctl job check products/adapter/packs/odk-central/pack.yaml "$job/job.yaml" \
+    --runtime-config "$job/job-runtime.example.yaml" \
+    --profile "$job/profile.yaml" --project-file "$job/project.yaml"
+  ```
+
+  Expect a successful compilation with no source read or send.
+
 - Refusals of the `audit` block of the runtime file use the same text as the other products:
   the rule, and what to write instead.
   A missing `path` or `retentionDays` is reported at `/audit`, with its line. The

@@ -112,8 +112,8 @@ class GeneratorTest(unittest.TestCase):
 
     def test_page_only_source_generates_without_door_warnings(self):
         source = self.scratch / "page-only.yaml"
-        recipe = COMPOSE_SESSION.parent / "reviewed-notice" / "session.yaml"
-        source.write_text(recipe.read_text().replace("listener:\n", "listener:\n  networkExposure: private-address\n", 1))
+        recipe = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        source.write_text(recipe.read_text())
         result = self.generate("--source", str(source), "--chart-pages")
         self.assertEqual(result.returncode, 0, result.stderr)
         written = (self.scratch / "out" / "session.yaml").read_text()

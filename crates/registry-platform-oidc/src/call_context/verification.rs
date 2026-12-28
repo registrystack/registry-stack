@@ -967,9 +967,6 @@ impl VerifiedCallContext {
                     (CallVia::Machine, None, None) => {
                         CallContextAudit::machine(hasher, call, client, roles)
                     }
-                    (CallVia::Coordinator, Some(run), None) => {
-                        CallContextAudit::coordinator(hasher, call, client, run, roles)
-                    }
                     (CallVia::Schedule, Some(run), None) => {
                         CallContextAudit::schedule(hasher, call, client, run, roles)
                     }

@@ -46,6 +46,10 @@ pub const FORMAT: FormatSpec<'static> = FormatSpec {
     },
     removed_keys: &[
         RemovedKey {
+            pointer: "/clients/*/coordinatorProject",
+            replacement: "Remove the retired Coordinator client or remove coordinatorProject from a client that still serves other roles.",
+        },
+        RemovedKey {
             pointer: "/clients/*/grants",
             replacement: ROLE_REPLACEMENT,
         },
@@ -139,19 +143,12 @@ pub struct Client {
     pub id: String,
     /// A JWKS file holding public keys only, relative to this file.
     pub public_jwks_file: String,
-    /// Coordinator project whose machine-door calls use this client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinator_project: Option<LocalId>,
     /// The side of the trust line the client sits on. Only a `registry`
     /// client may be granted an exchange profile; omitted counts as `host`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
     /// Job IDs defined under `roles` in the sibling `service.yaml`.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "set"
-    )]
+    #[serde(deserialize_with = "set")]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
     pub roles: Vec<String>,
     /// Static claims the issuer puts in the client's tokens; each name and
@@ -837,9 +834,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "Write a path relative to this file, with `/` separators and no `..`.",
             );
         }
-        if client.coordinator_project.is_none() || !client.roles.is_empty() {
-            check_roles(&pointer, &client.roles, &mut error);
-        }
+        check_roles(&pointer, &client.roles, &mut error);
         check_claims(&pointer, &client.claims, &mut error);
         if let Some(ClaimValue::One(kind)) = client.claims.get(ACTOR_KIND_CLAIM) {
             if ActorKind::parse(kind).is_none() {

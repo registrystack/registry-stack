@@ -150,7 +150,6 @@ It asserts the HTML result, session cookie and terminal sign-in audit, including
 | Evidence OID4VP wallet `request.jwt` | Request identifier and verifier-signed request object. [Wallet endpoint tests](../../../../crates/registry-evidence-oid4vp/tests/endpoints.rs). |
 | Evidence OID4VP wallet `response` | Encrypted response bound to the request and state. [Wallet response tests](../../../../crates/registry-evidence-oid4vp/tests/responses.rs). |
 | Render static API-key mode | Operator-configured shared key. [Render serving tests](../../../../crates/registry-render/tests/serve.rs). |
-| Coordinator signed webhook ingress | Signed event and correlated delivery envelope. [Event trigger tests](../../../../crates/registry-coordinator/src/event_trigger_tests.rs). |
 | BReg signed webhook ingress | Signed review completion bound to its recipient. [Authentication refusal goldens](../../../../crates/registry-breg/tests/authentication_refusals.rs). |
 | Messaging provider callbacks | Provider-configured HMAC or path token. [PostgreSQL callback tests](../../../../crates/registry-messaging/tests/postgres_callbacks.rs). |
 | BReg Review browser routes | Authorization-code sign-in, callback state and browser session cookies. [Callback corpus](../../../../crates/registry-breg-review/tests/review_pages/token_characterisation.rs) and [review page tests](../../../../crates/registry-breg-review/tests/review_pages.rs). |
@@ -159,7 +158,7 @@ It asserts the HTML result, session cookie and terminal sign-in audit, including
 
 ## Run the corpus
 
-Each product prints the executed, admitted, refused and nonapplicable row counts for each posture with `--nocapture`. The seven suites previously invoked with `--test token_characterisation` now use `--lib token_characterisation` in the packages named below. Their tests call the owning refusal mappers directly inside the crate.
+Each product prints the executed, admitted, refused and nonapplicable row counts for each posture with `--nocapture`. The `--lib token_characterisation` tests call the owning refusal mappers directly inside the crate.
 
 Production Casework and OID4VCI refuse recipes that require an unrestricted client list during startup. The reports count those refusals separately and development exercises the same recipes through token authentication.
 
@@ -169,7 +168,7 @@ The OID4VCI corpus uses listed required scopes for the default rows and listed c
 cargo test --locked -p registry-platform-testing --features token-fixtures --lib --test token_fixtures
 cargo test --locked -p registry-breg --features runtime --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-casework -p registry-documents -p registry-evidence -p registry-evidence-oid4vci -p registry-messaging -p registry-scheduling --lib token_characterisation -- --nocapture
-cargo test --locked -p registry-adapter -p registry-coordinator -p registry-mcp-edge -p registry-render --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-adapter -p registry-mcp-edge -p registry-render --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-evidence-oid4vp --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-breg-review --test review_pages token_characterisation -- --nocapture
 cargo test --locked -p registry-mcp --test serve production_and_development_refusals_preserve_status_and_posture_detail

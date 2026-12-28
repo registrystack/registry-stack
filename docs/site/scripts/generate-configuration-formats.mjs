@@ -110,13 +110,6 @@ export const PRODUCTS = [
     ],
   },
   {
-    id: 'coordinator',
-    title: 'Registry Coordinator',
-    docsetProduct: 'registry-coordinator',
-    checkPage: 'reference/configuration-files',
-    references: [],
-  },
-  {
     id: 'documents',
     title: 'Document Store',
     docsetProduct: 'registry-documents',

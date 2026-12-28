@@ -113,7 +113,7 @@ async fn bearer_http_host_preserves_one_send_and_validates_wire_observations() {
     let attempt = G2pAttempt::new(
         Uuid::new_v4(),
         "second-provider".to_owned(),
-        "coordinator".to_owned(),
+        "payment-service".to_owned(),
         instruction,
         snapshot,
         submit.clone(),

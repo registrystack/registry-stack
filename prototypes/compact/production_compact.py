@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run five products in one production process against disposable test identities.
+"""Run four products in one production process against disposable test identities.
 
 The products use verified TLS to PostgreSQL. Evidence reads a synthetic HTTPS
 register and signs through a test Transit service, which the check stops and
@@ -29,13 +29,12 @@ from inventory import prepare_service
 from messaging_fixture import messaging_fixture
 from production_breg import check_runtime_tls
 from qualify import closed, wrong_caller
-from services import breg_fixture, coordinator_fixture, role
+from services import breg_fixture, role
 
 # One route per product that needs a caller, and the audit file of each.
 PROTECTED = {
     "breg": ("GET", "/v1/records/contacts"),
     "casework": ("GET", "/v1/review-tasks?queue=decisions"),
-    "coordinator": ("GET", "/v1/workflows/pending-review"),
     "messaging": ("POST", "/v1/messages/receipt"),
     "evidence": ("GET", evidence.DEFINITIONS),
 }
@@ -82,7 +81,7 @@ class Assertions:
 
 @contextmanager
 def fixtures(work, binaries, config, address, issuer, source):
-    """Prepare the other four products beside an activated Evidence package."""
+    """Prepare the other three products beside an activated Evidence package."""
     with ExitStack() as stack:
         databases, pid = stack.enter_context(cluster(work, verified_tls=True))
         ca = work / "db/ca.pem"
@@ -110,19 +109,11 @@ def fixtures(work, binaries, config, address, issuer, source):
                     ca=ca,
                 )
             )
-        prepared["coordinator"] = coordinator_fixture(
-            roots["coordinator"],
-            binaries,
-            databases["coordinator"],
-            stack=stack,
-            register=breg,
-            ca=ca,
-        )
         shutil.copytree(evidence.PROJECT, work / "project")
         prepared["evidence"] = Assertions(
             work, binaries, config, address, issuer, source
         )
-        service = prepare_service(work, prepared, peer=True)
+        service = prepare_service(work, prepared)
         prepared = PreparedService(
             service, prepared, posture="production", database_ca=ca
         )
@@ -198,12 +189,7 @@ def audit_files(prepared):
     files = {}
     for name, fixture in prepared.items():
         config = yaml.safe_load(fixture.config.read_bytes())
-        path = (
-            config["deployment"]["auditFile"]
-            if name == "coordinator"
-            else config["audit"]["path"]
-        )
-        files[name] = Path(path)
+        files[name] = Path(config["audit"]["path"])
     return files
 
 
@@ -281,7 +267,6 @@ def start_without_signer(children, prepared, log):
     peers = {name: f for name, f in prepared.items() if name != "evidence"}
     wait_ready(children, peers)
     check_peers(prepared)
-    prepared["coordinator"].handoff()
     try:
         prepared["evidence"].request()
     except (OSError, RuntimeError):
@@ -364,8 +349,7 @@ def serve(layout, work, binaries, config, address, issuer, source):
             evidence.check_audit(journals["evidence"].read_text(), protected, answers)
             check_peers(prepared)
             check_runtime_tls(databases["breg"], prepared.database_ca)
-            prepared["coordinator"].handoff()
-            wrong_caller(prepared["breg"], prepared["coordinator"])
+            wrong_caller(prepared["breg"], prepared["casework"])
             anonymous(prepared)
 
             token = protected[0]
@@ -376,7 +360,6 @@ def serve(layout, work, binaries, config, address, issuer, source):
             for _ in range(3):
                 check_outage(*answer_status(address, token, revision))
                 check_peers(prepared)
-            prepared["coordinator"].handoff()
             (work / "transit.sock").unlink()
             signer.enter_context(evidence.transit(work))
             seconds_to_recover = recovered(address, token, revision)
@@ -412,7 +395,7 @@ if __name__ == "__main__":
         "--layout",
         choices=("compact", "standalone"),
         default="compact",
-        help="standalone runs the same checks on the five native servers",
+        help="standalone runs the same checks on the four native servers",
     )
     arguments = parser.parse_args()
     evidence.probe(

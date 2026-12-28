@@ -96,8 +96,8 @@ test('a missing provisioner executable stops staging before Compose', t => {
   assert.equal(result.stdout, '')
 })
 
-test('claim, Casework and Coordinator keep the original artifact directory', t => {
-  for (const options of [{ claim: true }, { profile: 'casework' }, { profile: 'coordinator' }]) {
+test('claim and Casework keep the original artifact directory', t => {
+  for (const options of [{ claim: true }, { profile: 'casework' }]) {
     const { stage, scratch, result } = stageArtifacts(t, options)
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout.split('\n')[0], stage)
@@ -1661,7 +1661,7 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
   assert.ok(arm >= 0)
   const startup = runner.slice(arm, runner.indexOf('if "$claim"; then', arm))
   const start = runner.indexOf('REFERENCE_JOURNAL_PROOF=')
-  const command = runner.slice(start, runner.indexOf('coordinator_receipt=()', start))
+  const command = runner.slice(start, runner.indexOf('if "$candidate"; then', start))
   const script = [
     'phase() { :; }',
     runner.slice(runner.indexOf('refuse() {'), runner.indexOf('phase() {')),

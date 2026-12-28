@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::claims::{is_issuer_owned_claim, is_protocol_claim};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_config::service_authoring::{
-    inspect_review, review_tool_failure, run_review_tool, ComparedAction, ReviewToolFailure,
+    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
 };
 use registry_platform_config::service_compiler::{
     self as service, access_report::AccessReport, development_plan_with_review, DevelopmentSources,
@@ -92,11 +92,19 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
         },
         RemovedKey {
             pointer: "/preview/functions",
-            replacement: "Remove `preview.functions`. Declare who may call each function under `functions.<id>.callers` in `service.yaml`. The preview serves every function with a page, machine or Coordinator caller.",
+            replacement: "Remove `preview.functions`. Declare who may call each function under `functions.<id>.callers` in `service.yaml`. The preview serves every function with a page or machine caller.",
         },
         RemovedKey {
             pointer: "/preview/coordinatorFunctions",
-            replacement: "Remove `preview.coordinatorFunctions`. For a function only Coordinator calls, set `coordinator: {}` and no page caller under `functions.<id>.callers` in `service.yaml`.",
+            replacement: "Coordinator is retired. Keep existing cases on their original installation.",
+        },
+        RemovedKey {
+            pointer: "/bindings/coordinatorReviewProducer",
+            replacement: "Coordinator is retired. Keep existing cases on their original installation.",
+        },
+        RemovedKey {
+            pointer: "/bindings/coordinatorBregClient",
+            replacement: "Coordinator is retired. Keep existing cases on their original installation.",
         },
         RemovedKey {
             pointer: "/people/*/caseworkContext",
@@ -325,7 +333,6 @@ pub(super) enum Product {
     Messaging,
     Scheduling,
     Documents,
-    Coordinator,
     Adapter,
     Render,
     Discovery,
@@ -344,7 +351,6 @@ impl Product {
             Self::Messaging => "messaging",
             Self::Scheduling => "scheduling",
             Self::Documents => "documents",
-            Self::Coordinator => "coordinator",
             Self::Adapter => "adapter",
             Self::Render => "render",
             Self::Discovery => "discovery",
@@ -353,9 +359,7 @@ impl Product {
 
     pub(super) fn runtime_api_version(self) -> String {
         let version = match self {
-            Self::Breg | Self::Casework | Self::Evidence | Self::Coordinator | Self::Discovery => {
-                "v1"
-            }
+            Self::Breg | Self::Casework | Self::Evidence | Self::Discovery => "v1",
             Self::Messaging | Self::Scheduling | Self::Documents | Self::Adapter | Self::Render => {
                 "v1alpha1"
             }
@@ -374,7 +378,6 @@ impl Product {
             Self::Messaging => "messaging.yaml",
             Self::Scheduling => "scheduling.yaml",
             Self::Documents => "documents.yaml",
-            Self::Coordinator => "workflow.yaml",
             Self::Adapter => "project.yaml",
             Self::Render => "render.yaml",
             Self::Discovery => "origins.yaml",
@@ -606,7 +609,6 @@ impl ProductPlan {
         let digest = registry_platform_config::sha256_uri(id.as_str().as_bytes());
         let prefix = match (self.product, rehearsal) {
             (Product::Breg, true) => 't',
-            (Product::Coordinator, _) => 'c',
             _ => 'p',
         };
         format!("{prefix}{}", &digest[7..19])
@@ -669,7 +671,7 @@ impl TestPerson {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Grant {
-    /// Local identifier of the product access profile or a local label for a product without profiles. Coordinator grants use one profile per OAuth client.
+    /// Local identifier of the product access profile or a local label for a product without profiles.
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub profile: String,
     /// Other profiles resolved for this product in a role-authored run.
@@ -734,7 +736,6 @@ struct GrantsDocument {
     messaging: Option<Grant>,
     scheduling: Option<Grant>,
     documents: Option<Grant>,
-    coordinator: Option<Grant>,
     adapter: Option<Grant>,
     render: Option<Grant>,
 }
@@ -753,9 +754,6 @@ where
         grants.messaging.map(|grant| (Product::Messaging, grant)),
         grants.scheduling.map(|grant| (Product::Scheduling, grant)),
         grants.documents.map(|grant| (Product::Documents, grant)),
-        grants
-            .coordinator
-            .map(|grant| (Product::Coordinator, grant)),
         grants.adapter.map(|grant| (Product::Adapter, grant)),
         grants.render.map(|grant| (Product::Render, grant)),
     ]
@@ -1815,8 +1813,6 @@ pub(super) struct CheckedService {
     /// The rules no journey step expects to be refused. Absent when the check
     /// refused the plan before it read them.
     pub(super) rules_without_refusal_step: Option<Vec<UnrefusedRule>>,
-    /// The workflow Action contracts that equal a generated one.
-    pub(super) action_contracts: Vec<ComparedAction>,
 }
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
@@ -1860,9 +1856,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
         .map_err(|refusal| journey_refusal_report(&journeys.document, &refusal))?;
     let rules_without_refusal_step =
         refusal_steps::unrefused(&decoded.value, &journeys.journeys, &inspection.rules)?;
-    let contracts = super::products::check_action_contracts(root, &decoded.value, terminate)?;
     let mut report = decoded.document.warnings();
-    report.extend(Report::new(contracts.warnings));
     let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
         service_report.set_files_checked(1);
@@ -1877,7 +1871,6 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             review_source: inspection.preview_review_source,
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),
-            action_contracts: contracts.compared,
         },
     ))
 }
@@ -2108,11 +2101,7 @@ impl Plan {
 impl<Person> Plan<Person> {
     pub(super) fn paired_run_binding(&self) -> bool {
         let has = |product| self.products.iter().any(|p| p.product == product);
-        self.bindings.binds_run_issuer()
-            && has(Product::Casework)
-            && (has(Product::Breg)
-                || (self.bindings.coordinator_review_producer.is_some()
-                    && has(Product::Coordinator)))
+        self.bindings.binds_run_issuer() && has(Product::Casework) && has(Product::Breg)
     }
 
     pub(super) fn runs_evidence(&self) -> bool {
@@ -2246,7 +2235,7 @@ impl<Person> Plan<Person> {
                 || has_marked_clients
                 || has_mandate_checks,
             "/issuer",
-            "The run issuer requires a preview, an application, a BReg or Coordinator review producer explicitly paired with Casework, Evidence, a document policy with representation, or an opted-in service identity.",
+            "The run issuer requires a preview, an application, a BReg review producer explicitly paired with Casework, Evidence, a document policy with representation, or an opted-in service identity.",
             "Use a configured issuer for other plans, or declare the run issuer binding in this plan.",
         )
     }
@@ -2439,9 +2428,7 @@ impl<Person> Plan<Person> {
                     && self.external_breg.is_none()
                     && self.schema_test_people.is_empty()
                     && bindings.breg_review_authority.is_none()
-                    && bindings.casework_context_provider.is_none()
-                    && bindings.coordinator_review_producer.is_none()
-                    && bindings.coordinator_breg_client.is_none(),
+                    && bindings.casework_context_provider.is_none(),
                 "/products",
                 "Named projects cannot use kind-based application, authority, fixture, or connection bindings.",
                 "Use independent project audiences and roles, or keep one project per kind for those bindings.",
@@ -2454,10 +2441,7 @@ impl<Person> Plan<Person> {
         for (index, entry) in self.products.iter().enumerate() {
             let field = format!("/products/{index}");
             let first = products.insert(entry.product);
-            let repeatable = matches!(
-                entry.product,
-                Product::Breg | Product::Coordinator | Product::Evidence
-            );
+            let repeatable = matches!(entry.product, Product::Breg | Product::Evidence);
             require(
                 keys.insert(entry.key())
                     && (first
@@ -2469,7 +2453,7 @@ impl<Person> Plan<Person> {
                                 .all(|candidate| candidate.id.is_some()))),
                 &format!("{field}/product"),
                 "The product is repeated without distinct project references.",
-                "Declare repeated BReg, Coordinator or Evidence projects by ID in service.yaml.",
+                "Declare repeated BReg or Evidence projects by ID in service.yaml.",
             )?;
             if entry.product.needs_database() {
                 require(
@@ -2578,8 +2562,6 @@ impl Plan {
     }
 
     fn validate_people(&self) -> SemanticResult<()> {
-        let mut coordinator_profiles = BTreeMap::new();
-        let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {
             require(
                 identifier(name),
@@ -2663,33 +2645,6 @@ impl Plan {
                     "The grant must contain at most 32 scopes, each an OAuth scope-token.",
                     "Check the assigned roles and their profiles for excess scopes or scope tokens longer than 256 bytes or containing invalid characters.",
                 )?;
-                if entry.is_some_and(|entry| entry.product == Product::Coordinator) {
-                    let scopes = grant.scopes.iter().collect::<BTreeSet<_>>();
-                    let (profile, expected_scopes) = coordinator_profiles
-                        .entry((key, &person.client))
-                        .or_insert_with(|| (&grant.profile, scopes.clone()));
-                    require(
-                        *profile == &grant.profile,
-                        &roles_field,
-                        "Coordinator grants for the same client must use the same profile.",
-                        "Use one Coordinator profile per OAuth client.",
-                    )?;
-                    let client = coordinator_clients
-                        .entry((key, &grant.profile))
-                        .or_insert(&person.client);
-                    require(
-                        *client == &person.client,
-                        &roles_field,
-                        "A Coordinator profile can serve only one OAuth client in a development plan.",
-                        "Use a distinct Coordinator profile for each OAuth client.",
-                    )?;
-                    require(
-                        *expected_scopes == scopes,
-                        &roles_field,
-                        "Coordinator grants for the same client must have the same scopes.",
-                        "Assign roles with the same Coordinator scopes to every person using this client.",
-                    )?;
-                }
                 let claims_field = format!("{field}/claims/{key}");
                 for claim in grant.claims.keys() {
                     if self.application.is_some() && browser_host_claim(claim) {
@@ -2812,17 +2767,6 @@ impl Journey {
                 &format!("{field}/as"),
                 "The step must name a test person with a grant for its product.",
                 "Set as to a test person that has a grant for this step's product.",
-            )?;
-            require(
-                plan.bindings
-                    .coordinator_breg_client
-                    .as_ref()
-                    .is_none_or(|binding| {
-                        step.person.as_deref() != Some(binding.identity.as_str())
-                    }),
-                &format!("{field}/as"),
-                "A journey step cannot act as the Coordinator's dedicated BReg identity.",
-                "Set as to another test person.",
             )?;
             require(
                 plan.bindings
@@ -3552,7 +3496,6 @@ mod tests {
                 .suggested_action
                 .clone()
         };
-        // Both name the new place: a function's callers in service.yaml.
         let functions = removed("/preview/functions");
         assert!(
             functions.contains("`functions.<id>.callers` in `service.yaml`"),
@@ -3560,9 +3503,7 @@ mod tests {
         );
         let coordinator = removed("/preview/coordinatorFunctions");
         assert!(
-            coordinator.contains("`functions.<id>.callers` in `service.yaml`")
-                && coordinator.contains("coordinator: {}")
-                && coordinator.contains("page"),
+            coordinator.contains("Coordinator is retired"),
             "{coordinator}"
         );
     }
@@ -3727,19 +3668,25 @@ mod tests {
     }
 
     #[test]
-    fn a_journey_cannot_act_as_the_coordinator_breg_identity() {
-        let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
-            "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
-        plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
-            "connection": "registry", "identity": "operator"
-        }}))
-        .unwrap();
-        let error = journey_file(root.path(), &plan)
-            .validate(&plan, None)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("/steps/0/as"), "{error}");
-        assert!(error.contains("Coordinator"), "{error}");
+    fn retired_bindings_refuse_the_plan_before_loading_a_product() {
+        let root = tempfile::tempdir().unwrap();
+        for key in ["coordinatorBregClient", "coordinatorReviewProducer"] {
+            fs::write(
+                root.path().join("dev.yaml"),
+                format!("apiVersion: {API_VERSION}\nkind: {KIND}\nbindings:\n  {key}: {{}}\n"),
+            )
+            .unwrap();
+            let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+                .err()
+                .unwrap();
+            let report = error.downcast_ref::<Report>().unwrap();
+            assert!(report
+                .diagnostics()
+                .iter()
+                .any(|item| item.code == "config.removed-key"
+                    && item.path == format!("/bindings/{key}")
+                    && item.suggested_action.contains("Coordinator is retired")));
+        }
     }
 
     #[test]
@@ -4862,8 +4809,8 @@ journeys: []
         #[ignore = "requires matching RSTACK_BREGCTL_BIN and RSTACK_DOCUMENTSCTL_BIN"]
         fn a_bound_identity_does_not_qualify() {
             let result = check_binding(|dev, _, _, _| {
-                dev["bindings"]["coordinatorBregClient"] =
-                    json!({"connection": "registry", "identity": "first"});
+                dev["bindings"]["caseworkContextProvider"] =
+                    json!({"id": "registry", "action": "check", "identity": "first"});
             });
             identity_refusal(result, "guardianship", 0);
         }
@@ -6232,7 +6179,6 @@ journeys: []
         for (name, manifest) in [
             ("scheduling", "scheduling.yaml"),
             ("documents", "documents.yaml"),
-            ("coordinator", "workflow.yaml"),
             ("adapter", "project.yaml"),
             ("render", "render.yaml"),
             ("discovery", "origins.yaml"),
@@ -6286,59 +6232,12 @@ journeys: []
         }
     }
     #[test]
-    fn coordinator_grant_conflicts_are_reported_at_the_role_assignment() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("workflow.yaml"), "fixture").unwrap();
-        fs::write(root.path().join("dev-journeys.yaml"), "fixture").unwrap();
-        let mut plan = json!({
-            "apiVersion": API_VERSION, "kind": KIND,
-            "issuer": "https://issuer.example.invalid",
-            "products": [{"product": "coordinator", "project": ".", "audience": "coordinator"}],
-            "people": {
-                "first": {"subject": "first", "client": "Console.Client/v1",
-                    "grants": {"coordinator": {"profile": "coordinator-console", "scopes": ["status"]}}},
-                "second": {"subject": "second", "client": "Console.Client/v1",
-                    "grants": {"coordinator": {"profile": "reader", "scopes": ["start"]}}},
-            },
-            "journeyFile": "dev-journeys.yaml",
-        });
-        for (field, fix) in [
-            ("profile", json!("coordinator-console")),
-            ("scopes", json!(["status"])),
-        ] {
-            let pointer = format!("/people/second/grants/coordinator/{field}");
-            fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-            let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
-            let error = validate_plan(root.path(), &decoded).unwrap_err();
-            assert!(
-                format!("{error:#}").contains("/people/second/roles"),
-                "{error:#}"
-            );
-            *plan.pointer_mut(&pointer).unwrap() = fix;
-        }
-        fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        validate_plan(
-            root.path(),
-            &read_snapshot_fixture_plan(root.path()).unwrap(),
+    fn retired_products_and_grants_are_not_accepted_in_snapshots() {
+        assert!(serde_json::from_value::<Product>(json!("coordinator")).is_err());
+        assert!(serde_json::from_value::<GrantsDocument>(
+            json!({"coordinator": {"profile": "run", "scopes": ["read"]}})
         )
-        .unwrap();
-
-        plan["people"]["second"]["client"] = json!("Second.Client/v1");
-        fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
-        let error = validate_plan(root.path(), &decoded).unwrap_err();
-        assert!(
-            format!("{error:#}").contains("/people/second/roles"),
-            "{error:#}"
-        );
-
-        plan["people"]["second"]["grants"]["coordinator"]["profile"] = json!("second-console");
-        fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        validate_plan(
-            root.path(),
-            &read_snapshot_fixture_plan(root.path()).unwrap(),
-        )
-        .unwrap();
+        .is_err());
     }
 
     #[test]
@@ -6613,20 +6512,10 @@ mod preview_tests {
             "/v1/records/licences/{recordId}",
             true
         ));
-        for id in [
-            "{recordId}",
-            "{record_id}",
-            "{taskId}",
-            "{runId}",
-            "{requestId}",
-        ] {
+        for id in ["{recordId}", "{record_id}", "{taskId}", "{requestId}"] {
             let path = format!("/v1/records/applications/{id}/revisions/{{revision}}");
             assert!(super::super::preview::valid_path(&path, true), "{path}");
         }
-        assert!(super::super::preview::valid_path(
-            "/v1/runs/{runId}/revisions/{revision}",
-            true
-        ));
         assert!(super::super::preview::valid_path("/check.html", false));
         for path in [
             "//elsewhere",
@@ -6638,7 +6527,7 @@ mod preview_tests {
             "/v1/records/{recordId}/{recordId}",
             "/v1/records/{recordId}/{record_id}",
             "/v1/review-tasks/{record_id}/{taskId}",
-            "/v1/runs/{runId}/{revision}/{revision}",
+            "/v1/runs/{runId}/revisions/{revision}",
             "/v1/records/{recordId}/revisions/{revision}/{revision}",
             "/v1/records/#fragment",
         ] {

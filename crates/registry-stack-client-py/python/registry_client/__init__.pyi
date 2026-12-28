@@ -12,4 +12,3 @@ __all__: list[str]
 __version__: str
 
 from . import render as render
-from . import coordinator as coordinator

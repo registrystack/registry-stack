@@ -9,8 +9,7 @@ use registry_platform_oidc::call_context::{
     VerifiedCallContext, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
 };
 use registry_session::wire::{
-    CALL_CONTEXT_HEADERS, CALL_CONTEXT_UPSTREAM_HEADERS, CALL_HEADERS, CALL_RUN_HEADERS,
-    TRACEPARENT_HEADER,
+    CALL_CONTEXT_HEADERS, CALL_CONTEXT_UPSTREAM_HEADERS, CALL_HEADERS, TRACEPARENT_HEADER,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -441,7 +440,7 @@ async fn machine_refuses_an_invalid_signature() {
 }
 
 #[tokio::test]
-async fn coordinator_needs_an_explicit_caller_slot_on_the_function() {
+async fn a_retired_client_cannot_call_a_machine_function() {
     let harness = machine(None).await;
     let token = harness
         .issuer
@@ -500,145 +499,6 @@ fn assert_caller_golden(answer: &Page, variant: &str) {
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).expect("encoded caller"))
             .expect("caller JSON");
     assert_eq!(decoded, expected["decoded"], "{variant}");
-}
-
-#[tokio::test]
-async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
-    let journal = AuditSink::default();
-    let harness = Harness::start_with(Options {
-        functions: true,
-        machine: true,
-        audit_sink: Some(journal.clone()),
-        clock: Some(TestClock::new()),
-        ..Options::default()
-    })
-    .await;
-    let token = harness
-        .issuer
-        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
-    let headers = [
-        ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
-        ("registry-run-step", "review"),
-        ("registry-run-attempt", "2"),
-        ("registry-run-timeout", "1200"),
-    ];
-    let answer = call(&harness, "renew", &token, &headers).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_caller_golden(&answer, "coordinator");
-    assert_eq!(answer.header("registry-call-run-id"), Some(headers[0].1));
-    assert_eq!(answer.header("registry-call-run-step"), Some("review"));
-    assert_eq!(answer.header("registry-call-run-attempt"), Some("2"));
-    let timeout: u128 = answer
-        .header("registry-call-timeout")
-        .expect("timeout")
-        .parse()
-        .unwrap();
-    assert_eq!(timeout, 1000);
-    assert!(answer
-        .header("x-envoy-auth-headers-to-remove")
-        .unwrap()
-        .contains("registry-run-timeout"));
-    harness
-        .calls
-        .end_all(std::time::Duration::from_secs(5))
-        .await;
-    let audit = journal.text();
-    let end = audit
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|line| line["phase"] == "response" && line["record"]["action"] == "function-end")
-        .expect("machine admission has an end");
-    let record = &end["record"];
-    assert_eq!(record["callId"], answer.header("registry-call-id").unwrap());
-    assert_eq!(record["via"], "coordinator");
-    assert_eq!(record["runId"], headers[0].1);
-    assert_eq!(record["runStep"], headers[1].1);
-    assert_eq!(record["runAttempt"], 2);
-    assert!(record.get("serviceRole").is_none());
-}
-
-const RUN_WITHOUT_BUDGET: [(&str, &str); 4] = [
-    ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
-    ("registry-run-step", "review"),
-    ("registry-run-attempt", "2"),
-    ("registry-run-timeout", "200"),
-];
-
-#[tokio::test]
-async fn verified_coordinator_run_refusals_are_audited_and_keep_their_problem() {
-    let journal = AuditSink::default();
-    let harness = machine(Some(journal.clone())).await;
-    let token = harness
-        .issuer
-        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
-    for (headers, status, code) in [
-        (
-            &RUN_WITHOUT_BUDGET[..3],
-            StatusCode::BAD_REQUEST,
-            "session.coordinator-run-headers",
-        ),
-        (
-            &RUN_WITHOUT_BUDGET[..],
-            StatusCode::GATEWAY_TIMEOUT,
-            "session.coordinator-timeout",
-        ),
-    ] {
-        let denied = call(&harness, "renew", &token, headers).await;
-        let effective = denied
-            .header("registry-session-status")
-            .map_or_else(|| denied.status, |carried| carried.parse().unwrap());
-        assert_eq!(effective, status);
-        assert_eq!(denied.header("registry-session-answer"), Some("1"));
-        assert_eq!(denied.header("www-authenticate"), None);
-        assert_eq!(denied.header("registry-call-pass"), None);
-        let problem: Value = serde_json::from_str(&denied.body).unwrap();
-        assert_eq!(problem["status"], status.as_u16());
-        assert_eq!(problem["code"], code);
-
-        let call_id = denied.header("registry-call-id").expect("call id");
-        let audit = journal.text();
-        let entry = audit
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|line| line["phase"] == "response" && line["record"]["callId"] == call_id)
-            .expect("refusal audited before answering");
-        let record = &entry["record"];
-        assert_eq!(record["action"], "function-admit");
-        assert_eq!(record["outcome"], "refused");
-        assert_eq!(record["reason"], code.strip_prefix("session.").unwrap());
-        assert_eq!(record["callerKind"], "service");
-        assert_eq!(record["via"], "coordinator");
-        assert!(record["clientPseudonym"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()));
-        assert!(!audit.contains("coordinator-client"));
-        if status == StatusCode::GATEWAY_TIMEOUT {
-            assert_eq!(denied.status, StatusCode::FAILED_DEPENDENCY);
-            assert_eq!(record["runId"], RUN_WITHOUT_BUDGET[0].1);
-            assert_eq!(record["runStep"], RUN_WITHOUT_BUDGET[1].1);
-            assert_eq!(record["runAttempt"], 2);
-        }
-    }
-}
-
-#[tokio::test]
-async fn unverified_coordinator_claims_get_no_run_refusal_or_admission_entry() {
-    let journal = AuditSink::default();
-    let harness = machine(Some(journal.clone())).await;
-    for client in ["coordinator-client", "unknown-coordinator"] {
-        let signed = harness
-            .issuer
-            .machine_jwt("at+jwt", claims(&harness, client, "renew"));
-        let (message, _) = signed.rsplit_once('.').expect("JWT signature");
-        let unverified = format!("{message}.AA");
-        for run in [&RUN_WITHOUT_BUDGET[..3], &RUN_WITHOUT_BUDGET[..]] {
-            let denied = call(&harness, "renew", &unverified, run).await;
-            assert_refused(&denied);
-            assert_eq!(denied.header("registry-call-id"), None);
-            assert_eq!(denied.header("registry-session-status"), None);
-        }
-    }
-    assert!(!journal.text().contains("function-admit"));
 }
 
 #[tokio::test]
@@ -767,13 +627,13 @@ async fn a_machine_admission_fails_closed_when_the_journal_cannot_record_it() {
 }
 
 #[tokio::test]
-async fn coordinator_admission_subtracts_time_spent_auditing() {
-    coordinator_admission_with_audit_delay(300, Some("700")).await;
+async fn machine_admission_subtracts_time_spent_auditing() {
+    machine_admission_with_audit_delay(300, Some("700")).await;
 }
 
 #[tokio::test]
-async fn coordinator_admission_ends_the_pass_when_auditing_spends_its_budget() {
-    coordinator_admission_with_audit_delay(2000, None).await;
+async fn machine_admission_ends_the_pass_when_auditing_spends_its_budget() {
+    machine_admission_with_audit_delay(2000, None).await;
 }
 
 /// A machine call to a streaming function is told the time to its first
@@ -818,7 +678,7 @@ async fn machine_stream_call_timeout_is_the_first_byte_budget_and_the_call_is_he
     assert_eq!(end["record"]["ended"], "stopped");
 }
 
-async fn coordinator_admission_with_audit_delay(audit_time: u64, remaining: Option<&str>) {
+async fn machine_admission_with_audit_delay(audit_time: u64, remaining: Option<&str>) {
     let journal = AuditSink::default();
     let clock = TestClock::new();
     let harness = Harness::start_with(Options {
@@ -826,20 +686,20 @@ async fn coordinator_admission_with_audit_delay(audit_time: u64, remaining: Opti
         machine: true,
         audit_sink: Some(journal.clone()),
         clock: Some(clock.clone()),
+        edit: Box::new(|text| {
+            text.replace(
+                "      prefix: /api/functions/renew\n",
+                "      prefix: /api/functions/renew\n      timeoutSeconds: 1\n",
+            )
+        }),
         ..Options::default()
     })
     .await;
     let token = harness
         .issuer
-        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
-    let run = [
-        ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
-        ("registry-run-step", "review"),
-        ("registry-run-attempt", "2"),
-        ("registry-run-timeout", "1200"),
-    ];
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
     journal.advance_clock_on_next_write(clock, Duration::from_millis(audit_time));
-    let answer = call(&harness, "renew", &token, &run).await;
+    let answer = call(&harness, "renew", &token, &[]).await;
     let call_id = answer.header("registry-call-id").expect("call id");
     assert_eq!(
         answer.header("registry-call-timeout"),
@@ -854,7 +714,7 @@ async fn coordinator_admission_with_audit_delay(audit_time: u64, remaining: Opti
         assert_eq!(answer.header("registry-session-status"), Some("504"));
         assert_eq!(answer.header("registry-call-pass"), None);
         let problem: Value = serde_json::from_str(&answer.body).unwrap();
-        assert_eq!(problem["code"], "session.coordinator-timeout");
+        assert_eq!(problem["code"], "session.function-timeout");
         journal
             .wait_for(|audit| {
                 audit.lines().any(|line| {
@@ -919,7 +779,7 @@ async fn verified_machine_call_times_out_when_verification_spends_its_budget() {
     assert_eq!(answer.header("www-authenticate"), None);
     assert_eq!(answer.header("registry-call-pass"), None);
     let problem: Value = serde_json::from_str(&answer.body).unwrap();
-    assert_eq!(problem["code"], "session.coordinator-timeout");
+    assert_eq!(problem["code"], "session.function-timeout");
     let call_id = answer.header("registry-call-id").expect("audited call id");
     let entry = journal
         .text()
@@ -930,7 +790,7 @@ async fn verified_machine_call_times_out_when_verification_spends_its_budget() {
     let record = &entry["record"];
     assert_eq!(record["action"], "function-admit");
     assert_eq!(record["outcome"], "refused");
-    assert_eq!(record["reason"], "coordinator-timeout");
+    assert_eq!(record["reason"], "function-timeout");
     assert_eq!(record["via"], "machine");
     assert_eq!(record["callerRole"], "scheduler");
     assert!(record["clientPseudonym"]
@@ -967,13 +827,6 @@ async fn a_delegated_token_is_refused() {
         assert_refused(&answer);
     }
 }
-
-const RUN_HEADERS: [(&str, &str); 4] = [
-    ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
-    ("registry-run-step", "review"),
-    ("registry-run-attempt", "2"),
-    ("registry-run-timeout", "5000"),
-];
 
 async fn swap_pass(harness: &Harness, pass: &str, authority: &str, path: &str) -> Page {
     let pass_door = harness.pass.as_deref().expect("pass listener");
@@ -1023,7 +876,6 @@ enum ExpectedCaller<'a> {
         via: CallVia,
         client: &'a str,
         caller_role: Option<&'a str>,
-        run: Option<(&'a str, &'a str, u32)>,
     },
     Person {
         subject: &'a str,
@@ -1111,8 +963,7 @@ fn verify_signed_swap_token(
 }
 
 #[tokio::test]
-async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_role_independence()
-{
+async fn machine_and_person_swaps_preserve_caller_kind_audience_and_role_independence() {
     let journal = AuditSink::default();
     let harness = machine_with_service_identity(Some(journal.clone())).await;
     let verifier = harness
@@ -1144,14 +995,6 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
         &call(&harness, "renew", &machine_token, &[]).await,
     );
 
-    let coordinator_token = harness
-        .issuer
-        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
-    let (coordinator_call_id, coordinator_pass) = admitted_pass(
-        "coordinator admission",
-        &call(&harness, "renew", &coordinator_token, &RUN_HEADERS).await,
-    );
-
     let person_reply = admit_person_renew(&harness, "citizen-a").await;
     let (person_call_id, person_pass) = admitted_pass("person admission", &person_reply);
 
@@ -1171,7 +1014,6 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
                 via: CallVia::Machine,
                 client: "scheduler-client",
                 caller_role: Some("scheduler"),
-                run: None,
             },
         },
         ExpectedSwap {
@@ -1189,25 +1031,6 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
                 via: CallVia::Machine,
                 client: "scheduler-client",
                 caller_role: Some("scheduler"),
-                run: None,
-            },
-        },
-        ExpectedSwap {
-            label: "coordinator permits asService",
-            pass: &coordinator_pass,
-            call_id: &coordinator_call_id,
-            authority: "service",
-            path: "permits/records",
-            audience: support::PERSON_AUDIENCE,
-            bearer_claim: "client_id",
-            bearer_subject: support::SERVICE_CLIENT,
-            service_role: Some("lookup"),
-            max_lifetime_secs: 6,
-            caller: ExpectedCaller::Service {
-                via: CallVia::Coordinator,
-                client: "coordinator-client",
-                caller_role: None,
-                run: Some((RUN_HEADERS[0].1, RUN_HEADERS[1].1, 2)),
             },
         },
         ExpectedSwap {
@@ -1341,7 +1164,6 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
                 via,
                 client,
                 caller_role,
-                run,
             } => {
                 assert_eq!(
                     verified.caller_kind(),
@@ -1365,19 +1187,7 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
                     service.caller_role.as_deref() == caller_role,
                     "{label}: rctx.callerRole mismatch"
                 );
-                match run {
-                    Some((id, step, attempt)) => {
-                        let actual = service
-                            .run
-                            .as_ref()
-                            .unwrap_or_else(|| panic!("{label}: missing tctx.run"));
-                        assert!(
-                            actual.id == id && actual.step == step && actual.attempt == attempt,
-                            "{label}: tctx.run mismatch"
-                        );
-                    }
-                    None => assert!(service.run.is_none(), "{label}: unexpected tctx.run"),
-                }
+                assert!(service.run.is_none(), "{label}: unexpected tctx.run");
                 assert!(
                     service.schedule.is_none(),
                     "{label}: unexpected tctx.schedule"
@@ -1416,7 +1226,7 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
         "distinct product swaps on one machine pass must sign distinct txn-tokens"
     );
     assert!(
-        emitted_txn_tokens[3] != emitted_txn_tokens[4],
+        emitted_txn_tokens[2] != emitted_txn_tokens[3],
         "distinct product swaps on one person pass must sign distinct txn-tokens"
     );
 
@@ -1434,7 +1244,7 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
         Option<&'static str>,
         &'static str,
     );
-    let expected_swaps: [(&'static str, &str, &[SwapAuditRow]); 3] = [
+    let expected_swaps: [(&'static str, &str, &[SwapAuditRow]); 2] = [
         (
             "machine",
             &machine_call_id,
@@ -1442,11 +1252,6 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
                 ("service", "service", Some("lookup"), "breg"),
                 ("service", "service", Some("lookup"), "casework"),
             ],
-        ),
-        (
-            "coordinator",
-            &coordinator_call_id,
-            &[("service", "service", Some("lookup"), "breg")],
         ),
         (
             "person",
@@ -1479,7 +1284,7 @@ async fn machine_coordinator_and_person_swaps_preserve_caller_kind_audience_and_
         }
     }
 
-    for secret in ["scheduler-client", "coordinator-client", "citizen-a"] {
+    for secret in ["scheduler-client", "citizen-a"] {
         assert!(!audit.contains(secret), "audit leaked raw caller subject");
     }
     for token in &emitted_txn_tokens {
@@ -1508,9 +1313,6 @@ async fn machine_door_refuses_a_caller_context_header() {
     let machine_token = harness
         .issuer
         .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
-    let coordinator_token = harness
-        .issuer
-        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
     let run_headers = [
         ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
         ("registry-run-step", "review"),
@@ -1520,7 +1322,11 @@ async fn machine_door_refuses_a_caller_context_header() {
 
     let callers = [
         ("machine", machine_token.as_str(), &[][..]),
-        ("coordinator", coordinator_token.as_str(), &run_headers[..]),
+        (
+            "machine with untrusted run headers",
+            machine_token.as_str(),
+            &run_headers[..],
+        ),
     ];
     let canaries: Vec<(&str, String)> = registry_session::wire::CALL_CONTEXT_HEADERS
         .into_iter()
@@ -1567,7 +1373,7 @@ async fn machine_door_refuses_a_caller_context_header() {
     assert_eq!(
         registry_session::clock::Clock::now(clock.as_ref()),
         before_jwks,
-        "refused machine/coordinator calls must not trigger JWKS verification"
+        "refused machine calls must not trigger JWKS verification"
     );
     assert!(!journal.text().contains("function-admit"));
     assert!(!journal.text().contains("function-end"));
@@ -1588,7 +1394,7 @@ async fn machine_door_refuses_a_caller_context_header() {
         );
     }
 
-    // Control calls without those headers succeed for both ordinary machine and Coordinator callers.
+    // Control without a caller-supplied context header succeeds.
     let machine_ok = call(&harness, "renew", &machine_token, &[]).await;
     assert_eq!(machine_ok.status, StatusCode::OK);
     assert!(machine_ok.header("registry-call-pass").is_some());
@@ -1597,15 +1403,6 @@ async fn machine_door_refuses_a_caller_context_header() {
         registry_session::clock::Clock::now(clock.as_ref()),
         before_jwks + Duration::from_secs(1),
         "control call must trigger the armed JWKS hook"
-    );
-
-    let coordinator_ok = call(&harness, "renew", &coordinator_token, &run_headers).await;
-    assert_eq!(coordinator_ok.status, StatusCode::OK);
-    assert!(coordinator_ok.header("registry-call-pass").is_some());
-    assert!(coordinator_ok.header("registry-call-id").is_some());
-    assert_eq!(
-        coordinator_ok.header("registry-call-run-id"),
-        Some(run_headers[0].1)
     );
 
     harness.calls.end_all(Duration::from_secs(5)).await;
@@ -1621,14 +1418,14 @@ async fn machine_door_refuses_a_caller_context_header() {
             .iter()
             .filter(|action| action.as_str() == "function-admit")
             .count(),
-        2
+        1
     );
     assert_eq!(
         response_actions
             .iter()
             .filter(|action| action.as_str() == "function-end")
             .count(),
-        2
+        1
     );
 }
 
@@ -1711,15 +1508,12 @@ const ORDINARY_SWAP_UNRELATED_REMOVES: &[&str] = &[
     "registry-declaration-digest",
     "registry-bundle-digest",
 ];
-const MACHINE_ALLOWED_UPSTREAM_HEADERS: [&str; 8] = [
+const MACHINE_ALLOWED_UPSTREAM_HEADERS: [&str; 5] = [
     CALL_HEADERS[0],
     CALL_HEADERS[1],
     CALL_HEADERS[2],
     CALL_HEADERS[3],
     CALL_HEADERS[4],
-    CALL_RUN_HEADERS[0],
-    CALL_RUN_HEADERS[1],
-    CALL_RUN_HEADERS[2],
 ];
 const PASS_ALLOWED_UPSTREAM_HEADERS: [&str; 4] = [
     "authorization",
@@ -1769,7 +1563,7 @@ fn apply_envoy_upstream_headers(
 
 // Unit tests in `check.rs` and `pass_door.rs` cover pages, modules, page/public
 // function admissions, person caller swaps, and public pass swaps; this helper
-// covers machine/Coordinator admissions and real `asService` swaps.
+// covers machine admissions and real `asService` swaps.
 async fn collect_machine_and_service_swap_allows() -> (CallContextVerifier, Vec<AllowCase>) {
     let harness = machine_with_service_identity(None).await;
     let verifier = harness
@@ -1781,24 +1575,15 @@ async fn collect_machine_and_service_swap_allows() -> (CallContextVerifier, Vec<
         .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
     let machine_admit = call(&harness, "renew", &machine_token, &[]).await;
     let machine_admit_at = support::unix_now();
-    let coordinator_token = harness
-        .issuer
-        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
-    let coordinator_admit = call(&harness, "renew", &coordinator_token, &RUN_HEADERS).await;
-    let coordinator_admit_at = support::unix_now();
     let person_admit = admit_person_renew(&harness, "citizen-allow").await;
     assert_eq!(person_admit.status, StatusCode::OK);
     assert_admission_has_no_context_or_bearer("person admission", &person_admit.headers);
 
     let pass = |reply: &Page| reply.header("registry-call-pass").expect("pass").to_owned();
     let machine_pass = pass(&machine_admit);
-    let coordinator_pass = pass(&coordinator_admit);
     let person_pass = pass(&person_admit);
     let machine_swap = swap_pass(&harness, &machine_pass, "service", "permits/records").await;
     let machine_swap_at = support::unix_now();
-    let coordinator_swap =
-        swap_pass(&harness, &coordinator_pass, "service", "permits/records").await;
-    let coordinator_swap_at = support::unix_now();
     let person_service_swap = swap_pass(&harness, &person_pass, "service", "casework/tasks").await;
     let person_swap_at = support::unix_now();
 
@@ -1814,16 +1599,6 @@ async fn collect_machine_and_service_swap_allows() -> (CallContextVerifier, Vec<
             machine_admit_at,
         ),
         (
-            "coordinator admission",
-            coordinator_admit,
-            &[][..],
-            MACHINE_ADMISSION_UNRELATED_REMOVES,
-            MACHINE_ALLOWED_UPSTREAM_HEADERS.as_slice(),
-            coordinator_token,
-            None,
-            coordinator_admit_at,
-        ),
-        (
             "machine signed service swap",
             machine_swap,
             &[TXN_TOKEN_HEADER][..],
@@ -1832,16 +1607,6 @@ async fn collect_machine_and_service_swap_allows() -> (CallContextVerifier, Vec<
             machine_pass,
             Some(support::PERSON_AUDIENCE),
             machine_swap_at,
-        ),
-        (
-            "coordinator signed service swap",
-            coordinator_swap,
-            &[TXN_TOKEN_HEADER][..],
-            ORDINARY_SWAP_UNRELATED_REMOVES,
-            PASS_ALLOWED_UPSTREAM_HEADERS.as_slice(),
-            coordinator_pass,
-            Some(support::PERSON_AUDIENCE),
-            coordinator_swap_at,
         ),
         (
             "person signed service swap",
@@ -2040,7 +1805,7 @@ async fn caller_sent_context_header_without_refusal_never_reaches_upstream() {
 }
 
 #[tokio::test]
-async fn machine_and_coordinator_admissions_keep_client_id_out_of_journal_entries() {
+async fn machine_admissions_keep_client_id_out_of_journal_entries() {
     let journal = AuditSink::default();
     let harness = machine_with_service_identity(Some(journal.clone())).await;
 
@@ -2052,13 +1817,6 @@ async fn machine_and_coordinator_admissions_keep_client_id_out_of_journal_entrie
             "permits-functions-caller",
             &[][..],
             false,
-        ),
-        (
-            "coordinator",
-            "renew",
-            "coordinator-client",
-            &RUN_HEADERS[..],
-            true,
         ),
     ];
 

@@ -35,7 +35,7 @@ read the runtime files that `rstack dev` generates.
 
 | File | Holds |
 |---|---|
-| `products.yaml` | The product column: the sixteen runtimes that load a runtime file, with their crate, binary, tool, and whether they use PostgreSQL or verify tokens. Ten are primary and six are supporting. A supporting runtime starts beside its parent, so a journey records it as unreached. |
+| `products.yaml` | The product column: the fifteen runtimes that load a runtime file, with their crate, binary, tool, and whether they use PostgreSQL or verify tokens. Nine are primary and six are supporting. A supporting runtime starts beside its parent, so a journey records it as unreached. |
 | `first-hour-pass-rule.yaml` | Six hard conditions, ten counter definitions and per-path reference values, and the reader-time model. |
 | `concepts.yaml` | The closed list of concepts that counter 6 counts. |
 | `expected-failures.yaml` | The ratchet table for Keycloak (`own-provider`), `rstack-dev`, and `promote`. Every cell (a journey and a product) is listed once, as an expected failure, as unreached, or as a pass. |
@@ -46,9 +46,9 @@ read the runtime files that `rstack dev` generates.
 | `rstack-dev.sh` | The `rstack dev` journey, with a recipe per product for the steps from `start` on. |
 | `own-provider.sh` | The own-provider journey: a stock Keycloak (`--issuer keycloak`) or pinned ThunderID (`--issuer thunderid`) plus a stock PostgreSQL started on loopback, then each product from its starter to authenticated calls and hooks. |
 | `lib-assists.sh` | The assists, sourced only when `--assist` names one: `sql` (provisioning statements through psql), `certificate` (a private CA and a TLS server certificate for the pg container), `token-type` (Keycloak's at+jwt header setting) and `mapper` (a hardcoded actor-kind claim mapper). The only journey file allowed to call psql, openssl or docker exec. Each use counts as a pass-rule violation. |
-| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Adapter, Casework, Messaging, Scheduling, Documents, Coordinator, and Render inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
+| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Adapter, Casework, Messaging, Scheduling, Documents, and Render inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
 | `keycloak/realm.json` | The realm the Keycloak own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. Documents also has a service-account client that exercises the human staff profile's refusal. The realm holds no protocol mappers. |
-| `projects/` | The runtime files and pure-data fixture helpers the own-provider journey uses (Render, Coordinator, loopback hook and source receivers, and the composed BReg + Casework + Scheduling fixture writer). |
+| `projects/` | The runtime files and pure-data fixture helpers the own-provider journey uses (Render, loopback hook and source receivers, and the composed BReg + Casework + Scheduling fixture writer). |
 
 ## ThunderID configuration and coverage
 
@@ -60,7 +60,7 @@ including one-element arrays), whereas the Keycloak comparator accounts
 separately for Keycloak's documented client-role audience shape (string or array
 of strings containing the target audience). Every
 primary token-verifying product (`breg`, `casework`, `messaging`, `evidence`,
-`scheduling`, `documents`, `coordinator`, `adapter`, and `render`) is exercised
+`scheduling`, `documents`, `adapter`, and `render`) is exercised
 through positive authenticated requests plus closed refusals on missing bearer
 and wrong-audience tokens:
 
@@ -223,7 +223,7 @@ T1 is captured at the first successful authenticated read. If the first
 operation is a write, its authenticated readback can provide T1. T2 requires
 an accepted write, a restart, a readback and, on paths that exercise a hook,
 delivery. The product table gives the T2 recipe status for each path.
-Managed BReg, Coordinator, Documents and Messaging have a recipe. A path
+Managed BReg, Documents and Messaging have a recipe. A path
 marked `recipe-gap` still needs the documented sequence. A path marked
 `recipe` without a snapshot has unavailable measurement evidence. Render's
 stateless rendering and Discovery's public index mark T2 as inapplicable on
@@ -275,7 +275,7 @@ uv run --no-project --with PyYAML==6.0.2 python3 -m unittest products/platform/j
 
 It checks that:
 
-- the product list has sixteen unique rows, each with a crate, binary and tool
+- the product list has fifteen unique rows, each with a crate, binary and tool
   that exist in `crates/`
 - the `rstackDevPlan` flag matches the products `rstack dev` can plan
 - the Keycloak image equals the pin in the portability journey

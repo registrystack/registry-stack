@@ -66,7 +66,7 @@ rstack dev stop
 ```
 
 Stopping or reaching the time limit keeps the managed PostgreSQL data, project keys and audit journals.
-A development run stops within seconds. If Coordinator is just calling an outside service or a function, the case can then wait for a person.
+A development run stops within seconds.
 Run `rstack dev start` in the same directory to resume. Get a fresh URL and header path for the new run.
 
 When you change the BReg project, the next start keeps the data if the change is compatible, such as a new optional field.
@@ -95,7 +95,6 @@ Use `rstack --format json dev status <run-id>` to get a `registry.rstack.dev.v1`
 
 - `runtimeConfigs` maps each product to the runtime configuration path generated for the run (for example `<run>/evidence-candidate/runtime.yaml` for `evidencectl request prepare --runtime-config`).
 - `bregHookSink` gives the loopback URL for reading captured BReg hooks (raw synthetic payloads and signatures).
-- `bregHookBindings` gives the Coordinator trigger each BReg hook destination starts, or the URL where the run captures it.
 - `sinks` maps each Registry Messaging provider to its loopback Mailpit (`smtp`) or mock gateway (`http`, with `GET /sent`) sink.
 - `hookSinks` gives `receivedUrl` for captured Document Store and Registry Scheduling webhook deliveries.
 
@@ -190,9 +189,9 @@ Finish with `rstack dev stop <run-id>`.
 ## Write the development plan
 
 Declare the roles and product directories in `service.yaml`.
-For BReg, Coordinator and Evidence, use `products.<kind>.projects.<id>.path`.
+For BReg and Evidence, use `products.<kind>.projects.<id>.path`.
 You can run several projects of each of these kinds by giving each one a distinct ID in `service.yaml`.
-If you add a second BReg or a second Coordinator project, both projects of that kind start once with new, empty databases. The earlier data stays under the old name, and you see it again when you go back to the first project alone.
+If you add a second BReg project, both projects of that kind start once with new, empty databases. The earlier data stays under the old name, and you see it again when you go back to the first project alone.
 For other products, use a single `products.<kind>.path`.
 For example, the licensing project sets `products.breg.projects.breg.path` to `registry` and `products.casework.path` to `casework`.
 
@@ -378,44 +377,12 @@ The run compares this name and never calls it.
 
 ### Check BReg hook deliveries in an existing project
 
-If your project already connects BReg hooks to Coordinator, the development run writes the source and signing key for each trigger.
-Keep `eventSources` out of the development `runtime.yaml`. Deployed services need their own entries.
-
-A destination starts a trigger when the trigger's `eventType` and `dataSchema` are exactly what its hook sends, and the destination sends nothing else:
-
-- For a Record hook, `eventType` is the hook `id`.
-- For a Proposal hook, `eventType` is `proposal.` and the transition, such as `proposal.submitted`. Give the hook that one transition.
-
 Run `bregctl hook sample PROJECT --event HOOK_ID` to see the `type` and `dataschema` a hook sends.
-A Record hook's `dataschema` changes when you edit its projection, so update the trigger with it.
-If two destinations send the same event, name the trigger after the one it should receive.
+A Record hook's `dataschema` changes when you edit its projection.
+Read captured events at `bregHookSink`.
+For [delivery recovery](../../operate/breg-webhooks/#inspect-and-recover-deliveries), add `--posture development` and `--runtime-config` with the BReg path in `runtimeConfigs`.
 
-The start output names each connection, and why a trigger that nearly matches is not connected.
-A hook that starts no trigger is captured, and you can read it at `bregHookSink`.
-A destination in `externalBreg.hooks` keeps the receiver you name.
-A project with several BReg or several Coordinator projects gets no connections, so name the receivers yourself.
-
-BReg keeps an event that Coordinator has not answered, also after you stop the run.
-If you rename a trigger meanwhile, the event does not go to the new name when the earlier trigger may already have started a run.
-To deliver it, restore the earlier name, start the project, then replay the delivery.
-
-If you remove only the trigger or edit its `dataSchema`, BReg starts and holds such an event. It delivers the event when you restore the trigger and start again.
-If you remove the hook or edit its projection, `rstack dev start` refuses while BReg keeps an event for it.
-Restore the hook and the trigger and start the project, so that BReg delivers the event, then make your change again.
-
-BReg waits longer after each failed attempt, up to one hour, so an event it kept can arrive that much later.
-It stops after 100 attempts, about 88 hours.
-While the project runs, [replay or discard](../../operate/breg-webhooks/#inspect-and-recover-deliveries) such an event with `bregctl hook replay` or `bregctl hook discard`.
-Add `--posture development` and `--runtime-config` with the BReg path in `runtimeConfigs`.
-
-This version cannot use Coordinator development data from v0.60.x or from an earlier unreleased build.
-Start such a project once with `rstack dev start . --clean`, also when BReg still keeps an event for it.
-This deletes the kept development data of every product in the project, including those events.
-
-{/* Evidence: crates/registry-rstack-dev/src/bindings.rs BregEventTriggers, near_misses, check_runtime_text;
-    crates/registry-rstack-dev/src/products.rs breg_fed_coordinator, explain_kept_hooks, retained_coordinator_refusal;
-    crates/registry-rstack-dev/src/hook_deliveries.rs HookDeliveries;
-    products/platform/scripts/test-rstack-dev.py verify_hook_delivery. */}
+{/* Evidence: crates/registry-rstack-dev/src/external_breg.rs Hook and crates/registry-bregctl/src/main.rs. */}
 
 ### Use a BReg hook receiver you run
 
@@ -448,10 +415,8 @@ bindings:
 
 Every `expected*` field must match `casework.yaml` exactly, and `check` refuses mismatches at the `dev.yaml` pointer without provisioning.
 Because rebinding changes the compiled policy digest, select the policy by ID rather than version-and-digest pin when using `runIssuerBinding`.
-Similarly, `bindings.coordinatorReviewProducer` binds a Coordinator `casework-review-producer` connection and Casework completion destination with a shared per-run key, and `bindings.coordinatorBregClient` binds a dedicated machine identity to one Coordinator `breg` connection.
-
-{/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people, coordinatorReviewProducer, coordinatorBregClient;
-    crates/registry-rstack-dev/src/products.rs bind_casework_run_issuer, checked_coordinator_review_producer, checked_coordinator_breg_client. */}
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people;
+    crates/registry-rstack-dev/src/products.rs bind_casework_run_issuer. */}
 
 ## Preview a browser service
 
@@ -591,14 +556,9 @@ You can run the checker separately from `rstack dev`.
 
 </DocsetProduct>
 
-Declare functions under `functions.<id>` in `service.yaml` (`asCaller`, `asService`, `callers` for `page`, `machine`, `coordinator`, `public`, or `webhook`, `secrets`, `connections`, `outbound` [declared, not enforced], and `limits`).
+Declare functions under `functions.<id>` in `service.yaml` (`asCaller`, `asService`, `callers` for `page`, `machine`, `public`, or `webhook`, `secrets`, `connections`, `outbound` [declared, not enforced], and `limits`).
 Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', async (request, ctx) => ...)` from `generated/server.js`.
 `rstack service check` validates every declaration and prints the JSON pointer and remedy for every finding.
-
-If the service already has a Coordinator workflow and a BReg project, `rstack service check`, `rstack dev check` and `rstack dev start` also compare the Action contracts that the workflow holds with the ones the BReg project generates.
-A contract that differs is refused with `rstack.service.action-contract-outdated`, because Coordinator would refuse every call of that Action. The message names the Action, the file and the command that writes the current contract.
-The comparison needs `bregctl` and `coordinatorctl`, but no network or database.
-If it can't compare a contract, for example because no BReg project of the service declares the Action or the two tools have different versions, it warns with `rstack.service.action-contracts-not-compared`, and `--deny-warnings` refuses.
 
 From the page, call functions with `functions.attempt('<id>')` from `generated/routes.js`:
 
@@ -681,7 +641,7 @@ If access needs a live session, set `productCalls: true` and stop sending data w
 An error answer (HTTP 400 and above) is never a stream. It must fit within `limits.bodyBytes` and finish within `timeoutSeconds`.
 Once the first chunk is out, the status cannot change: a later failure ends the answer abruptly.
 The hosts pass every answer on as the function produces it, with its `Content-Encoding`, and bound a success answer by time, not size.
-Coordinator and webhook senders read one whole answer, so `rstack service check` refuses `limits.stream` beside `callers.coordinator` or `callers.webhook` (`rstack.service.function-stream-caller`).
+Webhook senders read one whole answer, so `rstack service check` refuses `limits.stream` beside `callers.webhook` (`rstack.service.function-stream-caller`).
 
 From a signed-in page, use same-origin `fetch` with `Registry-Client: page` and read `response.body` as chunks arrive.
 `EventSource` cannot send the header, so use it only for public functions. `functions.invoke` reads the whole answer.
@@ -692,7 +652,7 @@ Check whether the operation took effect before retrying with the original idempo
     DEFAULT_FUNCTION_TIMEOUT_SECONDS, MAXIMUM_FUNCTION_TIMEOUT_SECONDS, MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS,
     DEFAULT_STREAM_IDLE_SECONDS, DEFAULT_STREAM_MAXIMUM_SECONDS;
     crates/registry-platform-config/src/service_compiler/tests.rs limits_stream_defaults_are_30_and_60,
-    stream_with_coordinator_caller_is_refused, public_stream_above_60_seconds_is_refused, a_webhook_caller_keeps_the_person_public_and_stream_rules;
+    public_stream_above_60_seconds_is_refused, a_webhook_caller_keeps_the_person_public_and_stream_rules;
     clients/typescript/generate-service.ts firstAnswerChunk, trackAnswerBody, serveCall, markFunctionCallEnded, failureAnswer, timeoutAnswer, readBody;
     clients/typescript/preview/gateway.mjs relayFunctionAnswer, passDeadline;
     clients/typescript/core.ts invokeOnce;
@@ -718,7 +678,7 @@ functions:
 - `secret`: the name of the secret that Registry Session checks deliveries with, in the same form as names under `secrets`. Only Session receives it. A function that lists the same name under `secrets` is refused with `rstack.service.function-secret-reserved`.
 - `delivery`: write `inline`. The function runs during the sender's request, and its answer goes to the sender. There is no default. Without `delivery`, `rstack service check` reports `config.missing-key` at `/functions/<id>/callers/webhook`. `queued` is refused with `rstack.service.function-not-available`.
 
-A webhook sender is not a person, so a function that only webhook, machine or Coordinator callers reach cannot list `asCaller`. Reach products with `asService`.
+A webhook sender is not a person, so a function that only webhook or machine callers reach cannot list `asCaller`. Reach products with `asService`.
 `limits.bodyBytes` can be at most 1048576 (1 MiB), because Session holds the whole body to check it. A webhook function cannot stream.
 
 #### Give the sender its secret and address
@@ -1007,7 +967,6 @@ Generated runtime files and databases carry development settings that production
 Each run binds loopback only, signs tokens with a per-run key, and stores run files and managed project state in an owner-only directory (`$XDG_STATE_HOME/registry-stack/rstack-dev`, `~/.local/state/registry-stack/rstack-dev`, or `RSTACK_DEV_STATE_DIR`).
 
 - Retained managed state: restarts verify retained schemas, rotate login passwords, and skip unchanged journeys that already passed. They run a Base Registry Engine (BReg) project's `tests/journeys.yaml` again, on a separate rehearsal database, when the tests, the project, `dev.yaml` or `service.yaml` changed. If your change blocks open BReg Proposals or import runs, `start` prints how many and why. They stay in the database.
-- Kept ports: a project with a Coordinator keeps the loopback ports of its products and token endpoints. This includes the token endpoint its Coordinator uses to call functions of the preview. A live workflow run is bound to these addresses, so it continues after a stop and a start. If a kept port is in use, `start` refuses and names it. Free the port and start again. `--clean` chooses new ports, but it also deletes the kept data.
 - Docker context mismatch: if the connected Docker daemon ID differs from the saved state, `start` refuses. Switch back to the original Docker context to keep data, or run `rstack dev start PROJECT --clean` to discard it.
 - Missing volume or project key: if the volume is gone on the same daemon, `rstack dev` moves the old state to `<state dir>.orphaned-<timestamp>` for inspection. If a recorded project key is missing, `start` refuses and names its path. Restore the key from backup to keep data, or run `--clean` to start fresh.
 - Encrypted BReg fields: `rstack dev` generates an owner-only `local-file` development key (refused in production) and keeps the project copy in managed state. Pre-activation `tests/journeys.yaml` runs without this key, so test encrypted Record types in the Stack `journeyFile` instead. For production custody, see [Encrypt a field](../breg-field-encryption/).

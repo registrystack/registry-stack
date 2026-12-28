@@ -238,9 +238,7 @@ fn mapping_drift(
     job: &registry_adapter_core::AdapterJob,
     job_path: &std::path::Path,
 ) -> Option<registry_platform_yaml::Diagnostic> {
-    let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } = &job.destination else {
-        return None;
-    };
+    let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } = &job.destination;
     // A bound script has already passed an exact check against the captured
     // model and schema. Do not read a second, possibly different snapshot.
     if mapping.model.is_some() {
@@ -262,9 +260,7 @@ fn mapping_unprojected(
     job: &registry_adapter_core::AdapterJob,
     job_path: &std::path::Path,
 ) -> Vec<(Diagnostic, String)> {
-    let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } = &job.destination else {
-        return Vec::new();
-    };
+    let registry_adapter_core::JobDestination::DirectBreg { mapping, .. } = &job.destination;
     if mapping.model.is_some() {
         return Vec::new();
     }
@@ -340,40 +336,39 @@ pub(crate) fn run_lock(args: &JobLockArgs) -> Result<JobLockRun, LockFailure> {
     let job_directory = args.job.parent().unwrap_or_else(|| Path::new(""));
 
     let mut digests = [None, None, None, None];
-    if let JobDestination::DirectBreg { mapping, .. } = &decoded.value.destination {
-        if mapping.model.is_some() != mapping.schema.is_some() {
-            report.push(job_finding(
-                "adapter.job.destination-shape",
-                "/destination/mapping",
+    let JobDestination::DirectBreg { mapping, .. } = &decoded.value.destination;
+    if mapping.model.is_some() != mapping.schema.is_some() {
+        report.push(job_finding(
+            "adapter.job.destination-shape",
+            "/destination/mapping",
+            &args.job,
+            &mapping.file,
+            "the reviewed mapping is missing a pin",
+            "Declare both model and schema pins before locking the job.",
+        ));
+        return Ok(run(report, files, None, None));
+    }
+    for (slot, file) in [
+        (0, Some(&mapping.file)),
+        (2, mapping.model.as_ref().map(|pin| &pin.file)),
+        (3, mapping.schema.as_ref().map(|pin| &pin.file)),
+    ] {
+        if let Some(file) = file {
+            let scope = mapping
+                .model
+                .as_ref()
+                .filter(|_| slot != 2)
+                .and_then(|model| Path::new(&model.file).parent())
+                .unwrap_or_else(|| Path::new(""));
+            digests[slot] = pinned_digest(
+                &job_directory.join(file),
+                file,
+                POINTERS[slot],
+                Some(scope),
                 &args.job,
-                &mapping.file,
-                "the reviewed mapping is missing a pin",
-                "Declare both model and schema pins before locking the job.",
-            ));
-            return Ok(run(report, files, None, None));
-        }
-        for (slot, file) in [
-            (0, Some(&mapping.file)),
-            (2, mapping.model.as_ref().map(|pin| &pin.file)),
-            (3, mapping.schema.as_ref().map(|pin| &pin.file)),
-        ] {
-            if let Some(file) = file {
-                let scope = mapping
-                    .model
-                    .as_ref()
-                    .filter(|_| slot != 2)
-                    .and_then(|model| Path::new(&model.file).parent())
-                    .unwrap_or_else(|| Path::new(""));
-                digests[slot] = pinned_digest(
-                    &job_directory.join(file),
-                    file,
-                    POINTERS[slot],
-                    Some(scope),
-                    &args.job,
-                    &mut report,
-                    &mut files,
-                )?;
-            }
+                &mut report,
+                &mut files,
+            )?;
         }
     }
     let pack_digest = match &args.pack {
@@ -747,6 +742,7 @@ mod tests {
         let files = [
             "pack.yaml",
             "job.yaml",
+            "map.rhai",
             "job-runtime.yaml",
             "profile.yaml",
             "project.yaml",

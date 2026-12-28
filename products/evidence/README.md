@@ -43,7 +43,7 @@ pack version and route to one target connection, and maps only authorized
 selector fields into the route's closed inputs. The route owns the complete
 bounded sequence of provider operations and the projection to private facts.
 Request-batch evaluation runs that same Source independently for each item.
-Evidence runs independently of Base Registry Engine (BReg), Casework and Coordinator.
+Evidence runs independently of Base Registry Engine (BReg) and Casework.
 When credential status is enabled, it needs a PostgreSQL ledger for status entries and source observations.
 Assertions establish claims and bindings, and confer no review
 approval or downstream write authority.

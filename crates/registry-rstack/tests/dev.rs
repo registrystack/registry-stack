@@ -1173,7 +1173,7 @@ fn write_plan(project: &Path, products: &[&str]) {
     let entries: Vec<String> = products
         .iter()
         .map(|product| match *product {
-            "breg" | "coordinator" | "evidence" => {
+            "breg" | "evidence" => {
                 format!("  {product}: {{projects: {{{product}: {{path: {product}}}}}}}\n")
             }
             _ => format!("  {product}: {{path: {product}}}\n"),

@@ -17,7 +17,9 @@ Can the register issue a permit after an officer refuses it?
 Use [Registry Flow](../../reference/glossary/#registry-flow) to follow both decisions through the same procedure.
 Then break one connection to see how Flow stops an application reference from passing for proof of approval.
 
-This experimental checker runs locally with invented data.
+Flow is a single-office development preview built from source.
+It has no numbered release or production deployment.
+Use invented data for this exercise.
 You need no database, service credentials or running products.
 The examples simulate the replies from each service, so even a successful run creates no permit.
 
@@ -136,63 +138,77 @@ Only the approved example asks the register to change the expiry date.
 
 {/* Evidence: products/flow/examples/renewal/examples/{success,declined}.json and products/flow/examples/renewal/processes/service.bpmn */}
 
-## Check a real write
+## Choose what the office can decide
 
-Your `permits` project remains on disk.
-No service is running.
-To check actual issuance, follow the [local permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision) in your checkout.
-It uses Registry Casework for the officer's decision and Base Registry Engine for the write.
-The exercise reads back the permits from the register to confirm what changed.
+For a licence renewal, does an officer report a finding or authorise a change?
 
-For your own procedure, [check which operations the owners allow](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md) and [generate the provider files from their definitions](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md).
+| Office task | What to check |
+| --- | --- |
+| Report a visit | In `products/flow/examples/enquiry`, `offices.ask` returns an answer or reports that no visit took place. Neither result changes the licence. |
+| Decide a renewal | Only approval from `offices.review` supplies the receipt for `register.action` to run `renew_licence`. The register checks the request before changing the expiry date. |
+
+To change a service, [edit the inspection question](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md) in a copy of the licensing project.
+Start with the prerequisites at the top of that guide.
+The hosted exercise uses the native office and register projects in the checkout.
+Change the policy version, export the revised question and check both answers with the same executables.
+The operator runs the exact package you reviewed and checks that both filings keep their original expiry dates.
+
+{/* Evidence: products/flow/examples/enquiry/examples/{success,unavailable}.json and products/flow/integration/licensing.py enquiry_ends and products/flow/owner-exports.md */}
+
+## Verify a write
+
+In the same exercise, [check a renewal decision](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md#check-a-decision-that-can-change-the-register) with the same tools.
+The operator checks that the register changed only the approved licence and recorded the officer's decision identifiers.
+
+If you want to check permit issuance instead, use the [local permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision).
+It uses its own copy of the procedure and leaves `permits` alone.
+It reads back permits from Base Registry Engine after the officer decides in Registry Casework.
+
+The author supplies the process, decision tables and examples.
+The reviewed provider files describe [the operations each owner allows](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md).
+The operator verifies the package against the approved digest.
+They supply the runtime file and the installation with endpoints, profiles and credential references.
+Keep credentials and raw owner reports outside the project.
 Each product still decides whether to authorise a call.
 
-{/* Evidence: products/flow/integration/permit_runs.py exercise_permits and check_issued and products/flow/activities.md and products/flow/owner-exports.md */}
+{/* Evidence: products/flow/integration/licensing.py exercise and products/flow/integration/permit_runs.py exercise_permits and check_issued and products/flow/activities.md and products/flow/owner-exports.md */}
 
 ## Check the files for your service
 
-The checker uses the local copies of provider descriptions.
-An operator also checks the runtime, the installation and the permissions at the target.
+The checker uses local copies of provider descriptions.
+The operator checks the runtime, the installation and the permissions at the target.
+Before activation, compare the package digest and database identity in the plan with the approved installation.
+If either differs, stop and check the package and configuration before requesting a new approval.
 The standalone `flow-runtime` runs procedures without external calls.
 Use `flow-host` for the installed products in the permit and renewal exercises.
 
 <ConfigurationFormatChecks product="flow" />
 
-{/* Evidence: crates/registry-flow/README.md Run a standalone project and products/platform/config-formats.yaml */}
+{/* Evidence: crates/registry-flow/README.md Run a standalone project and products/flow/README.md Operate a development host and products/platform/config-formats.yaml */}
 
-## Moving from Coordinator
+## Recover a run
 
-Keep serving current procedures on your installed version.
-Flow is a source preview for local evaluation. It has no production deployment or release package.
-Flow has its own project files, permissions, receipts and database.
-It cannot resume Coordinator runs or accept its event and completion calls.
+Check the [development host plan](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#operate-a-development-host) before replacing a Flow package.
+If you cannot reproduce the original permissions and connections for open runs, pause new submissions and finish the work on the running version.
 
-Use the version picker to open the documentation for your installed release.
-Find **Registry Coordinator** and **Deploy Coordinator** there for the operating guide, or use that version's CLI and API references.
-If the version is missing, find its [release archive](https://github.com/registrystack/registry-stack/releases) and read `docs/site/src/content/docs/operate/coordinator.mdx` in the matching source tree.
-
-To rehearse a change on a disposable installation, follow these steps.
-
-1. List your open runs and all callers, event sources and schedules that can start more work.
-   Check for requirements such as scheduled starts, custom commands and running inside Registry Compact.
-   Keep procedures that need these features on Coordinator.
-2. Configure and test a separate Flow project with invented submissions.
-   Verify each owner's permissions, approval, refusal and recovery before changing any routing.
-   If a required operation is missing, leave the original routing in place.
-3. Agree a cutover with each sender. At the agreed point, stop new submissions to the old procedure and route new work to one destination only.
-   Keep the old workers and callback addresses available for work already accepted.
-   Replaying the same work in Flow could repeat a register write or a notice.
-4. Keep the matching Coordinator binaries, package, configuration, state keys, admission key, audit key and backups.
-   Use that version's operator tools to check pending work, open handovers and unknown reminder receipts.
-   Settle uncertain deliveries with each owner.
-   Retire the old workers only after the owners have accounted for outstanding work and you can still meet your audit, retention and restore obligations.
-
-Keep the old database and its evidence separate.
-Never point a Flow migration at Coordinator state.
-
-In Flow, cancellation stops remaining work. A confirmed register write or sent notice still stands.
+If the register may have received a write, check the original receipt with its owner before trying again.
+Keep the run blocked while the outcome is uncertain.
+Cancelling a blocked run stops remaining work.
+A confirmed register write or sent notice still stands.
 For `delivery-unknown`, keep the original binding and reconcile the receipt with the owner.
 For `delivered-access-inactive`, the notice arrived but access ended. Ask the document owner to check the original grant.
 See the [Flow operator guide](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#delivery-after-document-access-ended).
 
-{/* Evidence: crates/registry-flow/README.md Upgrading an installation and Delivery after document access ended and products/flow/integration/README.md Hosted journeys. */}
+{/* Evidence: crates/registry-flow/README.md Call the service and Upgrading an installation and Delivery after document access ended and products/flow/integration/README.md Hosted journeys. */}
+
+## Existing Coordinator cases
+
+There is no supported migration from Registry Coordinator to Registry Flow.
+Keep open runs on the original installation.
+Flow projects start separately and cannot resume those cases.
+
+Use the version picker for your installed release.
+For v0.62.0, see [Deploy Coordinator](https://docs.registrystack.org/v/0.62.0/operate/coordinator/).
+If your release is missing, open `docs/site/src/content/docs/operate/coordinator.mdx` in the [matching release source](https://github.com/registrystack/registry-stack/releases).
+
+{/* Evidence: release/notes/v0.63.0.md Registry Coordinator retirement and crates/registry-flow-core/src/native.rs PROJECT_FORMAT. */}

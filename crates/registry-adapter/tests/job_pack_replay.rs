@@ -157,6 +157,11 @@ fn compile(
         let text = std::fs::read_to_string(&job_path).expect("the example job is readable");
         let mut job: Value = serde_norway::from_str(&text).expect("the example job is YAML");
         job["source"]["route"] = json!(route);
+        let mapping = job["destination"]["mapping"]["file"]
+            .as_str()
+            .expect("a mapping file");
+        std::fs::copy(example.join(mapping), scratch.path().join(mapping))
+            .expect("copy the pinned job mapping with the ODK repeat job");
         job_path = scratch.path().join("job.yaml");
         std::fs::write(
             &job_path,
