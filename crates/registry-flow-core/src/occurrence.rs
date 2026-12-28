@@ -512,6 +512,15 @@ impl Execution {
                     .entry(key.into())
                     .or_default()
                     .insert("evidence-conflict".into());
+            } else if let Some(reasons) = self.holds.get_mut(key) {
+                // Older checkpoints may already contain the authenticated
+                // completion, with a stale recovery cutoff still attached.
+                if !reasons.contains("evidence-conflict") {
+                    reasons.remove("recovery-expired");
+                    if reasons.is_empty() {
+                        self.holds.remove(key);
+                    }
+                }
             }
             return Ok(());
         }
@@ -577,6 +586,9 @@ impl Execution {
             ));
         }
         if let Some(reasons) = self.holds.get_mut(key) {
+            if !reasons.contains("evidence-conflict") {
+                reasons.remove("recovery-expired");
+            }
             reasons.retain(|reason| {
                 !matches!(reason.as_str(), "unknown" | "pending" | "attempt-budget")
             });

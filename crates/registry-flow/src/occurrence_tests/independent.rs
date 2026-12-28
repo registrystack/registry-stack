@@ -559,3 +559,386 @@ async fn wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_genera
     }
     assert_eq!(owner.modes(), [(Mode::Dispatch, false)]);
 }
+
+#[derive(Default)]
+struct DeliveryReports {
+    sent: Mutex<Option<(String, Acceptance)>>,
+    submitted: tokio::sync::Notify,
+    delivered: std::sync::atomic::AtomicBool,
+    next: Mutex<Option<Observation>>,
+    unavailable: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl Owner for DeliveryReports {
+    async fn access(&self, request: &Invocation) -> crate::Result<()> {
+        if self.unavailable.load(Ordering::SeqCst) {
+            return Err(Error::Unavailable);
+        }
+        if self.permits(request).await {
+            Ok(())
+        } else {
+            Err(Error::Denied)
+        }
+    }
+
+    async fn permits(&self, request: &Invocation) -> bool {
+        request.operation == "office.check"
+    }
+
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        saved: Option<&Acceptance>,
+    ) -> Observation {
+        let mut sent = self.sent.lock().unwrap();
+        if mode == Mode::Dispatch {
+            let created_at = Utc::now();
+            let receipt = Acceptance {
+                binding: json!({"message":"sms-1","key":request.operation_key}),
+                created_at,
+                due_at: None,
+                available_until: created_at + Duration::milliseconds(100),
+            };
+            assert!(sent
+                .replace((digest(&json!(request)).unwrap(), receipt))
+                .is_none());
+            return Observation::Unknown;
+        }
+        let (original, receipt) = sent.as_ref().unwrap();
+        assert_eq!(mode, Mode::Lookup);
+        assert_eq!(original, &digest(&json!(request)).unwrap());
+        assert!(Utc::now() >= receipt.available_until);
+        let Some(saved) = saved else {
+            return Observation::Accepted(receipt.clone());
+        };
+        assert!(saved == receipt);
+        if let Some(result) = self.next.lock().unwrap().take() {
+            return result;
+        }
+        if !self.delivered.load(Ordering::SeqCst) {
+            self.submitted.notify_one();
+            return Observation::Pending;
+        }
+        Observation::Confirmed {
+            output: json!({"status":"delivered"}),
+            evidence: json!({"receipt":receipt.binding,"key":request.operation_key}),
+            completed_at: None,
+        }
+    }
+}
+
+async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfile::TempDir) {
+    let mut files = recovery::project(false);
+    let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
+    let op = &mut source["operations"]["check"][0];
+    op["activity"] = json!("send-message");
+    op["settings"] = json!({"evidence":"delivered"});
+    op["outputs"]["status"]["codes"] = json!(["delivered", "delivery-expired"]);
+    op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"none",
+        "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
+    files.insert(
+        recovery::PROVIDER.into(),
+        serde_json::to_vec(&source).unwrap(),
+    );
+    let xml = files.get_mut("processes/accept.bpmn").unwrap();
+    *xml=std::str::from_utf8(xml).unwrap().replace(r#"ref="office.check""#,r#"ref="office.check" evidence="delivered""#)
+        .replace(r#"<sequenceFlow id="done" sourceRef="question" targetRef="assess"/>"#, r#"
+          <exclusiveGateway id="report"/>
+          <endEvent id="expired"/>
+          <sequenceFlow id="done" sourceRef="question" targetRef="report"/>
+          <sequenceFlow id="received" sourceRef="report" targetRef="assess">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "delivered"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="unsent" sourceRef="report" targetRef="expired">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "delivery-expired"</conditionExpression>
+          </sequenceFlow>"#).into_bytes();
+    worker_fixture(
+        owner,
+        files,
+        "intake",
+        "office.check",
+        Binding {
+            destination: "messages".into(),
+            audience: "desk".into(),
+            role: "worker".into(),
+            kind: Kind::Notification,
+            owner_expiry: false,
+            maximum_attempts: 1,
+            retry_delay_seconds: 1,
+            attempt_timeout_milliseconds: 3000,
+            recovery_seconds: 60,
+            receipt_seconds: 300,
+            business_uniqueness: false,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn lost_notification_acceptance_preserves_send_deadline_and_waits_for_delivery_after_restart()
+{
+    use std::time::Duration as StdDuration;
+    let owner = Arc::new(DeliveryReports::default());
+    let (flow, caller, _dir) = notification_fixture(owner.clone()).await;
+    let run = flow
+        .admit(
+            &caller,
+            "accept",
+            "delivery",
+            json!({"finding":"blocked"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let ledger = flow.db.protected_session().await.unwrap();
+    let engine = Engine::start(flow.clone(), StdDuration::from_secs(30))
+        .await
+        .unwrap();
+    engine.sweep().await.unwrap();
+    tokio::time::timeout(StdDuration::from_secs(15), async {
+        loop {
+            let status = flow.status(&caller, run).await.unwrap();
+            assert_ne!(status.reason.as_deref(), Some("acceptance-mismatch"));
+            tokio::select! {
+                _ = owner.submitted.notified() => break,
+                _ = tokio::time::sleep(StdDuration::from_millis(50)) => {}
+            }
+        }
+    })
+    .await
+    .expect("lost acceptance should be recovered by key");
+    engine.stop().await.unwrap();
+    let stored = ledger
+        .query_one(
+            "SELECT attempts,acceptance,recovery_until FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored.get::<_, i16>(0), 1);
+    assert_eq!(
+        stored.get::<_, Value>(1),
+        json!(owner.sent.lock().unwrap().as_ref().unwrap().1)
+    );
+    assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
+
+    owner.delivered.store(true, Ordering::SeqCst);
+    let engine = Engine::start(flow.clone(), StdDuration::from_secs(30))
+        .await
+        .unwrap();
+    tokio::time::timeout(StdDuration::from_secs(15), async {
+        loop {
+            assert_eq!(engine.sweep().await.unwrap().unavailable, 0);
+            let status = flow.status(&caller, run).await.unwrap();
+            if status.receipt.is_some() {
+                assert_eq!(status.outcome.as_deref(), Some("referred"));
+                break;
+            }
+            tokio::time::sleep(StdDuration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("delivery should settle after restart");
+    engine.stop().await.unwrap();
+    let row = ledger.query_one("SELECT attempts,acceptance,recovery_until,output FROM flow_effects WHERE run_id=$1 AND disposition='committed'", &[&run]).await.unwrap();
+    assert_eq!(row.get::<_, i16>(0), 1);
+    assert_eq!(row.get::<_, Value>(1), stored.get::<_, Value>(1));
+    assert_eq!(
+        row.get::<_, chrono::DateTime<Utc>>(2),
+        stored.get::<_, chrono::DateTime<Utc>>(2)
+    );
+    assert_eq!(row.get::<_, Value>(3)["status"], "delivered");
+}
+
+#[tokio::test]
+async fn busy_lookup_keeps_its_recheck_across_a_lease_loss() {
+    let owner = Arc::new(Office {
+        pause: Some(Mode::Lookup),
+        ..Office::default()
+    });
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    step(&flow, run, 2, false).await;
+    tokio::select! {
+        _ = owner.in_flight.notified() => {}
+        _ = step(&flow,run,3,false) => panic!("expected an interrupted observation"),
+    }
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(
+        step(&flow, run, 4, false).await,
+        Turn::Wait(1..=120000)
+    ));
+    assert_eq!(
+        owner.modes(),
+        [(Mode::Dispatch, false), (Mode::Lookup, true)]
+    );
+    // Only the lease expires. A former worker's appointment is still in the future.
+    let db = flow.db.protected_session().await.unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET leased_until=clock_timestamp()
+        WHERE run_id=$1 AND leased_until IS NOT NULL AND next_check>clock_timestamp()",
+            &[&run]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    owner.release.notify_one();
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+    assert_eq!(
+        owner.modes(),
+        [
+            (Mode::Dispatch, false),
+            (Mode::Lookup, true),
+            (Mode::Lookup, true)
+        ]
+    );
+    assert!(matches!(step(&flow, run, 5, false).await, Turn::Wait(_)));
+}
+
+#[tokio::test]
+async fn notification_recheck_requires_evidence_of_a_misclassified_send_deadline() {
+    let owner = Arc::new(DeliveryReports::default());
+    let (flow, caller, _dir) = notification_fixture(owner.clone()).await;
+    let db = flow.db.protected_session().await.unwrap();
+    for case in [
+        "ambiguous",
+        "unproven",
+        "unavailable",
+        "conflict",
+        "expired",
+    ] {
+        owner.sent.lock().unwrap().take();
+        let run = flow
+            .admit(&caller, "accept", case, json!({"finding":"blocked"}), None)
+            .await
+            .unwrap()
+            .run;
+        for i in [1, 2] {
+            assert!(matches!(step(&flow, run, i, false).await, Turn::Continue));
+        }
+        let receipt = owner.sent.lock().unwrap().as_ref().unwrap().1.clone();
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        // Recreate a previous worker's checkpoint. An earlier mismatch
+        // cannot be attributed to an already elapsed send deadline.
+        let row = db
+            .query_one(
+                "UPDATE flow_effects SET reason='acceptance-mismatch',next_check=NULL
+            WHERE run_id=$1 AND acceptance IS NULL RETURNING step",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        let key: String = row.get(0);
+        let mut state: registry_flow_core::Execution = serde_json::from_value(
+            db.query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+                .await
+                .unwrap()
+                .get(0),
+        )
+        .unwrap();
+        state
+            .holds
+            .entry(key.clone())
+            .or_default()
+            .insert("acceptance-mismatch".into());
+        let stored = json!(state);
+        db.execute(
+            "UPDATE flow_execution SET state=$2,state_digest=$3 WHERE run_id=$1",
+            &[&run, &stored, &digest(&stored).unwrap()],
+        )
+        .await
+        .unwrap();
+        let when = if case == "ambiguous" {
+            receipt.created_at
+        } else {
+            Utc::now()
+        };
+        if case != "unproven" {
+            db.execute("INSERT INTO flow_audit_intents (event_id, run_id, action, actor_key, detail, recorded_at)
+                VALUES ($1,$2,'held','worker',$3,$4)",
+                &[&Uuid::new_v4(),&run,&json!({"key":key,"reason":"acceptance-mismatch"}),&when]).await.unwrap();
+        }
+        owner
+            .unavailable
+            .store(case == "unavailable", Ordering::SeqCst);
+        command(&flow, &caller, run, Action::Reconcile).await;
+        assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+        assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
+        let record = db
+            .query_one(
+                "SELECT acceptance,reason,attempts FROM flow_effects WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        assert_eq!(record.get::<_, i16>(2), 1);
+        if case == "unavailable" {
+            assert_eq!(record.get::<_, &str>(1), "owner-unavailable");
+            assert!(record.get::<_, Option<Value>>(0).is_none());
+            assert!(matches!(step(&flow, run, 5, false).await, Turn::Wait(_)));
+            owner.unavailable.store(false, Ordering::SeqCst);
+            continue;
+        }
+        if matches!(case, "ambiguous" | "unproven") {
+            assert_eq!(record.get::<_, &str>(1), "acceptance-mismatch");
+            assert!(record.get::<_, Option<Value>>(0).is_none());
+            command(&flow, &caller, run, Action::Reconcile).await;
+            assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+            assert!(matches!(step(&flow, run, 6, false).await, Turn::Wait(_)));
+            assert_eq!(
+                flow.status(&caller, run).await.unwrap().reason.as_deref(),
+                Some("acceptance-mismatch")
+            );
+            continue;
+        }
+        assert_eq!(record.get::<_, Value>(0), json!(receipt));
+        // A transport failure cannot supply a final outcome.
+        *owner.next.lock().unwrap() = Some(Observation::Unknown);
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+        assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
+        *owner.next.lock().unwrap() = Some(if case == "expired" {
+            Observation::Confirmed {
+                output: json!({"status":"delivery-expired"}),
+                evidence: json!({"receipt":receipt.binding,"status":"expired"}),
+                completed_at: None,
+            }
+        } else {
+            let mut other = receipt.clone();
+            other.binding["message"] = json!("another-message");
+            Observation::Accepted(other)
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert!(matches!(step(&flow, run, 6, false).await, Turn::Continue));
+        let next = step(&flow, run, 7, false).await;
+        if case == "expired" {
+            assert!(matches!(next, Turn::Finalize));
+            assert!(matches!(step(&flow, run, 8, true).await, Turn::Done(_)));
+            assert_eq!(
+                flow.status(&caller, run).await.unwrap().outcome.as_deref(),
+                Some("expired")
+            );
+        } else {
+            assert!(matches!(next, Turn::Wait(_)));
+            command(&flow, &caller, run, Action::Reconcile).await;
+            assert!(matches!(step(&flow, run, 8, false).await, Turn::Wait(_)));
+            assert_eq!(
+                flow.status(&caller, run).await.unwrap().reason.as_deref(),
+                Some("evidence-conflict")
+            );
+        }
+        let record = db
+            .query_one(
+                "SELECT attempts,acceptance FROM flow_effects WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        assert_eq!(record.get::<_, i16>(0), 1);
+        assert_eq!(record.get::<_, Value>(1), json!(receipt));
+    }
+}

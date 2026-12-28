@@ -15,26 +15,45 @@ import delivery_loss
 import delivery_outcomes
 import delivery_runs as delivery
 import hosted
+from projects import read, write
 from receiver import wait_for
 from services import database
 
 
 class LostReplies(delivery_loss.Evidence):
+    hold_reports = False
+
     def drop_reply(self, tag, status, path, request, reply):
         # A saved ID alone cannot stand in for a live status read.
         return 200 <= status < 300 and (tag == "send" or (
-            tag == "report-read" and self.counts()[tag] == 1))
+            tag == "report-read" and (self.hold_reports or self.counts()[tag] == 1)))
 
     def counts(self):
         return Counter(tag for tag, *_ in self.events)
 
 
-def exercise(args, case):
+def occurrence_sms(root):
+    """Use the same SMS template, directory and owner as the original procedure."""
+    journey = delivery.build_project(root, "sms")
+    for path in [root / "flow.yaml", *(root / "contracts/providers").glob("*.json")]:
+        document = read(path)
+        document["apiVersion"] = document["apiVersion"].replace("/v1alpha1", "/v1alpha2")
+        del document["capabilityVersion"]
+        if "operations" in document:
+            [notice] = document["operations"]["deliver"]
+            notice["recovery"]["settlement"] = "by-key"
+            journey.providers["outbox"]["deliver"] = [notice]
+        write(path, document)
+    return journey
+
+
+def exercise(args, case, *, occurrences=False):
     if not __debug__:
         raise RuntimeError("tests require Python assertions")
     with TemporaryDirectory(prefix="late-report-") as private, ExitStack() as stack:
         root = Path(private)
-        journey = delivery.build_project(root / "flow", case)
+        journey = (occurrence_sms(root / "flow") if occurrences
+                   else delivery.build_project(root / "flow", case))
         db = stack.enter_context(database(root, args.postgres_bin_dir))
         # Use the short send deadline with a gateway that accepts the
         # message immediately and waits for our authenticated callback.
@@ -43,6 +62,7 @@ def exercise(args, case):
         if case == "sms":
             gateway = stack.enter_context(delivery_outcomes.provision(service, root, "late-report"))
         evidence = LostReplies()
+        evidence.hold_reports = occurrences
         origin = service.origins["messaging"]
         relay = stack.enter_context(delivery_loss.transport(origin, delivery_loss.MESSAGING, evidence))
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
@@ -72,29 +92,46 @@ def exercise(args, case):
             return
         worker.enter_context(hosted.serving(host.command, env, host.origin))
 
+        reports_before_restart = 0
+
         def restart():
+            nonlocal reports_before_restart
             wait_for(lambda: evidence.counts()["report-read"] >= 1, 60)
             worker.close()
+            reports_before_restart = evidence.counts()["report-read"]
+            if occurrences:
+                # The worker lost both the send reply and the first report.
+                # Hold the restart until the original send permission has ended.
+                [(msg, _)] = wait_for(lambda: gateway.requests, 60)
+                expires = datetime.fromisoformat(delivery.message(service, msg)["expiresAt"])
+                wait_for(lambda: datetime.now(timezone.utc) >= expires, 65)
+                evidence.hold_reports = False
             worker.enter_context(hosted.serving(host.command, env, host.origin))
 
         def observe(admission):
             [(msg, text)] = wait_for(lambda: gateway.requests, 60)
             assert text == "Reminder Atlas 2"
-            wait_for(lambda: evidence.counts()["report-read"] >= 3, 60)
+            wait_for(lambda: evidence.counts()["report-read"] >= reports_before_restart + 2, 60)
             assert evidence.counts()["send-read"] == 1, evidence.counts()
             with psycopg.connect(env["DATABASE"], sslmode="verify-full",
                                  sslrootcert=db["RSTACK_DEV_DATABASE_CA"],
                                  options="-c default_transaction_read_only=on") as conn:
-                deadline, identity, attempts = conn.execute(
+                deadline, identity, attempts, scoped = conn.execute(
                     "SELECT (acceptance->>'availableUntil')::timestamptz, "
-                    "acceptance #>> '{binding,receipt,receipt,id}', attempts "
-                    "FROM registry_flow.flow_effects WHERE run_id=%s AND step='notify'",
+                    "acceptance #>> '{binding,receipt,receipt,id}', attempts, occurrence_id IS NOT NULL "
+                    "FROM registry_flow.flow_effects WHERE run_id=%s AND "
+                    "(step='notify' OR request #>> '{protected,step}'='notify')",
                     (admission["run"],)).fetchone()
+            assert scoped == occurrences
             view = delivery.message(service, msg)
             assert identity == msg and attempts == 1 and view["status"] == "submitted"
             assert deadline == datetime.fromisoformat(view["expiresAt"])
             assert datetime.fromisoformat(view["acceptedAt"]) < deadline
             wait_for(lambda: datetime.now(timezone.utc) >= deadline, 65)
+            if occurrences:
+                # The recovered submission remains pending across another restart.
+                worker.close()
+                worker.enter_context(hosted.serving(host.command, env, host.origin))
             before = evidence.counts()["report-read"]
             wait_for(lambda: evidence.counts()["report-read"] > before, 15)
             delivery_outcomes.callback(service, gateway, "delivered")
@@ -117,3 +154,4 @@ if __name__ == "__main__":
     options = parser.parse_args()
     for fixture in ("mail", "sms"):
         exercise(options, fixture)
+    exercise(options, "sms", occurrences=True)

@@ -62,6 +62,12 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref se
 
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
+For a v2 run, one `reconcile` requests one check of each eligible held or interrupted operation. Retry the same command UUID and revision to retrieve the original response. An active lease defers that operation. Other accepted tasks keep their scheduled polls. If access is still denied or an owner remains unavailable, resolve the cause and issue a new command at the latest revision. An unresolved manual write without a close operation needs owner review.
+
+The `Wake` permission applies across the ledger. A hint names one run and can advance eligible observations there. It grants no access to results or permission to send. Flow still checks the current service authority at each attempt. Retrying an interrupted read consumes its original budget, even when another read is recovering independently.
+
+After automatic recovery ends, an authorised check can still confirm an existing operation. Only matching owner evidence can release its expiry. Stopping prevents further business steps. For delivery reports, Messaging's `expiresAt` limits sending. A submitted message awaits its owner's final report.
+
 An authorised `cancel` stops remaining work on a blocked run or a retired definition.
 If the register already confirmed a write, that write stands. The cancellation
 receipt confirms the run stopped. Check the original register receipt before
@@ -113,6 +119,8 @@ new worker. Keep the deployment fenced until verification is complete.
 Running `migrate` again verifies the installed migration identifiers and
 digests. Version 5 retains earlier scope and event identities and adds the
 business identity ledger. Do not start an older binary on an upgraded ledger.
+
+For an older run still marked `recovery-expired` after the owner confirmed the operation, use `reconcile`. The worker compares the saved result and receipt before continuing. For a notification marked `acceptance-mismatch`, recovery requires a fresh check of the original acceptance and evidence that the send deadline had passed at the recorded mismatch. Refer conflicting or inconclusive evidence to the owner. Keep the original operation key and ledger intact.
 
 Use `plan` with the original prior runtimes, approve a fresh digest, then
 `apply` and `serve` as described above. Check the original admission and
@@ -173,5 +181,5 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
-| Recovery | A failed execution cannot authorize more dispatches. Recovery uses the same run and identities. | Provider poison, overdue wait and snapshot tests |
+| Recovery | Recovery keeps the original identities, retry limits and cutoffs. A failed execution cannot authorize more dispatches. Each explicit recheck settles once or remains leased. | Provider poison, overdue wait, snapshot, `occurrence_tests::{fair_lookup,independent,external}` and `notification` tests |
 | Cancellation | A confirmed register write stands. An unknown write requires reconciliation. Only an authorised operator may retire an unresolved notification after a final lookup at the recovery limit. | Interrupted stop, late acceptance and hosted issuance with revoked access |

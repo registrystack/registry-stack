@@ -189,3 +189,46 @@ fn a_called_read_resolves_the_typed_start_even_when_the_bpmn_id_is_begin() {
     assert_eq!(child.direct_source("start.finding"), Some("start.finding"));
     assert!(child.receipt_sources("question").unwrap().is_empty());
 }
+
+#[test]
+fn only_matching_proof_releases_an_expired_occurrence_even_when_already_observed() {
+    let plan = load_sources(project(false)).unwrap().plan;
+    let input = plan
+        .begin("synthetic", "accept", &json!({"finding":"blocked"}), 0)
+        .unwrap();
+    let mut pending = plan.decide(&input, 0, Stimulus::Wake).unwrap().state;
+    let key = pending.pending.keys().next().unwrap().clone();
+    let result = |receipt: &str| Stimulus::Verified {
+        key: key.clone(),
+        output: json!({"status":"known"}),
+        receipt: receipt.into(),
+    };
+    pending
+        .holds
+        .entry(key.clone())
+        .or_default()
+        .insert("recovery-expired".into());
+    let done = plan.decide(&pending, 1, result("original")).unwrap().state;
+    assert!(done.holds.is_empty());
+    assert_eq!(done.progress.end.as_deref(), Some("referred"));
+
+    // A previous worker could persist completion before clearing the hold.
+    pending
+        .holds
+        .entry(key.clone())
+        .or_default()
+        .insert("independent".into());
+    let mut old = plan.decide(&pending, 1, result("original")).unwrap().state;
+    old.holds
+        .get_mut(&key)
+        .unwrap()
+        .insert("recovery-expired".into());
+    let conflict = plan.decide(&old, 2, result("different")).unwrap().state;
+    assert!(conflict.holds[&key].contains("evidence-conflict"));
+    assert!(conflict.holds[&key].contains("recovery-expired"));
+    let repaired = plan.decide(&old, 2, result("original")).unwrap().state;
+    assert_eq!(repaired.holds[&key].len(), 1);
+    assert!(repaired.holds[&key].contains("independent"));
+    assert!(repaired.progress.end.is_none());
+    assert_eq!(json!(repaired.completed), json!(old.completed));
+}

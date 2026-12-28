@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 
 from delivery_runs import (CASES, EMAIL, PHONE, build_project, configuration, read, DELIVERY_STATUSES,
                            AGENT, ACCESS, LETTER, SUMMARY)
+from notification_recovery import occurrence_sms
 from projects import write
 
 
@@ -52,6 +53,23 @@ class DeliveryProjects(unittest.TestCase):
             for variant in variants:
                 self.assertEqual(variant["delivery"]["type"], expected)
                 self.assertNotIn("kind", variant["delivery"])
+
+    def test_sms_recovery_uses_the_occurrence_worker_and_the_same_report_transport(self):
+        with tempfile.TemporaryDirectory() as private:
+            root = Path(private)
+            journey = occurrence_sms(root)
+            origins = dict(messaging="https://messaging.example.test")
+            service = Mock(source=root, origins=origins)
+            service.token.return_value = {"Authorization": "Bearer example"}
+            write(root / "dev.yaml", dict(audiences=origins))
+            installation, _ = configuration(service, root, {}, journey, None)
+            self.assertTrue(installation["apiVersion"].endswith("/installation/v1alpha2"))
+            [notice] = journey.providers["outbox"]["deliver"]
+            self.assertEqual(notice["recovery"]["settlement"], "by-key")
+            op = installation["providers"]["outbox"]["operations"]["deliver"]
+            [variant] = op["variants"]
+            self.assertEqual(variant["delivery"]["transport"], "sms-reports")
+            self.assertEqual(variant["settings"]["evidence"], "delivered")
 
     def test_two_rendered_versions_and_grants_select_named_steps(self):
         root, j = self.generate("combined")

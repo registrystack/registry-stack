@@ -410,7 +410,8 @@ def configuration(service, root, env, journey, existing):
     dev = read(service.source / "dev.yaml")
     roles = {"flow-operator": role(flow=["inspect"]), CLIENT: role(flow=["intake"])}
     profiles, providers = {}, {}
-    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
+    manifest = read(root / "flow.yaml")
+    config = dict(apiVersion=manifest["apiVersion"].replace("/project/", "/installation/"),
                   kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
                   providers=providers, hooks={})
     if "members" in journey.fields:
@@ -451,7 +452,7 @@ def configuration(service, root, env, journey, existing):
                                     policy=policy_binding(service), custodian="office", expiryHours=48)
         return result
 
-    for alias, provider_id in read(root / "flow.yaml")["connections"].items():
+    for alias, provider_id in manifest["connections"].items():
         raw = (root / "contracts/providers" / (provider_id + ".json")).read_bytes()
         ref = alias.upper() + "_EXPORT"
         env[ref] = raw.decode()

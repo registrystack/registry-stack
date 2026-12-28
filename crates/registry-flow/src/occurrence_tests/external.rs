@@ -255,3 +255,335 @@ async fn read_failure_route_requires_exact_budget_and_transient_unavailability()
     assert_eq!(row.get::<_, i16>(0), 2);
     assert!(row.get::<_, bool>(1));
 }
+
+#[derive(Default)]
+struct ParallelReads {
+    calls: std::sync::Mutex<BTreeMap<String, Vec<String>>>,
+    in_flight: tokio::sync::Notify,
+    exhaust: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl Owner for ParallelReads {
+    async fn permits(&self, request: &Invocation) -> bool {
+        request.operation == "office.check"
+    }
+
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        assert_eq!(mode, Mode::Dispatch);
+        assert!(accepted.is_none());
+        let name = request.protected["step"].as_str().unwrap();
+        let first = {
+            let mut calls = self.calls.lock().unwrap();
+            let attempts = calls.entry(name.to_string()).or_default();
+            attempts.push(digest(&json!(request)).unwrap());
+            attempts.len() == 1
+        };
+        match (name, first) {
+            ("a", true) => {
+                self.in_flight.notify_one();
+                std::future::pending().await
+            }
+            ("b", true) => Observation::Unknown,
+            ("a", false) if self.exhaust.load(std::sync::atomic::Ordering::SeqCst) => {
+                Observation::Unknown
+            }
+            ("a" | "b", false) => Observation::Confirmed {
+                evidence: json!({"key":request.operation_key}),
+                output: json!({"status":"known"}),
+                completed_at: None,
+            },
+            _ => panic!("unexpected read"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_and_unavailable_reads_can_each_retry_their_original_request() {
+    let owner = Arc::new(ParallelReads::default());
+    let (flow, caller, _dir) = customer_fixture(
+        owner.clone(),
+        false,
+        fair_lookup::parallel(false, &["a", "b"]),
+    )
+    .await;
+    let ledger = flow.db.protected_session().await.unwrap();
+    for case in ["a", "b", "exhaust"] {
+        let first = if case == "exhaust" { "b" } else { case };
+        owner
+            .exhaust
+            .store(case == "exhaust", std::sync::atomic::Ordering::SeqCst);
+        owner.calls.lock().unwrap().clear();
+        let run = flow
+            .admit(&caller, "accept", case, json!({"finding":"blocked"}), None)
+            .await
+            .unwrap()
+            .run;
+        assert!(matches!(step(&flow, run, 1, false).await, Turn::Continue));
+        tokio::select! {
+            _ = owner.in_flight.notified() => {}
+            _ = step(&flow, run, 2, false) => panic!("expected an interrupted read"),
+        }
+        assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+        assert_eq!(
+            ledger
+                .execute(
+                    "UPDATE flow_effects SET leased_until=now(),next_check=now()
+            WHERE run_id=$1 AND leased_until IS NOT NULL AND attempts=1",
+                    &[&run]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(matches!(step(&flow, run, 2, false).await, Turn::Continue));
+        let Turn::Wait(ms) = step(&flow, run, 4, false).await else {
+            panic!("must keep the retry delay")
+        };
+        assert!(
+            (1..=2000).contains(&ms),
+            "independent retries parked for {ms}ms"
+        );
+        // Exercise both orders without moving either retry earlier.
+        assert_eq!(ledger.execute("UPDATE flow_effects SET next_check=next_check+interval '250 milliseconds'
+            WHERE run_id=$1 AND request #>> '{protected,step}'<>$2 AND phase='retryable' AND attempts=1",
+            &[&run,&first]).await.unwrap(),1);
+        tokio::time::sleep(std::time::Duration::from_millis(2400)).await;
+        assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+        assert_eq!(owner.calls.lock().unwrap()[first].len(), 2);
+        assert!(matches!(step(&flow, run, 6, false).await, Turn::Continue));
+        if case == "exhaust" {
+            assert!(matches!(step(&flow, run, 7, false).await, Turn::Wait(_)));
+            command(&flow, &caller, run, Action::Reconcile).await;
+            assert!(matches!(step(&flow, run, 8, false).await, Turn::Wait(_)));
+            assert_eq!(
+                flow.status(&caller, run).await.unwrap().reason.as_deref(),
+                Some("attempt-budget")
+            );
+            assert_eq!(
+                ledger
+                    .query_one(
+                        "SELECT request #>> '{protected,step}' FROM flow_effects
+                WHERE run_id=$1 AND attempts=2 AND disposition='committed'",
+                        &[&run]
+                    )
+                    .await
+                    .unwrap()
+                    .get::<_, &str>(0),
+                "b"
+            );
+            assert_eq!(owner.calls.lock().unwrap()["a"].len(), 2);
+            continue;
+        }
+        assert!(matches!(step(&flow, run, 7, false).await, Turn::Finalize));
+        assert!(matches!(step(&flow, run, 8, true).await, Turn::Done(_)));
+        assert_eq!(
+            flow.status(&caller, run).await.unwrap().outcome.as_deref(),
+            Some("referred")
+        );
+        for calls in owner.calls.lock().unwrap().values() {
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0], calls[1]);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Booking {
+    sent: std::sync::Mutex<BTreeMap<uuid::Uuid, String>>,
+    calls: std::sync::Mutex<Vec<Mode>>,
+}
+
+#[async_trait]
+impl Owner for Booking {
+    async fn permits(&self, request: &Invocation) -> bool {
+        request.operation == "inspection.book"
+    }
+
+    async fn observe(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        assert!(accepted.is_none());
+        let mut sent = self.sent.lock().unwrap();
+        self.calls.lock().unwrap().push(mode);
+        if mode == Mode::Dispatch {
+            assert!(sent.insert(r.run, r.operation_key.clone()).is_none());
+            return Observation::Unknown;
+        }
+        assert_eq!(sent[&r.run], r.operation_key);
+        match r.call["values"]["applicationRef"].as_str().unwrap() {
+            "absent" => Observation::NoReceipt,
+            "pending" => Observation::Pending,
+            _ => Observation::Confirmed {
+                evidence: json!({"key":r.operation_key,"receipt":"same-booking"}),
+                output: json!({"status":"booked","visit":"visit-1"}),
+                completed_at: None,
+            },
+        }
+    }
+}
+
+async fn booking_fixture(
+    owner: Arc<Booking>,
+    manual: bool,
+) -> (Flow, Principal, tempfile::TempDir) {
+    let source =
+        registry_flow_core::load("../../products/flow/integration/direct_booking").unwrap();
+    let mut files = source.sources().clone();
+    if manual {
+        let bytes = files
+            .get_mut("contracts/providers/partner.inspection.json")
+            .unwrap();
+        let mut export: Value = serde_json::from_slice(bytes).unwrap();
+        let recovery = &mut export["operations"]["book"][0]["recovery"];
+        recovery["method"] = json!("reconcile");
+        recovery["protection"] = json!("none");
+        recovery["settlement"] = json!("manual");
+        recovery["maximumAttempts"] = json!(1);
+        *bytes = serde_json::to_vec(&export).unwrap();
+    }
+    worker_fixture(
+        owner,
+        files,
+        "counter-intake",
+        "inspection.book",
+        Binding {
+            destination: "district".into(),
+            audience: "partner".into(),
+            role: "booking-worker".into(),
+            kind: Kind::Other,
+            owner_expiry: false,
+            maximum_attempts: if manual { 1 } else { 2 },
+            retry_delay_seconds: 1,
+            attempt_timeout_milliseconds: 3000,
+            recovery_seconds: 90,
+            receipt_seconds: 300,
+            business_uniqueness: !manual,
+        },
+    )
+    .await
+}
+
+async fn lose_booking(flow: &Flow, caller: &Principal, key: &str) -> uuid::Uuid {
+    let run = flow
+        .admit(
+            caller,
+            "booking",
+            key,
+            json!({"applicationRef":key,"privateTag":"local-only"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    for i in 1..=2 {
+        assert!(matches!(step(flow, run, i, false).await, Turn::Continue));
+    }
+    run
+}
+
+#[tokio::test]
+async fn late_booking_proof_clears_only_the_matching_expiry_and_never_resends() {
+    let owner = Arc::new(Booking::default());
+    let (flow, caller, _dir) = booking_fixture(owner.clone(), false).await;
+    let ledger = flow.db.protected_session().await.unwrap();
+    for case in ["absent", "pending", "stopped", "booked"] {
+        owner.calls.lock().unwrap().clear();
+        let run = lose_booking(&flow, &caller, case).await;
+        // Move this disposable reservation forward by 100 seconds relative to
+        // the database clock. Its 90s lookup and 300s evidence periods stand.
+        let cutoff: chrono::DateTime<Utc> = ledger.query_one("UPDATE flow_effects SET
+            reserved_at=reserved_at-interval '100 seconds',first_handed_at=first_handed_at-interval '100 seconds',
+            next_check=next_check-interval '100 seconds',recovery_until=recovery_until-interval '100 seconds'
+            WHERE run_id=$1 AND attempts=1 RETURNING recovery_until", &[&run]).await.unwrap().get(0);
+        assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+        assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
+        if case == "stopped" {
+            command(&flow, &caller, run, Action::Cancel).await;
+        }
+        command(&flow, &caller, run, Action::Reconcile).await;
+        assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+        assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+        let next = step(&flow, run, 6, false).await;
+        let row = ledger
+            .query_one(
+                "SELECT attempts,recovery_until,evidence,reason FROM flow_effects WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i16>(0), 1);
+        assert_eq!(row.get::<_, chrono::DateTime<Utc>>(1), cutoff);
+        assert_eq!(
+            *owner.calls.lock().unwrap(),
+            [
+                Mode::Dispatch,
+                if case == "stopped" {
+                    Mode::Close
+                } else {
+                    Mode::Lookup
+                }
+            ]
+        );
+        if matches!(case, "absent" | "pending") {
+            assert_eq!(row.get::<_, &str>(3), "recovery-expired");
+            assert!(matches!(next, Turn::Wait(_)));
+            continue;
+        }
+        assert_eq!(row.get::<_, Value>(2)["receipt"], "same-booking");
+        let checkpoint: registry_flow_core::Execution = serde_json::from_value(
+            ledger
+                .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+                .await
+                .unwrap()
+                .get(0),
+        )
+        .unwrap();
+        assert!(checkpoint.holds.is_empty());
+        assert!(
+            matches!(next, Turn::Finalize),
+            "verified booking remained held"
+        );
+        let done = step(&flow, run, 7, true).await;
+        assert!(matches!(done, Turn::Done(_)));
+        assert_eq!(json!(done), json!(step(&flow, run, 7, true).await));
+        let status = flow.status(&caller, run).await.unwrap();
+        assert_eq!(
+            status.outcome.as_deref(),
+            Some(if case == "stopped" {
+                "cancelled"
+            } else {
+                "booked"
+            })
+        );
+        assert!(status.receipt.is_some());
+    }
+}
+
+#[tokio::test]
+async fn stopped_manual_booking_without_a_close_operation_parks() {
+    let owner = Arc::new(Booking::default());
+    let (flow, caller, _dir) = booking_fixture(owner.clone(), true).await;
+    let run = lose_booking(&flow, &caller, "manual").await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    let mut tick = 3;
+    while tick < 6 && matches!(step(&flow, run, tick, false).await, Turn::Continue) {
+        tick += 1;
+    }
+    assert!(tick < 6);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(
+        step(&flow, run, tick + 1, false).await,
+        Turn::Blocked
+    ));
+    assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);
+    assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
+}

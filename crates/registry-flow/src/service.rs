@@ -641,6 +641,20 @@ impl Flow {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
                             return Err(Error::Conflict);
                         }
+                        if v2 {
+                            let plan = self
+                                .plans
+                                .get(&row.get::<_, Uuid>("activation_id"))
+                                .ok_or(Error::Incompatible)?;
+                            worker::execution::mark_rechecks(
+                                &tx,
+                                run,
+                                plan.as_ref(),
+                                row.get::<_, Option<&str>>("stopping").is_some(),
+                                interrupted_v2,
+                            )
+                            .await?;
+                        }
                         tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
                         started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
                         check_expected_at=NULL,wait_revision=NULL,state='running',reason='reconciling'
