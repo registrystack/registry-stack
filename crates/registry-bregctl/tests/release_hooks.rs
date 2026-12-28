@@ -124,3 +124,48 @@ fn release_hooks_check_explain_generate_and_sample_an_identifier_only_release_ev
         .starts_with("sha256:"));
     assert_eq!(body["data"].as_object().unwrap().len(), 6);
 }
+
+/// A release hook id is unique within its dataset only.
+#[test]
+fn a_hook_id_two_datasets_share_is_answered_with_the_delivery_ids_to_select() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temporary.path()).unwrap();
+    let mut source = model::source(json!([model::url_hook()]));
+    source["statisticalDatasets"]["deaths"] = source["statisticalDatasets"]["births"].clone();
+    source["accessProfiles"]["publisher"]["permissions"]["datasets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"dataset":"deaths","operations":["publish","read-releases"]}));
+    std::fs::write(
+        root.join("registry.yaml"),
+        serde_json::to_vec(&source).unwrap(),
+    )
+    .unwrap();
+    let sample = |event: &str| -> Vec<OsString> {
+        let mut arguments: Vec<OsString> = ["bregctl", "--format", "json", "hook", "sample"]
+            .map(OsString::from)
+            .into();
+        arguments.extend([root.as_os_str().into(), "--event".into(), event.into()]);
+        arguments
+    };
+
+    let mut stdout = Vec::new();
+    let status = registry_bregctl::run_from(sample("release-notice"), &mut stdout, &mut Vec::new());
+    assert_ne!(status, std::process::ExitCode::SUCCESS);
+    let report: Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "hook.sample.event-refused"
+    );
+    let deliveries = [
+        "events.statistics.births.release-notice.webhook",
+        "events.statistics.deaths.release-notice.webhook",
+    ];
+    let message = report["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains(&deliveries.join(", ")), "{message}");
+
+    for (delivery, dataset) in deliveries.into_iter().zip(["births", "deaths"]) {
+        let sampled = run(sample(delivery));
+        assert_eq!(sampled["request"]["body"]["data"]["datasetId"], dataset);
+    }
+}
