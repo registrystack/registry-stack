@@ -27,6 +27,7 @@ mod assertion;
 mod dependencies;
 mod operations;
 mod source;
+pub(crate) use dependencies::require_dependencies;
 use source::{Identity, Source};
 
 #[cfg(test)]
@@ -226,16 +227,15 @@ impl RelyingParty {
             return Err(Error::Denied);
         }
         let identity = self.source.identity(&self.config, r)?;
-        let request = digest(&json!([
-            "evidence/1",
-            self.pin,
-            r.binding_revision,
-            r.operation_key,
-            r.protected["occurrence"],
-            r.call,
-            identity.origin_key,
-            identity.filing
-        ]))?;
+        let request = dependencies::request_digest(
+            &self.pin,
+            &r.binding_revision,
+            &r.operation_key,
+            &r.protected["occurrence"],
+            &r.call,
+            &identity.origin_key,
+            &identity.filing,
+        )?;
         let prepared = json!({"requestDigest":request});
         if r.protected.get("prepared").is_some_and(|p| p != &prepared) {
             return Err(Error::Denied);

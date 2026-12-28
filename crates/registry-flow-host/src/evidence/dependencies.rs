@@ -1,12 +1,183 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Check original Evidence receipts at the point of use.
 use super::*;
+use registry_flow_core::{Mapping, Occurrence, Plan, Process, Step};
+
+pub(super) fn request_digest(
+    pin: &str,
+    revision: &str,
+    key: &str,
+    occurrence: &Value,
+    call: &Value,
+    origin_key: &str,
+    filing: &str,
+) -> Result<String> {
+    digest(&json!([
+        "evidence/1",
+        pin,
+        revision,
+        key,
+        occurrence,
+        call,
+        origin_key,
+        filing
+    ]))
+}
+
+/// Called on selection::select's projection immediately before dispatch.
+/// Never gate a lookup or closure on the continued validity of a finding.
+pub(crate) fn require_dependencies(
+    plan: &Plan,
+    selected: &Invocation,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if plan.composition.is_none() {
+        return Ok(());
+    }
+    let protected = &selected.protected;
+    let process = protected["procedure"]
+        .as_str()
+        .and_then(|id| plan.processes.get(id))
+        .ok_or(Error::Invalid)?;
+    let consumer = process.steps.get(&selected.step).ok_or(Error::Invalid)?;
+    let op = plan.operation(consumer).ok_or(Error::Invalid)?;
+    for (role, address) in &consumer.roles {
+        let (id, _) = address.split_once('.').ok_or(Error::Invalid)?;
+        if id == "start" && plan.callable(&process.id).is_some() {
+            // The ancestor projection carries a single proof, without
+            // the original register read needed to establish its filing.
+            let ancestor = &protected["ancestorProofs"][role];
+            if ancestor["procedure"]
+                .as_str()
+                .and_then(|p| plan.processes.get(p))
+                .and_then(|p| p.steps.get(ancestor["occurrence"]["step"].as_str()?))
+                .and_then(|s| plan.operation(s))
+                .is_some_and(|o| o.evidence.is_some())
+            {
+                return Err(Error::Invalid);
+            }
+            continue;
+        }
+        let Some(producer) = process.steps.get(id) else {
+            continue;
+        };
+        let Some(source) = plan.operation(producer) else {
+            continue;
+        };
+        let Some(profile) = &source.evidence else {
+            continue;
+        };
+        let prior = &protected["steps"][id];
+        let depends = op.requires.iter().chain(op.origins.values()).any(|origin| {
+            if origin.group.as_str() != role {
+                return false;
+            }
+            let code = origin.code.as_ref().map(LocalId::as_str);
+            match source.activity {
+                Activity::CheckCredentialStatus => code == Some("current"),
+                Activity::CheckEvidence | Activity::RequestPresentation => {
+                    origin.field != "status"
+                        || code == Some("verified")
+                        || code.is_none() && prior["output"]["status"] == "verified"
+                }
+                _ => false,
+            }
+        });
+        if !depends {
+            continue;
+        }
+        let occurrence: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
+        let key = occurrence.key().map_err(|_| Error::Invalid)?;
+        if protected["roles"][role] != *address
+            || protected["occurrenceRoles"][role] != json!([key])
+            || occurrence.run != selected.run.to_string()
+            || occurrence.step != producer.id
+            || prior["procedure"] != process.id
+            || prior["operation"] != producer.reference
+            || prior["bindingRevision"] != selected.binding_revision
+        {
+            return Err(Error::Invalid);
+        }
+        let filing = original_filing(process, producer, profile, selected, prior)?;
+        if source.activity == Activity::CheckCredentialStatus {
+            require_current(prior, &filing, now)?;
+        } else {
+            require_fresh(prior, &filing, now)?;
+        }
+        // A selected prerequisite may be entirely private, or one or more
+        // columns may also have an approved one-to-one call projection.
+        for (input, mapping) in &consumer.inputs {
+            let Mapping::From(path) = mapping else {
+                continue;
+            };
+            if let Some((site, field)) = process.direct_source(path).and_then(|p| p.split_once('.'))
+            {
+                if site == id && selected.call["values"].get(input) != prior["output"].get(field) {
+                    return Err(Error::Invalid);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn original_filing(
+    process: &Process,
+    producer: &Step,
+    profile: &Evidence,
+    selected: &Invocation,
+    prior: &Value,
+) -> Result<String> {
+    let [filing, applicant, ..] = producer.evidence_sources() else {
+        return Err(Error::Invalid);
+    };
+    let (site, field) = filing.split_once('.').ok_or(Error::Invalid)?;
+    let read = process.steps.get(site).ok_or(Error::Invalid)?;
+    let source = &selected.protected["steps"][site];
+    let read_key = source["operationKey"].as_str().ok_or(Error::Invalid)?;
+    // The register's filingDigest pins its descriptor. The identity of this
+    // filing is the digest of its actual authenticated submission instead.
+    let submitted = &source["evidence"]["submission"];
+    let original = digest(submitted)?;
+    if producer.roles.get(profile.source.as_str()) != Some(filing)
+        || field != profile.filing.as_str()
+        || applicant != &format!("{site}.{}", profile.applicant)
+        || source["operation"] != read.reference
+        || source["bindingRevision"] != selected.binding_revision
+        || source["procedure"] != process.id
+        || source["occurrence"]["step"] != site
+        || source["occurrence"]["run"] != prior["occurrence"]["run"]
+        || source["occurrence"]["scope"] != prior["occurrence"]["scope"]
+        || Digest::new(read_key).is_err()
+        || source["evidence"]["historical"] != false
+        || !submitted["initiator"].is_object()
+        || !submitted["subject"].is_object()
+        || source["output"][field] != original
+        || source["output"][profile.applicant.as_str()] != digest(&submitted["initiator"])?
+    {
+        return Err(Error::Invalid);
+    }
+    let proof = &prior["evidence"];
+    let request = request_digest(
+        proof["profileDigest"].as_str().ok_or(Error::Invalid)?,
+        &selected.binding_revision,
+        prior["operationKey"].as_str().ok_or(Error::Invalid)?,
+        &prior["occurrence"],
+        &json!({"step":producer.id,"operation":producer.reference,"evidence":profile.profile,"values":{}}),
+        read_key,
+        &original,
+    )?;
+    if proof["requestDigest"] != request {
+        return Err(Error::Invalid);
+    }
+    Ok(original)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeDelta;
-    use registry_flow_core::{load_sources, Plan, Stimulus};
+    use registry_flow_core::{load_sources, Stimulus};
     use uuid::Uuid;
 
     // Both the action and the verifier refer to the submitted record. Only
