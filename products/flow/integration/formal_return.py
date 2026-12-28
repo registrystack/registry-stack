@@ -474,6 +474,15 @@ def recover_acceptance(loss, ledger, run, stop, start):
     start()
 
 
+def check_holder(context, display, requester, pin):
+    # The holder is entitled to the original requester reference and the
+    # policy that names the replacement field. The value stays off the form.
+    assert requester and context["requesterReference"] == requester
+    assert context["policyClosure"]["identity"] == pin
+    assert context["context"]["snapshot"] == display
+    delivery.reject_leaks(context, "returnReview", "returnPredecessor", "submitterSubject", delivery.PRIVATE)
+
+
 def claim(owners, host, ledger, admission, queue, person, pin, filed, display, lost):
     def pending():
         status = host.status(admission)
@@ -492,16 +501,15 @@ def claim(owners, host, ledger, admission, queue, person, pin, filed, display, l
                              key="self-" + task["taskId"], revision=task["revision"], expected=(403,))[1]
     assert refusal["code"] == "review.initiator-excluded"
     held = rich_reviews.Held(owners, person, task, pin)
-    assert held.snapshot == display
-    delivery.reject_leaks(held.context, "returnReview", "requesterReference", "replacesRevision", delivery.PRIVATE)
-
     def accepted():
         return ledger.execute(
-            "SELECT acceptance #> '{binding,receipt,accepted}' FROM registry_flow.flow_effects "
+            "SELECT acceptance #> '{binding,receipt,accepted}',request #>> '{protected,requesterReference}' "
+            "FROM registry_flow.flow_effects "
             "WHERE run_id=%s AND kind='review' AND phase='accepted'", (admission["run"],)).fetchall()
 
-    [(receipt,)] = wait_for(accepted, 75)
+    [(receipt, requester)] = wait_for(accepted, 75)
     assert receipt == held.accepted
+    check_holder(held.context, display, requester, pin)
     if lost:
         lost.verified(held.accepted, lost.lookups)
         print("Recovered one acceptance by its original key and digest, with no second submission.", flush=True)

@@ -181,6 +181,19 @@ class FormalReturn(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(AssertionError):
                 verify(other, altered)
 
+    def test_holder_sees_the_same_reference_and_policy_but_only_the_selected_display(self):
+        display = {"category": "professional", "proposedExpiry": "2029-01-31"}
+        pin = {"id": journey.POLICY, "version": "1"}
+        policy = dict(identity=pin, displaySchema={"x-registry-office": {
+            "formalReturn": {"replacementField": "replacesRevision"}}})
+        context = dict(policyClosure=policy, requesterReference="original", context=dict(snapshot=display))
+        journey.check_holder(context, display, "original", pin)
+        for delta in [dict(requesterReference="next"), dict(policyClosure=dict(policy, identity={})),
+                      dict(context=dict(snapshot=dict(display, replacesRevision=2))),
+                      dict(returnReview={"version": 1}), dict(notes=journey.delivery.PRIVATE)]:
+            with self.subTest(field=next(iter(delta))), self.assertRaises(AssertionError):
+                journey.check_holder(dict(context, **delta), display, "original", pin)
+
     def test_return_is_not_an_approval_even_for_the_original_filing(self):
         result = dict(status=journey.RETURN, completedAt="2026-01-01T10:00:00Z", outcome="revise",
                       publicReason=journey.REASON, resultId="result")
