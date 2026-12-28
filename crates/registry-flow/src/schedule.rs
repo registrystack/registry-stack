@@ -399,6 +399,9 @@ pub(crate) async fn sweep(flow: &Flow) -> Result<()> {
     Ok(())
 }
 
+mod history;
+pub use history::{History, HistorySlot};
+
 #[cfg(all(test, feature = "postgres-test"))]
 mod postgres;
 #[cfg(test)]
