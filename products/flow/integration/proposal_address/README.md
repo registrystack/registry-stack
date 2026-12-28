@@ -10,8 +10,9 @@ python3 -m unittest -v test_proposal_address
 python3 proposal_address.py --bin-dir ../../../target/debug --flow-bin-dir ../../../target/debug
 ```
 
-Use `--case automatic`, `--case manual` or `--case read-only` for one run.
-With one case, `--expected-digest sha256:…` requires an exact package pin.
+The default runs all three installed paths. For one run, select a case
+from the table with `--case`. Add `--expected-digest "$PACKAGE_DIGEST"`
+to require the exact approved package for that case.
 The driver checks the project with `flow check`, builds it, verifies the plan,
 rejects an incorrect plan approval and activates the checked package. It
 uses a fresh TLS database and restarts the installed host on that same plan.
@@ -33,8 +34,11 @@ Only the resident can answer this party-scoped ask. The driver checks that
 another resident and an unrelated ask ID leave the original revision and
 ask untouched. Flow uses service identities throughout.
 
-The receiver keeps the actual applied event away from Flow. The installed
-process must observe settlement through BReg before notifying the resident.
+The receiver withholds the applied event from Flow. The installed
+process must observe `applied` through BReg before notifying the resident.
+In the manual case, check the executor's Apply receipt separately from
+that final observation. In the read-only case, the observer sees `pending`
+even when BReg offers the clerk an Apply link.
 The driver checks a single application, record revision, answer, review,
 Messaging receipt and SMS at the development gateway. Replay after restart
 must preserve the activation, binding revision, package, operation keys and

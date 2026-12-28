@@ -84,7 +84,7 @@ flow test "$fees" --trace --format json
 Follow [Configure a question for an office](owner-exports.md) to start with
 native register and office definitions, change the policy version, review
 the exported operations and run the exact package through a local host.
-The [activity guide](activities.md) covers the original owner operations.
+Use the [activity guide](activities.md) to check inputs and interpret owner results.
 For v1alpha2, check the [installation](generated/installation/installation.v1alpha2.schema.json)
 against the exact export, settings, role and handler. A declared activity
 alone enables no access. Compare the operator's snapshot with
@@ -95,13 +95,14 @@ can ask one file question and two site questions together. An
 - The operator can disable local scripts with `allowLocalScripts: false`.
   Only the worker starts an enabled schedule. Give a caller a separate
   manual start.
-- Casework decides on the exact findings. Only an explicit formal return
-  policy enables `changes-requested`. Messaging sends public corrections
+- Casework decides on the exact findings. Only an explicit
+  [formal return](activities.md#return-a-filing-for-correction) policy enables
+  `changes-requested`. Messaging sends public corrections
   to the verified initiator. A corrected filing needs a signed link to its
   predecessor and a new decision.
-- BReg authorizes each Proposal command. A wait observes one submission
-  version. A wake proves no outcome and a submission receipt proves no
-  application. The [enquiry](integration/proposals.md) only reads the Proposal.
+- BReg authorizes each Proposal command. Compare the read-only
+  [enquiry](integration/proposals.md) with the [reviewed address change](integration/proposal_address/README.md).
+  The latter waits for BReg to confirm application before notifying the resident.
 - Evidence checks use a pinned issuer, audience, purpose, filing and
   applicant. A verified false answer differs from `not-established`.
   Presentation, credential offer and status checks require their own
@@ -158,7 +159,10 @@ An elapsed local timer alone cannot establish expiry.
 Use the same disposable setup and binaries as above. For the grouped
 renewal, compare reversed completion with changed membership. The latter
 must block with `condition-refused` and leave the licence unchanged.
-The formal return exercise checks escalation and refusal of a third return.
+For a formal return, `--scenario first` ends after one correction notice
+without changing the licence. `--scenario successor` follows the corrected
+filing through a fresh approval. `--scenario exhausted` checks two notices,
+escalation, refusal of a third return and one guarded licence update.
 The upgrade keeps an earlier signed filing open across activation.
 
 ```sh
@@ -179,8 +183,10 @@ Each launcher describes its prerequisites in `--help`.
 | --- | --- | --- |
 | [nested_runs.py](integration/nested_runs.py) | Use `--offline` for exports and packaging only | After restart the review keeps its original display despite reordered records. |
 | [calendar_runs.py](integration/calendar_runs.py) | `--expiry-clock "$LIBFAKETIME"` with trusted libfaketime | An on-time slot starts once. A late slot is skipped. |
+| [proposal_address.py](integration/proposal_address/README.md) | Run all three cases or select `--case automatic`, `--case manual` or `--case read-only` | One reviewed change and one delivered notice survive restart and signed replay. |
+| [evidence_journey.py](integration/evidence_journey/README.md) | Prepare the Evidence binaries and test participant, then use `--case check` or `--case wallet` | Distinguish verified false, absence and an outage. Recover the original wallet receipt across restart. |
 | [adapter_booking.py](integration/adapter_booking.py) | `--adapter-bin-dir "$ADAPTER_BIN"` | Compare a confirmed booking and an unavailable slot. |
-| [http_requests.py](integration/http_requests.py) | Set `FLOW_TEST_EXTERNAL_IP` to an existing private, non-loopback IPv4 address | Disabled HTTP fails planning. A lost manual write reply must not trigger a replacement send. |
+| [http_requests.py](integration/http_requests.py) | Set `FLOW_TEST_EXTERNAL_IP` to an existing private, non-loopback IPv4 address on this test machine | Disabled [direct HTTP](activities.md#make-a-project-defined-http-request) fails planning. A lost manual write reply requires investigation and never triggers a replacement send. |
 | [function_runs.py](integration/function_runs.py) | Prepare the Node 24 SDK and example dependencies | Compare a rounded amount with refusal of a changed bundle pin. |
 
 ## Operate a development host
@@ -192,6 +198,8 @@ Start with the [runtime guide](../../crates/registry-flow/README.md),
 the [v1alpha1 installation schema](generated/installation/installation.v1alpha1.schema.json)
 and the [disposable host example](integration/hosted.py).
 
+### Carry signed filings across an upgrade
+
 Before replacing an earlier preview, [check for breaking changes](CHANGELOG.md#unreleased).
 If the new host cannot load the prior package or reproduce its bindings,
 pause new admissions, finish open runs and reconcile outstanding deliveries
@@ -200,12 +208,9 @@ Verify the rebuilt package and the updated installation separately, then
 follow the [upgrade procedure](../../crates/registry-flow/README.md#upgrading-an-installation).
 Stop all writers and prevent restarts before running migrations.
 
-### Carry signed filings across an upgrade
-
-Follow the [upgrade procedure](../../crates/registry-flow/README.md#upgrading-an-installation).
-Pause admissions and automatic restarts, stop all writers and close their
-database sessions. Back up both schemas together. Retain the original
-packages, provider exports, signed event bindings, runtime files and audit
+Pause admissions and close all writer sessions before backing up both
+schemas together. Retain the original packages, provider exports,
+signed event bindings, runtime files and audit
 keys. Never run two writable copies of a restored ledger.
 
 Use absolute paths. In this example `current` and `prior` point to the
@@ -272,6 +277,52 @@ flow-host --posture development --installation "$current/installation.yaml" \
   For other work already sent, wait for owner evidence (`prevented`,
   `closed` or `committed`). Check the actual outcome even for `committed`.
   Stopping cannot reverse an effect or recall data.
+
+### Close an unverified write
+
+Use `close-unverified` only for an unresolved v1alpha2 `http-request` or
+`call-external` write configured with `method: reconcile`, `protection: none`,
+`settlement: manual` and `maximumAttempts: 1`. The host checks that the
+request was handed off once, the recovery cutoff and dispatch lease have
+passed, and there is no acceptance, owner proof or conflicting evidence.
+An upgrade hold must be resolved first.
+
+Use a service token with `read-all` to inspect the run. The officer needs
+run visibility, `reconcile` permission and the exact `reconciliationRole`
+on the operation grant in both the original and current installations.
+In the HTTP exercise the role is `flow-operator`. The dispatch role alone
+cannot close the request. Use the officer's token for the command below.
+
+Record the investigation separately. Set `EVIDENCE_DIGEST` to `sha256:`
+followed by the 64 lowercase hexadecimal digits of its SHA-256 digest.
+Copy the opaque key from `occurrences.details` into `OCCURRENCE` and the
+current run revision into `REVISION`. Choose a fresh UUID for `COMMAND_ID`.
+The host reads the action and report as JSON on standard input.
+
+```sh
+flow-host --posture development --installation "$current/installation.yaml" \
+  --runtime "$current/runtime.yaml" call --token-ref secret:env/FLOW_TOKEN command "$RUN_ID" <<EOF
+{
+  "commandId": "$COMMAND_ID",
+  "expectedRevision": $REVISION,
+  "action": "close-unverified",
+  "reasonCode": "incident",
+  "report": {
+    "occurrence": "$OCCURRENCE",
+    "evidenceDigest": "$EVIDENCE_DIGEST",
+    "reportedDisposition": "unknown"
+  }
+}
+EOF
+```
+
+The officer can report `unknown`, `committed` or `not-committed`. All three
+record an `unverified` disposition and initiate a stop. The report supplies
+no owner receipt or business result. After an uncertain command reply,
+repeat the identical command as the same caller. On a definite revision
+conflict, read status again and verify the same unresolved occurrence
+before issuing a new command. Wait for other outstanding work to settle.
+The HTTP exercise ends with state `cancelled` and outcome `closed-unverified`.
 
 ## Check the build
 
