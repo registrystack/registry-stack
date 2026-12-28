@@ -382,7 +382,7 @@ impl Plan {
             claims,
             |product| targets.get(product).copied(),
         )
-        .map_err(|_| absent())?;
+        .map_err(|_private_role_resolution| absent())?;
         if authority.actor_kind != ActorKind::Service
             || !authority.products.keys().eq(targets.keys())
         {
@@ -396,8 +396,8 @@ impl Plan {
     pub fn check_roles(&self, roles: &ServiceRoles) -> Checked<()> {
         for p in self.processes.values() {
             let role = |id: &LocalId| {
-                let assignment =
-                    assign_roles(roles, &[id.to_string()]).map_err(|_| missing(&p.id))?;
+                let assignment = assign_roles(roles, &[id.to_string()])
+                    .map_err(|_private_role_assignment| missing(&p.id))?;
                 if assignment.actor_kind != ActorKind::Service {
                     return Err(missing(&p.id));
                 }
@@ -1109,7 +1109,7 @@ fn branches(p: &Process, step: &Step, state: &Fields) -> Checked<Branches> {
                 tested = Some(&c.field);
                 remaining.extend(f.codes.iter().cloned());
             }
-            let code = LocalId::new(&c.code).map_err(|_| fail())?;
+            let code = LocalId::new(&c.code).map_err(|_invalid_case_code| fail())?;
             if tested != Some(&c.field) || !remaining.remove(&code) {
                 return Err(fail());
             }

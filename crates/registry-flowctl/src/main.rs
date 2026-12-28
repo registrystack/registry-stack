@@ -38,11 +38,11 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
             let p = load_sources(files)?;
             let errors = p.test().diagnostics;
             if errors.is_empty() {
-                p.save_sources(&directory).map_err(|_| {
+                p.save_sources(&directory).map_err(|error| {
                     vec![Finding::error(
                         "flow.init.destination",
                         "",
-                        "The destination could not be created.",
+                        format!("The destination could not be created ({}).", error.kind()),
                         "Choose a new or empty writable directory.",
                     )
                     .into()]
@@ -204,7 +204,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) if !json_output || e.kind() == ErrorKind::DisplayVersion => e.exit(),
-        Err(_) => {
+        Err(_may_quote_argument) => {
             return output(
                 true,
                 "flow",

@@ -37,6 +37,21 @@ fn edit(dir: &Path, file: &str, before: &str, after: &str) {
 }
 
 #[test]
+fn init_reports_the_io_kind_without_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = "private-destination";
+    fs::write(dir.path().join(destination), b"existing").unwrap();
+    let result = report(dir.path(), &["init", destination], 1);
+    let finding = &result["diagnostics"][0];
+    assert_eq!(finding["code"], "flow.init.destination");
+    assert!(finding["message"]
+        .as_str()
+        .unwrap()
+        .contains(&std::io::ErrorKind::AlreadyExists.to_string()));
+    assert!(!result.to_string().contains(destination));
+}
+
+#[test]
 fn project_reader_diagnostics_have_standard_members_and_related_paths() {
     let dir = starter("quote");
     edit(

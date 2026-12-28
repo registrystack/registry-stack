@@ -111,7 +111,7 @@ impl Plan {
                 depth: 8,
             },
         )
-        .map_err(|_| fail())?;
+        .map_err(|_may_quote_start_input| fail())?;
         validate(&p.input, &input, &p.start)?;
         Ok(input)
     }

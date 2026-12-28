@@ -84,9 +84,30 @@ fn file_error(file: &str) -> Diagnostic {
     problem("project.file","","The project contains an unreadable, missing, unreferenced or unsafe file.","Use regular files inside the project with their declared names and remove unrelated files.").at(file)
 }
 
+fn project_io(error: std::io::Error) -> Errors {
+    vec![problem(
+        "project.file",
+        "",
+        &format!("Cannot read the project ({}).", error.kind()),
+        "Check that the project directory exists and that you can read its files.",
+    )
+    .at(ROOT)]
+}
+
+#[test]
+fn missing_root_reports_the_io_kind_without_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let errors = read_files(&dir.path().join("private-source"), false).unwrap_err();
+    assert_eq!(errors[0].code, "flow.project.file");
+    assert!(errors[0]
+        .message
+        .contains(&std::io::ErrorKind::NotFound.to_string()));
+    assert!(!errors[0].message.contains("private-source"));
+}
+
 pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, Errors> {
     let error = || vec![file_error(ROOT)];
-    if !fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+    if !fs::symlink_metadata(root).map_err(project_io)?.is_dir() {
         return Err(error());
     }
     let mut files = Index::new();
@@ -95,19 +116,19 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
     let mut entries = 0;
     let mut non_regular = false;
     while let Some(dir) = todo.pop() {
-        for e in fs::read_dir(dir).map_err(|_| error())? {
+        for e in fs::read_dir(dir).map_err(project_io)? {
             entries += 1;
             if entries > 512 {
                 return Err(error());
             }
-            let e = e.map_err(|_| error())?;
+            let e = e.map_err(project_io)?;
             let path = e.path();
             let relative = path.strip_prefix(root).unwrap();
             let name = relative.to_str().ok_or_else(error)?;
             if relative.components().count() > 3 || name.len() > 256 || name.contains('\\') {
                 return Err(error());
             }
-            let ty = e.file_type().map_err(|_| error())?;
+            let ty = e.file_type().map_err(project_io)?;
             if ty.is_dir() {
                 todo.push(path);
                 continue;
@@ -132,7 +153,7 @@ pub(crate) fn read_files(root: &Path, package: bool) -> Result<Index<Vec<u8>>, E
             };
             fs::File::open(&path)
                 .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut data))
-                .map_err(|_| error())?;
+                .map_err(project_io)?;
             if data.len() > limit {
                 return Err(vec![Diagnostic::from(
                     registry_platform_yaml::Diagnostic::error(
@@ -177,7 +198,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Project, Errors> {
             }
             errors
         })?;
-    project.source_root = Some(root.canonicalize().map_err(|_| vec![file_error(ROOT)])?);
+    project.source_root = Some(root.canonicalize().map_err(project_io)?);
     Ok(project)
 }
 
@@ -205,7 +226,7 @@ pub(crate) fn decode<T: DeserializeOwned>(
                 depth: 128,
             },
         )
-        .map_err(|_| {
+        .map_err(|_may_quote_project_json| {
             vec![problem(
                 "project.json",
                 "",
