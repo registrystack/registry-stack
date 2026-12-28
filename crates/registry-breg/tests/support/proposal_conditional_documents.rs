@@ -774,7 +774,7 @@ async fn one_committed_submission_after_conditional_upload_and_retry() {
     let fixture = client_http::ClientFixture::start_with_services(
         registry,
         claims("author", "zone-a"),
-        8,
+        super::postgres_harness::TestDatabase::create(8).await,
         registry_breg::attachment_storage::AttachmentStorage::Database,
         Some(destinations.clone()),
         |service| service,

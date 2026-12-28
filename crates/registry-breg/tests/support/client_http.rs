@@ -108,9 +108,14 @@ impl ClientFixture {
     ) -> Self {
         let mutation_storage = storage.clone();
         let database = TestDatabase::create(8).await;
-        Self::start_with_services(registry, claims, database, storage, None, move |mutations| {
-            configure(mutations.with_attachment_storage(mutation_storage))
-        })
+        Self::start_with_services(
+            registry,
+            claims,
+            database,
+            storage,
+            None,
+            move |mutations| configure(mutations.with_attachment_storage(mutation_storage)),
+        )
         .await
     }
 
