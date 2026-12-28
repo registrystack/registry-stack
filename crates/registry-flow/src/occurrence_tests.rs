@@ -194,6 +194,7 @@ fn waiting_plan() -> InstalledPlan {
             })
             .collect(),
         bindings: BTreeMap::new(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     };
     InstalledPlan::verify(&package, &digest, deployment).unwrap()
@@ -463,6 +464,7 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
             source.plan.provider_digests["office"].clone(),
         )]),
         bindings: BTreeMap::new(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     };
     assert!(matches!(

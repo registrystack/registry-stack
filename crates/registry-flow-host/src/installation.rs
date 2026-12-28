@@ -31,12 +31,21 @@ pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
 pub struct Installation {
     pub capability_version: Option<BoundedU32<2, 2>>,
     pub work_limits: Option<WorkLimits>,
+    #[serde(default)]
+    pub schedules: BTreeMap<LocalId, ScheduleGrant>,
     pub secret_providers: cfg::SecretProvidersConfig,
     pub providers: BTreeMap<LocalId, Provider>,
     pub hooks: BTreeMap<LocalId, Hook>,
     pub permit: Option<Permit>,
     pub documents: Option<Documents>,
     pub publication: Option<Publication>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ScheduleGrant {
+    pub state: registry_flow::schedule::State,
 }
 
 #[derive(Deserialize)]

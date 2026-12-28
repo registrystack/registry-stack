@@ -95,6 +95,7 @@ pub struct Providers {
     /// Trusted capability digests keyed by provider identity.
     pub digests: BTreeMap<String, String>,
     pub hooks: BTreeMap<String, HookSource>,
+    pub schedules: BTreeMap<String, crate::schedule::State>,
     pub revision: String,
 }
 
@@ -105,6 +106,7 @@ impl Providers {
             bindings: BTreeMap::new(),
             digests: BTreeMap::new(),
             hooks: BTreeMap::new(),
+            schedules: BTreeMap::new(),
             revision: "standalone-v1".into(),
         }
     }
@@ -225,6 +227,7 @@ impl Runtime {
                 policy_revision,
                 bindings: providers.bindings,
                 providers: providers.digests,
+                schedules: providers.schedules,
                 event_sources: providers
                     .hooks
                     .iter()
@@ -307,6 +310,9 @@ impl Runtime {
             "eventTriggers":self.hooks.keys().collect::<Vec<_>>() });
         let plan = self.plan.checked();
         if let Some(c) = &plan.composition {
+            if !self.plan.schedules.is_empty() {
+                report["schedules"] = json!({"state":self.plan.schedules,"definitions":c.schedules,"rulesRevision":c.schedule_rules_revision});
+            }
             report["requirements"] = json!(c.requirements);
             report["definitions"] = json!(c.definitions);
             report["effectiveLimits"] = json!(registry_flow_core::Bounds::LIMITS);

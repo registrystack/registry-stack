@@ -24,6 +24,8 @@ pub struct Deployment {
     pub bindings: BTreeMap<String, Binding>,
     pub providers: BTreeMap<String, String>,
     pub event_sources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub schedules: BTreeMap<String, crate::schedule::State>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +55,7 @@ pub struct InstalledPlan {
     package: Package,
     checked: core::Plan,
     event_sources: BTreeMap<String, String>,
+    pub(crate) schedules: BTreeMap<String, crate::schedule::State>,
 }
 
 // Offline diagnostics can contain project paths and example witnesses.
@@ -167,6 +170,20 @@ impl InstalledPlan {
             || deployment.providers.len() != plan.provider_digests.len()
         {
             return Err(Error::Incompatible);
+        }
+        let calendars: BTreeSet<_> = plan
+            .composition
+            .iter()
+            .flat_map(|c| c.schedules.values().map(|s| s.id.as_str()))
+            .collect();
+        if calendars
+            .iter()
+            .any(|id| !deployment.schedules.contains_key(*id))
+            || deployment.schedules.iter().any(|(id, state)| {
+                *state != crate::schedule::State::Retired && !calendars.contains(id.as_str())
+            })
+        {
+            return Err(Error::Denied);
         }
         let mut exclusive = BTreeSet::new();
         let mut actions = BTreeMap::new();
@@ -292,6 +309,7 @@ impl InstalledPlan {
             },
             checked: project.plan,
             event_sources: deployment.event_sources,
+            schedules: deployment.schedules,
         })
     }
 }

@@ -16,6 +16,7 @@ fn installation() -> Deployment {
         roles,
         bindings: BTreeMap::new(),
         providers: BTreeMap::new(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     }
 }

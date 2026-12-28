@@ -263,6 +263,12 @@ impl Site {
             );
         }
         Ok(Providers {
+            schedules: self
+                .config
+                .schedules
+                .iter()
+                .map(|(id, g)| (id.to_string(), g.state))
+                .collect(),
             owner,
             bindings,
             hooks,

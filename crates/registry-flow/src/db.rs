@@ -30,7 +30,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -376,6 +376,10 @@ impl Database {
             tx.batch_execute(include_str!("../migrations/006.sql"))
                 .await?;
         }
+        if schema.applied.len() < 7 {
+            tx.batch_execute(include_str!("../migrations/007.sql"))
+                .await?;
+        }
         for migration in migrations {
             let expected = migration.digest()?;
             if let Some(row) = tx
@@ -590,6 +594,7 @@ impl Database {
         )
         .await?;
         ownership::reserve(&tx, id, &verified, false).await?;
+        crate::schedule::activate(&tx, id, &verified, &verified.schedules).await?;
         tx.execute(
             "INSERT INTO flow_retention
                 (activation_id,payload_seconds,history_seconds,audit_seconds,backup_seconds)

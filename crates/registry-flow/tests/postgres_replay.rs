@@ -53,6 +53,7 @@ fn install(version: &str) -> InstalledPlan {
     let deployment=Deployment{
         roles:serde_json::from_value(json!({"address-notifier":{"actorKind":"service","accessProfiles":{"receiver":["notify"]}}})).unwrap(),
         institution:"test".into(),policy_revision:version.into(),
+        schedules: BTreeMap::new(),
         event_sources:BTreeMap::from([("notify".into(),"test-source".into())]),
         bindings:BTreeMap::from([("receiver.notify".into(),binding)]),
         providers:p.contracts.iter().map(|(alias,c)|(c.provider.clone(),p.provider_digests[alias].clone())).collect()

@@ -91,6 +91,7 @@ pub fn permit(
             .iter()
             .map(|(alias, provider)| (provider.provider.clone(), p.provider_digests[alias].clone()))
             .collect(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     };
     for process in p.processes.values() {

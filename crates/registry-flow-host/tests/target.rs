@@ -128,6 +128,7 @@ impl Fixture {
             roles: self.roles.clone(),
             bindings: BTreeMap::new(),
             providers: BTreeMap::new(),
+            schedules: BTreeMap::new(),
             event_sources: BTreeMap::new(),
         };
         for (alias, provider) in &site.providers {

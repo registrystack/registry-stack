@@ -72,6 +72,7 @@ async fn read_failure_route_requires_exact_budget_and_transient_unavailability()
             project.plan.provider_digests["directory"].clone(),
         )]),
         bindings: BTreeMap::new(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     };
     assert!(matches!(

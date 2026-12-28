@@ -608,6 +608,7 @@ async fn current_plan(db: &Database, root: &Path) -> Flow {
             })
             .collect(),
         bindings: BTreeMap::new(),
+        schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
     };
     let plan = Arc::new(InstalledPlan::verify(destination, &digest, deployment).unwrap());

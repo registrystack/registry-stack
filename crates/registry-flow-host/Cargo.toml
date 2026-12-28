@@ -45,7 +45,7 @@ schemars = { version = "1", optional = true }
 tempfile = "3"
 
 [features]
-schema = ["dep:schemars", "registry-platform-config/schema", "registry-platform-yaml/schema"]
+schema = ["dep:schemars", "registry-flow/schema", "registry-platform-config/schema", "registry-platform-yaml/schema"]
 
 [[bin]]
 name = "flow-host"

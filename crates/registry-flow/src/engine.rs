@@ -300,6 +300,7 @@ impl Engine {
     /// Invoked on startup and once per recovery interval. Only the engine
     /// fires process timers. Missing or overdue work is fenced, never advanced.
     pub async fn sweep(&self) -> Result<Sweep> {
+        crate::schedule::sweep(&self.flow).await?;
         let mut report = Sweep::default();
         let pending = self
             .flow
