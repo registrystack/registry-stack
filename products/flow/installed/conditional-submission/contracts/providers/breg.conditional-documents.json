@@ -1,0 +1,16 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "breg.conditional-documents",
+  "version": "1",
+  "events": {
+    "submitted": {
+      "version": "1",
+      "fields": {
+        "proposalId": {"type": "reference", "basis": "confirmed"},
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+        "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed"}
+      }
+    }
+  }
+}

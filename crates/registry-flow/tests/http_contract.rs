@@ -2,7 +2,7 @@
 
 use axum::http::HeaderMap;
 use chrono::Utc;
-use registry_flow::{decode, verify_event, Error, HookField, HookSource};
+use registry_flow::{decode, verify_event, Error, HookField, HookSource, HookSubject};
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -35,6 +35,7 @@ fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
         headers.insert(name, value.parse().unwrap());
     }
     let mut source = HookSource {
+        subject: HookSubject::Record,
         keys,
         source: "source-a".into(),
         event_type: "record-created".into(),
@@ -51,4 +52,104 @@ fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
     assert!(verify_event(&source, &headers, &[raw.as_slice(), b" "].concat()).is_err());
     source.source = "source-b".into();
     assert!(verify_event(&source, &headers, &raw).is_err());
+}
+
+#[test]
+fn signed_proposals_require_the_selected_action_and_subject() {
+    let now = Utc::now();
+    let time = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let id = "00000000-0000-4000-8000-000000000002";
+    let envelope = json!({"id":id,"type":"proposal.submitted","source":"source-a","time":time,
+        "subject":{"proposalReference":"/v1/proposals/00000000-0000-4000-8000-000000000007","proposalRevision":4},"dataschema":"urn:test",
+        "data":{"proposalId":"00000000-0000-4000-8000-000000000007","revision":4,"actionId":"apply-licence","submissionVersion":1},"causation":{"root":id,"hop":0}});
+    let raw = registry_platform_canonical_json::canonicalize_json(&envelope).unwrap();
+    let keys = DeliveryKeys::new(DeliveryKey::new(&[5; 32]).unwrap(), None).unwrap();
+    let signature = sign(&keys, id, now.timestamp() as u64, &raw).unwrap();
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("webhook-id", id),
+        ("webhook-signature", &signature),
+        ("webhook-timestamp", &now.timestamp().to_string()),
+        ("content-type", "application/json"),
+    ] {
+        headers.insert(name, value.parse().unwrap());
+    }
+    let mut source = HookSource {
+        subject: HookSubject::Record,
+        keys,
+        source: "source-a".into(),
+        event_type: "proposal.submitted".into(),
+        schema: "urn:test".into(),
+        replay_seconds: 120,
+        object_type: "proposal".into(),
+        projection: BTreeMap::from([
+            ("reference".into(), HookField::Reference),
+            ("revision".into(), HookField::Revision),
+        ]),
+    };
+    assert!(matches!(
+        verify_event(&source, &headers, &raw),
+        Err(Error::Denied)
+    ));
+    source.subject = HookSubject::Proposal {
+        action_id: "wrong".into(),
+    };
+    assert!(matches!(
+        verify_event(&source, &headers, &raw),
+        Err(Error::Denied)
+    ));
+    source.subject = HookSubject::Proposal {
+        action_id: "apply-licence".into(),
+    };
+    let event = verify_event(&source, &headers, &raw).unwrap();
+    assert_eq!(
+        event.input,
+        json!({"reference":envelope["subject"]["proposalReference"],"revision":4})
+    );
+    assert_eq!(event.producer.revision, 4);
+    assert_eq!(event.producer.action_id.as_deref(), Some("apply-licence"));
+    for (path, wrong) in [
+        ("/data/revision", json!(3)),
+        (
+            "/data/proposalId",
+            json!("00000000-0000-4000-8000-000000000009"),
+        ),
+        ("/data/submissionVersion", json!(0)),
+        (
+            "/subject",
+            json!({"proposalReference":envelope["subject"]["proposalReference"],"revision":4}),
+        ),
+    ] {
+        let mut changed = envelope.clone();
+        *changed.pointer_mut(path).unwrap() = wrong;
+        let body = registry_platform_canonical_json::canonicalize_json(&changed).unwrap();
+        let signed = sign(&source.keys, id, now.timestamp() as u64, &body).unwrap();
+        headers.insert("webhook-signature", signed.parse().unwrap());
+        assert!(verify_event(&source, &headers, &body).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn document_projection_requires_opaque_contact_and_verified_identity() {
+    let input = json!({"application":"fixture:application-32","name":"Test Applicant",
+        "recipient":"fixture:person-1","contact":"fixture:mobile-1"});
+    let valid: registry_flow::DocumentStart = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(serde_json::to_value(valid).unwrap(), input);
+    for field in ["recipient", "contact"] {
+        for raw in [
+            "+12025550123",
+            "2025550123",
+            "person@example.test",
+            "mailto:person@example.test",
+            "tel:+12025550123",
+            "(202) 555-0123",
+        ] {
+            let mut invalid = input.clone();
+            invalid[field] = json!(raw);
+            assert!(serde_json::from_value::<registry_flow::DocumentStart>(invalid).is_err());
+        }
+    }
+    let mut spoof = input;
+    spoof["caller"] = json!({"issuer":"fake","subject":"fake"});
+    assert!(serde_json::from_value::<registry_flow::DocumentStart>(spoof).is_err());
 }

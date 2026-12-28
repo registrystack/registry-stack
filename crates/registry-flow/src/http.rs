@@ -23,7 +23,6 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use uuid::Uuid;
 
 pub struct Machine {
     pub role: String,
@@ -37,12 +36,26 @@ pub struct Api {
     pub hooks: BTreeMap<String, HookSource>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum HookField {
+    Reference,
     Id,
     Revision,
     Data(String),
 }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HookSubject {
+    Record,
+    Proposal { action_id: String },
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HookSource {
+    pub subject: HookSubject,
+    #[serde(skip)]
     pub keys: DeliveryKeys,
     pub source: String,
     pub event_type: String,
@@ -56,7 +69,7 @@ pub struct Event {
     pub id: String,
     pub input: Value,
     pub reference: Reference,
-    digest: String,
+    pub producer: VerifiedEvent,
 }
 
 /// Verify the supplied bytes, then project only installed fields. An alias
@@ -77,7 +90,31 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
     if e.source != source.source
         || e.event_type != source.event_type
         || e.dataschema != source.schema
-        || !matches!(e.subject, EventSubject::Record { .. })
+        || source.object_type.is_empty()
+        || !match (&source.subject, &e.subject) {
+            (HookSubject::Record, EventSubject::Record { .. }) => true,
+            (
+                HookSubject::Proposal { action_id },
+                EventSubject::Proposal {
+                    proposal_reference,
+                    proposal_revision,
+                },
+            ) => {
+                !action_id.is_empty()
+                    && e.data.get("actionId").and_then(Value::as_str) == Some(action_id)
+                    && e.data.get("revision").and_then(Value::as_i64) == Some(*proposal_revision)
+                    && e.data
+                        .get("submissionVersion")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|v| v > 0)
+                    && e.data
+                        .get("proposalId")
+                        .and_then(Value::as_str)
+                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                        .is_some_and(|id| *proposal_reference == format!("/v1/proposals/{id}"))
+            }
+            _ => false,
+        }
         || !(0..=source.replay_seconds).contains(&age)
         || !e.data.is_object()
         || source.projection.is_empty()
@@ -93,6 +130,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
                 .filter(|v| !v.is_null())
                 .cloned()
                 .ok_or(Error::Invalid)?,
+            HookField::Reference => json!(e.subject.reference()),
             HookField::Id => json!(e.id),
             HookField::Revision => json!(e.subject.revision()),
         };
@@ -103,15 +141,32 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         reference: e.subject.reference().to_owned(),
     };
     Ok(Event {
-        id: e.id,
+        id: e.id.clone(),
         input,
+        producer: VerifiedEvent {
+            source: reference.source.clone(),
+            event_id: e.id.clone(),
+            event_type: e.event_type,
+            schema: e.dataschema,
+            object_type: reference.object_type.clone(),
+            reference: reference.reference.clone(),
+            revision: e.subject.revision(),
+            digest: model::digest(&decode(body)?)?,
+            action_id: match &source.subject {
+                HookSubject::Proposal { action_id } => Some(action_id.clone()),
+                HookSubject::Record => None,
+            },
+        },
         reference,
-        digest: model::digest(&decode(body)?)?,
     })
 }
 
 impl Api {
     async fn caller(&self, headers: &HeaderMap) -> Result<Principal> {
+        Ok(self.authenticate(headers).await?.0)
+    }
+
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<(Principal, VerifiedCaller)> {
         let value = http::single_header(headers, "authorization")
             .map_err(|_| Error::Unauthenticated)?
             .ok_or(Error::Unauthenticated)?;
@@ -146,11 +201,28 @@ impl Api {
         if permissions.is_empty() {
             return Err(Error::Denied);
         }
-        Ok(Principal {
-            subject: model::identity(b"flow-machine-v1", &[issuer, id]),
-            role: machine.role.clone(),
-            permissions,
-        })
+        let subject = token
+            .claims
+            .sub
+            .as_deref()
+            .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+            .ok_or(Error::Denied)?;
+        let actor = if subject == id {
+            model::identity(b"flow-machine-v1", &[issuer, id])
+        } else {
+            model::identity(b"flow-machine-subject-v1", &[issuer, id, subject])
+        };
+        Ok((
+            Principal {
+                subject: actor,
+                role: machine.role.clone(),
+                permissions,
+            },
+            VerifiedCaller {
+                issuer: issuer.to_owned(),
+                subject: subject.to_owned(),
+            },
+        ))
     }
 
     pub fn router(self: Arc<Self>) -> Router {
@@ -218,14 +290,21 @@ async fn start(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Admission>)> {
-    let caller = api.caller(&headers).await?;
+    let (caller, verified) = api.authenticate(&headers).await?;
     let key = http::extract_idempotency_key(&headers).map_err(|_| Error::Malformed)?;
     if api.hooks.contains_key(&trigger) {
         return Err(Error::Denied);
     }
     let result = api
         .flow
-        .admit(&caller, &trigger, key, decode(&body)?, None)
+        .admit_projected(
+            &caller,
+            &trigger,
+            key,
+            decode(&body)?,
+            None,
+            Some(admission::Producer::Machine { caller: verified }),
+        )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
 }
@@ -251,7 +330,7 @@ async fn event(
             &e.id,
             e.input,
             Some(&e.reference),
-            Some(e.digest),
+            Some(admission::Producer::Hook { event: e.producer }),
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
@@ -358,6 +437,7 @@ impl IntoResponse for Error {
             Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         };
         let code = self.to_string();
+        let trace = http::TraceContext::server_created();
         let mut response = http::Problem::new(
             &format!("https://id.registrystack.org/problems/flow/{code}"),
             status.canonical_reason().unwrap_or("Flow request failed"),
@@ -369,8 +449,9 @@ impl IntoResponse for Error {
             "Check current authority, the request contract and the expected revision."
         })
         .with_extra("code", json!(code))
-        .with_extra("traceId", json!(Uuid::new_v4().simple().to_string()))
+        .with_extra("traceId", json!(trace.trace_id.as_str()))
         .into_response();
+        trace.apply(response.headers_mut());
         if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()

@@ -55,6 +55,49 @@
       ],
       "type": "object"
     },
+    "Disclosure": {
+      "additionalProperties": false,
+      "description": "Independent disclosure assertion in an example. Field order is stable\nbecause the checked projection is built from ordered mapping keys.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "operation": {
+          "type": "string"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recipient": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "verifiedInitiator": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "operation",
+        "recipient",
+        "purpose",
+        "settings",
+        "fields",
+        "verifiedInitiator"
+      ],
+      "type": "object"
+    },
     "Expectation": {
       "additionalProperties": false,
       "properties": {
@@ -63,6 +106,15 @@
             "$ref": "#/$defs/Call"
           },
           "type": "array"
+        },
+        "disclosures": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Disclosure"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
         },
         "end": {
           "$ref": "#/$defs/LocalId"

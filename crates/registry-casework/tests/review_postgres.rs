@@ -336,6 +336,7 @@ fn project(version: &str) -> CaseworkProject {
                     settlement: ReviewOutcomeSettlement::Approved,
                     reason_required: false,
                     public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+                    maximum_public_reason_length: None,
                     result_required: false,
                 },
                 ReviewOutcomePolicy {
@@ -344,6 +345,7 @@ fn project(version: &str) -> CaseworkProject {
                     settlement: ReviewOutcomeSettlement::Rejected,
                     reason_required: true,
                     public_reason: registry_casework_core::ReviewPublicReasonRule::Required,
+                    maximum_public_reason_length: None,
                     result_required: true,
                 },
                 ReviewOutcomePolicy {
@@ -352,6 +354,7 @@ fn project(version: &str) -> CaseworkProject {
                     settlement: ReviewOutcomeSettlement::ChangesRequested,
                     reason_required: true,
                     public_reason: registry_casework_core::ReviewPublicReasonRule::Required,
+                    maximum_public_reason_length: None,
                     result_required: true,
                 },
             ],
@@ -428,6 +431,7 @@ fn answer_project(completion: bool) -> CaseworkProject {
         settlement: ReviewOutcomeSettlement::Answered,
         reason_required: false,
         public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+        maximum_public_reason_length: None,
         result_required: true,
     }];
     project.trusted_producers[0].review_policies = vec!["registry-answer".to_owned()];
@@ -4297,6 +4301,7 @@ async fn accountability_receipts_pin_selected_outcomes_through_independent_reten
                 settlement: ReviewOutcomeSettlement::Answered,
                 reason_required: true,
                 public_reason: registry_casework_core::ReviewPublicReasonRule::Optional,
+                maximum_public_reason_length: None,
                 result_required: false,
             })
             .collect();

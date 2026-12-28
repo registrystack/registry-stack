@@ -1,0 +1,370 @@
+{
+  "$defs": {
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "EnvironmentSecretProviderConfig": {
+      "additionalProperties": false,
+      "description": "The environment secret provider. It takes no settings.",
+      "type": "object"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "FileSecretProviderConfig": {
+      "additionalProperties": false,
+      "description": "The file secret provider.",
+      "properties": {
+        "mountPolicy": {
+          "$ref": "#/$defs/SecretMountPolicy",
+          "description": "`compose-native` also accepts a root-owned regular file with one hard\nlink and mode exactly 0444, the shape of a Docker Compose secret mount.\nEvery user in the container can read such a file. Startup and `check`\nreport this explicit production setting. Without it, only the file\nshapes `root` describes are accepted.",
+          "x-registry-explicit-production": [
+            "platform.posture.compose-native-secret-mount"
+          ]
+        },
+        "root": {
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe runtime user with mode 0400 or 0600, or owned by root with no\naccess beyond group read (0440 or 0640) when the runtime is not root.\nA process that declared development loads a file with looser read or\nmode bits and logs a warning. A public document, such as a static JWKS\nor a CA bundle, may also be readable by group and others.",
+          "pattern": "^/",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "type": "object"
+    },
+    "Grant": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptTimeoutMilliseconds": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "tokenRef": {
+          "$ref": "#/$defs/SecretReference"
+        }
+      },
+      "required": [
+        "role",
+        "profile",
+        "tokenRef",
+        "attemptTimeoutMilliseconds"
+      ],
+      "type": "object"
+    },
+    "Hook": {
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eventType": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "hmacSha256KeyRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "objectType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "previousHmacSha256KeyRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projection": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "provider": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "replaySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "schema": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "source": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "provider",
+        "source",
+        "eventType",
+        "schema",
+        "replaySeconds",
+        "objectType",
+        "hmacSha256KeyRef",
+        "projection"
+      ],
+      "type": "object"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Permit": {
+      "additionalProperties": false,
+      "properties": {
+        "initiatorClaim": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "initiatorIssuer": {
+          "$ref": "#/$defs/Url"
+        },
+        "policy": {
+          "$ref": "#/$defs/Policy"
+        },
+        "producerId": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recordRoute": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "producerId",
+        "source",
+        "recordType",
+        "recordRoute",
+        "policy",
+        "initiatorIssuer",
+        "initiatorClaim"
+      ],
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "Provider": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contractRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Url"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "operations": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/Grant"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "provider": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "provider",
+        "contractRef",
+        "expectedDigest"
+      ],
+      "type": "object"
+    },
+    "SecretMountPolicy": {
+      "enum": [
+        "compose-native"
+      ],
+      "type": "string"
+    },
+    "SecretProvidersConfig": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/FileSecretProviderConfig"
+            }
+          },
+          "required": [
+            "file"
+          ]
+        },
+        {
+          "properties": {
+            "environment": {
+              "$ref": "#/$defs/EnvironmentSecretProviderConfig"
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      ],
+      "description": "The secret providers a runtime enables. A reference is resolved only by a\nprovider declared here: `secret:file/name` under `file.root`, and\n`secret:env/NAME` only when `environment: {}` is present.",
+      "properties": {
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSecretProviderConfig",
+          "description": "Enables `secret:env/NAME` references, read from the process\nenvironment. Declared as an empty mapping: `environment: {}`."
+        },
+        "file": {
+          "$ref": "#/$defs/FileSecretProviderConfig",
+          "description": "Enables `secret:file/name` references, read from files under `root`."
+        }
+      },
+      "type": "object"
+    },
+    "SecretReference": {
+      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
+      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
+      "type": "string"
+    },
+    "Url": {
+      "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/flow/installation/v1alpha1",
+      "type": "string"
+    },
+    "hooks": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/Hook"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "const": "FlowInstallation",
+      "type": "string"
+    },
+    "permit": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Permit"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "providers": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/Provider"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "secretProviders": {
+      "$ref": "#/$defs/SecretProvidersConfig"
+    }
+  },
+  "required": [
+    "secretProviders",
+    "providers",
+    "hooks",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "Installation",
+  "type": "object"
+}

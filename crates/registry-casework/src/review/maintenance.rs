@@ -28,7 +28,11 @@ impl CaseworkService {
         if !self.store.audit_ready().await {
             return Err(StoreError::AuditUnavailable.into());
         }
-        let expired = self.store.expire_due_review_asks(maximum, stop).await?;
+        let mut expired = self.store.expire_due_reviews(maximum, stop).await?;
+        if stop.requested() {
+            return Ok(expired);
+        }
+        expired += self.store.expire_due_review_asks(maximum, stop).await?;
         if stop.requested() {
             return Ok(expired);
         }

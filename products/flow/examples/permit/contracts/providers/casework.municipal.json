@@ -2,7 +2,7 @@
   "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
-  "version": "1",
+  "version": "2",
   "operations": {
     "review": [
       {
@@ -55,7 +55,9 @@
           },
           "publicReason": {
             "type": "string",
-            "maximumLength": 128,
+            "maximumLength": 2000,
+            "maximumUtf8Bytes": 2000,
+            "nonblankWithoutControls": true,
             "on": [
               "rejected"
             ],

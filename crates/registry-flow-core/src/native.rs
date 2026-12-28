@@ -289,7 +289,44 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
         if contract.provider != provider || contract.version.is_empty() {
             return Err(vec![file_error(&name)]);
         }
-        check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
+        if let Err(d) = check_provider(&contract) {
+            let mut errors = Vec::new();
+            if d.code == "flow.provider.field" {
+                // Refuse the malformed export. When the remaining XML is
+                // readable, point at the actual consuming ports as well.
+                for (id, decl) in &manifest.processes {
+                    let Ok(source) = text(&files, &decl.file) else {
+                        continue;
+                    };
+                    let Ok(p) = xml::process(source, decl) else {
+                        continue;
+                    };
+                    for (step, port) in p.invalid_consumers(&alias, &contract) {
+                        let mut finding = problem(
+                            "mapping.invalid",
+                            &format!("{step}.{port}"),
+                            "The selected provider field has an inconsistent type.",
+                            "Choose a valid source of the required type.",
+                        )
+                        .at(&decl.file);
+                        finding.examples = examples
+                            .iter()
+                            .filter(|(_, e)| &e.process == id)
+                            .map(|(key, _)| key.clone())
+                            .collect();
+                        errors.push(xml::locate(finding, source));
+                        if errors.len() >= 32 {
+                            break;
+                        }
+                    }
+                    if errors.len() >= 32 {
+                        break;
+                    }
+                }
+            }
+            errors.push(d.at(&name));
+            return Err(errors);
+        }
         plan.provider_digests
             .insert(alias.to_string(), sha256_uri(bytes));
         plan.contracts.insert(alias.to_string(), contract);

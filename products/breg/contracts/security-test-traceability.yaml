@@ -429,3 +429,5 @@ traceability:
   - {id: BREG-SEC-346, state: enforced, negativeId: BREG-NEG-346, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: submit_refuses_a_document_the_answers_no_longer_call_for_and_keeps_it}}
   - {id: BREG-SEC-347, state: enforced, negativeId: BREG-NEG-347, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: an_upload_states_exactly_one_type_its_slot_declares}}
   - {id: BREG-SEC-348, state: enforced, negativeId: BREG-NEG-348, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: apply_refuses_a_file_whose_stored_type_is_not_the_submitted_one}}
+  - {id: BREG-SEC-349, state: enforced, negativeId: BREG-NEG-349, negativeTest: {path: crates/registry-breg/tests/immediate_action_compiler.rs, name: submission_values_are_host_owned_and_restricted}}
+  - {id: BREG-SEC-350, state: enforced, negativeId: BREG-NEG-350, negativeTest: {path: crates/registry-breg/tests/support/submitted_revisions.rs, name: an_unbound_review_cannot_authorize_an_immediate_action}}

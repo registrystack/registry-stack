@@ -12,6 +12,7 @@ pub struct Review {
     pub processes: Index<Value>,
     pub contracts: Vec<String>,
     pub examples: Index<Value>,
+    pub expectations: Index<Value>,
     pub copies: Value,
     pub changes: Index<Value>,
 }
@@ -20,6 +21,7 @@ impl Project {
         let mut decisions = Index::new();
         let mut processes = Index::new();
         let mut examples = Index::new();
+        let mut expectations = Index::new();
         let old = previous.test();
         let new = self.test();
         let changed = |a: &Value, b: &Value| json!({"before":a,"after":b});
@@ -70,6 +72,11 @@ impl Project {
             }
         }
         for id in previous.examples.keys().chain(self.examples.keys()) {
+            let before = json!(previous.examples.get(id).map(|e| &e.expect));
+            let after = json!(self.examples.get(id).map(|e| &e.expect));
+            if before != after {
+                expectations.insert(id.clone(), changed(&before, &after));
+            }
             let a = json!(old.examples.get(id));
             let b = json!(new.examples.get(id));
             if a != b || json!(previous.examples.get(id)) != json!(self.examples.get(id)) {
@@ -97,6 +104,7 @@ impl Project {
             processes,
             contracts,
             examples,
+            expectations,
             copies: json!(self.plan.copies),
         }
     }

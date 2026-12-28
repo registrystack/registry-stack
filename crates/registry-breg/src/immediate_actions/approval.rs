@@ -264,47 +264,84 @@ pub(super) fn validate_writers(
         let Some(guard) = &action.approval else {
             continue;
         };
-        let Some(entity) = action.target_uses.iter().find(|item| matches!(&item.source, CompiledActionTargetUseSource::Input {input} if input == &guard.target))
-            .and_then(|item|entities.get(&item.entity_id)) else { continue };
-        for (field, expected) in trusted_fields(guard) {
-            let mut found = false;
-            let mut unsafe_source = entity
-                .access_profiles
-                .values()
-                .any(|permission| permission.writable_fields.contains(field));
-            for writer in actions {
-                if writer.handler.is_some()
-                    && writer.target_uses.iter().any(|usage| {
-                        usage.entity_id == entity.id
-                            && matches!(usage.operation, Operation::Create | Operation::Patch)
-                            && usage.fields.contains(field)
-                    })
+        let Some(entity) = action.target_uses.iter().find(|item| {
+            matches!(&item.source, CompiledActionTargetUseSource::Input { input } if input == &guard.target)
+        }).and_then(|item| entities.get(&item.entity_id)) else {
+            continue;
+        };
+        if !trusted_writers(actions, entity, guard) {
+            errors.push(Diagnostic::error(
+                "breg.action.approval-invalid",
+                format!("actions[{}].commitGuards.approval", action.id),
+                "Record the complete initiator together and use only the corresponding system values for the initiator and first filing time",
+            ));
+        }
+    }
+}
+
+fn trusted_writers(
+    actions: &[CompiledAction],
+    entity: &CompiledEntity,
+    guard: &ApprovalGuardSource,
+) -> bool {
+    let trusted = trusted_fields(guard);
+    let mut found = BTreeSet::new();
+    for (field, _) in trusted {
+        if entity
+            .access_profiles
+            .values()
+            .any(|permission| permission.writable_fields.contains(field))
+        {
+            return false;
+        }
+    }
+    for writer in actions {
+        if writer.handler.is_some()
+            && writer.target_uses.iter().any(|usage| {
+                usage.entity_id == entity.id
+                    && matches!(usage.operation, Operation::Create | Operation::Patch)
+                    && trusted
+                        .iter()
+                        .any(|(field, _)| usage.fields.contains(*field))
+            })
+        {
+            return false;
+        }
+        for effect in writer
+            .effects
+            .iter()
+            .filter(|effect| effect.target.entity_id == entity.id)
+        {
+            let mut recorded = BTreeSet::new();
+            for mutation in &effect.mutations {
+                let field = match mutation {
+                    CompiledPlanMutation::Set { field, .. }
+                    | CompiledPlanMutation::Clear { field } => field,
+                };
+                let Some((_, expected)) = trusted.iter().find(|(name, _)| *name == field) else {
+                    continue;
+                };
+                if !matches!(mutation, CompiledPlanMutation::Set { value: CompiledPlanValue::FromSystem {source}, .. } if source == expected)
                 {
-                    unsafe_source = true;
+                    return false;
                 }
-                for effect in writer
-                    .effects
-                    .iter()
-                    .filter(|effect| effect.target.entity_id == entity.id)
-                {
-                    for mutation in &effect.mutations {
-                        match mutation {
-                            CompiledPlanMutation::Set { field: name, value } if name == field => {
-                                found = true;
-                                unsafe_source |= !matches!(value, CompiledPlanValue::FromSystem {source} if *source == expected);
-                            }
-                            CompiledPlanMutation::Clear { field: name } if name == field => {
-                                unsafe_source = true
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                recorded.insert(field);
+                found.insert(field);
             }
-            if !found || unsafe_source {
-                errors.push(Diagnostic::error("breg.action.approval-invalid", format!("actions[{}].commitGuards.approval",action.id),
-                    "The initiator and filing time must be populated exclusively from their corresponding system values"));
+            // A resubmission may preserve first filing time, but may never
+            // combine the issuer of one caller with another caller's subject.
+            if !recorded.is_empty()
+                && [
+                    &guard.initiator.issuer,
+                    &guard.initiator.principal_claim,
+                    &guard.initiator.subject,
+                ]
+                .iter()
+                .any(|field| !recorded.contains(*field))
+            {
+                return false;
             }
         }
     }
+    found.len() == trusted.len()
 }

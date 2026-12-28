@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+mod display;
+
 use clap::{error::ErrorKind, Parser};
 use registry_cli_report::{install_panic_hook, json_requested, Identity, Report};
 use registry_flow_core::{load, load_sources, verify, Diagnostic};
@@ -6,7 +8,10 @@ use registry_flowctl::{command, Action, Cli, Format};
 use registry_platform_buildinfo::DISPLAY_VERSION;
 use registry_platform_yaml::Diagnostic as Finding;
 use serde_json::{json, Value};
-use std::process::ExitCode;
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+};
 
 const ID: Identity = Identity {
     binary: "flow",
@@ -92,32 +97,43 @@ fn output(
         body["kind"] = json!(ID.kind);
         body["diagnostics"] = json!(diagnostics);
         let report = Report::new(&body, DISPLAY_VERSION).expect("flow report");
-        if serde_json::to_writer(std::io::stdout().lock(), &report).is_err() {
+        let mut writer = io::stdout().lock();
+        if serde_json::to_writer(&mut writer, &report).is_err() || writeln!(writer).is_err() {
             return ExitCode::from(3);
         }
-        println!();
-    } else {
-        if let Some(review) = body.get("review") {
-            println!("{}", serde_json::to_string_pretty(review).unwrap())
+    } else if let Err(e) = render(command, &body, &diagnostics) {
+        if e.kind() != io::ErrorKind::BrokenPipe {
+            return ExitCode::from(3);
         }
-        if let Some(examples) = body["examples"].as_object() {
-            for (file, p) in examples {
-                println!(
-                    "{file} (simulated) → {}",
-                    p["end"].as_str().unwrap_or("waiting")
-                )
-            }
-        }
-        if let Some(digest) = body["digest"].as_str() {
-            println!("{digest}")
-        }
-        for d in &diagnostics {
-            eprint!("{}", d.render_human())
-        }
-        println!("{} errors, 0 warnings", diagnostics.len());
     }
     ExitCode::from(exit)
 }
+fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    if command == "inspect" {
+        display::inspect(&mut out, body)?;
+    }
+    if let Some(review) = body.get("review") {
+        display::review(&mut out, review)?;
+    }
+    if let Some(examples) = body["examples"].as_object() {
+        for (file, p) in examples {
+            writeln!(
+                out,
+                "{file} (simulated) → {}",
+                p["end"].as_str().unwrap_or("waiting")
+            )?;
+        }
+    }
+    if let Some(digest) = body["digest"].as_str() {
+        writeln!(out, "{digest}")?;
+    }
+    for d in diagnostics {
+        write!(io::stderr().lock(), "{}", d.render_human())?;
+    }
+    writeln!(out, "{} errors, 0 warnings", diagnostics.len())
+}
+
 fn main() -> ExitCode {
     let json_output = json_requested(std::env::args_os());
     install_panic_hook(ID, json_output);

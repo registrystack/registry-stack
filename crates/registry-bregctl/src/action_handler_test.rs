@@ -420,6 +420,12 @@ fn exact_effects(effects: &[CompiledPlanEffect]) -> Value {
                         let value = match value {
                             CompiledPlanValue::Literal { value } => value.clone(),
                             CompiledPlanValue::FromInput { input } => json!({"fromInput": input}),
+                            CompiledPlanValue::FromSystem { source } => {
+                                json!({"fromSystem": source})
+                            }
+                            CompiledPlanValue::FromInputOrClear { input } => {
+                                json!({"fromInput": input, "onMissing": "clear"})
+                            }
                             CompiledPlanValue::FromEffect { effect, .. } => {
                                 json!({"fromEffect": effect})
                             }

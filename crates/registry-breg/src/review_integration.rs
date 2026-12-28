@@ -125,6 +125,20 @@ impl AcceptedReviewEvidence {
         accepted: &registry_review_client::ReviewRequestAccepted,
         result: &registry_review_client::ReviewResult,
     ) -> Result<Self, CorrelationError> {
+        Self::from_checked_result(authority, accepted, result)
+    }
+
+    pub(crate) fn from_checked_result<
+        S: Copy + Into<registry_review_client::TimedReviewResultStatus>,
+    >(
+        authority: &str,
+        accepted: &registry_review_client::ReviewRequestAccepted,
+        result: &registry_review_client::ReviewResult<S>,
+    ) -> Result<Self, CorrelationError> {
+        let registry_review_client::TimedReviewResultStatus::Review(status) = result.status.into()
+        else {
+            return Err(CorrelationError::Status);
+        };
         let accepted = AcceptedReviewBinding {
             authority: authority.to_owned(),
             request_id: accepted.request_id,
@@ -158,7 +172,7 @@ impl AcceptedReviewEvidence {
                 digest: result.policy.digest.as_str().to_owned(),
             },
             submission_digest: result.submission_digest.as_str().to_owned(),
-            status: match result.status {
+            status: match status {
                 registry_review_client::ReviewResultStatus::Approved => {
                     TerminalReviewStatus::Approved
                 }

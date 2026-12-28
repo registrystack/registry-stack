@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Bind checked calls to the installed register and review producer.
+//! The host verifies the deployment revision, destination, audience and role
+//! against its live registration before entering this adapter.
+
+use crate::PermitInstallation;
+use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig};
+use registry_casework_client::{CaseworkClient, CaseworkClientConfig};
+use registry_flow::{Acceptance, Error, Invocation, Mode, Observation, Owner, Result};
+use registry_platform_httputil::PeerPolicy;
+use serde_json::Value;
+
+mod action;
+mod call;
+mod register;
+mod review;
+mod round;
+use call::Call;
+
+#[cfg(test)]
+mod tests;
+
+pub struct PermitOwner {
+    config: PermitInstallation,
+    read: BaseRegistryClient,
+    issue: BaseRegistryClient,
+    office: CaseworkClient,
+}
+
+impl PermitOwner {
+    pub fn install(config: PermitInstallation) -> Result<Self> {
+        Self::install_with_peer_policy(config, PeerPolicy::RefuseDevelopmentPeer)
+    }
+
+    pub fn install_with_peer_policy(config: PermitInstallation, peer: PeerPolicy) -> Result<Self> {
+        if [
+            &config.read_profile,
+            &config.issue_profile,
+            &config.producer_profile,
+            &config.producer_id,
+            &config.source,
+            &config.record_type,
+            &config.record_route,
+            &config.initiator_issuer,
+            &config.initiator_claim,
+        ]
+        .iter()
+        .any(|value| {
+            value.trim().is_empty() || value.trim() != *value || value.chars().any(char::is_control)
+        }) || config.read_profile == config.issue_profile
+            || config.policy.check().is_err()
+        {
+            return Err(Error::Incompatible);
+        }
+        let register = |token| {
+            BaseRegistryClient::new(
+                BaseRegistryClientConfig::new(config.register_url.clone(), peer)
+                    .with_token_provider(token)
+                    .with_maximum_mutation_retries(0),
+            )
+            .map_err(|_| Error::Incompatible)
+        };
+        Ok(Self {
+            read: register(config.read_token.clone())?,
+            issue: register(config.issue_token.clone())?,
+            office: CaseworkClient::new(
+                CaseworkClientConfig::new(config.office_url.clone(), peer)
+                    .with_maximum_mutation_retries(0),
+            )
+            .map_err(|_| Error::Incompatible)?,
+            config,
+        })
+    }
+
+    pub async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
+        match self.call(request)? {
+            Call::Read(_) => Ok(None),
+            Call::Review(input) => {
+                self.review_submission(request, &input)?;
+                Ok(None)
+            }
+            Call::Issue(input) => self.prepare_action(request, &input).await.map(Some),
+        }
+    }
+
+    async fn attempt(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        match self.call(request)? {
+            Call::Read(input) if accepted.is_none() && mode != Mode::Close => {
+                self.load(request, &input).await
+            }
+            Call::Review(input) => self.observe_review(request, &input, mode, accepted).await,
+            Call::Issue(input) if accepted.is_none() && mode != Mode::Close => {
+                self.observe_action(request, &input, mode).await
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Owner for PermitOwner {
+    async fn permits(&self, request: &Invocation) -> bool {
+        match self.call(request) {
+            Ok(Call::Read(_)) => self.check_read().await.is_ok(),
+            Ok(Call::Review(input)) => {
+                self.review_submission(request, &input).is_ok()
+                    && self.check_policy(request).await.is_ok()
+            }
+            Ok(Call::Issue(input)) => {
+                self.command(request, &input).is_ok() && self.action_binding().await.is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        match self.attempt(request, mode, accepted).await {
+            Ok(observation) => observation,
+            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+            Err(Error::Unavailable) if mode == Mode::Lookup => Observation::Pending,
+            Err(Error::Unavailable) => Observation::Unknown,
+            Err(_) => Observation::Invalid,
+        }
+    }
+}

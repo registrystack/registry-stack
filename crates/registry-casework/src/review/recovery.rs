@@ -162,7 +162,10 @@ async fn cancel_blocked_in(
             "only this runtime configuration blocks the review, because it has no {entries} entry; use the runtime configuration that is serving, or add the entry"
         )));
     }
-    let now = Utc::now();
+    let now = owner_time(transaction).await?;
+    if record.is_due(now) {
+        return Err(CancelBlockedReviewError::Settled);
+    }
     let result = settle_review(
         transaction,
         &record,

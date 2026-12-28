@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Exercises the actual PostgreSQL provider and worker. The plan and owner
-//! here are explicit test fixtures for fault injection, not a product journey.
+//! Run the checked timed permit project on the PostgreSQL provider and
+//! worker. The receiver injects failures around its own durable commit.
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -9,7 +9,6 @@ use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileD
 use registry_platform_posture::Posture;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -17,92 +16,20 @@ use tokio_postgres::NoTls;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-struct Fixture(Package);
+mod support;
 
-impl Fixture {
-    fn new(version: &str) -> Self {
-        let binding = |kind| Binding {
-            destination: "test-office".to_string(),
-            audience: "fixture".to_string(),
-            role: "worker".to_string(),
-            kind,
-            owner_expiry: true,
-            maximum_attempts: 2,
-            retry_delay_seconds: 1,
-            attempt_timeout_milliseconds: 3000,
-            recovery_seconds: 30,
-            receipt_seconds: 60,
-            business_uniqueness: true,
-        };
-        Self(Package {
-            institution: "test".into(),
-            project: "worker".into(),
-            version: version.into(),
-            package_digest: format!("test-{version}"),
-            bytes: version.as_bytes().to_vec(),
-            bindings: BTreeMap::from([
-                ("office.review".into(), binding(Kind::Review)),
-                ("register.action".into(), binding(Kind::Exclusive)),
-            ]),
-        })
-    }
+fn submission(case: &str) -> Value {
+    json!({"recordId":case,"revision":2})
 }
 
-impl Plan for Fixture {
-    fn package(&self) -> &Package {
-        &self.0
-    }
-    fn authorize(&self, trigger: &str, role: &str) -> Result<()> {
-        if trigger != "test" || role != "requester" {
-            return Err(Error::Denied);
-        }
-        Ok(())
-    }
-    fn validate_admission(&self, _: &str, _: &str, input: &Value) -> Result<()> {
-        if input.get("case").and_then(Value::as_str).is_none() {
-            return Err(Error::Invalid);
-        }
-        Ok(())
-    }
-    fn advance(
-        &self,
-        _: &str,
-        input: &Value,
-        replies: &BTreeMap<String, Value>,
-    ) -> Result<Advance> {
-        let case = input["case"].as_str().unwrap();
-        let end = |s: &str| {
-            Ok(Advance::End {
-                outcome: s.to_owned(),
-                output: json!({}),
-            })
-        };
-        if case == "pure" {
-            return end(&self.0.version);
-        }
-        let call = |step: &str, operation: &str, duration| {
-            Ok(Advance::Call(Call {
-                step: step.into(),
-                operation: operation.into(),
-                call: json!({"values":{"case":case}}),
-                protected: json!({"initiator":"protected-only"}),
-                deadline_seconds: duration,
-            }))
-        };
-        let Some(review) = replies.get("review") else {
-            return call("review", "office.review", Some(10));
-        };
-        if review["status"] == "expired" {
-            return end("timed-out");
-        }
-        if review["status"] != "approved" {
-            return Err(Error::Invalid);
-        }
-        if !replies.contains_key("write") {
-            return call("write", "register.action", None);
-        }
-        end("committed")
-    }
+fn scenario(request: &Invocation) -> &str {
+    let field = match request.step.as_str() {
+        "read" => "recordId",
+        "review" => "subject",
+        "issue" => "application",
+        _ => panic!("unexpected operation"),
+    };
+    request.call["values"][field].as_str().unwrap()
 }
 
 #[derive(Default)]
@@ -116,19 +43,48 @@ struct Faults {
     lookups: Vec<String>,
 }
 
-#[derive(Default)]
-struct Receiver(Mutex<Faults>);
+struct Receiver(
+    Mutex<Faults>,
+    Arc<tokio_postgres::Client>,
+    tokio::sync::Notify,
+    tokio::sync::Notify,
+);
+impl Receiver {
+    async fn pause(&self) {
+        self.2.notify_one();
+        self.3.notified().await;
+    }
+}
 
 #[async_trait]
 impl Owner for Receiver {
     async fn permits(&self, r: &Invocation) -> bool {
+        if r.step == "issue" && scenario(r) == "before" {
+            self.pause().await;
+        }
+        // Stop after the owner has committed and both the original
+        // response and the first receipt reply were lost. The next
+        // dispatch is still only a candidate, not yet authorized.
+        if r.step == "issue" && scenario(r) == "ambiguous"
+            && self.1.query_opt("SELECT 1 FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='retryable'", &[&r.operation_key]).await.unwrap().is_some()
+        {
+            self.pause().await;
+        }
         r.destination == "test-office"
-            && r.service_role == "worker"
+            && r.service_role == "permit-worker"
             && !self.0.lock().unwrap().revoked
     }
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
-        if r.operation == "register.action" {
-            assert_eq!(r.protected["steps"]["review"]["operation"], "office.review");
+        if r.operation.ends_with(".action") {
+            let review = &r.protected["steps"]["review"];
+            assert_eq!(review["operation"], "offices.review");
+            assert_eq!(review["output"]["status"], "approved");
+            assert_eq!(review["acceptance"]["binding"], review["evidence"]);
+            assert!(review["acceptance"]["dueAt"].is_string());
+            assert_eq!(
+                review["evidence"]["request"]["expiresAfterSeconds"],
+                2_592_000
+            );
             self.0
                 .lock()
                 .unwrap()
@@ -146,23 +102,69 @@ impl Owner for Receiver {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
+        let case = scenario(r);
+        if r.step == "issue" {
+            if mode == Mode::Dispatch {
+                if case == "after" {
+                    self.pause().await
+                }
+                let prepared=self.1.query_one("SELECT request->'protected'->'prepared' FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='reserved'",&[&r.operation_key]).await.unwrap();
+                assert_eq!(prepared.get::<_, Value>(0), r.protected["prepared"]);
+                self.1
+                    .execute(
+                        "INSERT INTO flow_test_receiver VALUES ($1,$2)",
+                        &[&r.run, &r.operation_key],
+                    )
+                    .await
+                    .unwrap();
+                // Fault injection into this disposable test database only:
+                // the owner has committed and this response will be lost.
+                // Keep valid JSON with an invalid Duroxide event. This
+                // drives the real poison handling path through all retries.
+                if case == "poison" {
+                    assert!(self.1.execute("UPDATE registry_flow_engine.history SET event_data='{}' WHERE instance_id=$1",&[&r.run.to_string()]).await.unwrap()>0);
+                }
+            } else {
+                assert!(self
+                    .1
+                    .query_opt(
+                        "SELECT 1 FROM flow_test_receiver WHERE run_id=$1 AND operation_key=$2",
+                        &[&r.run, &r.operation_key]
+                    )
+                    .await
+                    .unwrap()
+                    .is_some());
+            }
+        }
         let mut f = self.0.lock().unwrap();
-        let case = r.call["values"]["case"].as_str().unwrap();
-        if r.step == "write" {
+        if r.step == "issue" {
             assert_eq!(
                 r.protected["prepared"],
                 json!({"condition": "if-match-original","key":r.operation_key})
             );
         }
         match (r.step.as_str(), mode) {
+            ("read", Mode::Dispatch | Mode::Lookup) => Observation::Confirmed {
+                output: if case == "pure" {
+                    json!({"status":"superseded"})
+                } else {
+                    json!({"status":"current","application":case,"initiator":"protected-only",
+                    "venue":"East Hall","day":"2027-05-04","socialLevel":3})
+                },
+                evidence: json!({"revision":2}),
+                completed_at: None,
+            },
             ("review", Mode::Dispatch) => {
+                assert_eq!(r.deadline_seconds, Some(2_592_000));
+                assert_eq!(r.protected["initiator"], "protected-only");
+                assert_eq!(r.call["values"]["band"], "higher");
                 f.reviews += 1;
                 let created = Utc::now();
                 Observation::Accepted(Acceptance {
-                    binding: json!({"key":r.operation_key}),
+                    binding: json!({"key":r.operation_key,"request":{"request":{"subject":case},"expiresAfterSeconds":2_592_000}}),
                     created_at: created,
-                    due_at: Some(created + chrono::Duration::seconds(10)),
-                    available_until: created + chrono::Duration::seconds(60),
+                    due_at: Some(created + chrono::Duration::days(30)),
+                    available_until: created + chrono::Duration::days(31),
                 })
             }
             ("review", Mode::Close) => {
@@ -189,20 +191,24 @@ impl Owner for Receiver {
                     a.created_at + chrono::Duration::seconds(1)
                 };
                 Observation::Confirmed {
-                    output: json!({"status":"approved"}),
+                    output: json!({"status":"approved","completedAt":at,"receipt":"fixture:approval"}),
                     evidence: a.binding.clone(),
                     completed_at: Some(at),
                 }
             }
-            ("write", Mode::Dispatch) => {
+            ("issue", Mode::Dispatch) => {
                 f.writes.push(r.operation_key.clone());
                 Observation::Unknown
             }
-            ("write", Mode::Lookup) => {
+            ("issue", Mode::Lookup) => {
                 assert!(f.writes.contains(&r.operation_key));
+                let first = !f.lookups.contains(&r.operation_key);
                 f.lookups.push(r.operation_key.clone());
+                if case == "ambiguous" && first {
+                    return Observation::Unknown;
+                }
                 Observation::Confirmed {
-                    output: json!({"status":"committed"}),
+                    output: json!({"status":"committed","permit":r.operation_key}),
                     evidence: json!({"key":r.operation_key}),
                     completed_at: None,
                 }
@@ -215,7 +221,7 @@ impl Owner for Receiver {
 fn principal() -> Principal {
     Principal {
         subject: "synthetic-clerk".into(),
-        role: "requester".into(),
+        role: "source:test-source".into(),
         permissions: vec![
             Permission::ReadOwn,
             Permission::Start,
@@ -258,8 +264,26 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let (inspect, connection) = tokio_postgres::connect(&url, NoTls).await.unwrap();
     tokio::spawn(connection);
     let db = Database::local(&url).await.unwrap();
-    db.migrate().await.unwrap();
-    db.migrate().await.unwrap();
+    const HOST: &[Migration] = &[Migration {
+        id: "test-handoff",
+        sql: "CREATE TABLE flow_test_extension(id uuid)",
+    }];
+    db.migrate_with(HOST).await.unwrap();
+    db.migrate_with(HOST).await.unwrap();
+    db.verify_migrations(HOST).await.unwrap();
+    assert!(db
+        .migrate_with(&[Migration {
+            id: "test-handoff",
+            sql: "SELECT 1"
+        }])
+        .await
+        .is_err());
+    let session = db.protected_session().await.unwrap();
+    session
+        .query("SELECT id FROM flow_test_extension", &[])
+        .await
+        .unwrap();
+    drop(session);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("audit.jsonl");
     let journal = AuditWriter::open(
@@ -271,19 +295,65 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![9; 32]))
         .unwrap()
         .key_hasher();
-    let first = Arc::new(Fixture::new("one"));
-    let receiver = Arc::new(Receiver::default());
-    let p = first.package();
-    let active = db
-        .activate(
-            p,
-            &p.binding_revision().unwrap(),
+    let left =
+        Arc::new(support::permit("1", "event_permits", "permit_issue", "register", false).unwrap());
+    let right = Arc::new(
+        support::permit(
+            "1",
+            "competing_project",
+            "competing_trigger",
+            "other_alias",
+            false,
+        )
+        .unwrap(),
+    );
+    let inspect = Arc::new(inspect);
+    inspect.batch_execute("CREATE TABLE flow_test_receiver(run_id uuid PRIMARY KEY,operation_key text UNIQUE NOT NULL)").await.unwrap();
+    let receiver = Arc::new(Receiver(
+        Default::default(),
+        inspect.clone(),
+        Default::default(),
+        Default::default(),
+    ));
+    // Rehashing a modified package must not confer approval.
+    let mut altered = left.package().clone();
+    altered.bytes.push(b' ');
+    assert!(matches!(
+        db.activate(
+            &altered,
+            &altered.binding_revision().unwrap(),
             "fixture",
             None,
-            "operator",
+            "operator"
         )
-        .await
-        .unwrap();
+        .await,
+        Err(Error::Incompatible)
+    ));
+
+    let l = left.package().binding_revision().unwrap();
+    let r = right.package().binding_revision().unwrap();
+    let (a, b) = tokio::join!(
+        db.activate(left.package(), &l, "fixture", None, "operator"),
+        db.activate(right.package(), &r, "fixture", None, "operator")
+    );
+    let (first, active, old_trigger, rejected) = match (a, b) {
+        (Ok(id), Err(Error::Conflict)) => (left, id, "permit_issue", right),
+        (Err(Error::Conflict), Ok(id)) => (right, id, "competing_trigger", left),
+        _ => panic!("expected one exclusive activation winner"),
+    };
+    // A replacement may move an alias, not change the approved project.
+    assert!(matches!(
+        db.activate(
+            rejected.package(),
+            &rejected.package().binding_revision().unwrap(),
+            "fixture",
+            Some(active),
+            "operator"
+        )
+        .await,
+        Err(Error::Incompatible)
+    ));
+    let project = first.package().project.clone();
     let flow = Flow::open(
         db.clone(),
         "fixture",
@@ -296,26 +366,27 @@ async fn durable_admission_wait_recovery_and_finalization() {
     .await
     .unwrap();
     let user = principal();
-    let input = json!({"case":"hold"});
+    let upgrade = db.clone();
+    let input = submission("hold");
     let reference = Reference {
         source: "test-source".into(),
         object_type: "application".into(),
         reference: "single-exact".into(),
     };
     let run = flow
-        .admit(&user, "test", "one", input.clone(), Some(&reference))
+        .admit(&user, old_trigger, "one", input.clone(), Some(&reference))
         .await
         .unwrap();
     assert_eq!(inspect.query_one("SELECT count(*) FROM registry_flow.flow_outbox WHERE state='pending' AND run_id=$1",
         &[&run.run]).await.unwrap().get::<_,i64>(0),1);
     assert_eq!(
-        flow.admit(&user, "test", "one", input.clone(), Some(&reference))
+        flow.admit(&user, old_trigger, "one", input.clone(), Some(&reference))
             .await
             .unwrap(),
         run
     );
     assert!(matches!(
-        flow.admit(&user, "test", "one", json!({"case":"other"}), None)
+        flow.admit(&user, old_trigger, "one", submission("other"), None)
             .await,
         Err(Error::Conflict)
     ));
@@ -325,7 +396,8 @@ async fn durable_admission_wait_recovery_and_finalization() {
     assert_eq!(flow.lookup(&user, &reference).await.unwrap().len(), 1);
     other.role = "other".into();
     assert!(matches!(
-        flow.admit(&other, "test", "one", input.clone(), None).await,
+        flow.admit(&other, old_trigger, "one", input.clone(), None)
+            .await,
         Err(Error::Denied)
     ));
     let delay = Duration::from_secs(5);
@@ -333,7 +405,8 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let waiting = wait(&flow, &engine, run.run, "waiting").await;
     assert!(waiting.due_at.is_some());
     engine.stop().await.unwrap();
-    let next = Arc::new(Fixture::new("two"));
+    assert_eq!(db.inspect().await.unwrap().open, vec![run.run]);
+    let next = Arc::new(support::permit("2", &project, "replacement", "renamed", false).unwrap());
     let p = next.package();
     assert!(matches!(
         db.activate(p, "substitution", "fixture", Some(active), "operator")
@@ -383,25 +456,48 @@ async fn durable_admission_wait_recovery_and_finalization() {
     .await
     .unwrap();
     assert_eq!(
-        flow.admit(&user, "test", "one", input.clone(), Some(&reference))
+        flow.admit(&user, "replacement", "one", input.clone(), Some(&reference))
             .await
             .unwrap(),
         run
     );
+    let claim = inspect.query_one("SELECT trigger_id,admission_scope,provider,action FROM registry_flow.flow_exclusive_targets WHERE released_at IS NULL",&[]).await.unwrap();
+    assert_eq!(claim.get::<_, String>(0), "replacement");
+    assert_eq!(claim.get::<_, String>(1), old_trigger);
+    assert_eq!(claim.get::<_, String>(2), "breg.events");
+    assert_eq!(claim.get::<_, String>(3), "issue_permit");
+    assert!(matches!(
+        flow.admit(
+            &user,
+            "replacement",
+            "one",
+            submission("changed"),
+            Some(&reference)
+        )
+        .await,
+        Err(Error::Conflict)
+    ));
     let fresh = flow
-        .admit(&user, "test", "two", json!({"case":"pure"}), None)
+        .admit(&user, "replacement", "two", submission("pure"), None)
         .await
         .unwrap();
     let engine = Engine::start(flow.clone(), delay).await.unwrap();
     let result = wait(&flow, &engine, fresh.run, "completed").await;
-    assert_eq!(result.outcome.as_deref(), Some("two"));
+    assert_eq!(result.outcome.as_deref(), Some("application_changed"));
     let withdrawn = flow
-        .admit(&user, "test", "stop", json!({"case":"stop"}), None)
+        .admit(&user, "replacement", "stop", submission("stop"), None)
         .await
         .unwrap();
-    let pending = wait(&flow, &engine, withdrawn.run, "waiting").await;
-    let withdraw = command(Action::Withdraw, &pending);
-    let response = flow.command(&user, withdrawn.run, &withdraw).await.unwrap();
+    let requested = std::time::Instant::now();
+    let (withdraw, response) = loop {
+        let pending = wait(&flow, &engine, withdrawn.run, "waiting").await;
+        let withdraw = command(Action::Withdraw, &pending);
+        match flow.command(&user, withdrawn.run, &withdraw).await {
+            Ok(response) => break (withdraw, response),
+            Err(Error::Conflict) if requested.elapsed() < Duration::from_secs(5) => continue,
+            Err(e) => panic!("withdrawal failed {e}"),
+        }
+    };
     let done = wait(&flow, &engine, withdrawn.run, "cancelled").await;
     assert_eq!(
         flow.command(&user, withdrawn.run, &withdraw)
@@ -417,8 +513,8 @@ async fn durable_admission_wait_recovery_and_finalization() {
         flow.wake(&user, run.run, "hint").await.unwrap();
     }
     let result = wait(&flow, &engine, run.run, "completed").await;
-    assert_eq!(result.version, "one");
-    assert_eq!(result.outcome.as_deref(), Some("committed"));
+    assert_eq!(result.version, "1");
+    assert_eq!(result.outcome.as_deref(), Some("issued"));
     assert_eq!(
         flow.command(&user, run.run, &command(Action::Withdraw, &result))
             .await
@@ -427,7 +523,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         result.receipt
     );
     let late = flow
-        .admit(&user, "test", "late", json!({"case":"late"}), None)
+        .admit(&user, "replacement", "late", submission("late"), None)
         .await
         .unwrap();
     assert_eq!(
@@ -438,7 +534,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         Some("evidence-mismatch")
     );
     let expires = flow
-        .admit(&user, "test", "expires", json!({"case":"expires"}), None)
+        .admit(&user, "replacement", "expires", submission("expires"), None)
         .await
         .unwrap();
     assert_eq!(
@@ -446,7 +542,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .await
             .outcome
             .as_deref(),
-        Some("timed-out")
+        Some("timed_out")
     );
     {
         let f = receiver.0.lock().unwrap();
@@ -458,7 +554,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
     // installation margin must never choose the timer branch.
     receiver.0.lock().unwrap().ready = false;
     let overdue = flow
-        .admit(&user, "test", "overdue", json!({"case":"overdue"}), None)
+        .admit(&user, "replacement", "overdue", submission("overdue"), None)
         .await
         .unwrap();
     let pending = wait(&flow, &engine, overdue.run, "waiting").await;
@@ -490,7 +586,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .await
             .outcome
             .as_deref(),
-        Some("committed")
+        Some("issued")
     );
     assert_eq!(receiver.0.lock().unwrap().reviews, before);
     let fence = inspect
@@ -502,9 +598,248 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .unwrap();
     assert_eq!(fence.get::<_, i64>(0), 2);
     engine.stop().await.unwrap();
+    let engine = Engine::start(flow.clone(), Duration::from_secs(90))
+        .await
+        .unwrap();
+    for (case, end) in [("before", "cancelled"), ("after", "completed")] {
+        let run = flow
+            .admit(&user, "replacement", case, submission(case), None)
+            .await
+            .unwrap();
+        engine.sweep().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), receiver.2.notified())
+            .await
+            .unwrap();
+        let current = flow.status(&user, run.run).await.unwrap();
+        let cmd = command(Action::Withdraw, &current);
+        let receipt = flow.command(&user, run.run, &cmd).await.unwrap();
+        if case == "before" {
+            assert_eq!(receipt.reason.as_deref(), Some("withdrawal-pending"))
+        } else {
+            assert_eq!(receipt.state, "running")
+        }
+        receiver.3.notify_one();
+        let done = wait(&flow, &engine, run.run, end).await;
+        assert!(done.receipt.is_some());
+        assert_eq!(
+            inspect
+                .query_one(
+                    "SELECT count(*) FROM flow_test_receiver WHERE run_id=$1",
+                    &[&run.run]
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0),
+            i64::from(case == "after")
+        );
+    }
+    let ambiguous = flow
+        .admit(
+            &user,
+            "replacement",
+            "ambiguous",
+            submission("ambiguous"),
+            None,
+        )
+        .await
+        .unwrap();
+    engine.sweep().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), receiver.2.notified())
+        .await
+        .unwrap();
+    let current = flow.status(&user, ambiguous.run).await.unwrap();
+    assert_eq!(current.reason.as_deref(), Some("outcome-unknown"));
+    let withdraw = command(Action::Withdraw, &current);
+    let ongoing = flow.command(&user, ambiguous.run, &withdraw).await.unwrap();
+    assert_eq!(ongoing.reason.as_deref(), Some("outcome-unknown"));
+    assert!(ongoing.receipt.is_none());
+    let state = inspect.query_one("SELECT phase,stopping FROM registry_flow.flow_effects JOIN registry_flow.flow_runs USING(run_id) WHERE run_id=$1 AND step='issue'", &[&ambiguous.run]).await.unwrap();
+    assert_eq!(state.get::<_, String>(0), "unknown");
+    assert_eq!(state.get::<_, Option<String>>(1), None);
+    receiver.3.notify_one();
+    let terminal = wait(&flow, &engine, ambiguous.run, "completed").await;
+    assert_eq!(terminal.outcome.as_deref(), Some("issued"));
+    assert!(terminal.receipt.is_some());
+    let recovered = inspect.query_one("SELECT attempts, e.evidence->>'key', e.request->'protected'->'prepared'->>'key', r.operation_key
+        FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id) WHERE run_id=$1 AND step='issue'", &[&ambiguous.run]).await.unwrap();
+    assert_eq!(recovered.get::<_, i16>(0), 1);
+    assert_eq!(recovered.get::<_, String>(1), recovered.get::<_, String>(3));
+    assert_eq!(recovered.get::<_, String>(2), recovered.get::<_, String>(3));
+    assert_eq!(
+        flow.command(&user, ambiguous.run, &withdraw)
+            .await
+            .unwrap()
+            .revision,
+        ongoing.revision
+    );
+    assert_eq!(
+        flow.command(&user, ambiguous.run, &command(Action::Withdraw, &terminal))
+            .await
+            .unwrap()
+            .receipt,
+        terminal.receipt
+    );
+    let lost = flow
+        .admit(&user, "replacement", "poison", submission("poison"), None)
+        .await
+        .unwrap();
+    engine.sweep().await.unwrap();
+    let now = std::time::Instant::now();
+    loop {
+        let state = inspect
+            .query_opt(
+                "SELECT status FROM registry_flow_engine.executions WHERE instance_id=$1",
+                &[&lost.run.to_string()],
+            )
+            .await
+            .unwrap();
+        if state.is_some_and(|r| r.get::<_, String>(0) == "Failed") {
+            break;
+        }
+        assert!(
+            now.elapsed() < Duration::from_secs(45),
+            "provider did not exhaust its history read retries"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let elapsed = now.elapsed();
+    let sweep = engine.sweep().await.unwrap();
+    assert_eq!(sweep.interrupted, 1);
+    let status = flow.status(&user, lost.run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("execution-interrupted"));
+    assert!(status.receipt.is_none());
+    let recover = command(Action::Reconcile, &status);
+    flow.command(&user, lost.run, &recover).await.unwrap();
+    let done = wait(&flow, &engine, lost.run, "completed").await;
+    assert_eq!(done.outcome.as_deref(), Some("issued"));
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT count(*) FROM flow_test_receiver WHERE run_id=$1",
+                &[&lost.run]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        1
+    );
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT attempts FROM registry_flow.flow_effects WHERE run_id=$1 AND step='issue'",
+                &[&lost.run]
+            )
+            .await
+            .unwrap()
+            .get::<_, i16>(0),
+        1
+    );
+    println!(
+        "History failed after {elapsed:?}. Detected in one sweep. Recovered via reconcile in {:?}",
+        now.elapsed() - elapsed
+    );
+    engine.stop().await.unwrap();
+    if std::env::var_os("FLOW_TEST_PILOT").is_some() {
+        pilot(&flow, &receiver, &inspect).await;
+    }
     let journal = std::fs::read_to_string(path).unwrap();
     assert!(!journal.contains("synthetic-clerk") && !journal.contains("protected-only"));
     let history=inspect.query_one("SELECT count(*) FROM registry_flow_engine.history h
         WHERE row_to_json(h)::text LIKE '%protected-only%' OR row_to_json(h)::text LIKE '%synthetic-clerk%'", &[]).await.unwrap();
     assert_eq!(history.get::<_, i64>(0), 0);
+    // A newer database is not a migration target for this older binary.
+    inspect
+        .execute(
+            "INSERT INTO registry_flow.flow_migrations VALUES (9999)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        upgrade.migrate_with(HOST).await,
+        Err(Error::Incompatible)
+    ));
+}
+
+async fn pilot(flow: &Flow, receiver: &Receiver, inspect: &tokio_postgres::Client) {
+    const SIZE: &str="SELECT coalesce(sum(pg_total_relation_size(oid)),0)::bigint FROM pg_class WHERE relkind='r' AND relnamespace IN ('registry_flow'::regnamespace,'registry_flow_engine'::regnamespace)";
+    const COUNT: i64 = 24;
+    let size = inspect.query_one(SIZE, &[]).await.unwrap().get::<_, i64>(0);
+    receiver.0.lock().unwrap().ready = false;
+    let mut ids = Vec::new();
+    for index in 0..COUNT {
+        let id = flow
+            .admit(
+                &principal(),
+                "replacement",
+                &format!("pilot-{index}"),
+                submission("pilot"),
+                None,
+            )
+            .await
+            .unwrap()
+            .run;
+        ids.push(id);
+    }
+    let engine = Engine::start(flow.clone(), Duration::from_secs(30))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        engine.sweep().await.unwrap();
+        let accepted=inspect.query_one("SELECT count(*) FROM registry_flow.flow_effects WHERE run_id=ANY($1) AND phase='accepted'",&[&ids]).await.unwrap().get::<_,i64>(0);
+        if accepted == COUNT {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "only {accepted} accepted"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    engine.stop().await.unwrap();
+    let per = (inspect.query_one(SIZE, &[]).await.unwrap().get::<_, i64>(0) - size) / COUNT;
+    let resume = std::time::Instant::now();
+    for id in &ids[..6] {
+        flow.wake(&principal(), *id, "ready").await.unwrap();
+    }
+    receiver.0.lock().unwrap().ready = true;
+    let engine = Engine::start(flow.clone(), Duration::from_secs(30))
+        .await
+        .unwrap();
+    let mut hints = Vec::new();
+    let mut left = ids.clone();
+    loop {
+        engine.sweep().await.unwrap();
+        let completed=inspect.query("SELECT run_id FROM registry_flow.flow_runs WHERE run_id=ANY($1) AND ended_at IS NOT NULL",&[&left]).await.unwrap();
+        for r in completed {
+            let run = r.get::<_, Uuid>(0);
+            left.retain(|v| *v != run);
+            if ids[..6].contains(&run) {
+                hints.push(resume.elapsed());
+            }
+        }
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            resume.elapsed() < Duration::from_secs(90),
+            "{} outstanding",
+            left.len()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("Pilot {COUNT} waits, {per} bytes per wait, six signalled p95 to terminal {:?}, backlog drained {:?}",hints.last().unwrap(),resume.elapsed());
+    assert_eq!(
+        inspect
+            .query_one(
+                "SELECT count(*) FROM flow_test_receiver WHERE run_id=ANY($1)",
+                &[&ids]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        COUNT
+    );
+    engine.stop().await.unwrap();
 }

@@ -4,6 +4,9 @@
 #[path = "support/client_http.rs"]
 #[allow(dead_code)]
 mod client_http;
+
+#[path = "support/committed_events.rs"]
+mod committed_events;
 #[path = "support/membership_fixture.rs"]
 mod membership_fixture;
 #[path = "support/membership_write_project.rs"]

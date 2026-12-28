@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
+kind: FlowInstallation
+secretProviders:
+  environment: {}
+providers:
+  source:
+    provider: breg.residents
+    contractRef: secret:env/RESIDENTS_EXPORT
+    expectedDigest: sha256:307b28f169da0d13331651174f44a1822e532755dc80addddabb731014716c5d
+  receiver:
+    provider: partner.local_office
+    contractRef: secret:env/OFFICE_EXPORT
+    expectedDigest: sha256:0b83e9ef5a47b5104851fa58b30be9bf1a2b9cafb435f7ef100ae153fae7c67a
+    endpoint: http://127.0.0.1:8809
+    audience: urn:example:office
+    operations:
+      notify:
+        profile: notify
+        role: address-notifier
+        tokenRef: secret:env/NOTIFY_TOKEN
+        attemptTimeoutMilliseconds: 4000
+hooks:
+  notify:
+    provider: source
+    source: urn:registrystack:registry:residents:instance:example
+    eventType: address_changed
+    schema: urn:breg:event-schema:residents:resident:address_changed:sha256:54bd0e555eef7f29d22b42143eaf02e29c37d277618a5f97c1135ae009ae9391
+    replaySeconds: 86400
+    objectType: resident
+    hmacSha256KeyRef: secret:env/EVENT_KEY
+    projection:
+      recordRef: data.recordId
+      eventId: id
