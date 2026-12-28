@@ -2,6 +2,7 @@
 """Regression checks for the native, mapping-free HTTP provider and its hosted journey."""
 
 from contextlib import closing
+import hashlib
 from http.client import HTTPConnection, RemoteDisconnected
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from urllib.parse import urlsplit
+import uuid
 
 import http_requests as journey
 from projects import read, write
@@ -37,6 +39,14 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(web["expectedDigest"], journey.digest((source / journey.PROVIDER).read_bytes()))
             grant = web["operations"]["request"]
             self.assertNotIn("tokenRef", grant)
+            if name == "submit":
+                self.assertEqual(grant.get("reconciliationRole"), "flow-operator")
+                self.assertEqual(op["recovery"], dict(method="reconcile", protection="none",
+                                 settlement="manual", maximumAttempts=1, retryDelaySeconds=1,
+                                 windowSeconds=15, evidenceSeconds=300))
+            else:
+                self.assertNotIn("reconciliationRole", grant)
+            self.assertNotIn("reconciliationRole", op)
             variant, = grant["variants"]
             self.assertEqual(variant["settings"], op["settings"])
             policy = variant["directHttp"]
@@ -48,6 +58,22 @@ class Fixtures(unittest.TestCase):
             self.assertTrue(policy["enabled"])
             policy["enabled"] = False
             self.assertEqual(enabled, journey.installation(name, "10.20.30.40", False))
+
+    def test_report_names_the_one_unknown_occurrence_and_digests_only_the_officer_record(self):
+        run = str(uuid.uuid4())
+        opaque = "opaque-status-key"
+        detail = dict(step="send", state="unknown", cutoff="2026-01-01T00:00:15Z")
+        status = dict(run=run, state="blocked", revision=7, occurrences=dict(details={opaque: detail}))
+        command = journey.unverified_command(status)
+        self.assertEqual(uuid.UUID(command.pop("commandId")).version, 4)
+        record = f"Run {run}\nOccurrence {opaque}\nNo authenticated dispatch receipt. Owner outcome unknown.\n"
+        self.assertEqual(command, dict(action="close-unverified", reasonCode="incident", expectedRevision=7,
+                         report=dict(occurrence=opaque, reportedDisposition="unknown",
+                                     evidenceDigest="sha256:" + hashlib.sha256(record.encode()).hexdigest())))
+        for invalid in ({}, {opaque: detail, "other": detail}, {opaque: dict(detail, state="confirmed")},
+                        {opaque: dict(detail, step="read")}, {opaque: dict(detail, disposition="committed")}):
+            with self.assertRaises((AssertionError, ValueError)):
+                journey.unverified_command(dict(status, occurrences=dict(details=invalid)))
 
     def test_private_interface_only(self):
         for address in ("", "127.0.0.1", "0.0.0.0", "::1", "fc00::1", "169.254.1.1", "192.0.2.1"):
