@@ -435,10 +435,24 @@ impl Commands {
         let get = self.grant(&response.value)?;
         // Immediate Action settlement is not a Proposal capability.
         if self.export.proposal.is_some() && !response.metadata.supports_proposal_settlement()
-            || self.export.wait.is_some() && !response.metadata.supports_proposal_observation()
+            || (self.export.wait.is_some()
+                || self
+                    .export
+                    .proposal
+                    .as_ref()
+                    .is_some_and(|c| c.command == Verb::Apply))
+                && !response.metadata.supports_proposal_observation()
         {
             return Err(Error::Incompatible);
         }
+        // A refresh cannot change the party selected by the grant or
+        // substitute a different owner rule for the original caller.
+        let actor = actor.map(|caller| {
+            let grant = response.value.proposal_actions().iter().find(|g|
+                g.action_identifier() == self.config.action.as_str() && g.access_profile() == self.profile
+            ).ok_or(Error::Denied)?;
+            digest(&json!({"caller":caller,"party":grant.party(),"ownerBinding":grant.owner_binding_digest()}))
+        }).transpose()?;
         Ok(Authority {
             meta: response.value,
             get,

@@ -499,22 +499,12 @@ async fn verify_scope(
     held: Option<&Handle>,
     checked: &write::Reviewed,
 ) {
-    let (client, caller) = owner.caller().await.unwrap();
-    let meta = client
-        .registry_contract(Some(&owner.profile))
-        .await
-        .unwrap()
-        .value;
-    let get = owner.grant(&meta).unwrap();
-    let actor = caller.unwrap();
+    let mut auth = owner.authority().await.unwrap();
     let mut request = req.clone();
-    request.protected["prepared"] = owner.reserve(&request, held, &actor, checked).unwrap();
-    let mut auth = Authority {
-        client,
-        get,
-        meta,
-        actor: Some(actor),
-    };
+    request.protected["prepared"] = owner
+        .reserve(&request, held, auth.actor.as_ref().unwrap(), checked)
+        .unwrap();
+    assert!(request.protected["prepared"] == req.protected["prepared"]);
     assert!(owner.reservation(&request, held, &auth).is_ok());
     let mut changed = request.clone();
     changed.operation_key.push('x');

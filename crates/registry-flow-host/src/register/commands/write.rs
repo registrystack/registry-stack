@@ -138,11 +138,18 @@ pub(super) fn successor(
 
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegIdempotencyKey, BRegPreparedProposal,
+    BRegProposalAnswerRequest, BRegProposalDisposition,
 };
 
 enum Authorized {
     Start(Box<BRegActionBinding>, Box<BRegActionInvocationRequest>),
     Transition(BRegPreparedProposal),
+    Addition {
+        item: Box<BRegProposal>,
+        slot: String,
+        content_type: String,
+        content: String,
+    },
 }
 
 /// Inert bytes are compared before any dispatch. A freshly authorized
@@ -186,16 +193,29 @@ impl Commands {
             });
         }
         let held = held.ok_or(Error::Invalid)?;
-        let item = client
-            .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
+        let limit = u64::from(self.config.maximum_bytes.get());
+        let current = client
+            .with_maximum_response_bytes(limit)
             .map_err(|_| Error::Invalid)?
             .get_proposal(get, &held.id)
             .await
-            .map_err(breg_error)?
-            .value;
+            .map_err(breg_error)?;
+        let item = current.value;
         self.check_owner(&item)?;
         let prior = Some(item.state());
         authorize(cmd, held, &item, values)?;
+        if cmd.command == Verb::Apply {
+            let remaining = wait::remaining(limit, current.metadata.response_bytes())?;
+            let proof = client
+                .with_maximum_response_bytes(remaining)
+                .map_err(|_| Error::Invalid)?
+                .observe_proposal_submission(get, item.action_id(), &held.id, held.version)
+                .await
+                .map_err(breg_error)?
+                .value;
+            wait::check_observation(held, &item, &proof)?;
+            require(proof.disposition == BRegProposalDisposition::ReadyToApply)?;
+        }
         let text = |field: &str| {
             values[field]
                 .as_str()
@@ -206,27 +226,57 @@ impl Commands {
         // These are arguments to the client preparer. BReg selects the
         // actual promoted path and encodes the conditional request. The
         // caller cannot supply a path, condition or credential here.
-        let body = match cmd.command {
+        let mut addition = None;
+        let frozen = match cmd.command {
             Verb::Start => return Err(Error::Invalid),
-            Verb::Revise if inputs.is_empty() => json!({}),
-            Verb::Edit | Verb::Rebase | Verb::Revise => json!({"input":inputs}),
-            Verb::Apply => json!({"submissionVersion":held.version,"effectDigest":held.effect}),
-            Verb::Submit | Verb::Retry | Verb::Cancel => json!({}),
-            Verb::Message => json!({"text":text("text")?}),
+            Verb::Message => client.prepare_proposal_message(&item, &text("text")?, &key),
             Verb::Answer => {
                 let ask = text("askId")?;
                 check_id(&ask)?;
-                json!({"askId":ask,"text":text("text")?})
+                let answer = BRegProposalAnswerRequest {
+                    text: Some(text("text")?),
+                    additions: Vec::new(),
+                    form_entries: Vec::new(),
+                };
+                client.prepare_proposal_answer(&item, &ask, &answer, &key)
             }
             Verb::Add => {
-                json!({"slot":cmd.slot,"contentType":cmd.content_type,"content":text("content")?})
+                let slot = cmd.slot.as_ref().ok_or(Error::Invalid)?.to_string();
+                let content_type = cmd.content_type.as_ref().ok_or(Error::Invalid)?.to_string();
+                let content = text("content")?;
+                let prepared = client.prepare_proposal_addition(
+                    &item,
+                    &slot,
+                    &content_type,
+                    content.as_bytes(),
+                    &key,
+                );
+                // The prepared descriptor pins the exact content digest. Use
+                // only the reviewed bytes on the separately promoted upload.
+                addition = Some(Authorized::Addition {
+                    item: Box::new(item),
+                    slot,
+                    content_type,
+                    content,
+                });
+                prepared
             }
-        };
-        let frozen = client
-            .prepare_proposal(&item, cmd.command.as_str(), body, &key)
-            .map_err(breg_error)?;
+            verb => {
+                let body = match verb {
+                    Verb::Revise if inputs.is_empty() => json!({}),
+                    Verb::Edit | Verb::Rebase | Verb::Revise => json!({"input":inputs}),
+                    Verb::Apply => {
+                        json!({"submissionVersion":held.version,"effectDigest":held.effect})
+                    }
+                    Verb::Submit | Verb::Retry | Verb::Cancel => json!({}),
+                    _ => return Err(Error::Invalid),
+                };
+                client.prepare_proposal(&item, verb.as_str(), body, &key)
+            }
+        }
+        .map_err(breg_error)?;
         let bytes = String::from_utf8(frozen.as_bytes().to_vec()).map_err(|_| Error::Invalid)?;
-        let operation = Authorized::Transition(frozen);
+        let operation = addition.unwrap_or(Authorized::Transition(frozen));
         Ok(Reviewed {
             bytes,
             key,
@@ -288,6 +338,16 @@ impl Reviewed {
         let result = match self.operation {
             Authorized::Start(action, call) => client.start_proposal(&action, &call, key).await,
             Authorized::Transition(frozen) => client.execute_proposal(&frozen).await,
+            Authorized::Addition {
+                item,
+                slot,
+                content_type,
+                content,
+            } => {
+                client
+                    .add_proposal_addition(&item, &slot, &content_type, content.as_bytes(), key)
+                    .await
+            }
         };
         result
             .map(|response| response.value)
@@ -327,7 +387,7 @@ impl Commands {
         digest(&json!({
             "process":self.process,"step":request.step,"run":request.run,"operation":request.operation,
             "key":request.operation_key,"destination":request.destination,"audience":request.audience,
-            "serviceRole":request.service_role,"profile":self.profile,"bindingRevision":request.binding_revision,
+            "serviceRole":request.service_role,"purpose":self.export.purpose,"profile":self.profile,"bindingRevision":request.binding_revision,
             "registry":self.config.source,"registryRevision":self.config.registry_revision,
             "actionRevision":self.config.definition_revision,"command":self.export.proposal,
             "call":request.call,"actor":actor,"handle":held,"prior":prior,"bytes":bytes,

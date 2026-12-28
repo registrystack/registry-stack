@@ -7,7 +7,8 @@ use super::*;
 use registry_breg_client::{
     BRegApplicationRecoveryHint as Recovery, BRegProposalApplicationMode as Mode,
     BRegProposalApplicationState as Application, BRegProposalAskState as Ask,
-    BRegProposalState as State, BRegProposalSubmission,
+    BRegProposalDisposition as Disposition, BRegProposalObservation, BRegProposalState as State,
+    BRegProposalSubmission,
 };
 use registry_flow_core::proposal::{Until, Wait};
 
@@ -147,32 +148,68 @@ pub(super) fn classify(
     Ok(Pending)
 }
 
-/// BReg's version-specific disposition can authorize readiness even
-/// for an observer with no Apply link. A raw review decision cannot.
-pub(super) fn reconcile(wait: Wait, candidate: Resolution, proof: &Value) -> Result<Resolution> {
+/// The locked observation pins the previously read resource revision even for
+/// a historical submission. Never use a later draft to infer a prior result.
+pub(super) fn check_observation(
+    held: &Handle,
+    item: &BRegProposal,
+    proof: &BRegProposalObservation,
+) -> Result<()> {
+    require(
+        proof.id == held.id
+            && proof.id == item.id()
+            && proof.action_id == item.action_id()
+            && proof.action_revision == item.action_revision()
+            && proof.submission_version == held.version
+            && Some(proof.effect_digest.as_str())
+                == held.effect.as_ref().map(ContentDigest::as_str),
+    )?;
+    if proof.revision != item.revision() {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+/// Review alone is insufficient. A current link can still be ineligible if
+/// an external check is unavailable or the frozen targets have changed.
+pub(super) fn reconcile(
+    wait: Wait,
+    candidate: Resolution,
+    status: Disposition,
+    ask_id: Option<&str>,
+) -> Result<Resolution> {
     use Resolution::*;
-    match (proof["disposition"].as_str(), &candidate) {
-        (Some("blocked"), _) => Ok(Blocked),
-        (Some("handoff-refused"), _) => Ok(HandoffRefused),
-        (Some("pending"), Pending) => Ok(Pending),
-        (Some("ask-open"), Pending) if wait.until != Until::AskOrResolution => Ok(Pending),
-        (Some("ready-to-apply"), Pending) if wait.application_mode == ApplicationMode::Manual => {
-            Ok(if wait.allows_ready() {
-                Done("ready-to-apply", None)
-            } else {
-                Pending
-            })
-        }
-        (Some(status), Done(selected, ask))
-            if status == *selected && ask.as_ref().is_none_or(|id| proof["askId"] == *id) =>
-        {
+    match (status, &candidate) {
+        (Disposition::Blocked, HandoffRefused) => Ok(HandoffRefused),
+        (Disposition::Blocked, _) => Ok(Blocked),
+        (Disposition::Pending, Pending | Done("ready-to-apply" | "ask-open", _)) => Ok(Pending),
+        (Disposition::OpenAsk, Pending) if wait.until != Until::AskOrResolution => Ok(Pending),
+        (Disposition::OpenAsk, Done("ask-open", Some(id))) if ask_id == Some(id.as_str()) => {
             Ok(candidate)
         }
+        (Disposition::ReadyToApply, Pending)
+            if wait.until == Until::Settlement
+                && wait.application_mode == ApplicationMode::Manual =>
+        {
+            Ok(Pending)
+        }
+        (Disposition::ReadyToApply, Done("ready-to-apply", None)) if wait.allows_ready() => {
+            Ok(candidate)
+        }
+        (
+            Disposition::NeedsResubmission,
+            Blocked | Pending | Done("ready-to-apply" | "needs-resubmission", None),
+        ) => Ok(Done("needs-resubmission", None)),
+        (Disposition::Applied, Done("applied", None))
+        | (Disposition::ChangesRequested, Done("changes-requested", None))
+        | (Disposition::Cancelled, Done("cancelled", None))
+        | (Disposition::Rejected, Done("rejected", None))
+        | (Disposition::Superseded, Done("superseded", None)) => Ok(candidate),
         _ => Err(Error::Unavailable),
     }
 }
 
-fn remaining(limit: u64, used: Option<usize>) -> Result<u64> {
+pub(super) fn remaining(limit: u64, used: Option<usize>) -> Result<u64> {
     limit
         .checked_sub(used.ok_or(Error::Invalid)? as u64)
         .filter(|n| *n > 0)
@@ -224,20 +261,9 @@ impl Commands {
             )
             .await
             .map_err(breg_error)?;
-        let proof = serde_json::to_value(observed.value)?;
-        // Do not store the observation's decision or linked Records. The
-        // typed client checks the requested Action, Proposal and version.
-        require(
-            proof["effectDigest"] == submission.effect_digest
-                && proof["actionRevision"] == item.action_revision()
-                && proof["submissionVersion"] == held.version,
-        )?;
-        if proof["current"] != submission.current
-            || submission.current && proof["revision"] != item.revision()
-        {
-            return Err(Error::Unavailable);
-        }
-        match reconcile(wait, candidate, &proof)? {
+        let proof = observed.value;
+        check_observation(held, &item, &proof)?;
+        match reconcile(wait, candidate, proof.disposition, proof.ask_id.as_deref())? {
             Resolution::Pending => Ok(Observation::Pending),
             Resolution::Blocked => Ok(Observation::Invalid),
             Resolution::HandoffRefused => Ok(Observation::Denied),
