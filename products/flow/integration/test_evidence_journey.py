@@ -16,6 +16,35 @@ from evidence_journey.journey import check_finding, check_recovery
 
 
 class EvidenceJourney(unittest.TestCase):
+    def test_unchecked_status_cannot_assert_a_credential_is_current(self):
+        from evidence_journey.project import operation
+
+        for name, codes in [("status", ["current", "suspended", "revoked"]), ("unchecked", ["not-checked"])]:
+            contract = operation(name, dict(purpose="check"))
+            self.assertEqual(contract["activity"], "check-credential-status")
+            self.assertEqual([role["field"] for role in contract["requires"]], ["filing", "applicant", "asset"])
+            self.assertEqual(contract["outputs"], {"status": dict(type="code", codes=codes, basis="confirmed")})
+
+    def test_lost_offer_and_issued_lookup_are_separate(self):
+        from evidence_journey.recovery import Replies
+
+        relay = Replies()
+        key = "sha256:" + "1" * 64
+
+        def send(mode, outcome):
+            call = dict(nonce="one", mode=mode, request=dict(kind="offer", key=key))
+            reply = dict(nonce="one", receipt=dict(handle="first", outcome=outcome))
+            return relay.drop_reply("exchange", 200, "/", json.dumps(call), json.dumps(reply))
+
+        self.assertTrue(send("create", "offered"))
+        self.assertEqual(relay.offered, (key, dict(handle="first", outcome="offered")))
+        relay.lose = key
+        self.assertFalse(send("observe", "received"))
+        self.assertFalse(send("observe", "received"))
+        self.assertFalse(send("observe", "issued"))  # Access check
+        self.assertTrue(send("observe", "issued"))  # Receipt lookup
+        check_recovery(key, dict(handle="first", outcome="issued"), relay.lost)
+
     def test_unchecked_status_needs_its_own_owner_reference(self):
         from evidence_journey.wallet import Participant
 
@@ -81,9 +110,10 @@ class EvidenceJourney(unittest.TestCase):
         original = {"handle": "first", "outcome": "verified-true", "verifiedAt": 10, "usableUntil": 30}
         key = "sha256:" + "1" * 64
         check_recovery(key, original, [(key, original)])
-        pending = {"handle": "first", "outcome": "pending"}
-        with self.assertRaises(AssertionError):
-            check_recovery(key, pending, [(key, pending)])
+        for outcome in ("pending", "offered", "received"):
+            pending = {"handle": "first", "outcome": outcome}
+            with self.assertRaises(AssertionError):
+                check_recovery(key, pending, [(key, pending)])
         for observations in ([], [(key + "0", original)], [(key, dict(original, handle="second"))],
                              [(key, dict(original, usableUntil=60))], [(key, None)]):
             with self.assertRaises(AssertionError):

@@ -26,6 +26,7 @@ OPERATIONS = {
     "present": ("request-presentation", ["verified", "declined", "not-verified", "presentation-expired"]),
     "offer": ("offer-credential", ["issued", "offer-expired"]),
     "status": ("check-credential-status", ["current", "suspended", "revoked"]),
+    "unchecked": ("check-credential-status", ["not-checked"]),
 }
 
 
@@ -50,7 +51,7 @@ def operation(name, selection):
         outputs.update(answer=dict(type="boolean", on=["verified"]),
                        verifiedAt=dict(type="instant", on=["verified"]),
                        usableUntil=dict(type="instant", on=["verified"]))
-    if name == "status":
+    if activity == "check-credential-status":
         requires.append("asset")
     recovery = RECOVERY
     if name in ("present", "offer"):
@@ -98,7 +99,8 @@ def author(project, profiles):
         write(providers / (PROVIDER + ".json"), provider(PROVIDER, operations=operations))
     write(providers / (INTAKE + ".json"),
           provider(INTAKE, requests=dict(request=dict(version="1", fields=confirmed(INPUTS)))))
-    paths = {OPERATIONS[name][0].replace("-", "_"): [(name, name)] for name in profiles} or {"filing": []}
+    paths = {("unchecked_status" if name == "unchecked" else OPERATIONS[name][0].replace("-", "_")):
+             [(name, name)] for name in profiles} or {"filing": []}
     if "status" in profiles:
         paths["change"] = [("before", "status"), ("consent", "present"), ("after", "status")]
     processes = {}
@@ -163,9 +165,9 @@ def profile(service, policy, keys, name="check", exchange=None):
                   jwksDigest=digest(keys.encode()), revokedKeyIds=[])
     if wallet:
         config["operations"] = dict(exchange)
-        if name == "status":
+        if name in ("status", "unchecked"):
             selectors["credentialRef"] = dict(output="asset", field="credentialRef")
-            selection.update(statusPolicy="required", credential="record")
+            selection.update(statusPolicy="required" if name == "status" else "not-checked", credential="record")
         else:
             channel = dict(channel="portal", expirySeconds=30)
             selection.update(channel)

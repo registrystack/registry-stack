@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Lose a committed consumption reply, then recover it on the original deployment."""
+"""Recover lost owner replies and distinguish explicit status policy from missing evidence."""
 from collections import Counter
 import json
 
+from delivery import reject_leaks
 from delivery_loss import Evidence, transport
 from permit_loss import withdraw
 from receiver import wait_for
 
-from . import project, site
+from . import owners, project, site
 from .journey import check_finding, check_recovery
 
 
@@ -21,6 +22,7 @@ class Replies(Evidence):
         super().__init__()
         self.seen = []
         self.lookups = Counter()
+        self.offered = None
         self.lose = None
         self.lost = []
 
@@ -35,12 +37,15 @@ class Replies(Evidence):
         self.seen.append((key, mode, receipt))
         if mode == "create":
             self.lookups[key] = 0
+            if receipt and receipt["outcome"] == "offered" and self.offered is None:
+                self.offered = (key, receipt)
+                return True
         elif mode == "observe" and key in self.lookups:
             # After acceptance the worker first rechecks access and then performs
-            # the lookup. Lose the result only, after consumption has committed.
+            # the lookup. Lose only the committed result, never the access check.
             self.lookups[key] += 1
             if (key == self.lose and self.lookups[key] % 2 == 0
-                    and receipt and receipt["outcome"] == "verified-true"):
+                    and receipt and receipt["outcome"] in ("verified-true", "issued")):
                 self.lost.append((key, receipt))
                 return True
         return False
@@ -87,16 +92,41 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         return receipt
 
     with site.serve(live):
+        # No list is available yet. Both attempts must use the same key and
+        # yield one durable, unavailable receipt, never a positive finding.
+        unavailable = site.admit(live, "check_credential_status", filing)
+        end = site.terminal(live, unavailable, None, state="blocked")
+        held = site.effects(live, unavailable, filing, end)["status"]
+        assert held.reason == "attempt-budget" and held.attempts == 2
+        assert held.output is None and held.proof is None and held.acceptance is None
+        assert held.next_check is None and held.leased_until is None
+        absent = wallet.operation("observe", wallet.request("status", held.key))
+        assert set(absent) == {"handle", "outcome"} and absent["outcome"] == "unavailable"
+        assert relay.created(held.key) == [absent, absent]
+        reject_leaks([unavailable, end], absent["handle"])
+
         offer, request, created = accepted("offer_credential", "offer", "offer", "offered")
+        assert relay.interrupted.is_set() and relay.offered == (request["key"], created)
+        assert (request["key"], "observe", created) in relay.seen
+        relay.interrupted.clear()
         wallet.check_scope(created["handle"])
         assert wallet.action("claim", created["handle"])["issuerCalls"] == 0
         # The bearer exchange alone provides no issuer confirmation.
         assert wallet.operation("observe", request) == created
         assert not live.host.status(offer).get("receipt")
+        relay.lose = request["key"]
         assert wallet.action("issue")["issuerCalls"] == 1
+        assert relay.interrupted.wait(25) and relay.lost
+        relay.lose = None
+        offset = len(relay.seen)
         end = site.terminal(live, offer, "done")
         issued = site.effects(live, offer, filing, end)["offer"]
-        confirmed(issued, "offer", "issued")
+        receipt = confirmed(issued, "offer", "issued")
+        check_recovery(issued.key, receipt, relay.lost)
+        check_recovery(issued.key, receipt, [(k, answer) for k, mode, answer in relay.seen[offset:]
+                                              if k == issued.key and mode == "observe"])
+        relay.lost.clear()
+        relay.interrupted.clear()
         assert issued.output == {"status": "issued"}
 
         wallet.action("current")
@@ -137,6 +167,23 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         end = site.terminal(live, revoked, "status_revoked")
         confirmed(site.effects(live, revoked, filing, end)["status"], "status", "revoked")
 
+        # A separately granted reference for this same credential deliberately
+        # omits status checking. It cannot report current, even after revocation.
+        unchecked = wallet.unchecked_request()
+        alternate = owners.file(register, unchecked["subjectRef"], "holder", unchecked["filingRef"],
+                                unchecked["credentialRef"])
+        admission = site.admit(live, "unchecked_status", alternate)
+        end = site.terminal(live, admission, "done")
+        skipped = site.effects(live, admission, alternate, end)["unchecked"]
+        receipt = wallet.operation("observe", wallet.unchecked_request(skipped.key))
+        assert set(receipt) == {"handle", "outcome"} and receipt["outcome"] == "not-checked"
+        assert skipped.attempts == 1 and skipped.phase == "confirmed" and relay.created(skipped.key) == [receipt]
+        assert skipped.output == {"status": "not-checked"}
+        assert skipped.proof["assertionDigest"] == project.fingerprint(receipt)
+        assert not {"verifiedAt", "usableUntil"}.intersection(skipped.proof)
+        reject_leaks([admission, end], receipt["handle"])
+        assert wallet.operation("observe", wallet.request("status", held.key)) == absent
+
         withdrawal, request, pending = accepted("request_presentation", "present", "presentation", "pending")
         assert withdraw(live.host, withdrawal)["reason"] == "withdrawal-pending"
         wait_for(lambda: (request["key"], "prevent", pending) in relay.seen, 20)
@@ -150,8 +197,9 @@ def exercise(args, root, stack, register, revision, profiles, wallet, keys, fili
         expired = site.effects(live, late, filing, end)["present"]
         confirmed(expired, "presentation", "expired")
         assert expired.output == {"status": "presentation-expired"}
-        assert wallet.action("expired", pending["handle"]) == dict(operations=7, issuerCalls=1, offers=1)
-        created_keys = [k for k, mode, answer in relay.seen if mode == "create"]
-        assert len(set(created_keys)) == len(created_keys) == 7
-    print("Hosted wallet checks passed with 5 runs, 7 operations, 1 confirmed issue, 1 recovered consumption, "
-          "3 independent status readings, 1 withdrawal and 1 owner expiry.")
+        assert wallet.action("expired", pending["handle"]) == dict(operations=9, issuerCalls=1, offers=1)
+        sends = Counter(k for k, mode, _ in relay.seen if mode == "create")
+        assert sends.pop(held.key) == 2 and len(sends) == 8 and set(sends.values()) == {1}
+    print("Hosted wallet checks passed with 7 runs, 9 operations, 1 recovered offer, 1 recovered issuance receipt, "
+          "1 recovered consumption, unavailable/current/suspended/revoked/not-checked status, "
+          "1 withdrawal and 1 owner expiry.")

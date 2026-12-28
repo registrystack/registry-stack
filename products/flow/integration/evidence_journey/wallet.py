@@ -164,7 +164,7 @@ def run(args, root, stack, register, revision):
     approved = dict(purpose=context["purpose"], generation=project.fingerprint(metadata["generation"]),
                     availableUntil=metadata["availableUntil"])
     profiles = {name: project.profile(register, policy, keys, name, approved)
-                for name in ("offer", "present", "status")}
+                for name in ("offer", "present", "status", "unchecked")}
     project.author(root / "flow", profiles)
     if args.owners_only:
         return controls(wallet)

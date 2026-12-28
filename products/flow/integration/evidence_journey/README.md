@@ -21,6 +21,8 @@ python3 -B evidence_journey.py --bin-dir "$FLOW_BIN_DIR" --flow-bin-dir "$FLOW_H
 python3 -B evidence_journey.py --bin-dir "$FLOW_BIN_DIR" --flow-bin-dir "$FLOW_HOST_BIN_DIR" --case wallet
 ```
 
-The `check` run inspects private, confirmed Boolean answers, registered absence and exhausted reads using a read-only TLS connection to the Flow ledger. The `wallet` run requires a confirmed issuance, drops the worker's lookup reply after consumption, restarts the installed host and checks the same receipt. It also checks a newly suspended status across the consent wait, revocation, withdrawal and owner expiry.
+The `check` run inspects private, confirmed Boolean answers, registered absence and exhausted reads using a read-only TLS connection to the Flow ledger. The `wallet` run drops the offer reply and the worker's lookup reply after confirmed issuance. Each recovers with the original operation key. Exchanging a token alone leaves the offer pending. After a lost presentation result, the driver restarts the installed host and checks that the same receipt returns.
+
+Before the owner publishes a list, a required status check exhausts its two attempts without a finding. The driver checks the change from current to suspended across the consent wait, then revocation. A separate owner grant for the same credential returns only `not-checked`. The driver also verifies withdrawal and owner expiry.
 
 Use `--case filing` to isolate the installed register read and issuer verification. Add `--owners-only` to `check` or `wallet` to exercise the owners separately. The wallet control drops a real receipt reply and reopens the owner service and pool on the same database. These controls provide no hosted Evidence acceptance. The two hosted tests fail if the Evidence activities, installation variants or grants are missing.
