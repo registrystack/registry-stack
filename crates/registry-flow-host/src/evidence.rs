@@ -58,8 +58,18 @@ pub struct Config {
     jwks_ref: SecretReference,
     jwks_digest: Digest,
     revoked_key_ids: UniqueList<ExternalId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     operations: Option<operations::Profile>,
+}
+
+pub(crate) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 fn digest(value: &impl Serialize) -> Result<String> {
@@ -327,6 +337,19 @@ pub fn require_current(prior: &Value, filing_digest: &str, now: DateTime<Utc>) -
     fresh(prior, filing_digest, now, &prior["evidence"])
 }
 
+// A status check exposes only its decision. Its validity interval stays
+// in the protected receipt and must be bound to the same decision.
+fn result_digest(output: &Value, proof: &Value) -> Result<String> {
+    if matches!(
+        output["status"].as_str(),
+        Some("current" | "suspended" | "revoked")
+    ) {
+        digest(&json!([output, proof["verifiedAt"], proof["usableUntil"]]))
+    } else {
+        digest(output)
+    }
+}
+
 fn fresh(prior: &Value, filing_digest: &str, now: DateTime<Utc>, times: &Value) -> Result<()> {
     let out = &prior["output"];
     let proof = &prior["evidence"];
@@ -347,7 +370,7 @@ fn fresh(prior: &Value, filing_digest: &str, now: DateTime<Utc>, times: &Value) 
                 .is_none_or(|v| Digest::new(v).is_err())
         })
         || proof["filingDigest"] != filing_digest
-        || proof["resultDigest"] != digest(out)?
+        || proof["resultDigest"] != result_digest(out, proof)?
         || Digest::new(filing_digest).is_err()
         || verified > now
         || now >= until

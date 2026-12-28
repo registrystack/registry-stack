@@ -21,9 +21,17 @@ use registry_flow_core::{evidence::Until, Settlement};
 pub(super) struct Profile {
     purpose: ExternalId,
     generation: Digest,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     channel: Option<LocalId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     expiry_seconds: Option<BoundedU32<1, 31536000>>,
     available_until: i64,
 }
@@ -234,7 +242,7 @@ impl Profile {
             }
             _ => return Err(Error::Invalid),
         };
-        evidence["resultDigest"] = json!(digest(&output)?);
+        evidence["resultDigest"] = json!(result_digest(&output, &evidence)?);
         Ok(Observation::Confirmed {
             output,
             evidence,
