@@ -92,7 +92,7 @@ impl Block {
             .rfind(|index| {
                 let line = &lines[*index];
                 let text = line.trim();
-                !text.is_empty() && !(text.starts_with('#') && indentation(line) <= self.indent)
+                !(text.is_empty() || text.starts_with('#') && indentation(line) <= self.indent)
             })
             .map_or(self.end, |index| index + 1)
     }
