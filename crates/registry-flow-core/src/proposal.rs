@@ -181,6 +181,14 @@ fn one_producer(op: &Operation, provider: &str, answer: bool) -> bool {
     let Some(first) = op.origins.get("proposalId") else {
         return false;
     };
+    let named_read = first.settings.len() == 1
+        && first
+            .settings
+            .get("projection")
+            .is_some_and(|s| fields::selection(s));
+    if first.settings != op.settings && (!named_read || answer) {
+        return false;
+    }
     let mut selected = BTreeSet::new();
     HANDLE
         .into_iter()
@@ -191,7 +199,7 @@ fn one_producer(op: &Operation, provider: &str, answer: bool) -> bool {
                     && origin.operation.is_some()
                     && origin.operation == first.operation
                     && origin.group == first.group
-                    && origin.settings == op.settings
+                    && origin.settings == first.settings
                     && origin.alternative_settings.is_none()
                     && origin.basis.is_none()
                     && origin.decision.is_none()
