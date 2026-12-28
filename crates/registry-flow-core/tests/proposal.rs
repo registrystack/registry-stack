@@ -172,3 +172,20 @@ fn both_provider_blocks_are_closed_with_bounded_waits() {
     assert_eq!(command["additionalProperties"], false);
     assert_eq!(command["required"], json!(["command"]));
 }
+
+#[test]
+fn existing_current_read_can_supply_a_renamed_handle_only_as_one_group() {
+    let mut p = descriptor("wait");
+    for (name, field) in [
+        ("proposalId", "proposal"),
+        ("revision", "proposalRevision"),
+        ("submissionVersion", "submissionVersion"),
+    ] {
+        let o = &mut p["operations"]["step"][0]["origins"][name];
+        o["field"] = json!(field);
+        o["settings"] = json!({"projection":"current"});
+    }
+    assert!(accepts(&p));
+    p["operations"]["step"][0]["origins"]["revision"]["settings"] = json!({"projection":"other"});
+    assert!(!accepts(&p));
+}
