@@ -70,7 +70,7 @@ impl FlowClient {
         };
         if let Some(key) = key {
             if !is_valid_idempotency_key(key) {
-                return Err(Error::Malformed);
+                return Err(Error::IdempotencyKeyInvalid);
             }
             req = req.header("Idempotency-Key", key);
         }
@@ -96,6 +96,11 @@ impl FlowClient {
             let problem =
                 ProblemDocument::parse_exact(&bytes, 8192).map_err(|_| Error::Unavailable)?;
             let error = match status.as_u16() {
+                400 if key.is_some()
+                    && problem.code == registry_platform_httpsec::IDEMPOTENCY_KEY_INVALID_CODE =>
+                {
+                    Error::IdempotencyKeyInvalid
+                }
                 400 => Error::Malformed,
                 401 => Error::Unauthenticated,
                 403 => Error::Denied,

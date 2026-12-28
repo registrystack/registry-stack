@@ -1294,6 +1294,22 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/idempotency.key-invalid",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Bad Request",
+      "description": "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "idempotency.key-invalid",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/ns/registry-manifest/v1#",
       "kind": "namespace",
       "status": "active",

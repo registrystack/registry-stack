@@ -86,9 +86,11 @@ class FlowCatalogTest(unittest.TestCase):
     def test_problem_types_preserve_runtime_codes_and_statuses(self) -> None:
         model = "crates/registry-flow/src/model.rs"
         source = (generate.REPO_ROOT / model).read_text(encoding="utf-8")
-        codes = re.findall(r'#\[error\("(flow\.[^"]+)"\)\]', source)
+        error_enum = source.split("pub enum Error {", 1)[1].split("\n}", 1)[0]
+        codes = re.findall(r'#\[error\("([^"]+)"\)\]', error_enum)
         statuses = {
             "flow.request.malformed": 400,
+            "idempotency.key-invalid": 400,
             "flow.request.invalid": 422,
             "flow.access.unauthenticated": 401,
             "flow.access.denied": 403,

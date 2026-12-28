@@ -14,6 +14,31 @@ fn rejects_duplicate_and_lossy_json_before_hashing() {
     }
 }
 
+#[tokio::test]
+async fn start_distinguishes_local_and_remote_key_refusals_from_unavailability() {
+    use registry_platform_httputil::{client::BearerToken, PeerPolicy};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = registry_flow::client::FlowClient::new(
+        url.parse().unwrap(),
+        PeerPolicy::AcceptDevelopmentPeer,
+    )
+    .unwrap();
+    let token = BearerToken::new("fixture".to_owned()).unwrap();
+    let app = axum::Router::new().route(
+        registry_flow::http::START,
+        axum::routing::post(|| async { Error::IdempotencyKeyInvalid }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let remote = client.start(&token, "quote", "valid", &json!({})).await;
+    server.abort();
+    let _ = server.await;
+    let local = client.start(&token, "quote", "bad key", &json!({})).await;
+    assert!(matches!(remote, Err(Error::IdempotencyKeyInvalid)));
+    assert!(matches!(local, Err(Error::IdempotencyKeyInvalid)));
+}
+
 #[test]
 fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
     let now = Utc::now();

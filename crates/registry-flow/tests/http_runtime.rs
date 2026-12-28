@@ -194,6 +194,22 @@ async fn run_quote(versioned: bool) {
         json!({"level":3})
     };
     assert_eq!(request("read", level.clone()).await.unwrap().status(), 403);
+    for (header, expected) in [
+        ("bad key", "idempotency.key-invalid"),
+        ("valid,;key", "flow.request.malformed"),
+    ] {
+        let response = client
+            .post(format!("{root}/v1/flows/quote/runs"))
+            .bearer_auth(access(&key, "start"))
+            .header("Idempotency-Key", header)
+            .body("{")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        let problem = response.json::<Value>().await.unwrap();
+        assert_eq!(problem["code"], expected);
+    }
     assert_eq!(
         request("start", json!({"level":"3"}))
             .await
