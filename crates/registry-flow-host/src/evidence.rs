@@ -24,6 +24,7 @@ use std::{
 };
 
 mod assertion;
+mod operations;
 mod source;
 use source::{Identity, Source};
 
@@ -57,6 +58,8 @@ pub struct Config {
     jwks_ref: SecretReference,
     jwks_digest: Digest,
     revoked_key_ids: UniqueList<ExternalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operations: Option<operations::Profile>,
 }
 
 fn digest(value: &impl Serialize) -> Result<String> {
@@ -71,12 +74,18 @@ pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result
     if config.provider.as_str() != provider
         || op.evidence.as_ref() != Some(&config.selection)
         || !config.read.valid(&config.selection)
-        || op.activity != Activity::CheckEvidence
-        || config.selection.status_policy != StatusPolicy::NotChecked
     {
         return Err(Error::Incompatible);
     }
-    Ok(())
+    match &config.operations {
+        Some(operations) => operations.check(config, op),
+        None if op.activity == Activity::CheckEvidence
+            && config.selection.status_policy == StatusPolicy::NotChecked =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::Incompatible),
+    }
 }
 
 pub fn target(config: &Config, op: &Operation, provider: &str) -> Result<Handler> {
@@ -84,10 +93,13 @@ pub fn target(config: &Config, op: &Operation, provider: &str) -> Result<Handler
     Ok(Handler::Independent)
 }
 
-/// Scope for the supported assertion request. No fallback operator grants.
+/// Required product grants. The participant always has a separate identity.
 pub fn scopes(op: &Operation) -> &'static [&'static str] {
     match op.activity {
         Activity::CheckEvidence => &["evidence:invoke"],
+        Activity::RequestPresentation
+        | Activity::OfferCredential
+        | Activity::CheckCredentialStatus => &["evidence:operate"],
         _ => &[],
     }
 }
@@ -98,13 +110,22 @@ pub fn pin(config: &Config) -> Result<String> {
 
 pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
     check_contract(config, ctx.operation, &ctx.binding.destination)?;
+    let wallet = matches!(
+        ctx.operation.activity,
+        Activity::OfferCredential | Activity::RequestPresentation
+    );
+    let kind = if wallet {
+        registry_flow::Kind::Other
+    } else {
+        registry_flow::Kind::Read
+    };
     if ctx.plan.capability_version.is_none()
         || ctx.plan.composition.is_none()
         || ctx.step.settings != ctx.operation.settings
         || ctx.profile != config.access_profile.as_str()
-        || ctx.binding.kind != registry_flow::Kind::Read
+        || ctx.binding.kind != kind
         || ctx.binding.owner_expiry
-        || ctx.binding.business_uniqueness
+        || ctx.binding.business_uniqueness != wallet
         || ctx.peer == PeerPolicy::RefuseDevelopmentPeer
             && (ctx.endpoint.scheme() != "https"
                 || config.assurance_profile == AssuranceProfile::Local)
@@ -219,12 +240,18 @@ impl Owner for RelyingParty {
     }
 
     async fn preflight(&self) -> Result<()> {
-        self.live().await.map(|_| ())
+        match &self.config.operations {
+            Some(profile) => profile.preflight(),
+            None => self.live().await.map(|_| ()),
+        }
     }
 
     async fn access(&self, r: &Invocation) -> Result<()> {
-        self.context(r)?;
-        self.preflight().await
+        let (identity, _) = self.context(r)?;
+        match &self.config.operations {
+            Some(profile) => profile.access(self, r, &identity).await,
+            None => self.preflight().await,
+        }
     }
 
     async fn permits(&self, r: &Invocation) -> bool {
@@ -241,7 +268,13 @@ impl Owner for RelyingParty {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        if accepted.is_some() || r.protected.get("prepared").is_none() {
+        if r.protected.get("prepared").is_none() {
+            return Observation::Invalid;
+        }
+        if let Some(profile) = &self.config.operations {
+            return observation(profile.observe(self, r, mode, accepted).await);
+        }
+        if accepted.is_some() {
             return Observation::Invalid;
         }
         match mode {
@@ -258,12 +291,16 @@ impl Owner for RelyingParty {
             }
             Mode::Close | Mode::ResumeUpload => return Observation::Invalid,
         }
-        match self.assertion(r).await {
-            Ok(observed) => observed,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
-        }
+        observation(self.assertion(r).await)
+    }
+}
+
+fn observation(result: Result<Observation>) -> Observation {
+    match result {
+        Ok(observed) => observed,
+        Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+        Err(Error::Unavailable) => Observation::Unknown,
+        Err(_) => Observation::Invalid,
     }
 }
 
@@ -272,9 +309,29 @@ impl Owner for RelyingParty {
 /// The clock never promotes an inconclusive finding to a verified answer.
 pub fn require_fresh(prior: &Value, filing_digest: &str, now: DateTime<Utc>) -> Result<()> {
     let out = &prior["output"];
+    if out.as_object().is_none_or(|values| values.len() != 4)
+        || out["status"] != "verified"
+        || !out["answer"].is_boolean()
+    {
+        return Err(Error::Invalid);
+    }
+    fresh(prior, filing_digest, now, out)
+}
+
+/// Require an authoritative, still-current status on the selected protected
+/// reference. Unchecked, suspended and revoked never authorize an action.
+pub fn require_current(prior: &Value, filing_digest: &str, now: DateTime<Utc>) -> Result<()> {
+    if prior["output"] != json!({"status":"current"}) {
+        return Err(Error::Invalid);
+    }
+    fresh(prior, filing_digest, now, &prior["evidence"])
+}
+
+fn fresh(prior: &Value, filing_digest: &str, now: DateTime<Utc>, times: &Value) -> Result<()> {
+    let out = &prior["output"];
     let proof = &prior["evidence"];
-    let verified: DateTime<Utc> = serde_json::from_value(out["verifiedAt"].clone())?;
-    let until: DateTime<Utc> = serde_json::from_value(out["usableUntil"].clone())?;
+    let verified: DateTime<Utc> = serde_json::from_value(times["verifiedAt"].clone())?;
+    let until: DateTime<Utc> = serde_json::from_value(times["usableUntil"].clone())?;
     if proof["key"] != prior["operationKey"]
         || [
             "key",
@@ -289,9 +346,6 @@ pub fn require_fresh(prior: &Value, filing_digest: &str, now: DateTime<Utc>) -> 
                 .as_str()
                 .is_none_or(|v| Digest::new(v).is_err())
         })
-        || out.as_object().is_none_or(|values| values.len() != 4)
-        || out["status"] != "verified"
-        || !out["answer"].is_boolean()
         || proof["filingDigest"] != filing_digest
         || proof["resultDigest"] != digest(out)?
         || Digest::new(filing_digest).is_err()

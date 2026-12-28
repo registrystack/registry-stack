@@ -39,6 +39,29 @@ pub(super) struct Projection {
 }
 
 impl Read {
+    /// A private operation accepts only approved owner references. The
+    /// status asset is a separate BReg field, never an offer handle.
+    pub(super) fn operation_fields(&self, op: &Operation) -> bool {
+        let field = |name: &str| {
+            self.selectors
+                .iter()
+                .find(|(k, _)| k.as_str() == name)
+                .map(|(_, p)| p)
+        };
+        if field("filingRef").is_none() {
+            return false;
+        }
+        if op.activity != Activity::CheckCredentialStatus {
+            return self.selectors.len() == 1;
+        }
+        self.selectors.len() == 2
+            && field("credentialRef").is_some_and(|p| {
+                op.requires.get(2).is_some_and(|proof| {
+                    proof.group == op.requires[0].group && proof.field == p.output.as_str()
+                })
+            })
+    }
+
     pub(super) fn valid(&self, selection: &Evidence) -> bool {
         let mut fields = BTreeSet::new();
         let mut outputs = BTreeSet::from([&selection.filing, &selection.applicant]);
@@ -140,7 +163,11 @@ impl Source {
         }
         // A verified boolean alone carries no credential. Limit status
         // checks to the exact approved wallet producer and its original read.
-        if let Some(role) = &selection.credential {
+        if let Some(role) = selection
+            .credential
+            .as_ref()
+            .filter(|role| *role != &selection.source)
+        {
             let [_, _, proof] = step.evidence_sources() else {
                 return Err(Error::Incompatible);
             };

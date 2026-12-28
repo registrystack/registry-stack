@@ -219,6 +219,18 @@ impl Evidence {
         }
         match (&self.credential, tail) {
             (None, []) => true,
+            // The owner may grant a separate private, audience-scoped
+            // credential. It must come from this same protected filing.
+            (Some(group), [proof]) if group == &self.source => {
+                proof.group == *group
+                    && exact(proof)
+                    && proof.code.is_none()
+                    && proof.field != filing.field
+                    && proof.field != applicant.field
+                    && proof.provider == filing.provider
+                    && proof.operation == filing.operation
+                    && proof.settings == filing.settings
+            }
             (Some(group), [proof]) => {
                 group != &self.source
                     && proof.group == *group
