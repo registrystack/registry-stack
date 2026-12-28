@@ -165,3 +165,17 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
     let decoded: registry_flow::Status = serde_json::from_value(decode(&wire).unwrap()).unwrap();
     assert_eq!(decoded.occurrences.unwrap().details.len() as u64, limit);
 }
+
+#[test]
+fn authenticated_wake_only_accepts_a_delivery_identifier() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let wake = &api["paths"]["/v1/runs/{run}/wake"]["post"];
+    assert_eq!(wake["operationId"], "wakeRun");
+    assert!(wake["responses"]["204"].get("content").is_none());
+    let schema = &api["components"]["schemas"]["Wake"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["properties"]["eventId"]["format"], "uuid");
+    assert_eq!(schema["required"], serde_json::json!(["eventId"]));
+}
