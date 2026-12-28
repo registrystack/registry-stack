@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 fn operation(activity: &str) -> Value {
     let mut op = json!({
         "activity":activity, "recipient":"authority", "purpose":"eligibility",
-        "settings":{"profile":"reviewed"}, "inputs":{}, "origins":{},
+        "settings":{"evidence":"reviewed"}, "inputs":{}, "origins":{},
         "requires":[
             {"group":"record","provider":"breg.source","operation":"read","field":"filing"},
             {"group":"record","provider":"breg.source","operation":"read","field":"applicant"}
@@ -46,7 +46,7 @@ fn operation(activity: &str) -> Value {
         op["evidence"]["credential"] = json!("proof");
         op["requires"].as_array_mut().unwrap().push(json!({
             "group":"proof","provider":"evidence.authority","operation":"offer",
-            "field":"status","code":"issued","settings":{"profile":"reviewed"}
+            "field":"status","code":"issued","settings":{"evidence":"reviewed"}
         }));
         op["outputs"] = json!({"status":{"type":"code","basis":"confirmed",
             "codes":["current","suspended","revoked"]}});
@@ -76,7 +76,7 @@ fn signed_answer_has_a_distinct_absence_and_closed_disclosure() {
         ("/evidence/applicant", json!("filing")),
         ("/evidence/source", json!("start")),
         ("/evidence/statusPolicy", Value::Null),
-        ("/settings/profile", json!("another")),
+        ("/settings/evidence", json!("another")),
         ("/purpose", json!("another")),
         ("/requires/1/group", json!("another")),
         ("/requires/1/provider", json!("breg.another")),

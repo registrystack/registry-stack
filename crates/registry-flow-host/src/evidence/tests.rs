@@ -153,7 +153,7 @@ processes:
           <flow:input name="id" from="start.id"/>
           <flow:input name="version" from="start.version"/>
         </flow:call></extensionElements></serviceTask>
-        <serviceTask id="check" name="Check"><extensionElements><flow:call ref="verifier.check" profile="reviewed">
+        <serviceTask id="check" name="Check"><extensionElements><flow:call ref="verifier.check" evidence="reviewed">
           <flow:source role="record" step="load"/>
         </flow:call></extensionElements></serviceTask>
         <exclusiveGateway id="decision" default="absent"/>
@@ -184,7 +184,7 @@ processes:
     let verifier = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
         "kind":"FlowProvider","provider":"evidence.authority","version":"1",
         "operations":{"check":[{"activity":"check-evidence","recipient":"authority",
-            "purpose":"fixture-eligibility","settings":{"profile":"reviewed"},"inputs":{},"origins":{},
+            "purpose":"fixture-eligibility","settings":{"evidence":"reviewed"},"inputs":{},"origins":{},
             "evidence":site["selection"],"recovery":recovery,
             "requires":[{"group":"record","provider":"breg.source","operation":"read","field":"filing"},
                 {"group":"record","provider":"breg.source","operation":"read","field":"applicant"}],
