@@ -337,6 +337,18 @@ class UnpublishedFloorTest(unittest.TestCase):
                 self.assertEqual(seen["sides"], [])
 
 
+class TriggerTest(unittest.TestCase):
+    def test_a_pull_request_that_changes_a_rehearsed_product_starts_the_rehearsal(self) -> None:
+        workflow = MODULE.load_yaml(ROOT / ".github/workflows/release-upgrade-rehearsal.yml")
+        # A YAML 1.1 reader takes the key `on` for true.
+        paths = (workflow.get("on") or workflow[True])["pull_request"]["paths"]
+        for product in MODULE.PRODUCTS:
+            for crate in (f"registry-{product}", f"registry-{product}ctl"):
+                with self.subTest(crate=crate):
+                    self.assertTrue((ROOT / "crates" / crate).is_dir())
+                    self.assertIn(f"crates/{crate}/**", paths)
+
+
 class ProductSelectionTest(unittest.TestCase):
     # The tests patch a fixed first release over
     # release_roster.MESSAGING_FIRST_RELEASE, so the Messaging leg is covered

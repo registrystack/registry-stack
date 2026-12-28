@@ -1367,7 +1367,8 @@ that by itself: it starts from the newest published release, which for a patch
 release is the previous release of the same line. To rehearse a patch release
 from the floor, dispatch the workflow with `-f from_tag=<floor tag>`.
 The release PR adds its manifest under `release/manifests/`, which starts
-`release-upgrade-rehearsal.yml` on that PR. The workflow builds Evidence,
+`release-upgrade-rehearsal.yml` on that PR. A PR that changes a rehearsed
+product starts it too. The workflow builds Evidence,
 Messaging, BReg, Casework, and Scheduling from the PR and runs
 `release/scripts/rehearse-upgrade.py`. The script
 downloads the previous published release's binaries for eligible products,

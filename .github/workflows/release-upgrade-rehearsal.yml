@@ -17,8 +17,20 @@ on:
       - release/scripts/rehearse-upgrade.py
       - release/scripts/test_rehearse_upgrade.py
       - release/scripts/breg_answers.py
+      # The runtime and the tooling of each product the script rehearses, and
+      # the platform crates that change their stored state.
       - crates/registry-breg/**
       - crates/registry-bregctl/**
+      - crates/registry-casework/**
+      - crates/registry-caseworkctl/**
+      - crates/registry-evidence/**
+      - crates/registry-evidencectl/**
+      - crates/registry-messaging/**
+      - crates/registry-messagingctl/**
+      - crates/registry-scheduling/**
+      - crates/registry-schedulingctl/**
+      - crates/registry-platform-activation/**
+      - crates/registry-platform-postgres/**
       - products/breg/contracts/rebuild-requests.yaml
       - products/breg/acceptance/release-rebuild/**
       - products/breg/acceptance/release-rebuild-mandates/**
