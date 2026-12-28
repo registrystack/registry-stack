@@ -3403,11 +3403,12 @@ fn item_5_rstack_positional_check_catches_project_flag_and_broken_dev_shapes() {
 }
 
 /// Every published `*ctl` binary, the offline `flow` checker and `rstack`.
-fn ctl_and_rstack_roots() -> [Command; 10] {
+fn ctl_and_rstack_roots() -> [Command; 11] {
     [
         registry_adapterctl::command(),
         registry_bregctl::command(),
         registry_caseworkctl::command(),
+        registry_coordinator::cli::command(),
         registry_flowctl::command(),
         registry_discoveryctl::command(),
         registry_documentsctl::command(),

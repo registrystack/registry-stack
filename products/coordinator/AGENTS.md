@@ -54,8 +54,9 @@ receives the call, which decides it under its own authorization.
   Proposal Action, follows a Proposal by its current Proposal Get, never
   approves, decides or applies one, and is not a Review provider.
 - Only the Compact and service runtime hosts can embed Coordinator.
-  The unified client exposes its public client. The current CLI reference
-  has no Coordinator dependency. Adding a dependent, or a Coordinator crate, means naming its rule
+  The unified client exposes its public client. `registry-cli-docs` reads the
+  command trees for offline `rstack` help. The current docs site omits the
+  Coordinator command pages. Adding a dependent or a Coordinator crate means naming its rule
   in the gate in the same change. The Casework, Scheduling, and Messaging
   gates also refuse the Coordinator from their side.
 - `registry-coordinator-client` reaches `registry-platform-*`, never the runtime,

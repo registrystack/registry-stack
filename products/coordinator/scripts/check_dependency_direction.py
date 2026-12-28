@@ -84,6 +84,8 @@ ALLOWED_DEPENDENTS = {
     "registry-compact": frozenset({COORDINATOR_RUNTIME}),
     # Production entry point selects one existing server at process startup.
     "registry-service-runtime": frozenset({COORDINATOR_RUNTIME}),
+    # Reads both command trees for the catalog that powers offline rstack help.
+    "registry-cli-docs": frozenset({COORDINATOR_RUNTIME}),
     "registry-stack-client": frozenset({"registry-coordinator-client"}),
 }
 

@@ -31,6 +31,8 @@ export const expectedBinaries = [
   'bregctl',
   'casework',
   'caseworkctl',
+  'coordinator',
+  'coordinatorctl',
   'discovery',
   'discoveryctl',
   'documents',
@@ -617,6 +619,9 @@ export function renderCatalog(catalog, reviewMetadata) {
   const sourceBuildOnly = new Set(reviewMetadata.source_build_only_binaries ?? []);
   const files = new Map([['index.mdx', renderIndex(catalog, reviewMetadata, sourceDigest)]]);
   for (const binary of catalog.binaries) {
+    // Existing deployments still need these commands in rstack's offline help.
+    // The current site redirects their retired pages to the Flow transition.
+    if (binary.name === 'coordinator' || binary.name === 'coordinatorctl') continue;
     const metadata = (reviewMetadata.unreviewed_binaries ?? []).includes(binary.name)
       ? { ...reviewMetadata, status: 'draft', last_reviewed: 'unreviewed' }
       : reviewMetadata;
