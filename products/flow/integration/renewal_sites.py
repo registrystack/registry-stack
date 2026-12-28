@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import psycopg
 
+import filing_order
 import group_register
 import group_runs
 import hosted
@@ -25,6 +26,7 @@ import register_loss
 import register_runs as register
 import rich_reviews as reviews
 import signed_runs
+import successor
 from delivery import reject_leaks
 from permit_expiry import shift
 from projects import PRODUCTS, read, write
@@ -33,6 +35,8 @@ from services import exchange, launch
 from test_owner_deadline import freeze
 
 SOURCE = PRODUCTS / "flow/examples/renewal-sites"
+DELAYED = ("revisit", "exhausted", "revisit-amended")
+CORRECTED = "2030-07-29"
 
 
 def question(policy, pin):
@@ -121,7 +125,21 @@ def install(args, root, stack, channel, stamp, loss=None):
         env.update(hosted.operator(wake=True))
     else:
         address, origin, env = issuance_runs.host_environment(args, root, stack)
-    owners = stack.enter_context(launch("grouped", args.bin_dir, args.postgres_bin_dir, hook_origin=origin))
+    candidate = None
+    if args.scenario == "revisit-amended":
+        candidate = root
+        source = root / "owners"
+        group_runs.project(source, origin, args.bin_dir)
+        filing_order.amendable(source)
+        # The same filed record changes in place. As in file_currency, only
+        # entering filed status starts a run, so this isolates the old timer.
+        path = source / "breg/registry.yaml"
+        model = read(path)
+        [hook] = model["recordTypes"]["licence"]["hooks"]
+        hook["when"]["changed"] = ["status"]
+        write(path, model)
+    owners = stack.enter_context(launch("grouped", args.bin_dir, args.postgres_bin_dir,
+                                        hook_origin=origin, candidate=candidate))
     flow = args.flow_bin_dir / "flow"
     project = licensing.authored(root, SOURCE, owners, flow)
     tested = licensing.report(flow, "test", project)
@@ -387,9 +405,16 @@ def check_work(ledger, run, filing, identity, owners, results, decision, pins):
           int(bool(decision)), "decision. Original filing matched.", flush=True)
 
 
-def check_register(owners, ledger, run, filing, before, decision, channel, changed):
+def check_register(owners, ledger, run, filing, before, decision, channel, changed, *, amended=False):
     committed = decision if decision and decision["status"] == "approved" and not changed else None
-    check_licence(before, register.inspect_licence(owners, filing.record), committed)
+    after = register.inspect_licence(owners, filing.record)
+    if amended:
+        assert not decision and before["revisionId"] == "2" and after["revisionId"] == "3"
+        assert after["recordId"] == before["recordId"] == filing.record
+        assert after["domainData"] == dict(before["domainData"], proposedExpiry=CORRECTED)
+        assert group_register.members(owners, filing.record) == filing.sites
+    else:
+        check_licence(before, after, committed)
     effects = ledger.execute("SELECT operation_key, attempts, evidence FROM registry_flow.flow_effects "
                              "WHERE run_id=%s AND request->>'operation'='register.action'", (run,)).fetchall()
     with hosted.register_observer(owners) as db:
@@ -402,7 +427,7 @@ def check_register(owners, ledger, run, filing, before, decision, channel, chang
                           "WHERE action_id='renew_licence'").fetchone() == (int(bool(committed)),)
     if not committed and not changed:
         assert not effects and not rows and channel.key is None and not channel.replies
-        print("No renewal request or write. Original licence unchanged.", flush=True)
+        print("No renewal request or write. Current expiry unchanged.", flush=True)
         return
     [(key, attempts, evidence)] = effects
     assert key == channel.key and attempts == 1
@@ -470,7 +495,8 @@ def check_windows(acceptance, results, due):
         assert datetime.fromisoformat(result["availableUntil"]) > due
 
 
-def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart, *, exhaust, loss):
+def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart,
+            *, exhaust, loss, amended=False):
     """Keep the original file open across a restart. No owner or process clock is shifted."""
     run = admission["run"]
     [site] = [s for s in filing.sites if s.name == "A"]
@@ -516,6 +542,18 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
             return status and datetime.fromisoformat(status["checkedAt"]) == halfway
 
         wait_for(rechecked, 45)
+        if amended:
+            # All three original answers are genuine and final before the
+            # clerk changes the filing halfway through A's two-day wait.
+            answer(questions, "file", "clear", results)
+            hint(host, admission)
+            observed(host, admission, confirmed=5)
+            assert datetime.fromisoformat(wait_for(waiting, 45)["checkExpectedAt"]) == due
+            successor.amend(owners, filing.record, CORRECTED)
+            assert previous.producer("/result") == results[-2][1]
+            at(due)
+            hint(host, admission)
+            return due
         restart()
         at(due - timedelta(seconds=1))
         hint(host, admission)
@@ -631,12 +669,17 @@ def exercise(args):
     scenario = args.scenario
     loss = LostVisit() if scenario == "revisit" else None
     changed = scenario == "changed"
+    amended = scenario == "revisit-amended"
+    if amended:
+        # The existing passive observer forwards every Casework reply.
+        from renewal_batches import Sends
+        sends = Sends()
     channel = None if scenario == "initial" else Renewal(lose=scenario == "revisit")
     number, category, proposed = register.CASES[0]
     with tempfile.TemporaryDirectory(prefix="flow-sites-") as private, ExitStack() as stack:
         root = Path(private)
-        stamp = root / "flow-clock" if scenario in ("revisit", "exhausted") else None
-        host, owners, pins = install(args, root, stack, channel, stamp, loss)
+        stamp = root / "flow-clock" if scenario in DELAYED else None
+        host, owners, pins = install(args, root, stack, channel, stamp, sends if amended else loss)
         ledger = stack.enter_context(psycopg.connect(
             host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
             autocommit=True, options="-c default_transaction_read_only=on"))
@@ -673,8 +716,8 @@ def exercise(args):
         results, decision = [], None
         ready = scenario in ("approve", "reverse", "changed", "decline", "revisit")
         if stamp:
-            revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart,
-                    exhaust=scenario == "exhausted", loss=loss)
+            due = revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart,
+                          exhaust=scenario == "exhausted", loss=loss, amended=amended)
         else:
             order = ["file", "A", "B"] if scenario == "approve" else ["B", "A", "file"]
             for i, name in enumerate(order):
@@ -705,14 +748,29 @@ def exercise(args):
                 start()
             if channel.lose:
                 recover_receipt(channel, ledger, host, admission, running.close, start)
-        if changed:
+        if changed or amended:
             def refused():
                 status = host.status(admission)
                 assert status["state"] not in ("completed", "failed", "cancelled")
                 return status if status["state"] == "blocked" else None
 
             final = wait_for(refused, 75)
-            assert final["reason"] == "condition-refused" and not final["receipt"], final["reason"]
+            assert not final["receipt"] and not final["outcome"]
+            if amended:
+                assert final["reason"] == "invalid-evidence", final["reason"]
+                [(key, protected, reserved, attempts, acceptance)] = ledger.execute(
+                    "SELECT operation_key,request->'protected',reserved_at,attempts,acceptance "
+                    "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='answer' AND disposition IS NULL",
+                    (admission["run"],)).fetchall()
+                assert (reserved, attempts, acceptance) == (due, 1, None)
+                [prior] = protected["roles"]["@previous"]
+                assert protected["steps"][prior]["evidence"]["result"] == results[-2][1]
+                assert len(sends.replies) == 4 and sends.replies[-1] == (key, 400, None, "request.invalid")
+                assert not ledger.execute("SELECT 1 FROM registry_flow.flow_effects WHERE run_id=%s "
+                                          "AND kind='review'", (admission["run"],)).fetchall()
+                print("Casework refused the revision 2 revisit after the clerk filed revision 3.", flush=True)
+            else:
+                assert final["reason"] == "condition-refused", final["reason"]
         else:
             outcome = ("review_rejected" if scenario == "decline" else "done" if ready else
                        "refer" if scenario.endswith("blocked") or scenario == "exhausted" else "incomplete")
@@ -720,7 +778,7 @@ def exercise(args):
             assert host.output(final) == {}
             assert final["occurrences"]["byDisposition"] == {"committed": 2 + len(results) + int(outcome == "done")}
         check_work(ledger, admission["run"], filing, identity, owners, results, decision, pins)
-        check_register(owners, ledger, admission["run"], filing, before, decision, channel, changed)
+        check_register(owners, ledger, admission["run"], filing, before, decision, channel, changed, amended=amended)
     print("Disposable services stopped.", flush=True)
 
 
@@ -737,10 +795,10 @@ if __name__ == "__main__":
     parser.add_argument("--expiry-clock", type=Path, help="Trusted libfaketime for the disposable Flow database")
     parser.add_argument("--scenario", choices=("initial", "approve", "reverse", "decline", "changed",
                                                 "blocked", "unavailable", "file-blocked", "file-unavailable",
-                                                "revisit", "exhausted"),
+                                                *DELAYED),
                         required=True)
     args = parser.parse_args()
-    if args.scenario in ("revisit", "exhausted") and not args.expiry_clock:
-        parser.error("revisit and exhausted require --expiry-clock")
+    if args.scenario in DELAYED and not args.expiry_clock:
+        parser.error(f"{args.scenario} requires --expiry-clock")
     args.flow_bin_dir = args.flow_bin_dir or args.bin_dir
     exercise(args)
