@@ -38,3 +38,17 @@ class FormalResumption(unittest.TestCase):
             check_carried([], first, second, case)
             with self.subTest(case=case), self.assertRaises(AssertionError):
                 check_carried([carried], first, second, case)
+
+    def test_changed_case_restores_the_values_without_forcing_escalation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = office_policy(Path(tmp), case="changed")
+            limit = policy["displaySchema"]["x-registry-office"]["formalReturn"]["limit"]
+            self.assertEqual(limit["maximumReturns"], 3)
+            self.assertEqual(policy["correctable"], ["category"])
+        from formal_resumption import correction
+
+        original = dict(category="retail", proposedExpiry="2028-01-31")
+        changed = correction(original, 3, "changed")
+        self.assertNotEqual(changed["category"], original["category"])
+        self.assertNotEqual(changed["proposedExpiry"], original["proposedExpiry"])
+        self.assertEqual(correction(original, 4, "changed"), original)
