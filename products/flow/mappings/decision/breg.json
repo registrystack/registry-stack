@@ -1,0 +1,164 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "kind": "FlowMapping",
+  "capabilityVersion": 2,
+  "provider": "breg.licensing",
+  "version": "1",
+  "events": {
+    "renewal_filed": {
+      "version": "1",
+      "fields": {
+        "recordId": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "basis": "confirmed"
+        }
+      }
+    }
+  },
+  "operations": {
+    "read": [
+      {
+        "contract": {
+          "activity": "read-record",
+          "recipient": "licensing",
+          "purpose": "submitted-record",
+          "settings": {
+            "projection": "renewal"
+          },
+          "inputs": {
+            "recordId": {
+              "type": "reference"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "origins": {
+            "recordId": {
+              "group": "event",
+              "field": "recordId",
+              "start": true,
+              "trigger": {
+                "provider": "breg.licensing",
+                "event": "renewal_filed",
+                "version": "1"
+              }
+            },
+            "revision": {
+              "group": "event",
+              "field": "revision",
+              "start": true,
+              "trigger": {
+                "provider": "breg.licensing",
+                "event": "renewal_filed",
+                "version": "1"
+              }
+            }
+          },
+          "recovery": {
+            "method": "read",
+            "protection": "none",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          },
+          "outputs": {
+            "status": {
+              "type": "code",
+              "codes": [
+                "current"
+              ],
+              "basis": "confirmed"
+            },
+            "licence": {
+              "type": "reference",
+              "basis": "confirmed"
+            },
+            "subject": {
+              "type": "reference",
+              "basis": "confirmed"
+            },
+            "initiator": {
+              "type": "reference",
+              "basis": "confirmed"
+            }
+          }
+        },
+        "inputs": {},
+        "outputs": {
+          "category": "category",
+          "registrationNumber": "registrationNumber",
+          "currentExpiry": "currentExpiry",
+          "proposedExpiry": "proposedExpiry",
+          "businessId": "businessId"
+        },
+        "recordType": "licence",
+        "proposed": [
+          "proposedExpiry"
+        ]
+      },
+      {
+        "contract": {
+          "activity": "read-record",
+          "recipient": "licensing",
+          "purpose": "supporting-business",
+          "settings": {
+            "projection": "company"
+          },
+          "inputs": {
+            "business": {
+              "type": "reference",
+              "basis": "confirmed"
+            }
+          },
+          "origins": {
+            "business": {
+              "group": "filing",
+              "field": "businessId",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            }
+          },
+          "recovery": {
+            "method": "read",
+            "protection": "none",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          },
+          "outputs": {
+            "status": {
+              "type": "code",
+              "codes": [
+                "current"
+              ],
+              "basis": "confirmed"
+            }
+          }
+        },
+        "inputs": {},
+        "outputs": {
+          "businessName": "businessName"
+        },
+        "recordType": "business"
+      }
+    ]
+  },
+  "owner": {
+    "product": "breg",
+    "project": "licensing"
+  }
+}

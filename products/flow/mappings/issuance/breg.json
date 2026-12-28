@@ -1,0 +1,334 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "kind": "FlowMapping",
+  "capabilityVersion": 2,
+  "provider": "breg.licensing",
+  "version": "1",
+  "events": {
+    "renewal_filed": {
+      "version": "1",
+      "fields": {
+        "recordId": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "basis": "confirmed"
+        }
+      }
+    }
+  },
+  "operations": {
+    "read": [
+      {
+        "contract": {
+          "activity": "read-record",
+          "recipient": "licensing",
+          "purpose": "submitted-record",
+          "settings": {
+            "projection": "renewal"
+          },
+          "inputs": {
+            "recordId": {
+              "type": "reference"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "origins": {
+            "recordId": {
+              "group": "event",
+              "field": "recordId",
+              "start": true,
+              "trigger": {
+                "provider": "breg.licensing",
+                "event": "renewal_filed",
+                "version": "1"
+              }
+            },
+            "revision": {
+              "group": "event",
+              "field": "revision",
+              "start": true,
+              "trigger": {
+                "provider": "breg.licensing",
+                "event": "renewal_filed",
+                "version": "1"
+              }
+            }
+          },
+          "recovery": {
+            "method": "read",
+            "protection": "none",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          },
+          "outputs": {
+            "status": {
+              "type": "code",
+              "codes": [
+                "current"
+              ],
+              "basis": "confirmed"
+            },
+            "licence": {
+              "type": "reference",
+              "basis": "confirmed"
+            },
+            "subject": {
+              "type": "reference",
+              "basis": "confirmed"
+            },
+            "initiator": {
+              "type": "reference",
+              "basis": "confirmed"
+            }
+          }
+        },
+        "inputs": {},
+        "outputs": {
+          "category": "category",
+          "registrationNumber": "registrationNumber",
+          "currentExpiry": "currentExpiry",
+          "proposedExpiry": "proposedExpiry",
+          "holder": "holder",
+          "mandate": "mandateId"
+        },
+        "recordType": "licence",
+        "proposed": [
+          "proposedExpiry"
+        ]
+      }
+    ],
+    "action": [
+      {
+        "contract": {
+          "activity": "run-registry-action",
+          "recipient": "licensing",
+          "purpose": "renewal",
+          "settings": {
+            "action": "renew_licence"
+          },
+          "inputs": {
+            "subject": {
+              "type": "reference"
+            },
+            "approval": {
+              "type": "reference"
+            }
+          },
+          "origins": {
+            "licence": {
+              "group": "filing",
+              "field": "licence",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            },
+            "subject": {
+              "group": "filing",
+              "field": "subject",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            },
+            "approval": {
+              "group": "approval",
+              "field": "receipt",
+              "provider": "casework.licensing",
+              "operation": "review",
+              "settings": {
+                "policy": "licence_renewal",
+                "version": "1",
+                "office": "licensing"
+              },
+              "inputs": {
+                "subject": {
+                  "group": "filing",
+                  "field": "subject",
+                  "provider": "breg.licensing",
+                  "operation": "read",
+                  "settings": {
+                    "projection": "renewal"
+                  }
+                },
+                "registrationNumber": {
+                  "group": "filing",
+                  "field": "registrationNumber",
+                  "provider": "breg.licensing",
+                  "operation": "read",
+                  "settings": {
+                    "projection": "renewal"
+                  }
+                },
+                "currentExpiry": {
+                  "group": "filing",
+                  "field": "currentExpiry",
+                  "provider": "breg.licensing",
+                  "operation": "read",
+                  "settings": {
+                    "projection": "renewal"
+                  }
+                },
+                "newExpiry": {
+                  "group": "filing",
+                  "field": "proposedExpiry",
+                  "provider": "breg.licensing",
+                  "operation": "read",
+                  "settings": {
+                    "projection": "renewal"
+                  },
+                  "basis": "proposed"
+                }
+              }
+            },
+            "newExpiry": {
+              "group": "filing",
+              "field": "proposedExpiry",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              },
+              "basis": "proposed"
+            }
+          },
+          "requires": [
+            {
+              "group": "filing",
+              "field": "subject",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            }
+          ],
+          "exclusiveKey": "subject",
+          "outputs": {
+            "status": {
+              "type": "code",
+              "codes": [
+                "committed"
+              ],
+              "basis": "confirmed"
+            },
+            "licence": {
+              "type": "reference",
+              "basis": "confirmed"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991,
+              "basis": "confirmed"
+            }
+          },
+          "recovery": {
+            "method": "lookup",
+            "protection": "business-key",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          }
+        },
+        "inputs": {
+          "licence": "licenceId",
+          "newExpiry": "newExpiry"
+        },
+        "outputs": {},
+        "effects": [
+          "licence"
+        ]
+      }
+    ],
+    "issued": [
+      {
+        "contract": {
+          "activity": "read-record",
+          "recipient": "licensing",
+          "purpose": "issuance",
+          "settings": {
+            "projection": "issued"
+          },
+          "inputs": {
+            "recordId": {
+              "type": "reference"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "origins": {
+            "recordId": {
+              "group": "commit",
+              "field": "licence",
+              "provider": "breg.licensing",
+              "operation": "action",
+              "settings": {
+                "action": "renew_licence"
+              }
+            },
+            "revision": {
+              "group": "commit",
+              "field": "revision",
+              "provider": "breg.licensing",
+              "operation": "action",
+              "settings": {
+                "action": "renew_licence"
+              }
+            }
+          },
+          "recovery": {
+            "method": "read",
+            "protection": "none",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          },
+          "outputs": {
+            "status": {
+              "type": "code",
+              "codes": [
+                "issued"
+              ],
+              "basis": "confirmed"
+            }
+          }
+        },
+        "inputs": {},
+        "outputs": {
+          "registrationNumber": "registrationNumber",
+          "currentExpiry": "currentExpiry",
+          "holder": "holder",
+          "issuedAt": "issuedAt",
+          "mandate": "mandateId"
+        },
+        "recordType": "licence",
+        "requiredOutputs": [
+          "issuedAt"
+        ]
+      }
+    ]
+  },
+  "owner": {
+    "product": "breg",
+    "project": "licensing"
+  }
+}

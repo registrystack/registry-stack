@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A cancelled, unaccounted notification retains the exact operation.
-// A later operator command can only consult the owner. No plan execution,
-// new attempt window or new outbound notification is involved.
+// Replay only reconstructs the checked call for owner lookup. It never
+// reopens the run, starts a new attempt window or sends another notification.
 
 use crate::{
-    db::audit, inactive_receipt, model::digest, Acceptance, Binding, Error, Flow, Invocation, Kind,
-    Mode, Observation, Result, INACTIVE_DELIVERY,
+    admission, db::audit, inactive_receipt, model::digest, Acceptance, Advance, Binding, Error,
+    Flow, Invocation, Kind, Mode, Observation, Result, INACTIVE_DELIVERY,
 };
 use serde_json::{json, Value};
 use tokio_postgres::Transaction;
@@ -19,9 +19,15 @@ pub(crate) struct Lookup {
 }
 
 impl Lookup {
-    pub(crate) async fn read(tx: &Transaction<'_>, run: Uuid, actor: &str) -> Result<Self> {
+    pub(crate) async fn read(
+        flow: &Flow,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        actor: &str,
+    ) -> Result<Self> {
         let row=tx.query_opt("SELECT e.request,e.request_digest,e.operation_key,e.acceptance,
-            p.binding_revision,p.bindings->(e.request->>'operation') AS binding
+            r.activation_id,r.input,r.producer,r.input_digest,
+            r.trigger_id,p.binding_revision,p.bindings->(e.request->>'operation') AS binding
             FROM flow_effects e JOIN flow_runs r USING(run_id) JOIN flow_packages p USING(activation_id)
             WHERE e.run_id=$1 AND e.kind='notification' AND e.phase='unknown'
             AND r.state='cancelled' AND r.stopping='cancel' AND r.reason='delivery-unknown'",
@@ -46,6 +52,31 @@ impl Lookup {
         {
             return Err(Error::Incompatible);
         }
+        // The original request covers the confirmed outputs, including earlier
+        // questions that are outside the final owner's selected evidence.
+        let plan = flow
+            .plans
+            .get(&row.get::<_, Uuid>("activation_id"))
+            .ok_or(Error::Incompatible)?;
+        let trigger: &str = row.get("trigger_id");
+        let input: Value = row.get("input");
+        admission::restore(&input, row.get("producer"), row.get("input_digest"))?;
+        let replies = request.protected["steps"]
+            .as_object()
+            .ok_or(Error::Incompatible)?
+            .iter()
+            .map(|(step, proof)| (step.clone(), proof["output"].clone()))
+            .collect();
+        let Advance::Call(call) = plan.advance(trigger, &input, &replies)? else {
+            return Err(Error::Incompatible);
+        };
+        if request.step != call.step
+            || request.operation != call.operation
+            || request.call != call.call
+        {
+            return Err(Error::Incompatible);
+        }
+        let request = request.for_owner(trigger, call.protected.get("repeated").cloned());
         let accepted = row
             .get::<_, Option<Value>>("acceptance")
             .map(serde_json::from_value)
@@ -68,12 +99,9 @@ impl Lookup {
 
     pub(crate) async fn observe(self, flow: &Flow) -> Result<LateEvidence> {
         let timeout = self.binding.policy()?.attempt_timeout;
-        if !tokio::time::timeout(timeout, flow.owner.permits(&self.request))
+        tokio::time::timeout(timeout, flow.owner.access(&self.request))
             .await
-            .unwrap_or(false)
-        {
-            return Err(Error::Denied);
-        }
+            .map_err(|_| Error::Unavailable)??;
         let result = tokio::time::timeout(
             timeout,
             flow.owner
@@ -91,7 +119,7 @@ impl Lookup {
             Observation::DeliveredAccessInactive { evidence } => Some(Receipt::Inactive(
                 inactive_receipt(evidence).ok_or(Error::Incompatible)?,
             )),
-            Observation::Unknown | Observation::Pending => None,
+            Observation::Unknown | Observation::Pending | Observation::NoReceipt => None,
             Observation::Denied => return Err(Error::Denied),
             _ => return Err(Error::Incompatible),
         };

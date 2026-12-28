@@ -58,3 +58,25 @@ class CertificateRuns(unittest.TestCase):
         for rows in ([ready, ready], [refused], []):
             with self.assertRaises(AssertionError):
                 compare_store(rows, verdicts)
+
+    def test_each_lost_review_needs_one_original_creation_and_saved_receipt(self):
+        from certificate_runs import check_receipts
+
+        keys = ["a", "b", "c"]
+        receipts = [dict(requestId=key, submissionDigest="digest-" + key, subject={"id": key},
+                         policy={"id": "certificate"}) for key in keys]
+        lookups = [("GET", 200, key, row["submissionDigest"], False, row)
+                   for key, row in zip(keys, receipts)]
+        results = [(key, dict(row, resultId="result-" + key)) for key, row in zip(keys, receipts)]
+        saved = dict(zip(keys, receipts))
+        check_receipts(keys, receipts, lookups, results, saved)
+        with self.assertRaises(AssertionError):
+            check_receipts(keys + ["a"], receipts + receipts[:1], lookups, results, saved)
+        with self.assertRaises(AssertionError):
+            check_receipts(keys, receipts, lookups[1:], results, saved)
+        with self.assertRaises(AssertionError):
+            check_receipts(keys, receipts, lookups, [("other", results[0][1]), *results[1:]], saved)
+        with self.assertRaises(AssertionError):
+            check_receipts(keys, receipts, lookups, [("a", results[1][1]), *results[1:]], saved)
+        with self.assertRaises(AssertionError):
+            check_receipts(keys, receipts, lookups, results, dict(saved, a=receipts[1]))

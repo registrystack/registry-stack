@@ -115,6 +115,7 @@ pub struct Runtime {
     pub(crate) posture: Option<String>,
     pub plan: Arc<InstalledPlan>,
     roles: cfg::service_roles::ServiceRoles,
+    activation_priors: Vec<Arc<dyn Plan>>,
     hasher: AuditKeyHasher,
     verifier: TokenVerifier,
     machines: BTreeMap<String, Machine>,
@@ -236,12 +237,19 @@ impl Runtime {
             posture: posture.map(str::to_owned),
             plan: Arc::new(plan),
             roles,
+            activation_priors: Vec::new(),
             hasher,
             verifier,
             machines,
             owner: providers.owner,
             hooks: providers.hooks,
         })
+    }
+
+    /// Supply the verified prior plans that the worker will use at startup.
+    pub fn with_activation_priors(mut self, prior: Vec<Arc<dyn Plan>>) -> Self {
+        self.activation_priors = prior;
+        self
     }
 
     /// The roles checked during this exact installation.
@@ -293,12 +301,40 @@ impl Runtime {
 
     pub fn capabilities(&self) -> Result<Value> {
         let p = self.plan.package();
-        Ok(
-            json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
+        let mut report = json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
             "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
             "interpreterVersion":INTERPRETER_VERSION,"operations":p.bindings.keys().collect::<Vec<_>>(),
-            "eventTriggers":self.hooks.keys().collect::<Vec<_>>() }),
-        )
+            "eventTriggers":self.hooks.keys().collect::<Vec<_>>() });
+        let plan = self.plan.checked();
+        if plan.capability_version.is_some() {
+            report["capabilityVersion"] = json!(2);
+            let mut routes = json!({});
+            for (id, process) in &plan.processes {
+                let mut selected = json!({});
+                for step in process.steps.values().filter(|s| {
+                    matches!(
+                        s.kind,
+                        registry_flow_core::Kind::Service | registry_flow_core::Kind::User
+                    )
+                }) {
+                    let op = plan.operation(step).ok_or(Error::Incompatible)?;
+                    let binding = &p.bindings[&step.reference];
+                    // Do not publish credentials, request data, live URLs or
+                    // protected subject, condition and receipt contents.
+                    selected[&step.id] = json!({"operation":step.reference,"activity":op.activity,
+                        "settings":op.settings,"recipient":op.recipient,"purpose":op.purpose,
+                        "serviceRole":binding.role,"destination":binding.destination,
+                        "inputs":op.inputs.keys().collect::<Vec<_>>(),
+                        "outputs":op.outputs.keys().collect::<Vec<_>>(),
+                        "statuses":op.outputs["status"].codes,"evidenceRoles":step.roles,
+                        "recovery":op.recovery,"exclusiveKey":op.exclusive_key,
+                        "deadlineSeconds":process.timers.get(&step.id).map(|t|t.seconds)});
+                }
+                routes[id] = json!({"steps":selected,"maximumWork":process.work});
+            }
+            report["processes"] = routes;
+        }
+        Ok(report)
     }
 
     async fn journal(&self) -> Result<AuditWriter> {
@@ -313,8 +349,34 @@ impl Runtime {
     }
 
     pub async fn activation_plan(&self, db: &Database) -> Result<(Inventory, Value)> {
-        let inventory = db.inspect().await?;
+        let mut inventory = db.inspect().await?;
         let mut value = self.capabilities()?;
+        if !self.activation_priors.is_empty() {
+            let mut revisions = self
+                .activation_priors
+                .iter()
+                .map(|p| p.package().binding_revision())
+                .collect::<Result<Vec<_>>>()?;
+            revisions.sort_unstable();
+            value["priorBindingRevisions"] = json!(revisions);
+        }
+        if !inventory.open.is_empty() {
+            let client = db.client().await?;
+            let mut blocked =
+                db::incompatible_priors(&**client, self.plan.package(), &self.activation_priors)
+                    .await?;
+            // Only report runs in this inventory. Activation checks new admissions under lock.
+            blocked.retain(|run| inventory.open.binary_search(run).is_ok());
+            if !blocked.is_empty() {
+                value["openRunConflict"] = json!("prior-installation-mismatch");
+                value["openRunRecovery"] = json!(
+                    "Use the original runtimes and bindings with --prior for plan, apply and serve, or finish open runs and reconcile cancelled deliveries on the active version before retrying."
+                );
+                inventory.incompatible.extend(blocked);
+                inventory.incompatible.sort_unstable();
+                inventory.incompatible.dedup();
+            }
+        }
         value["inventory"] = json!(inventory);
         let retention = &self.loaded.config.retention;
         value["retention"] = json!({
@@ -353,12 +415,13 @@ impl Runtime {
             .map_err(|_| Error::Unavailable)?;
         let p = self.plan.package();
         let id = db
-            .activate(
+            .activate_with_priors(
                 p,
                 &p.binding_revision()?,
                 c.database_id.as_str(),
                 inventory.active,
                 &actor,
+                &self.activation_priors,
             )
             .await?;
         Ok(json!({"activation":id,"version":p.version}))

@@ -3552,3 +3552,46 @@ async fn lost_acceptance_lookup_requires_the_original_producer_digest_and_interv
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn structured_approval_requires_the_clients_exact_opt_in() {
+    let request_id = Uuid::from_u128(7);
+    let auth = BearerToken::new("one-call-secret").unwrap();
+    let expected = expected_binding(request_id);
+    for mode in ["none", "wrong-version", "match"] {
+        let mut body = result_json(request_id);
+        body["result"] = json!({"expiry":"2028-07-01"});
+        let app = Router::new().route(
+            "/v1/review-requests/{id}/result",
+            get(move || async move { json_response(StatusCode::OK, body) }),
+        );
+        let (client, server) = serve(app).await;
+        let mut pin = expected.policy.clone();
+        let client = match mode {
+            "none" => client,
+            "wrong-version" => {
+                pin.version.push('a');
+                client.with_approval_form(pin)
+            }
+            _ => client.with_approval_form(pin).with_trace_context(None),
+        };
+        let observed = client
+            .result(ReviewAuth::new(&auth, "producer"), &expected)
+            .await;
+        server.abort();
+        if mode == "match" {
+            let Ok(ReviewResultResponse::Available(result)) = observed else {
+                panic!("structured approval")
+            };
+            assert_eq!(result.value.result, Some(json!({"expiry":"2028-07-01"})));
+        } else {
+            assert!(matches!(
+                observed,
+                Err(ReviewClientError::Protocol {
+                    failure: ReviewProtocolFailure::Body,
+                    ..
+                })
+            ));
+        }
+    }
+}

@@ -30,9 +30,16 @@ pub enum Operation {
     /// Install or verify the two independent PostgreSQL schemas.
     Migrate,
     /// Inspect engine versions, installed capabilities and activation identity.
-    Plan,
+    Plan {
+        /// Earlier runtime needed by open runs or cancelled deliveries awaiting reconciliation. Repeat for each.
+        #[arg(long)]
+        prior: Vec<PathBuf>,
+    },
     /// Compare the approved plan and activate using its predecessor.
     Apply {
+        /// Supply the same prior runtimes as for plan and serve.
+        #[arg(long)]
+        prior: Vec<PathBuf>,
         #[arg(long)]
         approved_plan: String,
         #[arg(long)]
@@ -42,9 +49,22 @@ pub enum Operation {
     Capabilities,
     /// Run the private HTTP API and embedded worker.
     Serve {
+        /// Supply the same prior runtimes as for plan and apply.
         #[arg(long)]
         prior: Vec<PathBuf>,
     },
+}
+
+impl Operation {
+    /// Let the host verify prior runtimes with the same authority as the current one.
+    pub fn take_prior(&mut self) -> Vec<PathBuf> {
+        match self {
+            Self::Plan { prior } | Self::Apply { prior, .. } | Self::Serve { prior } => {
+                std::mem::take(prior)
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -86,7 +106,7 @@ pub async fn run_with_provider(
 /// the current deployment. Product hosts supply their own verified prior
 /// plans. Standalone prior paths are checked with standalone bindings.
 pub async fn run_loaded(
-    command: Operation,
+    mut command: Operation,
     runtime: Runtime,
     mut previous: Vec<Arc<dyn Plan>>,
 ) -> Result<Value> {
@@ -112,6 +132,10 @@ pub async fn run_loaded(
     if matches!(command, Operation::Capabilities) {
         return runtime.capabilities();
     }
+    for path in command.take_prior() {
+        previous
+            .push(Runtime::load(&path, runtime.posture.as_deref(), Providers::standalone())?.plan);
+    }
     let db = runtime
         .database(matches!(command, Operation::Migrate))
         .await?;
@@ -121,19 +145,23 @@ pub async fn run_loaded(
             db.migrate_with(runtime.migrations()).await?;
             Ok(json!({"migrated":true}))
         }
-        Operation::Plan => Ok(runtime.activation_plan(&db).await?.1),
+        Operation::Plan { .. } => Ok(runtime
+            .with_activation_priors(previous)
+            .activation_plan(&db)
+            .await?
+            .1),
         Operation::Apply {
             approved_plan,
             operator,
-        } => runtime.apply(&db, &approved_plan, &operator).await,
+            ..
+        } => {
+            runtime
+                .with_activation_priors(previous)
+                .apply(&db, &approved_plan, &operator)
+                .await
+        }
         Operation::Capabilities => runtime.capabilities(),
-        Operation::Serve { prior } => {
-            if !prior.is_empty() {
-                let posture = runtime.posture.as_deref();
-                for path in prior {
-                    previous.push(Runtime::load(&path, posture, Providers::standalone())?.plan);
-                }
-            }
+        Operation::Serve { .. } => {
             runtime.serve(db, previous).await?;
             Ok(json!({"stopped":true}))
         }

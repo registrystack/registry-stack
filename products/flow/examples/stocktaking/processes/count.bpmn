@@ -1,0 +1,91 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:stocktaking">
+  <process id="count" isExecutable="true">
+    <startEvent id="start" name="Inventory requested">
+      <extensionElements><flow:request ref="intake.count"/></extensionElements>
+    </startEvent>
+    <serviceTask id="now" name="Read current slot">
+      <extensionElements>
+        <flow:call ref="register.read" projection="slot">
+          <flow:input name="recordId" from="start.first"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="prior" name="Read the retained revision">
+      <extensionElements>
+        <flow:call ref="register.read" projection="historic">
+          <flow:input name="recordId" from="start.first"/>
+          <flow:input name="version" from="start.historic"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="batch" name="Fetch the specified pair">
+      <extensionElements>
+        <flow:call ref="register.read" projection="pair">
+          <flow:input name="fromSlot" from="start.first"/>
+          <flow:input name="intoSlot" from="start.other"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="path" name="Read aisle members">
+      <extensionElements>
+        <flow:call ref="register.read" projection="linked">
+          <flow:input name="aisle" from="start.aisle"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="checkpoint" name="Read all slots at one snapshot">
+      <extensionElements>
+        <flow:call ref="register.read" projection="snapshot">
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="search" name="Find slots by label">
+      <extensionElements>
+        <flow:call ref="register.read" projection="search">
+          <flow:input name="label" from="start.label"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="request" name="Read the current proposal">
+      <extensionElements>
+        <flow:call ref="register.detail" projection="proposal">
+          <flow:input name="proposalId" from="start.proposal"/>
+          <flow:input name="observed" from="start.observed"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="retained" name="Read the first submission">
+      <extensionElements>
+        <flow:call ref="register.detail" projection="retained">
+          <flow:input name="proposalId" from="start.proposal"/>
+          <flow:input name="version" from="start.submission"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="changes" name="List proposals on this slot">
+      <extensionElements>
+        <flow:call ref="register.related" projection="related">
+          <flow:input name="slot" from="start.first"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="counted" name="Inventory checked">
+      <extensionElements>
+        <flow:output name="current" from="now.label"/>
+        <flow:output name="former" from="prior.label"/>
+        <flow:output name="latest" from="retained.latest"/>
+      </extensionElements>
+    </endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="now"/>
+    <sequenceFlow id="s1" sourceRef="now" targetRef="prior"/>
+    <sequenceFlow id="s2" sourceRef="prior" targetRef="batch"/>
+    <sequenceFlow id="s3" sourceRef="batch" targetRef="path"/>
+    <sequenceFlow id="s4" sourceRef="path" targetRef="checkpoint"/>
+    <sequenceFlow id="s5" sourceRef="checkpoint" targetRef="search"/>
+    <sequenceFlow id="s6" sourceRef="search" targetRef="request"/>
+    <sequenceFlow id="s7" sourceRef="request" targetRef="retained"/>
+    <sequenceFlow id="s8" sourceRef="retained" targetRef="changes"/>
+    <sequenceFlow id="s9" sourceRef="changes" targetRef="counted"/>
+  </process>
+</definitions>

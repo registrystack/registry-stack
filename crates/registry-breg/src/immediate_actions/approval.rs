@@ -196,6 +196,52 @@ fn subject<'a>(
             return None;
         }
     }
+    for id in guard.result_fields.iter().chain(&guard.result_files) {
+        let input = required(id)?;
+        if [
+            &guard.submission,
+            &guard.request,
+            &guard.result,
+            &guard.target,
+        ]
+        .contains(&id)
+            || matches!(input.field_type, FieldTypeSource::Reference { .. })
+        {
+            return None;
+        }
+        if guard.result_files.contains(id)
+            && (guard.context_inputs.contains(id)
+                || guard.result_fields.contains(id)
+                || input.classification != Classification::Restricted
+                || !matches!(
+                    input.field_type,
+                    FieldTypeSource::String {
+                        max_length: 1..=65536,
+                        ..
+                    }
+                ))
+        {
+            return None;
+        }
+    }
+    // Every caller-controlled term must be covered by the submitted
+    // display or by the exact signed result. A required input alone says
+    // nothing about whether the reviewer authorized its value.
+    if inputs.values().any(|input| {
+        let term = &input.id;
+        ![
+            &guard.target,
+            &guard.request,
+            &guard.result,
+            &guard.submission,
+        ]
+        .contains(&term)
+            && !guard.context_inputs.contains(term)
+            && !guard.result_fields.contains(term)
+            && !guard.result_files.contains(term)
+    }) {
+        return None;
+    }
     for (field, source) in trusted {
         let field = entity.fields.get(field)?;
         if field.encryption.is_some()
@@ -269,7 +315,7 @@ pub(super) fn validate_writers(
         }).and_then(|item| entities.get(&item.entity_id)) else {
             continue;
         };
-        if !trusted_writers(actions, entity, guard) {
+        if !trusted_writers(actions, entity, trusted_fields(guard)) {
             errors.push(Diagnostic::error(
                 "breg.action.approval-invalid",
                 format!("actions[{}].commitGuards.approval", action.id),
@@ -282,9 +328,8 @@ pub(super) fn validate_writers(
 fn trusted_writers(
     actions: &[CompiledAction],
     entity: &CompiledEntity,
-    guard: &ApprovalGuardSource,
+    trusted: [(&String, SystemValueSource); 4],
 ) -> bool {
-    let trusted = trusted_fields(guard);
     let mut found = BTreeSet::new();
     for (field, _) in trusted {
         if entity
@@ -331,17 +376,62 @@ fn trusted_writers(
             // A resubmission may preserve first filing time, but may never
             // combine the issuer of one caller with another caller's subject.
             if !recorded.is_empty()
-                && [
-                    &guard.initiator.issuer,
-                    &guard.initiator.principal_claim,
-                    &guard.initiator.subject,
-                ]
-                .iter()
-                .any(|field| !recorded.contains(*field))
+                && trusted[..3]
+                    .iter()
+                    .any(|(field, _)| !recorded.contains(*field))
             {
                 return false;
             }
         }
     }
     found.len() == trusted.len()
+}
+
+/// Describe only complete, caller-readable filing tuples recorded by one
+/// human transition. Recheck all writers even for a register with no approval
+/// guard. No policy names, hidden field names or values enter this descriptor.
+#[cfg(feature = "runtime")]
+pub(crate) fn trusted_filing_digests(
+    actions: &[CompiledAction],
+    entity: &CompiledEntity,
+    readable: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    use SystemValueSource::{HumanIssuer, HumanPrincipalClaim, HumanSubject, RequestTime};
+    actions
+        .iter()
+        .flat_map(|action| &action.effects)
+        .filter(|effect| effect.target.entity_id == entity.id)
+        .filter_map(|effect| {
+            let field = |source| {
+                let mut matching = effect
+                    .mutations
+                    .iter()
+                    .filter_map(|mutation| match mutation {
+                        CompiledPlanMutation::Set {
+                            field,
+                            value: CompiledPlanValue::FromSystem { source: actual },
+                        } if source == *actual && readable.contains(field) => Some(field),
+                        _ => None,
+                    });
+                let first = matching.next()?;
+                matching.next().is_none().then_some((first, source))
+            };
+            let tuple = [
+                field(HumanIssuer)?,
+                field(HumanPrincipalClaim)?,
+                field(HumanSubject)?,
+                field(RequestTime)?,
+            ];
+            if !trusted_writers(actions, entity, tuple) {
+                return None;
+            }
+            let names = tuple
+                .iter()
+                .map(|(id, _)| entity.api_field_name(id))
+                .collect::<Option<Vec<_>>>()?;
+            Some(crate::artifacts::binding_digest(
+                &serde_json::json!({"version":1,"fields":names}),
+            ))
+        })
+        .collect()
 }

@@ -5,7 +5,13 @@
 use registry_platform_httputil::client::TokenProvider;
 use std::sync::Arc;
 
+mod binding;
+mod components;
+mod delivery;
+mod human;
 mod owner;
+mod register;
+mod selection;
 pub use owner::{NotificationInstallation, ProductOwner};
 
 pub struct PermitInstallation {

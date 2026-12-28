@@ -27,6 +27,12 @@ refusal, a missing input and an unlisted value. They create no permit.
 See the [checker guide](../../crates/registry-flow-core/README.md) for a
 blank project, package verification and comparing changes.
 
+## Configure a service
+
+Follow [Configure a question for an office](owner-exports.md) to start with
+native register and office definitions, change the policy version, review
+the exported operations and run the exact package through a local host.
+
 ## Run a local permit decision
 
 Install the [integration prerequisites](integration/README.md), including
@@ -70,8 +76,16 @@ Use absolute configuration paths. Run `migrate`, inspect `plan`, then provide
 the independently approved plan digest and the operator identifier to
 `apply`. Start `serve` with the same configuration and identity. Check the
 binding revision, package digest, database identity, retention periods and
-active predecessor after every configuration change. Keep the previous
-package and its bindings available while its requests are open.
+active predecessor after every configuration change.
+
+Give `plan`, `apply` and `serve` the same `--prior` runtime path for each
+earlier deployment needed by a run in `inventory.open`. This includes
+cancelled runs with reason `delivery-unknown`. Keep the original runtime
+until those deliveries are reconciled. The host checks these runtimes
+against the proposed installation and current grants. If the original
+bindings cannot be reproduced, finish open runs and reconcile unknown
+deliveries on the active version before changing the installation. Inspect
+a fresh plan before retrying.
 
 The runtime has its own Cargo workspace and lockfile. To check both dependency
 graphs and the installed host, run

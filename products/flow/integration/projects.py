@@ -224,7 +224,27 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
     """Write one new fixture in a private directory."""
     root = root / "service"
     root.mkdir(mode=0o700)
-    if variant == "submission":
+    import licensing
+    if variant == "different-enquiry":
+        import enquiry_variation
+        service, dev, probe = licensing.project(root, "enquiry", hook_origin, bin_dir)
+        enquiry_variation.policy(root)
+    elif variant == "amended-renewal":
+        import filing_order
+        service, dev, probe = licensing.project(root, "renewal", hook_origin, bin_dir)
+        filing_order.amendable(root)
+    elif variant in licensing.PROJECTS:
+        service, dev, probe = licensing.project(root, variant, hook_origin, bin_dir)
+    elif variant == "proposal-enquiry":
+        from proposal_runs import project as enquiry
+        service, dev, probe = enquiry(root, hook_origin)
+    elif variant == "stocktaking":
+        from register_runs import stocktaking
+        service, dev, probe = stocktaking(root)
+    elif variant == "inventory":
+        from register_runs import inventory
+        service, dev, probe = inventory(root)
+    elif variant == "submission":
         service, dev, probe = submission(root, hook_origin)
     elif variant == "move":
         service, dev, probe = move(root, hook_origin)

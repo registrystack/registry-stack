@@ -49,6 +49,18 @@ const PINS: &[(&str, &str)] = &[
         "0209_review_expiry.sql",
         "6c5aa6d4fe5d6376fe6b77f53213eb1bcdc4c308cf4dfc112b88900fe883e5b5",
     ),
+    (
+        "0210_review_forms.sql",
+        "60292cde58dd1c74a2c62610054f8eab900a68e5f8152ef1ce4c973c378dd202",
+    ),
+    (
+        "0211_review_file_slots.sql",
+        "3b1e0ba0080b70f18441599d09959017e736db620abf92e85501a8604706cb47",
+    ),
+    (
+        "0212_review_exchanges.sql",
+        "8f4bb755fd58427d89b7fc0e2ce45046ab36f3aa3a7c6247886ffb7c2253f8aa",
+    ),
 ];
 
 #[test]

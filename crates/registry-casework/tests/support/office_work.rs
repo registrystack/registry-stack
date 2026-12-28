@@ -257,28 +257,72 @@ async fn a_new_version_or_a_later_round_closes_only_its_own_work() {
     assert_eq!(lifecycles(&fixture, &all).await, expected);
 }
 
-/// Casework goes by the order it receives requests in, for rounds as for
-/// versions. It does not compare round numbers.
+/// A slow first submission has no admission receipt yet. Arrival order
+/// cannot give it authority to close a later filing, even after settlement.
 #[tokio::test]
-async fn an_earlier_round_that_arrives_late_closes_the_later_one() {
+async fn delayed_filing_and_earlier_round_never_displace_newer_work() {
     let fixture = fixture().await;
     let service = office_service(&fixture);
-    let second = submit(
+    let active = question("market", 10, work(CHECK_PLACE, 2));
+    let current = submit(&fixture, &service, &active).await;
+    let mut conflicting = question("market", 10, work(CHECK_PLACE, 3));
+    conflicting.subject.digest = ContentDigest::for_bytes(b"other content");
+    let mut opaque = question("market", 11, work(CHECK_PLACE, 1));
+    opaque.subject.version = "opaque".into();
+    let mut ambiguous = opaque.clone();
+    ambiguous.subject.version = "011".into();
+
+    for stale in [
+        question("market", 9, work(CHECK_PLACE, 7)),
+        question("market", 10, work(CHECK_PLACE, 1)),
+        conflicting,
+        opaque,
+        ambiguous,
+    ] {
+        let reply = service
+            .create_review_request(&fixture.producer, stale, &Uuid::new_v4().to_string())
+            .await;
+        assert!(
+            matches!(reply, Err(ReviewRuntimeError::SubmissionConflict)),
+            "{reply:?}"
+        );
+        assert_eq!(lifecycles(&fixture, &[current]).await, ["reviewing"]);
+    }
+    let next = submit(
         &fixture,
         &service,
-        &question("market", 1, work(CHECK_PLACE, 2)),
+        &question("market", 11, work(CHECK_PLACE, 1)),
     )
     .await;
-    let first = submit(
-        &fixture,
-        &service,
-        &question("market", 1, work(CHECK_PLACE, 1)),
-    )
-    .await;
+    let retry = submit_as(&service, &fixture.producer, &active).await;
+    assert!(retry.recovered);
+    assert_eq!(retry.accepted.request_id, current);
     assert_eq!(
-        lifecycles(&fixture, &[second, first]).await,
+        lifecycles(&fixture, &[current, next]).await,
         ["superseded", "reviewing"]
     );
+    c2_sod2_claim_and_decide(
+        &service,
+        &fixture.reviewer_a,
+        task_id(&fixture, next, 0).await,
+        DecisionKind::Answer {
+            outcome: "done".to_owned(),
+            public_reason: None,
+            reason: None,
+            result: Some(json!({"correction": "The place is free"})),
+        },
+        "answer-after-correction",
+    )
+    .await;
+    let reply = service
+        .create_review_request(
+            &fixture.producer,
+            question("market", 10, work(CHECK_PLACE, 9)),
+            "after-settlement",
+        )
+        .await;
+    assert!(matches!(reply, Err(ReviewRuntimeError::SubmissionConflict)));
+    assert_eq!(lifecycles(&fixture, &[next]).await, ["answered"]);
 }
 
 /// Two versions of one piece of work that arrive together must not both stay
@@ -295,17 +339,24 @@ async fn requests_that_arrive_together_leave_one_open_for_each_piece_of_work() {
             question(&name, 1, work(CLOSE_STREET, 1)),
         );
         let (first, second, street) = tokio::join!(
-            submit_as(&service, &fixture.producer, &first),
+            service.create_review_request(&fixture.producer, first, &name),
             submit_as(&service, &fixture.producer, &second),
             submit_as(&service, &fixture.producer, &street),
         );
-        let mut place = lifecycles(
-            &fixture,
-            &[first.accepted.request_id, second.accepted.request_id],
-        )
-        .await;
-        place.sort();
-        assert_eq!(place, ["reviewing", "superseded"], "{name}");
+        match first {
+            Ok(older) => assert_eq!(
+                lifecycles(&fixture, &[older.accepted.request_id]).await,
+                ["superseded"],
+                "{name}"
+            ),
+            Err(ReviewRuntimeError::SubmissionConflict) => (),
+            Err(e) => panic!("unexpected admission error {e:?}"),
+        }
+        assert_eq!(
+            lifecycles(&fixture, &[second.accepted.request_id]).await,
+            ["reviewing"],
+            "{name}"
+        );
         assert_eq!(
             lifecycles(&fixture, &[street.accepted.request_id]).await,
             ["reviewing"],
@@ -720,5 +771,383 @@ async fn requests_stored_before_the_upgrade_are_repeated_closed_resumed_and_eras
             .create_review_request(&fixture.producer, expired, "repeat-concert")
             .await,
         Err(ReviewRuntimeError::ResultExpired)
+    ));
+}
+
+#[tokio::test]
+async fn structured_approval_requires_two_signatures_on_one_exact_result() {
+    let fixture = fixture().await;
+    let mut model = project("1");
+    let policy = &mut model.review_policies[0];
+    policy.stages.truncate(1);
+    policy.stages[0].required_approvals = 2;
+    policy.outcomes[0].result_required = true;
+    policy.result_schema = Some(json!({"type":"object","additionalProperties":false,
+    "required":["expires","number"],"properties":{
+       "expires":{"type":"string","format":"date"},"number":{"type":"integer","minimum":1,"maximum":99}
+    }}));
+    let service =
+        CaseworkService::new(fixture.store.clone(), model, Vec::new()).expect("form policy");
+    let create = bind_request(&service, request("work-seven", "work-seven"));
+    let id = submit(&fixture, &service, &create).await;
+    let tasks = fixture
+        .database
+        .query(
+            "SELECT task_id FROM casework_review_tasks WHERE request_id=$1 ORDER BY slot",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let form = |number| {
+        serde_json::from_value::<DecisionKind>(json!({"type":"approve-form","outcome":"approved","result":{"number":number,"expires":"2028-07-14"}})).unwrap()
+    };
+    c2_sod2_claim_and_decide(
+        &service,
+        &fixture.reviewer_a,
+        tasks[0].get(0),
+        form(47),
+        "sign-1",
+    )
+    .await;
+    let second: Uuid = tasks[1].get(0);
+    service
+        .claim_review_task(&fixture.reviewer_b, second, None, "", 1, "claim-sign-2")
+        .await
+        .unwrap();
+    for (index, decision) in [c2_sod2_approve(), form(48), form(100)]
+        .into_iter()
+        .enumerate()
+    {
+        let refusal = service
+            .decide_review_task(
+                &fixture.reviewer_b,
+                second,
+                ReviewTaskDecisionRequest { decision },
+                None,
+                "",
+                2,
+                &format!("wrong-form-{index}"),
+            )
+            .await;
+        assert!(refusal.is_err());
+        assert_eq!(
+            count_for_request(&fixture, "casework_review_decisions", id).await,
+            1
+        );
+        assert_eq!(lifecycles(&fixture, &[id]).await, ["reviewing"]);
+    }
+    for _ in 0..2 {
+        service
+            .decide_review_task(
+                &fixture.reviewer_b,
+                second,
+                ReviewTaskDecisionRequest { decision: form(47) },
+                None,
+                "",
+                2,
+                "sign-2",
+            )
+            .await
+            .unwrap();
+    }
+    let ReviewResultRead::Available(result) =
+        service.review_result(&fixture.producer, id).await.unwrap()
+    else {
+        panic!("confirmed result")
+    };
+    assert_eq!(result.status, ReviewResultStatus::Approved);
+    assert_eq!(
+        result.result,
+        Some(json!({"number":47,"expires":"2028-07-14"}))
+    );
+    assert_eq!(
+        count_for_request(&fixture, "casework_review_decisions", id).await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn role_proofs_require_each_exact_step_and_only_selected_facts() {
+    let fixture = fixture().await;
+    let mut model = project("1");
+    let mut answer = answer_project(false).review_policies.remove(0);
+    let result_schema = answer.result_schema.as_mut().unwrap();
+    result_schema["properties"]["internal"] = json!({"type":"string","maxLength":160});
+    model.review_policies.push(answer);
+    model.trusted_producers[0]
+        .review_policies
+        .push("registry-answer".into());
+    let pin = model.compile_policy("registry-answer").unwrap().binding();
+    let policy = &mut model.review_policies[0];
+    policy.stages.truncate(1);
+    let role = |step: &str, name: &str| {
+        json!({
+            "version":pin.version, "digest":pin.digest, "outcome":"found",
+            "from":{"policy":pin.id, "procedure":"filing", "step":step, "untimed":true,
+                    "question":{"summary":"summary"}, "result":{"correction":name}}
+        })
+    };
+    policy.required_answers = serde_json::from_value(json!({
+        "first":role("check","checked"),"second":role("inspect","inspected")
+    }))
+    .unwrap();
+    policy.display_schema = json!({"type":"object","additionalProperties":false,
+    "required":["summary","checked","inspected"],"properties":{
+       "summary":{"type":"string","maxLength":160},
+       "checked":{"type":"string","maxLength":160},
+       "inspected":{"type":"string","maxLength":160}
+    }});
+    let service = CaseworkService::new(fixture.store.clone(), model, Vec::new()).unwrap();
+    let first = Utc::now() - chrono::TimeDelta::minutes(1);
+    let mut proofs = json!({});
+    for (name, step, answer) in [("first", "check", "ok"), ("second", "inspect", "clear")] {
+        let mut create = event("registry-answer", "one", 1, work(("filing", step), 1));
+        create.first_submitted_at = Some(first);
+        let id = submit(&fixture, &service, &create).await;
+        c2_sod2_claim_and_decide(
+            &service,
+            &fixture.reviewer_a,
+            task_id(&fixture, id, 0).await,
+            DecisionKind::Answer {
+                outcome: "found".into(),
+                reason: None,
+                public_reason: None,
+                result: Some(json!({"correction":answer,"internal":"not for the deciding team"})),
+            },
+            &format!("answer-{step}"),
+        )
+        .await;
+        let ReviewResultRead::Available(result) =
+            service.review_result(&fixture.producer, id).await.unwrap()
+        else {
+            panic!("missing result")
+        };
+        proofs[name] = json!({"requestId":id,"resultId":result.result_id,"submissionDigest":result.submission_digest});
+    }
+    let display = json!({"summary":"Review one","checked":"ok","inspected":"clear"});
+    let valid = json!({"display":display,"answers":proofs});
+    let mut swapped = valid.clone();
+    swapped["answers"] = json!({"first":proofs["second"],"second":proofs["first"]});
+    swapped["display"] = json!({"summary":"Review one","checked":"clear","inspected":"ok"});
+    let mut repeated = valid.clone();
+    repeated["answers"]["second"] = proofs["first"].clone();
+    repeated["display"]["inspected"] = json!("ok");
+    let mut wrong = valid.clone();
+    wrong["display"]["checked"] = json!("clear");
+    let mut extra = valid.clone();
+    extra["display"]["internal"] = json!("not for the deciding team");
+    let mut create = event(
+        "registry-correction",
+        "one",
+        1,
+        work(("filing", "decide"), 1),
+    );
+    create.first_submitted_at = Some(first);
+    for snapshot in [swapped, repeated, wrong, extra] {
+        create.context = ReviewContext::Submitted { snapshot };
+        assert!(service
+            .create_review_request(
+                &fixture.producer,
+                create.clone(),
+                &Uuid::new_v4().to_string()
+            )
+            .await
+            .is_err());
+    }
+    create.context = ReviewContext::Submitted { snapshot: valid };
+    let id = submit(&fixture, &service, &create).await;
+    c2_sod2_claim_and_decide(
+        &service,
+        &fixture.reviewer_b,
+        task_id(&fixture, id, 0).await,
+        c2_sod2_approve(),
+        "approve",
+    )
+    .await;
+    assert_eq!(lifecycles(&fixture, &[id]).await, ["approved"]);
+
+    // Another review of the same original proof is already waiting.
+    // Once the office receives the corrected filing that proof is stale,
+    // even if the deciding officer raced with a fresh answer request.
+    create.work = work(("filing", "decide"), 2);
+    let waiting = submit(&fixture, &service, &create).await;
+    let task = task_id(&fixture, waiting, 0).await;
+    service
+        .claim_review_task(&fixture.reviewer_b, task, None, "", 1, "claim-waiting")
+        .await
+        .unwrap();
+    let mut correction = event("registry-answer", "one", 2, work(("filing", "inspect"), 1));
+    correction.first_submitted_at = Some(first);
+    submit(&fixture, &service, &correction).await;
+    let approval = service
+        .decide_review_task(
+            &fixture.reviewer_b,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: c2_sod2_approve(),
+            },
+            None,
+            "",
+            2,
+            "stale-answer",
+        )
+        .await;
+    assert!(
+        matches!(approval, Err(ReviewRuntimeError::Blocked(_))),
+        "{approval:?}"
+    );
+    assert_eq!(
+        lifecycles(&fixture, &[id, waiting]).await,
+        ["approved", "reviewing"]
+    );
+    assert_eq!(
+        count_for_request(&fixture, "casework_review_decisions", waiting).await,
+        0
+    );
+    create.work = work(("filing", "decide"), 3);
+    assert!(matches!(
+        service
+            .create_review_request(&fixture.producer, create, "stale-evidence")
+            .await,
+        Err(ReviewRuntimeError::Invalid)
+    ));
+}
+
+#[tokio::test]
+async fn explicit_material_answer_successor_blocks_approval_without_delivery() {
+    // Older policies can name a whole policy as the answer source. They must
+    // also respect a correction made at the owner without a notification.
+    let f = fixture().await;
+    let mut model = project("1");
+    let mut answer = answer_project(false).review_policies.remove(0);
+    answer.display_schema["x-registry-office"] =
+        json!({"procedure":"filing","step":"inspect","corrections":true});
+    model.review_policies.push(answer);
+    model.trusted_producers[0]
+        .review_policies
+        .push("registry-answer".into());
+    let pin = model.compile_policy("registry-answer").unwrap().binding();
+    let policy = &mut model.review_policies[0];
+    policy.stages.truncate(1);
+    policy.required_answers = serde_json::from_value(json!({"registry-answer":{
+        "version":pin.version, "digest":pin.digest, "outcome":"found", "expiresAfterSeconds":[3600]
+    }}))
+    .unwrap();
+    policy.display_schema = json!({"type":"object","additionalProperties":false,
+    "required":["summary","correction"],"properties":{
+      "summary":{"type":"string","maxLength":160},"correction":{"type":"string","maxLength":160}
+    }});
+    let service = CaseworkService::new(f.store.clone(), model, Vec::new()).unwrap();
+    let first = Utc::now() - chrono::TimeDelta::minutes(1);
+    let filing = |version| {
+        let mut create = event(
+            "registry-answer",
+            "one",
+            version,
+            work(("filing", "inspect"), version),
+        );
+        create.policy = pin.clone().into();
+        create.first_submitted_at = Some(first);
+        create
+    };
+    let timed = TimedReviewCreateRequest {
+        request: filing(1),
+        expires_after_seconds: 3600,
+    };
+    let prior = service
+        .create_timed_review_request(&f.producer, timed, "first")
+        .await
+        .unwrap()
+        .accepted
+        .accepted;
+    c2_sod2_claim_and_decide(
+        &service,
+        &f.reviewer_a,
+        task_id(&f, prior.request_id, 0).await,
+        DecisionKind::Answer {
+            outcome: "found".into(),
+            reason: None,
+            public_reason: None,
+            result: Some(json!({"correction":"original"})),
+        },
+        "answer-original",
+    )
+    .await;
+    let ReviewResultRead::Available(result) = service
+        .review_result(&f.producer, prior.request_id)
+        .await
+        .unwrap()
+    else {
+        panic!("missing result")
+    };
+    let previous = PreviousReviewResult {
+        result_id: result.result_id,
+        submission_digest: result.submission_digest.clone(),
+    };
+    let mut approval = event(
+        "registry-correction",
+        "one",
+        1,
+        work(("filing", "decide"), 1),
+    );
+    approval.first_submitted_at = Some(first);
+    approval.context = ReviewContext::Submitted {
+        snapshot: json!({"display":{"summary":"Review one","correction":"original"},
+     "answers":{"registry-answer":{"requestId":prior.request_id,"resultId":previous.result_id,"submissionDigest":previous.submission_digest}}}),
+    };
+    let waiting = submit(&f, &service, &approval).await;
+    let task = task_id(&f, waiting, 0).await;
+    service
+        .claim_review_task(&f.reviewer_b, task, None, "", 1, "claim")
+        .await
+        .unwrap();
+    let correction = ReviewCorrection {
+        previous,
+        request: filing(2),
+        expires_after_seconds: Some(3600),
+    };
+    let successor = service
+        .correct_review(&f.producer, prior.request_id, correction, "second")
+        .await
+        .unwrap();
+    let decided = service
+        .decide_review_task(
+            &f.reviewer_b,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: c2_sod2_approve(),
+            },
+            None,
+            "",
+            2,
+            "approve",
+        )
+        .await;
+    assert!(
+        matches!(decided, Err(ReviewRuntimeError::Blocked(_))),
+        "{decided:?}"
+    );
+    assert_eq!(
+        lifecycles(
+            &f,
+            &[
+                prior.request_id,
+                successor.accepted.accepted.request_id,
+                waiting
+            ]
+        )
+        .await,
+        ["answered", "reviewing", "reviewing"]
+    );
+    assert_eq!(
+        count_for_request(&f, "casework_review_decisions", waiting).await,
+        0
+    );
+    approval.work = work(("filing", "decide"), 2);
+    assert!(matches!(
+        service
+            .create_review_request(&f.producer, approval, "stale")
+            .await,
+        Err(ReviewRuntimeError::Invalid)
     ));
 }

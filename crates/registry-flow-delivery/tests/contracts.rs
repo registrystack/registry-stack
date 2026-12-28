@@ -144,3 +144,24 @@ fn checked_call_must_match_the_installed_operation_and_only_its_two_fields() {
     assert!(matches!(owner.prepare_call(effect().destination,"send","receiver.remind",1,"key",
         &json!({"step":"send","operation":"receiver.remind","values":{"eventRef":"e","record":"r"}})),Err(Failure::Unavailable)));
 }
+
+#[test]
+fn empty_settings_pin_the_installed_numeric_version_and_keep_two_fields() {
+    let owner = Connection::install(
+        "http://127.0.0.1:4500".parse().unwrap(),
+        effect().destination,
+        [Operation::new("inform", 17, Protection::LookupOnly).unwrap()],
+    )
+    .unwrap();
+    let bind = |version, settings| {
+        owner.prepare_call(
+        effect().destination, "inform_target", "partner.inform", version, "key",
+        &json!({"step":"inform_target","operation":"partner.inform","values":{"eventRef":"e","record":"r"},"settings":settings}),
+    )
+    };
+    assert!(bind(17, json!({})).is_ok());
+    assert!(bind(1, json!({})).is_err());
+    for bad in [json!({"template":"late"}), json!([]), json!(null)] {
+        assert!(bind(17, bad).is_err());
+    }
+}

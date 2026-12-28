@@ -55,6 +55,9 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(self.send(port), (200, received))
             self.assertEqual(self.send(port, {**self.message, "record": "other"})[0], 409)
             self.assertEqual(self.send(port, key="other")[0], 409)
+            with sqlite3.connect(f"file:{self.root}/inbox.db?mode=ro", uri=True) as db:
+                counts = dict(db.execute("SELECT method, count(*) FROM attempts GROUP BY method"))
+                self.assertEqual(counts, {"GET": 1, "POST": 4})
         self.assertEqual(self.records(), [("synthetic-1", "opaque-record")])
 
     def test_delayed_attempt_cannot_duplicate_after_receipt_expiry(self):

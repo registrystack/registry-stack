@@ -659,7 +659,7 @@ pub(super) async fn dispatch(
     // Reserve only the bytes of the closed wrapper around a maximum-sized
     // command. The ordinary invocation retains its previous bound.
     let allowance = if surface.action.supports_receipt_lookup(route.kind) {
-        br#"{"lookupReceipt":}"#.len()
+        br#"{"observeReceipt":}"#.len()
     } else {
         0
     };
@@ -748,6 +748,11 @@ pub(super) async fn dispatch(
                         .headers_mut()
                         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
                     response
+                }
+                // Keep the original lookupReceipt contract. Only the explicit
+                // observation shape can distinguish absence from conflicts.
+                Err(MutationError::ActionReceiptAbsent) if !parsed.observe_receipt => {
+                    refusal(mutation_problem(MutationError::Conflict)).await
                 }
                 Err(MutationError::FieldGuardFailed { input }) => {
                     let observation_correlation = correlation.read_item();
@@ -841,6 +846,7 @@ fn requested_action_profile<'a>(
 
 struct ParsedActionBody {
     lookup_receipt: bool,
+    observe_receipt: bool,
     input: Map<String, Value>,
     preconditions: BTreeMap<String, String>,
     target_input: Option<String>,
@@ -874,16 +880,20 @@ fn parse_body(
     let envelope = value.as_object().ok_or_else(|| ParseActionError::at(""))?;
     // The original closed envelope requires top-level input. A server
     // without receipt lookup support therefore refuses the wrapper.
-    if let Some(command) = envelope.get("lookupReceipt") {
+    for key in ["lookupReceipt", "observeReceipt"] {
+        let Some(command) = envelope.get(key) else {
+            continue;
+        };
         if envelope.len() != 1 || !action.supports_receipt_lookup(kind) {
             return Err(ParseActionError::at(""));
         }
         let command = command
             .as_object()
-            .ok_or_else(|| ParseActionError::at("/lookupReceipt"))?;
+            .ok_or_else(|| ParseActionError::at(format!("/{key}")))?;
         let mut parsed = parse_action_envelope(registry, action, kind, command)
-            .map_err(|error| ParseActionError::at(format!("/lookupReceipt{}", error.field_path)))?;
+            .map_err(|error| ParseActionError::at(format!("/{key}{}", error.field_path)))?;
         parsed.lookup_receipt = true;
+        parsed.observe_receipt = key == "observeReceipt";
         return Ok(parsed);
     }
     parse_action_envelope(registry, action, kind, envelope)
@@ -1065,6 +1075,7 @@ fn parse_action_envelope(
     };
     Ok(ParsedActionBody {
         lookup_receipt: false,
+        observe_receipt: false,
         input,
         preconditions,
         target_input,

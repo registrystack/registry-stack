@@ -128,6 +128,7 @@ impl AcceptedReviewEvidence {
         Self::from_checked_result(authority, accepted, result)
     }
 
+    #[cfg(feature = "runtime")]
     pub(crate) fn from_checked_result<
         S: Copy + Into<registry_review_client::TimedReviewResultStatus>,
     >(

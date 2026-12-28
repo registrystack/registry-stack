@@ -8,6 +8,7 @@ use duroxide::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+use tokio_postgres::Transaction;
 use uuid::Uuid;
 
 const PROCESS: &str = "RegistryFlow";
@@ -89,6 +90,36 @@ pub struct Sweep {
     pub audit_exported: usize,
 }
 
+/// Interrupt only the observed generation and revision. Both the sweeper and
+/// a resumed worker use this fence, including the first tick after downtime.
+pub(crate) async fn interrupt(
+    tx: &Transaction<'_>,
+    ticket: Ticket,
+    revision: i64,
+    overdue: bool,
+) -> Result<bool> {
+    let changed = tx
+        .execute(
+            "UPDATE flow_runs SET interrupted=true,state='blocked',
+         reason='execution-interrupted',revision=revision+1 WHERE run_id=$1 AND generation=$2
+         AND revision=$3 AND ended_at IS NULL AND NOT interrupted",
+            &[&ticket.run, &ticket.generation, &revision],
+        )
+        .await?
+        == 1;
+    if changed {
+        audit(
+            tx,
+            ticket.run,
+            "execution-interrupted",
+            "worker",
+            json!({"overdue":overdue}),
+        )
+        .await?;
+    }
+    Ok(changed)
+}
+
 impl Engine {
     pub async fn start(flow: Flow, maximum_delay: Duration) -> Result<Self> {
         let margin_ms = i64::try_from(maximum_delay.as_millis()).map_err(|_| Error::Invalid)?;
@@ -103,7 +134,7 @@ impl Engine {
                 let handler = handler.clone();
                 async move {
                     handler
-                        .tick(ticket, finalizing)
+                        .tick(ticket, finalizing, margin_ms)
                         .await
                         .map_err(|e| e.to_string())
                 }
@@ -278,12 +309,8 @@ impl Engine {
             if discrepancy {
                 let mut client = self.flow.db.client().await?;
                 let tx = client.transaction().await?;
-                if tx.execute("UPDATE flow_runs SET interrupted=true,state='blocked',
-                    reason='execution-interrupted',revision=revision+1 WHERE run_id=$1 AND generation=$2
-                    AND revision=$3 AND ended_at IS NULL AND NOT interrupted",
-                    &[&ticket.run,&ticket.generation,&revision]).await?==1 {
-                    audit(&tx,ticket.run,"execution-interrupted","worker",json!({"overdue":overdue})).await?;
-                    report.interrupted+=1;
+                if interrupt(&tx, ticket, revision, overdue).await? {
+                    report.interrupted += 1;
                 }
                 tx.commit().await?;
             }

@@ -91,6 +91,16 @@ fn operation(
         "query": query.map(|query| query_metadata(surface, query)),
         "request": request(surface, query),
     });
+    if surface.route.operation == Operation::Get && surface.read_path.is_none() {
+        let trusted = crate::immediate_actions::trusted_filing_digests(
+            &service.registry.actions().actions,
+            surface.entity,
+            &surface.readable_fields,
+        );
+        if !trusted.is_empty() {
+            value["trustedFilingDigests"] = json!(trusted);
+        }
+    }
     if let Some(path) = surface.read_path {
         value["readPath"] = json!({"id": path.id, "label": humanize(&path.id)});
     }

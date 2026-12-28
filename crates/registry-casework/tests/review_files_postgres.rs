@@ -8,6 +8,9 @@
 #[path = "support/document_store.rs"]
 mod document_store;
 
+#[path = "support/office_exchanges.rs"]
+mod office_exchanges;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -232,6 +235,7 @@ impl Fixture {
     fn token(&self, who: &str) -> String {
         let (scope, kind) = match who {
             "requester" | "other-requester" => ("casework:request", "service"),
+            "applicant" | "stranger" => ("casework:respond", "human"),
             "lead" => ("casework:supervisor", "human"),
             "officer" | "second-officer" => ("casework:certify", "human"),
             _ => ("casework:staff", "human"),
@@ -3065,4 +3069,401 @@ async fn a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinar
     assert_eq!(completion["requestId"], settled.to_string());
     assert_eq!(erasures(), 1);
     assert_eq!(effects().await, 1);
+}
+
+#[tokio::test]
+async fn named_files_are_independent_exact_versions_under_one_decision() {
+    let mut f = Fixture::new().await;
+    let policy = f
+        .project
+        .review_policies
+        .iter_mut()
+        .find(|p| p.id == "seed-tests")
+        .unwrap();
+    let schema = policy.result_schema.as_mut().unwrap();
+    schema["properties"]["pages"] = json!({"type":"array","minItems":1,"maxItems":2,
+        "items":{"x-registry-file":{"mediaTypes":["application/pdf"],"maximumBytes":128}}});
+    schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pages"));
+    f.restart().await;
+    let (request, task) = f.held("several").await;
+    async fn upload(f: &Fixture, task: Uuid, field: &str, index: usize, bytes: &[u8]) -> Answer {
+        f.call(
+            "analyst",
+            "PUT",
+            &file_path(task),
+            &[
+                ("content-type", "application/pdf".into()),
+                ("content-length", bytes.len().to_string()),
+                ("registry-content-digest", digest(bytes)),
+                ("registry-review-file-field", field.into()),
+                ("registry-review-file-index", index.to_string()),
+            ],
+            Body::from(bytes.to_vec()),
+        )
+        .await
+    }
+    assert!(f
+        .attach("analyst", task, REPORT)
+        .await
+        .status
+        .is_client_error());
+    assert!(upload(&f, task, "report", 1, REPORT)
+        .await
+        .status
+        .is_client_error());
+    assert!(upload(&f, task, "pages", 2, REPORT)
+        .await
+        .status
+        .is_client_error());
+    assert!(upload(&f, task, "pages", 0, &[b'x'; 129])
+        .await
+        .status
+        .is_client_error());
+    let report = upload(&f, task, "report", 0, REPORT).await.ok().json()["file"].clone();
+    let old = upload(&f, task, "pages", 0, OTHER_REPORT).await.ok().json()["file"].clone();
+    let page = upload(&f, task, "pages", 1, OTHER_REPORT).await.ok().json()["file"].clone();
+    assert_ne!(old, page);
+    f.restart().await;
+    let newer = upload(&f, task, "pages", 0, REPORT).await.ok().json()["file"].clone();
+    assert_ne!(report, newer);
+    assert_eq!(
+        upload(&f, task, "pages", 0, REPORT).await.ok().json()["file"],
+        newer
+    );
+    for invalid in [
+        json!([old, page]),
+        json!([page, newer]),
+        json!([newer, newer]),
+        json!([report, page]),
+    ] {
+        let mut sign = decision(&report);
+        sign["decision"]["result"]["pages"] = invalid;
+        let response = f
+            .send(
+                "analyst",
+                &format!("/v1/review-tasks/{task}/decisions"),
+                Some(f.revision(task).await),
+                sign,
+            )
+            .await;
+        assert!(response.status.is_client_error());
+    }
+    let mut sign = decision(&report);
+    sign["decision"]["result"]["pages"] = json!([newer, page]);
+    f.send(
+        "analyst",
+        &format!("/v1/review-tasks/{task}/decisions"),
+        Some(f.revision(task).await),
+        sign,
+    )
+    .await
+    .ok();
+    assert!(!f
+        .get("requester", &result_path(request))
+        .await
+        .status
+        .is_success());
+    for (file, bytes) in [(&newer, REPORT), (&report, REPORT), (&page, OTHER_REPORT)] {
+        let version = [(
+            "registry-review-file-version",
+            file["versionId"].as_str().unwrap().to_owned(),
+        )];
+        assert_eq!(
+            f.call(
+                "requester",
+                "GET",
+                &result_path(request),
+                &version,
+                Body::empty()
+            )
+            .await
+            .ok()
+            .body,
+            bytes
+        );
+        assert_eq!(
+            f.call(
+                "other-requester",
+                "GET",
+                &result_path(request),
+                &version,
+                Body::empty()
+            )
+            .await
+            .status,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        f.call(
+            "requester",
+            "GET",
+            &result_path(request),
+            &[(
+                "registry-review-file-version",
+                old["versionId"].as_str().unwrap().into()
+            )],
+            Body::empty()
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn only_the_next_holder_can_inspect_and_cosign_the_prior_signed_file() {
+    let mut f = Fixture::new().await;
+    let policy = f
+        .project
+        .review_policies
+        .iter_mut()
+        .find(|p| p.id == "certify-seed-lots")
+        .unwrap();
+    policy.stages[0].required_approvals = 2;
+    policy
+        .outcomes
+        .iter_mut()
+        .find(|o| o.id == "certified")
+        .unwrap()
+        .result_required = true;
+    policy.result_schema = Some(json!({"type":"object","additionalProperties":false,
+    "required":["number","report"],"properties":{
+      "number":{"type":"integer","minimum":1,"maximum":99},
+      "report":{"x-registry-file":{"mediaTypes":["application/pdf"],"maximumBytes":256}}
+    }}));
+    f.restart().await;
+    let accepted=f.send("requester","/v1/review-requests",None,json!({
+        "policy":{"id":"certify-seed-lots"},"subject":subject("cosign"), "requesterReference":"cosign",
+        "context":{"mode":"submitted", "snapshot":{"lot":"lot-a"}}
+    })).await.ok().json();
+    let request: Uuid = serde_json::from_value(accepted["requestId"].clone()).unwrap();
+    let slots =
+        f.db.query(
+            "SELECT task_id FROM casework_review_tasks WHERE request_id=$1 ORDER BY slot",
+            &[&request],
+        )
+        .await
+        .unwrap();
+    let (a, b) = (slots[0].get::<_, Uuid>(0), slots[1].get::<_, Uuid>(0));
+    f.claim("officer", a).await;
+    let report = f.attach("officer", a, REPORT).await.ok().json()["file"].clone();
+    let form = json!({"number":42,"report":report});
+    let sign = json!({"decision":{"type":"approve-form","outcome":"certified","result":form}});
+    f.send(
+        "officer",
+        &format!("/v1/review-tasks/{a}/decisions"),
+        Some(f.revision(a).await),
+        sign.clone(),
+    )
+    .await
+    .ok();
+    let headers = [(
+        "registry-review-file-version",
+        report["versionId"].as_str().unwrap().into(),
+    )];
+    let path = format!("/v1/review-tasks/{b}/context");
+    assert!(!f
+        .call(
+            "second-officer",
+            "GET",
+            &content_path(b),
+            &headers,
+            Body::empty()
+        )
+        .await
+        .status
+        .is_success());
+    let before = f.get("second-officer", &path).await;
+    assert!(!before.status.is_success() || before.json().get("signedForm").is_none());
+    f.restart().await;
+    f.claim("second-officer", b).await;
+    let ctx = f.get("second-officer", &path).await.ok().json();
+    assert_eq!(
+        ctx["signedForm"],
+        json!({"outcome":"certified","result":form})
+    );
+    assert_eq!(
+        f.call(
+            "second-officer",
+            "GET",
+            &content_path(b),
+            &headers,
+            Body::empty()
+        )
+        .await
+        .ok()
+        .body,
+        REPORT
+    );
+    let alternative = f
+        .attach("second-officer", b, OTHER_REPORT)
+        .await
+        .ok()
+        .json()["file"]
+        .clone();
+    let mut wrong = sign.clone();
+    wrong["decision"]["result"]["report"] = alternative;
+    assert!(f
+        .send(
+            "second-officer",
+            &format!("/v1/review-tasks/{b}/decisions"),
+            Some(f.revision(b).await),
+            wrong
+        )
+        .await
+        .status
+        .is_client_error());
+    f.send(
+        "second-officer",
+        &format!("/v1/review-tasks/{b}/decisions"),
+        Some(f.revision(b).await),
+        sign,
+    )
+    .await
+    .ok();
+    assert_eq!(
+        f.call(
+            "requester",
+            "GET",
+            &result_path(request),
+            &headers,
+            Body::empty()
+        )
+        .await
+        .ok()
+        .body,
+        REPORT
+    );
+    assert!(!f
+        .call(
+            "second-officer",
+            "GET",
+            &content_path(b),
+            &headers,
+            Body::empty()
+        )
+        .await
+        .status
+        .is_success());
+    assert_eq!(f.files().await, (1, 1));
+}
+
+#[tokio::test]
+async fn correction_and_refusal_files_belong_to_the_person_declaring_that_outcome() {
+    for kind in ["changes-requested", "reject"] {
+        let mut f = Fixture::new().await;
+        let policy = f
+            .project
+            .review_policies
+            .iter_mut()
+            .find(|p| p.id == "certify-seed-lots")
+            .unwrap();
+        policy.stages[0].required_approvals = 2;
+        for outcome in &mut policy.outcomes {
+            if outcome.id == "refused" && kind == "changes-requested" {
+                outcome.settlement =
+                    registry_casework_core::ReviewOutcomeSettlement::ChangesRequested;
+            }
+            outcome.result_required = true;
+        }
+        policy.result_schema = Some(json!({"type":"object","additionalProperties":false,
+          "required":["attachment"],"properties":{
+          "attachment":{"x-registry-file":{"mediaTypes":["application/pdf"],"maximumBytes":256}}
+        }}));
+        f.restart().await;
+        let accepted=f.send("requester","/v1/review-requests",None,json!({
+           "policy":{"id":"certify-seed-lots"},"subject":subject("revision"),"requesterReference":"revision",
+           "context":{"mode":"submitted", "snapshot":{"lot":"lot-a"}}
+        })).await.ok().json();
+        let request: Uuid = serde_json::from_value(accepted["requestId"].clone()).unwrap();
+        let slots =
+            f.db.query(
+                "SELECT task_id FROM casework_review_tasks WHERE request_id=$1 ORDER BY slot",
+                &[&request],
+            )
+            .await
+            .unwrap();
+        let (a, b) = (slots[0].get::<_, Uuid>(0), slots[1].get::<_, Uuid>(0));
+        f.claim("officer", a).await;
+        let offered = f.attach("officer", a, REPORT).await.ok().json()["file"].clone();
+        f.send("officer",&format!("/v1/review-tasks/{a}/decisions"),Some(f.revision(a).await),
+            json!({"decision":{"type":"approve-form","outcome":"certified","result":{"attachment":offered}}}))
+            .await.ok();
+        f.claim("second-officer", b).await;
+        let counter = |file: &Value| {
+            json!({"decision":{"type":kind,"outcome":"refused",
+            "reason":"internal", "publicReason":"Update your report","result":{"attachment":file}}})
+        };
+        let path = format!("/v1/review-tasks/{b}/decisions");
+        assert!(f
+            .send(
+                "second-officer",
+                &path,
+                Some(f.revision(b).await),
+                counter(&offered)
+            )
+            .await
+            .status
+            .is_client_error());
+        let attached = f.attach("second-officer", b, REPORT).await.ok().json()["file"].clone();
+        assert_ne!(attached, offered);
+        f.send(
+            "second-officer",
+            &path,
+            Some(f.revision(b).await),
+            counter(&attached),
+        )
+        .await
+        .ok();
+        let settled = f
+            .get(
+                "requester",
+                &format!("/v1/review-requests/{request}/result"),
+            )
+            .await
+            .ok()
+            .json();
+        assert_eq!(
+            settled["status"],
+            if kind == "reject" { "rejected" } else { kind }
+        );
+        assert_eq!(settled["result"]["attachment"], attached);
+        assert!(settled.get("reason").is_none());
+        let file = result_path(request);
+        assert_eq!(
+            f.call(
+                "requester",
+                "GET",
+                &file,
+                &[(
+                    "registry-review-file-version",
+                    offered["versionId"].as_str().unwrap().into()
+                )],
+                Body::empty()
+            )
+            .await
+            .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            f.call(
+                "requester",
+                "GET",
+                &file,
+                &[(
+                    "registry-review-file-version",
+                    attached["versionId"].as_str().unwrap().into()
+                )],
+                Body::empty()
+            )
+            .await
+            .ok()
+            .body,
+            REPORT
+        );
+    }
 }

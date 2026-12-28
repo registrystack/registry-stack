@@ -68,6 +68,7 @@ impl Evidence {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Transport {
+    Email,
     Smtp,
     Sms,
     SmsReports,
@@ -109,6 +110,38 @@ impl Template {
             transport,
             evidence,
         })
+    }
+
+    pub fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    /// Project only explicitly approved fields. A document-dependent
+    /// message must already be bound to the exact grant and recipient.
+    pub fn message<'a>(
+        &self,
+        effect: Effect<'_>,
+        subject: &str,
+        contact: &registry_messaging_client::Recipient,
+        data: Value,
+        grant: Option<&'a Grant>,
+    ) -> Result<Notice<'a>, Failure> {
+        registry_platform_yaml::Digest::new(subject).map_err(|_| Failure::Binding)?;
+        match (&self.kind, grant) {
+            (ResultKind::Independent, None) => (),
+            (ResultKind::Ready, Some(g)) if g.valid_binding() => (),
+            _ => return Err(Failure::Binding),
+        }
+        let object = data.as_object().ok_or(Failure::Binding)?;
+        if object.is_empty()
+            || object.len() > 64
+            || !object
+                .values()
+                .all(|v| matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)))
+        {
+            return Err(Failure::Binding);
+        }
+        self.project(effect, contact, subject, grant, data)
     }
 
     pub fn refusal(
@@ -155,19 +188,35 @@ impl Template {
         data: Value,
     ) -> Result<Notice<'a>, Failure> {
         application.check(effect)?;
-        let channel = if self.transport == Transport::Smtp {
+        self.project(
+            effect,
+            &application.target.selected()?.contact,
+            subject,
+            grant,
+            data,
+        )
+    }
+
+    fn project<'a>(
+        &self,
+        effect: Effect<'_>,
+        contact: &registry_messaging_client::Recipient,
+        subject: &str,
+        grant: Option<&'a Grant>,
+        data: Value,
+    ) -> Result<Notice<'a>, Failure> {
+        let channel = if matches!(self.transport, Transport::Smtp | Transport::Email) {
             Channel::Email
         } else {
             Channel::Sms
         };
-        let address = application.target.selected()?;
-        if channel != address.contact.channel() {
+        if channel != contact.channel() {
             return Err(Failure::Binding);
         }
         let key = effect.key("message")?;
         let request = SubmitMessageRequest {
             sender_profile: self.sender.to_string(),
-            to: address.contact.clone(),
+            to: contact.clone(),
             template: Some(self.template.clone()),
             locale: Some(self.locale.to_string()),
             data: Some(data),
@@ -242,6 +291,8 @@ pub enum Progress {
 
 pub struct Observation {
     pub status: MessageStatus,
+    pub dispatch: MessageDispatch,
+    pub report: MessageReport,
     pub progress: Progress,
     pub accepted_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -329,6 +380,8 @@ impl Sender {
         let reported_at = view.reported_at.as_deref().map(instant).transpose()?;
         let observed = |progress| Observation {
             status: view.status,
+            dispatch: view.dispatch,
+            report: view.report,
             progress,
             accepted_at,
             expires_at,
@@ -343,6 +396,22 @@ impl Sender {
             || view.correlation_id != request.correlation_id
             || view.to.channel() != view.channel
             || reported_at.is_some_and(|at| at < accepted_at)
+        {
+            return Err(Failure::InvalidEvidence);
+        }
+        let derived = match (view.dispatch, view.report) {
+            (MessageDispatch::Submitted, MessageReport::Delivered) => MessageStatus::Delivered,
+            (MessageDispatch::Submitted, MessageReport::Undelivered) => MessageStatus::Failed,
+            (_, MessageReport::Delivered | MessageReport::Undelivered) => {
+                return Err(Failure::InvalidEvidence)
+            }
+            _ => view.dispatch.status(),
+        };
+        if derived != view.status
+            || matches!(
+                view.report,
+                MessageReport::Sent | MessageReport::Delivered | MessageReport::Undelivered
+            ) != reported_at.is_some()
         {
             return Err(Failure::InvalidEvidence);
         }

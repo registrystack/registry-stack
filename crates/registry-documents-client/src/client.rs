@@ -7,16 +7,17 @@ use std::time::Duration;
 use registry_documents_core::{
     type_uri, DocumentGrantPage, DocumentGrantView, DocumentPage, DocumentPolicyList, DocumentView,
     ErasureJobPage, ErasureJobView, HookDeliveryPage, HookDeliveryView, IssueGrantRequest,
-    OperatorActionRequest, ProblemCode, ReservationView, ReserveDocumentRequest,
+    OperatorActionRequest, ProblemCode, Receipt, ReservationView, ReserveDocumentRequest,
     VerificationJobPage, VerificationJobView, WorkState, DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH,
     DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH, DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH,
-    HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_PAGE_SIZE,
-    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH,
-    OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    GRANT_RECEIPTS_PATH, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    MAXIMUM_PAGE_SIZE, OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH,
+    OPERATOR_ERASURE_JOB_PATH, OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
     OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
     OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
     OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
-    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, READY_PATH, UPLOAD_CONTENT_PATH,
+    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, READY_PATH, RESERVATION_RECEIPTS_PATH,
+    UPLOAD_CONTENT_PATH,
 };
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
@@ -400,6 +401,67 @@ impl DocumentsClient {
             .header(IDEMPOTENCY_KEY_HEADER, idempotency_key)
             .body(body);
         self.json_answer(request, StatusCode::CREATED).await
+    }
+
+    /// Look up the exact reservation without creating a resource. A concurrent
+    /// creation can arrive later. Retain the same key even after absence.
+    pub async fn reservation_receipt(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        request: &ReserveDocumentRequest,
+    ) -> Result<DocumentsComplete<Receipt<ReservationView>>, DocumentsClientError> {
+        self.receipt(
+            token,
+            idempotency_key,
+            RESERVATION_RECEIPTS_PATH,
+            &[],
+            request,
+        )
+        .await
+    }
+
+    /// Read the current grant under the original issuance identity, without
+    /// issuing or extending it. An absent receipt does not revoke access.
+    pub async fn grant_receipt(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        document_id: &str,
+        request: &IssueGrantRequest,
+    ) -> Result<DocumentsComplete<Receipt<DocumentGrantView>>, DocumentsClientError> {
+        require_id(
+            document_id,
+            "the document identifier is not a lowercase hyphenated UUID",
+        )?;
+        self.receipt(
+            token,
+            idempotency_key,
+            GRANT_RECEIPTS_PATH,
+            &[document_id],
+            request,
+        )
+        .await
+    }
+
+    async fn receipt<T: DeserializeOwned>(
+        &self,
+        token: &BearerToken,
+        key: &str,
+        route: &str,
+        values: &[&str],
+        body: &impl serde::Serialize,
+    ) -> Result<DocumentsComplete<Receipt<T>>, DocumentsClientError> {
+        require_idempotency_key(key)?;
+        let bytes = serde_json::to_vec(body).map_err(|_| {
+            DocumentsClientError::invalid_request("the receipt request could not be encoded")
+        })?;
+        let request = self
+            .authorized(self.http.post(self.url(route, values)?), token)
+            .header(CONTENT_TYPE, JSON_MEDIA_TYPE)
+            .header(IDEMPOTENCY_KEY_HEADER, key)
+            .body(bytes);
+        self.json_answer(request, StatusCode::OK).await
     }
 
     /// One page of the documents the caller holds in custody or reserved,

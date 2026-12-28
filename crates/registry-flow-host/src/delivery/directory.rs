@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Entries are installed capabilities. Re-read the pinned source on every
+//! attempt. No contact or secret may be persisted in an effect or echoed.
+use super::*;
+use registry_messaging_client::Recipient;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Entry {
+    process: LocalId,
+    issuer: Option<ExternalId>,
+    subject: Option<ExternalId>,
+    source: Option<ExternalId>,
+    object_type: Option<ExternalId>,
+    application: ExternalId,
+    selector: LocalId,
+    pub recipient: ExternalId,
+    pub address: Option<Recipient>,
+    pub document: Option<uuid::Uuid>,
+    pub version: Option<uuid::Uuid>,
+}
+
+fn rows(value: Value) -> Result<Vec<Entry>> {
+    let entries: Vec<Entry> = serde_json::from_value(value)?;
+    let mut seen = BTreeSet::new();
+    require(!entries.is_empty() && entries.len() <= 4096)?;
+    for item in &entries {
+        let machine = item.issuer.is_some()
+            && item.subject.is_some()
+            && item.source.is_none()
+            && item.object_type.is_none();
+        let event = item.source.is_some()
+            && item.object_type.is_some()
+            && item.issuer.is_none()
+            && item.subject.is_none();
+        require(
+            (machine || event)
+                && item.document.is_some() == item.version.is_some()
+                && item
+                    .document
+                    .iter()
+                    .chain(&item.version)
+                    .all(|v| !v.is_nil())
+                && item.address.as_ref().is_none_or(Recipient::is_well_formed),
+        )?;
+        if !seen.insert((
+            &item.process,
+            &item.issuer,
+            &item.subject,
+            &item.source,
+            &item.object_type,
+            &item.application,
+            &item.selector,
+        )) {
+            return Err(Error::Denied);
+        }
+    }
+    Ok(entries)
+}
+
+pub(super) fn select(
+    entries: Value,
+    process: &str,
+    origin: &Value,
+    application: &str,
+    selector: &str,
+) -> Result<Entry> {
+    let matches = |expected: &Option<ExternalId>, name: &str| {
+        expected.as_ref().map(ExternalId::as_str) == origin[name].as_str()
+    };
+    rows(entries)?
+        .into_iter()
+        .find(|row| {
+            row.process.as_str() == process
+                && row.application.as_str() == application
+                && row.selector.as_str() == selector
+                && matches(&row.issuer, "issuer")
+                && matches(&row.subject, "subject")
+                && matches(&row.source, "source")
+                && matches(&row.object_type, "objectType")
+        })
+        .ok_or(Error::Denied)
+}
+
+impl Directory {
+    fn read(&self, resolver: &SecretResolver) -> Result<Value> {
+        let raw = resolver
+            .resolve_binary_reference(&self.entries_ref)
+            .map_err(|_| Error::Unavailable)?;
+        let bytes = raw.expose_secret();
+        if bytes.len() > 1_048_576
+            || registry_platform_config::sha256_uri(bytes) != self.entries_digest.as_str()
+        {
+            return Err(Error::Denied);
+        }
+        registry_platform_canonical_json::parse_json_strict(bytes).map_err(|_| Error::Invalid)
+    }
+
+    pub(super) fn check(
+        &self,
+        resolver: &SecretResolver,
+        process: &str,
+        selector: &str,
+        channel: Option<Transport>,
+    ) -> Result<()> {
+        let entries = rows(self.read(resolver)?)?;
+        let mut matched = false;
+        for row in entries
+            .iter()
+            .filter(|e| e.process.as_str() == process && e.selector.as_str() == selector)
+        {
+            matched = true;
+            if let Some(channel) = channel {
+                require(matches!(
+                    (&row.address, channel),
+                    (
+                        Some(Recipient::Email(_)),
+                        Transport::Smtp | Transport::Email
+                    ) | (
+                        Some(Recipient::Phone(_)),
+                        Transport::Sms | Transport::SmsReports
+                    )
+                ))?;
+            }
+        }
+        if !matched {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve(&self, d: &Delivery, r: &Invocation) -> Result<Entry> {
+        let origin = match (r.protected.get("caller"), r.protected.get("producer")) {
+            (Some(caller), None) => caller,
+            (None, Some(event)) => event,
+            _ => return Err(Error::Denied),
+        };
+        select(
+            self.read(&d.resolver)?,
+            &d.process,
+            origin,
+            text(&r.call["values"], "application")?,
+            &d.settings["selector"],
+        )
+    }
+}

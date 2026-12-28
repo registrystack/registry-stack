@@ -1,0 +1,41 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "notify",
+  "input": {
+    "eventId": "fixture:move-1",
+    "recordRef": "fixture:resident-8"
+  },
+  "responses": {
+    "advise": {
+      "status": "acknowledged",
+      "ack": "fixture:move-1"
+    },
+    "forward": {
+      "status": "acknowledged",
+      "ack": "fixture:move-1"
+    }
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "advise",
+        "operation": "library.advise",
+        "values": {
+          "eventRef": "fixture:move-1",
+          "record": "fixture:resident-8"
+        }
+      },
+      {
+        "step": "forward",
+        "operation": "transit.forward",
+        "values": {
+          "eventRef": "fixture:move-1",
+          "record": "fixture:resident-8"
+        }
+      }
+    ],
+    "end": "acknowledged",
+    "output": {}
+  }
+}

@@ -6450,3 +6450,82 @@ async fn verification_transport_does_not_deadlock_on_a_single_connection_pool() 
     assert_eq!(verifier.calls.load(Ordering::SeqCst), 1);
     assert_eq!(status(&api.read(CITIZEN, &document).await), "ready");
 }
+
+#[tokio::test]
+async fn receipt_reads_never_reserve_or_grant_and_recheck_authority_and_body() {
+    const POST: axum::http::Method = axum::http::Method::POST;
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(4096, 8);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        4096,
+        PDF,
+    );
+    let look = "/v1/document-reservation-receipts";
+    let key = "reserve-key";
+    for _ in 0..2 {
+        let missing = api.send_json(APP, POST, look, Some(key), &body).await;
+        assert_eq!(missing.status, 200);
+        assert_eq!(missing.json(), json!({"status":"absent"}));
+    }
+    let made = api.reserve_body(APP, key, &body).await;
+    let (document, version, upload) = reservation(&made);
+    let exact = api.send_json(APP, POST, look, Some(key), &body).await;
+    assert_eq!(exact.json(), json!({"status":"found","value":made.json()}));
+    let mut changed = body.clone();
+    changed["length"] = json!(4097);
+    api.send_json(APP, POST, look, Some(key), &changed)
+        .await
+        .assert_problem(ProblemCode::IdempotencyKeyReused);
+    assert_ne!(
+        api.send_json(OTHER_APP, POST, look, Some(key), &body)
+            .await
+            .json()["status"],
+        "found"
+    );
+    assert_eq!(
+        api.put(APP, &upload, PDF, Body::from(content)).await.status,
+        200
+    );
+    assert_eq!(prepared.verify_due().await, 1);
+    let grants = format!("/v1/documents/{document}/grant-receipts");
+    let issue = json!({"versionId":version,"grantee":{"subject":READER.subject,"kind":"human"}});
+    let key = "grant-key";
+    assert_eq!(
+        api.send_json(CITIZEN, POST, &grants, Some(key), &issue)
+            .await
+            .json(),
+        json!({"status":"absent"})
+    );
+    assert_ne!(
+        api.send_json(APP, POST, &grants, Some(key), &issue)
+            .await
+            .status,
+        200
+    );
+    let grant = api
+        .grant_with_key(CITIZEN, key, &document, &version, READER.subject, None)
+        .await;
+    assert_eq!(grant.status, 201);
+    assert_eq!(
+        api.send_json(CITIZEN, POST, &grants, Some(key), &issue)
+            .await
+            .json(),
+        json!({"status":"found","value":grant.json()})
+    );
+    assert_ne!(
+        api.send_json(OTHER_CITIZEN, POST, &grants, Some(key), &issue)
+            .await
+            .status,
+        200
+    );
+    let mut changed = issue;
+    changed["grantee"]["subject"] = json!(OTHER_CITIZEN.subject);
+    api.send_json(CITIZEN, POST, &grants, Some(key), &changed)
+        .await
+        .assert_problem(ProblemCode::IdempotencyKeyReused);
+}

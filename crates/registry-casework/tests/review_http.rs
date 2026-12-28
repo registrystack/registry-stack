@@ -6,6 +6,8 @@ mod ask_form_http;
 mod ask_limit_http;
 #[path = "support/certificate_http.rs"]
 mod certificate_http;
+#[path = "support/laboratory_results_http.rs"]
+mod laboratory_results_http;
 #[path = "support/municipal_http.rs"]
 mod municipal_http;
 #[path = "support/office_work_http.rs"]
@@ -9173,6 +9175,350 @@ async fn c2_due_pause_expiry_and_delivery_lag_follow_the_http_contract() {
         serde_json::from_slice::<Value>(&body).unwrap()[0]["state"],
         "running"
     );
+    idp.stop().await;
+}
+
+async fn open_final_review_ask(
+    client: &CaseworkClient,
+    project: &CaseworkProject,
+    requester: &BearerToken,
+    reviewer: &BearerToken,
+    version: &str,
+) -> (TimedReviewCreateRequest, ReviewAcceptance, ReviewTaskAsked) {
+    let producer = &project.trusted_producers[0];
+    let policy = &project.review_policies[0];
+    let auth = || CaseworkAuth::new(requester, &producer.profile);
+    let staff = || CaseworkAuth::without_profile(reviewer);
+    let key = format!("submission-{version}");
+    let snapshot = json!({"summary": format!("Application revision {version}")});
+    let mut request = review_request_for_subject("application", &key, &producer.issuer);
+    request.policy = project.compile_policy(&policy.id).unwrap().binding().into();
+    request.subject.source = producer.source_namespaces[0].clone();
+    request.subject.version = version.into();
+    request.subject.digest = ContentDigest::for_bytes(&serde_json::to_vec(&snapshot).unwrap());
+    request.initiator = None;
+    request.context = ReviewContext::Submitted { snapshot };
+    // The review outlasts the ask but is due before the policy's subject clock.
+    let timed = TimedReviewCreateRequest {
+        request,
+        expires_after_seconds: 3 * 24 * 3600,
+    };
+    let digest =
+        timed_submission_digest(&producer.id, &timed.request.subject.source, &timed).unwrap();
+    let accepted = client
+        .create_or_recover_timed_review_request(auth(), &key, &timed, &digest)
+        .await
+        .unwrap()
+        .value;
+    let receipt = client
+        .review_acceptance(auth(), &accepted.accepted)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(receipt.timed_binding().as_ref(), Some(&accepted));
+
+    let claim = || async {
+        let page = client
+            .review_tasks(staff(), &ReviewStaffingQuery::default())
+            .await
+            .unwrap()
+            .value;
+        let [task] = page.items.as_slice() else {
+            panic!("expected just the current review task");
+        };
+        assert_eq!(task.request_id, accepted.accepted.request_id);
+        assert_eq!(task.deadline_at, Some(accepted.due_at));
+        client
+            .claim_review_task(staff(), task.task_id, task.revision, "claim")
+            .await
+            .unwrap()
+            .value
+    };
+    let first = claim().await;
+    let approval = ReviewTaskDecisionRequest {
+        decision: DecisionKind::Approve {
+            outcome: policy.outcomes[0].id.clone(),
+            public_reason: None,
+        },
+    };
+    client
+        .decide_review_task(staff(), first.task_id, first.revision, "advance", &approval)
+        .await
+        .unwrap();
+    let held = claim().await;
+    let question = ReviewTaskAskRequest {
+        text: "Confirm the submitted details.".into(),
+        wants: vec![ReviewAskWant::Answer {}],
+    };
+    let asked = client
+        .ask_applicant(staff(), held.task_id, held.revision, "ask", &question)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(asked.task.deadline_at, Some(accepted.due_at));
+    (timed, receipt, asked)
+}
+
+#[tokio::test]
+async fn an_applicant_answer_replays_after_restart_past_the_ask_deadline() {
+    use chrono::{SubsecRound, TimeDelta, Utc};
+
+    let idp = MockIdp::start().await;
+    let mut project = CaseworkProject::read(
+        "casework.yaml",
+        include_bytes!("../../../products/casework/examples/applicant-asks/casework.yaml"),
+    )
+    .unwrap()
+    .value;
+    project.trusted_producers[0].issuer = idp.issuer();
+    let producer = &project.trusted_producers[0];
+    let policy = &project.review_policies[0];
+    let (app, owner, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    db.execute(
+        "INSERT INTO casework_queue_service(queue_id,team_id,revision) VALUES($1,'review-team',1)",
+        &[&policy.stages[0].queue],
+    )
+    .await
+    .unwrap();
+    let requester = idp.mint_token(json!({
+        "aud": AUDIENCE, "sub": producer.subject, "scope": "casework:request",
+        "registry_actor_kind": "service"
+    }));
+    let bearer = BearerToken::new(requester.clone()).unwrap();
+    let auth = || CaseworkAuth::new(&bearer, &producer.profile);
+    let reviewer = human_token(&idp, "reviewer", "review");
+    let staff = || CaseworkAuth::without_profile(&reviewer);
+    let (client, server) = native_review_client(app.clone()).await;
+    let (timed, receipt, asked) =
+        open_final_review_ask(&client, &project, &bearer, &reviewer, "1").await;
+    let id = receipt.accepted.request_id;
+    let paused = client.review_clocks(staff(), id).await.unwrap().value;
+    let [budget] = paused.as_slice() else {
+        panic!("expected one subject clock");
+    };
+    assert_eq!(budget.state, ReviewClockState::Paused);
+    let ask = asked.ask;
+    let stage = &policy.stages[usize::from(asked.task.stage_index)];
+    let window = stage.asks.unwrap().answer_within.unwrap();
+    let due = ask.asked_at + TimeDelta::seconds(window.seconds());
+    assert_eq!(ask.due_at, Some(due));
+    assert!(due < receipt.due_at.unwrap());
+    let answer = ReviewAskAnswer {
+        subject: timed.request.subject.clone(),
+        answered_at: Utc::now().trunc_subsecs(6),
+    };
+    assert!(answer.answered_at < due);
+    let post = |request_id, ask_id, key: &str, body: &ReviewAskAnswer| {
+        Request::post(with_profile(
+            review_ask_answer_path(request_id, ask_id),
+            &producer.profile,
+        ))
+        .header("authorization", format!("Bearer {requester}"))
+        .header("idempotency-key", key)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(body).unwrap()))
+        .unwrap()
+    };
+    let response = app
+        .oneshot(post(id, ask.ask_id, "answer", &answer))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    // The producer loses the reply without reading the committed answer.
+    drop(response);
+    drop(client);
+    server.abort();
+    let _ = server.await;
+    let store = owner.store().clone().with_audit(CaseworkAudit::capture().0);
+    drop(owner);
+
+    // Only the live ask's cutoff moves. The answer, receipts and review deadline stay put.
+    let cutoff = Utc::now().trunc_subsecs(6);
+    let revision: i64 = db
+        .query_one(
+            "UPDATE casework_review_asks a SET due_at=$2
+             FROM casework_review_requests r
+             WHERE a.ask_id=$1 AND a.request_id=r.request_id AND a.state='answered'
+               AND a.answered_at < $2 AND $2 < a.due_at
+             RETURNING r.revision",
+            &[&ask.ask_id, &cutoff],
+        )
+        .await
+        .expect("answer committed before the cutoff")
+        .get(0);
+    let service = CaseworkService::new(store, project.clone(), []).unwrap();
+    assert!(Utc::now() > cutoff);
+    assert_eq!(service.process_due_review_clocks(100).await.unwrap(), 0);
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service,
+        authenticator: Arc::new(
+            CaseworkAuthenticator::new(&project, vec![issuer_verifier("main", &idp, false)])
+                .unwrap(),
+        ),
+        project: Arc::new(project.clone()),
+    });
+
+    let (client, server) = native_review_client(app.clone()).await;
+
+    let report = async |request_id, ask_id, key: &str, body: &ReviewAskAnswer| {
+        let response = app
+            .clone()
+            .oneshot(post(request_id, ask_id, key, body))
+            .await
+            .unwrap();
+        (
+            response.status(),
+            to_bytes(response.into_body(), 8192).await.unwrap(),
+        )
+    };
+    let original = ReviewAsk {
+        state: ReviewAskState::Answered,
+        answered_at: Some(answer.answered_at),
+        ..ask
+    };
+    let replay = || async {
+        let (status, body) = report(id, original.ask_id, "answer", &answer).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<ReviewAsk>(&body).unwrap(),
+            original
+        );
+    };
+    replay().await;
+
+    // POST replays the original response. GET reads the current ask.
+    let (status, _, body) = http_json(
+        &app,
+        "GET",
+        with_profile(review_ask_path(id, original.ask_id), &producer.profile),
+        &[("authorization", format!("Bearer {requester}"))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let current: ReviewAsk = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        current,
+        ReviewAsk {
+            due_at: Some(cutoff),
+            ..original.clone()
+        }
+    );
+
+    let changed = ReviewAskAnswer {
+        answered_at: answer.answered_at + TimeDelta::microseconds(1),
+        ..answer.clone()
+    };
+    for (key, body, code) in [
+        ("answer", &changed, IDEMPOTENCY_KEY_REUSED_PROBLEM),
+        ("new-key", &answer, REVIEW_ASK_NOT_OPEN_PROBLEM),
+    ] {
+        let (status, bytes) = report(id, original.ask_id, key, body).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["code"],
+            code
+        );
+    }
+
+    let key = &timed.request.requester_reference;
+    let digest = &receipt.accepted.submission_digest;
+    let recovered = client
+        .lookup_timed_review_acceptance(auth(), key, &timed, digest)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(recovered, receipt);
+    let resubmitted = client
+        .create_or_recover_timed_review_request(auth(), key, &timed, digest)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(Some(resubmitted), receipt.timed_binding());
+
+    let task = client
+        .review_task(staff(), asked.task.task_id)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(task.revision, asked.task.revision + 1);
+    assert_eq!(task.marker, Some(ReviewTaskMarker::Answered));
+    assert_eq!(task.deadline_at, receipt.due_at);
+
+    let row = db
+        .query_one(
+            "SELECT r.revision, i.response, e.changed_at,
+                    ARRAY(SELECT change FROM casework_review_ask_events
+                          WHERE request_id=$1 ORDER BY feed_position) AS feed,
+                    ARRAY(SELECT kind FROM casework_review_history WHERE request_id=$1
+                          AND kind IN ('ask-answered','clock-resumed') ORDER BY kind) AS history
+             FROM casework_review_requests r
+             JOIN casework_idempotency i ON i.review_request_id=r.request_id
+             JOIN casework_review_ask_events e ON e.request_id=r.request_id
+             WHERE r.request_id=$1 AND i.operation='review.ask.answer' AND e.change='answered'",
+            &[&id],
+        )
+        .await
+        .expect("one answer receipt and one answer event");
+    assert_eq!(row.get::<_, i64>("revision"), revision);
+    assert_eq!(row.get::<_, Value>("response"), json!(original));
+    assert_eq!(row.get::<_, Vec<String>>("feed"), ["opened", "answered"]);
+    assert_eq!(
+        row.get::<_, Vec<String>>("history"),
+        ["ask-answered", "clock-resumed"]
+    );
+    let arrived: chrono::DateTime<Utc> = row.get("changed_at");
+    let resumed = client.review_clocks(staff(), id).await.unwrap().value;
+    assert_eq!(
+        resumed,
+        [ReviewClockOccurrence {
+            state: ReviewClockState::Running,
+            due_at: Some(budget.due_at.unwrap() + (arrived - original.asked_at)),
+            ..budget.clone()
+        }]
+    );
+
+    // Replaying the old path cannot answer the next revision, even with the same key.
+    let (_, second, next) = open_final_review_ask(&client, &project, &bearer, &reviewer, "2").await;
+    let next_id = second.accepted.request_id;
+    assert_ne!(next_id, id);
+    assert_ne!(next.ask.ask_id, original.ask_id);
+    replay().await;
+    let revised = ReviewAskAnswer {
+        subject: second.accepted.subject,
+        answered_at: next.ask.asked_at,
+    };
+    let stale = ReviewAskAnswer {
+        subject: answer.subject.clone(),
+        ..revised.clone()
+    };
+    for (ask_id, body) in [(next.ask.ask_id, &stale), (original.ask_id, &revised)] {
+        let (status, bytes) = report(next_id, ask_id, "answer", body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(bytes.is_empty());
+    }
+    let waiting = client
+        .review_task(staff(), next.task.task_id)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(waiting.revision, next.task.revision);
+    assert_eq!(waiting.marker, Some(ReviewTaskMarker::Waiting));
+    let (status, bytes) = report(next_id, next.ask.ask_id, "answer", &revised).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<ReviewAsk>(&bytes).unwrap(),
+        ReviewAsk {
+            state: ReviewAskState::Answered,
+            answered_at: Some(revised.answered_at),
+            ..next.ask
+        }
+    );
+    server.abort();
     idp.stop().await;
 }
 

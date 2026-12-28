@@ -2,7 +2,7 @@
   "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
-  "version": "6",
+  "version": "10",
   "operations": {
     "ask": [
       {
@@ -27,7 +27,9 @@
             "type": "code",
             "codes": [
               "answered",
-              "unable"
+              "unable",
+              "superseded",
+              "withdrawn"
             ],
             "basis": "confirmed"
           },
@@ -151,7 +153,9 @@
             "type": "code",
             "codes": [
               "answered",
-              "unable"
+              "unable",
+              "superseded",
+              "withdrawn"
             ],
             "basis": "confirmed"
           },
@@ -330,7 +334,8 @@
             "codes": [
               "approved",
               "rejected",
-              "superseded"
+              "superseded",
+              "withdrawn"
             ],
             "basis": "confirmed"
           },

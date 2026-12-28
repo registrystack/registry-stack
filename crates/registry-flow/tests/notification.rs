@@ -28,9 +28,33 @@ fn install(version: &str) -> Arc<InstalledPlan> {
         .get_mut("contracts/providers/partner.local_office.json")
         .unwrap();
     let mut test_export: Value = serde_json::from_slice(contract).unwrap();
+    test_export["operations"]["notify"][0]["settings"] = json!({"policy":"delivery"});
     test_export["operations"]["notify"][0]["recovery"] = json!({"method":"lookup","protection":"none",
         "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":3,"evidenceSeconds":60});
     *contract = serde_json::to_vec(&test_export).unwrap();
+    // Two calls under one policy exercise replay-only work identity through
+    // cancellation, including when a prior deployment handles the lookup.
+    files.retain(|name, _| !name.starts_with("examples/"));
+    let process = files.get_mut("processes/notify.bpmn").unwrap();
+    let xml = std::str::from_utf8(process).unwrap().replace(
+        "ref=\"receiver.notify\"",
+        "ref=\"receiver.notify\" policy=\"delivery\"",
+    );
+    let send = &xml[xml.find("<serviceTask").unwrap()..xml.find("<exclusiveGateway").unwrap()];
+    let first = send.replace("id=\"send\"", "id=\"first\"");
+    *process = xml
+        .replace(send, &format!("{first}{send}"))
+        .replace(r#"sourceRef="start" targetRef="send"/>"#, r#"sourceRef="start" targetRef="first"/>
+        <exclusiveGateway id="outcome" gatewayDirection="Diverging"/>
+        <endEvent id="stopped" name="Stopped"/>
+        <sequenceFlow id="done" sourceRef="first" targetRef="outcome"/>
+        <sequenceFlow id="again" sourceRef="outcome" targetRef="send">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">first.status = "acknowledged"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="failed" sourceRef="outcome" targetRef="stopped">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">first.status = "rejected"</conditionExpression>
+        </sequenceFlow>"#)
+        .into_bytes();
     let project = registry_flow_core::load_sources(files).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("approved");
@@ -51,7 +75,7 @@ fn install(version: &str) -> Arc<InstalledPlan> {
     };
     let deployment=Deployment{
         roles:serde_json::from_value(json!({"address-notifier":{"actorKind":"service","accessProfiles":{"receiver":["notify"]}}})).unwrap(),
-        institution:"test".into(),policy_revision:version.into(),
+        institution:"test".into(),policy_revision:"1".into(),
         event_sources:BTreeMap::from([("notify".into(),"test-source".into())]),
         bindings:BTreeMap::from([("receiver.notify".into(),binding)]),
         providers:p.contracts.iter().map(|(alias,c)|(c.provider.clone(),p.provider_digests[alias].clone())).collect()
@@ -61,7 +85,7 @@ fn install(version: &str) -> Arc<InstalledPlan> {
 
 #[derive(Default)]
 struct Faults {
-    dispatch: Option<String>,
+    dispatch: Option<(String, String)>,
     receipt: bool,
     inactive: bool,
     empty_proof: bool,
@@ -73,16 +97,32 @@ struct Receiver(Mutex<Faults>);
 #[async_trait]
 impl Owner for Receiver {
     async fn permits(&self, r: &Invocation) -> bool {
-        r.operation == "receiver.notify" && r.destination == "local-office"
+        r.protected["process"] == "notify"
+            && match r.step.as_str() {
+                "first" => r.protected.get("repeated").is_none(),
+                "send" => r.protected["repeated"] == json!(["send"]),
+                _ => false,
+            }
+            && r.operation == "receiver.notify"
+            && r.destination == "local-office"
     }
     async fn observe(&self, r: &Invocation, mode: Mode, _: Option<&Acceptance>) -> Observation {
+        if r.step == "first" {
+            assert_eq!(mode, Mode::Dispatch);
+            return Observation::Confirmed {
+                output: json!({"status":"acknowledged","ack":r.call["values"]["eventRef"]}),
+                evidence: json!({"key":r.operation_key}),
+                completed_at: None,
+            };
+        }
         let mut state = self.0.lock().unwrap();
+        let identity = (r.operation_key.clone(), r.binding_revision.clone());
         if mode == Mode::Dispatch {
-            assert!(state.dispatch.replace(r.operation_key.clone()).is_none());
+            assert!(state.dispatch.replace(identity).is_none());
             return Observation::Unknown;
         }
         assert!(mode == Mode::Lookup);
-        assert_eq!(state.dispatch.as_ref(), Some(&r.operation_key));
+        assert_eq!(state.dispatch.as_ref(), Some(&identity));
         state.lookups += 1;
         if state.empty_proof {
             return Observation::DeliveredAccessInactive {
@@ -163,7 +203,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
             Permission::Reconcile,
         ],
     };
-    let plan = install("1");
+    let plan: Arc<dyn Plan> = install("1");
     let package = plan.package();
     let original = db
         .activate(
@@ -178,7 +218,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     let flow = Flow::open(
         db.clone(),
         "fixture",
-        plan,
+        plan.clone(),
         vec![],
         owner.clone(),
         log.clone(),
@@ -217,26 +257,40 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     drop(flow);
     let current = install("2");
     let package = current.package();
-    db.activate(
+    let revision = package.binding_revision().unwrap();
+    assert_ne!(revision, plan.package().binding_revision().unwrap());
+    // Even a version-only upgrade must retain the original lookup binding.
+    assert!(matches!(
+        db.activate(package, &revision, "fixture", Some(original), "operator")
+            .await,
+        Err(Error::Incompatible)
+    ));
+    let inventory = db.inspect().await.unwrap();
+    assert_eq!(inventory.active, Some(original));
+    assert_eq!(inventory.open, [run]);
+    db.activate_with_priors(
         package,
-        &package.binding_revision().unwrap(),
+        &revision,
         "fixture",
         Some(original),
         "operator",
+        std::slice::from_ref(&plan),
     )
     .await
     .unwrap();
-    let flow = Flow::open(
-        db.clone(),
-        "fixture",
-        current,
-        vec![],
-        owner.clone(),
-        log,
-        hasher,
-    )
-    .await
-    .unwrap();
+    let open = |prior| {
+        Flow::open(
+            db.clone(),
+            "fixture",
+            current.clone(),
+            prior,
+            owner.clone(),
+            log.clone(),
+            hasher.clone(),
+        )
+    };
+    assert!(matches!(open(vec![]).await, Err(Error::Incompatible)));
+    let flow = open(vec![plan]).await.unwrap();
     assert_eq!(
         flow.command(&operator, run, &command(&cancelled, Action::Reconcile))
             .await
@@ -260,9 +314,14 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     );
     assert_eq!(queries, owner.0.lock().unwrap().lookups);
     let saved=db.protected_session().await.unwrap().query_one(
-        "SELECT attempts,evidence->>'key',operation_key FROM flow_effects JOIN flow_notices USING(run_id) WHERE run_id=$1 AND phase='confirmed'",&[&run]).await.unwrap();
+        "SELECT attempts,evidence->>'key',operation_key FROM flow_effects JOIN flow_notices USING(run_id)
+        WHERE run_id=$1 AND step='send' AND phase='confirmed'
+        AND NOT (request->'protected' ?| ARRAY['process','repeated'])",&[&run]).await.unwrap();
     assert_eq!(saved.get::<_, i16>(0), 1);
     assert_eq!(saved.get::<_, String>(1), saved.get::<_, String>(2));
+    drop(flow);
+    assert!(db.inspect().await.unwrap().open.is_empty());
+    let flow = open(vec![]).await.unwrap();
     let engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
@@ -298,7 +357,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         let erased=ledger.query_one("SELECT r.payload_erased_at IS NOT NULL AND r.history_erased_at IS NOT NULL,
             r.input='{}'::jsonb AND r.producer IS NULL AND r.reference_key IS NULL AND r.output IS NULL,
             e.request='{}'::jsonb AND e.acceptance IS NULL AND e.evidence->>'key' IS NULL AND e.output IS NULL AND e.evidence->>'digest' IS NOT NULL
-            FROM flow_runs r JOIN flow_effects e USING(run_id) WHERE run_id=$1",&[&run]).await.unwrap();
+            FROM flow_runs r JOIN flow_effects e USING(run_id) WHERE run_id=$1 AND e.step='send'",&[&run]).await.unwrap();
         for i in 0..3 {
             assert!(erased.get::<_, bool>(i));
         }
@@ -411,11 +470,8 @@ async fn inactive_delivery(
     assert_eq!(current.reason.as_deref(), Some("delivered-access-inactive"));
     assert_eq!(current.receipt, receipt);
     assert_ne!(current.state, "completed");
-    assert!(
-        current.last_confirmed_step.is_none()
-            && current.last_confirmed_at.is_none()
-            && current.output.is_none()
-    );
+    assert_eq!(current.last_confirmed_step.as_deref(), Some("first"));
+    assert!(current.last_confirmed_at.is_some() && current.output.is_none());
     assert!(!serde_json::to_string(&current)
         .unwrap()
         .contains("private-receipt"));
@@ -434,6 +490,6 @@ async fn inactive_delivery(
     let stored=db.protected_session().await.unwrap().query_one(
         "SELECT phase='closed' AND attempts=1 AND output IS NULL AND confirmed_at IS NULL
         AND evidence->'receipt'->>'key'=operation_key AND evidence->'receipt'->>'receipt'='private-receipt'
-        FROM flow_effects WHERE run_id=$1",&[&run]).await.unwrap();
+        FROM flow_effects WHERE run_id=$1 AND step='send'",&[&run]).await.unwrap();
     assert!(stored.get::<_, bool>(0));
 }

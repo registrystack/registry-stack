@@ -1,6 +1,6 @@
 ---
 title: Actions and Proposals
-description: Declare Actions that change records at once or through a reviewed Proposal, with their Plans, review authorities, and Evidence.
+description: Define what an Action changes, when to use a Rhai script and whether the changes need review.
 status: current
 owner: registry-docs
 source_repos:
@@ -14,9 +14,12 @@ tutorial_test:
   after: configure/breg
 ---
 
-Declare Base Registry Engine (BReg) Actions for governed multi-step or reviewed writes beyond
-field-by-field patches. [Change a registry with an Action](../../tutorials/change-a-registry-with-an-action/)
-runs both immediate Actions and Proposals.
+An Action names a task in your register, such as **Register business**.
+In the facility register, **Register facility** creates a facility and assigns its first operator in one step.
+**Correct facility address** proposes a change for review.
+[Try an immediate Action and a Proposal](../../tutorials/change-a-registry-with-an-action/) in the Base Registry Engine (BReg) contact register.
+
+{/* Evidence: products/breg/examples/facility/registry.yaml. */}
 
 ## Start from the facility template
 
@@ -29,10 +32,16 @@ rstack breg explain actions facility
 
 {/* Evidence: crates/registry-breg/tests/postgres_facility_proposal.rs. */}
 
-## What an Action declares
+<a id="what-an-action-declares"></a>
 
-An [Action](../../reference/glossary/#action) declares `inputs`, `execution` mode (never chosen by
-the caller), `plan`, and optional `commitGuards` checked at commit:
+## What changes
+
+Under `actions`, give each [Action](../../reference/glossary/#action) the `inputs` it needs and describe the changes in `plan`.
+You choose the `execution` mode when you define the Action.
+The caller cannot switch between an immediate change and a Proposal.
+BReg checks any `commitGuards` before it commits the changes.
+
+For example, `deactivate-facility` starts a Proposal that needs no external review.
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
   deactivate-facility:
@@ -172,19 +181,33 @@ reviewAuthorities:
 
 {/* Evidence: crates/registry-breg/src/runtime_config.rs; products/breg/examples/facility/README.md. */}
 
-## Plans, Rhai limits, and Evidence
+<a id="plans-rhai-limits-and-evidence"></a>
 
-Use a `fixed` [Plan](../../reference/glossary/#action-plan) for declared effects or a `scripted` Plan for calculations and refusals in Rhai.
+## Action logic
+
+Use `type: fixed` when you can list the changes in `effects`.
+For example, `register-facility` creates the facility first so the operator assignment can refer to it.
+Use `type: scripted` when you need to calculate changes or refuse a request based on the inputs.
+The [Action Plan](../../reference/glossary/#action-plan) describes the intended effects or a refusal.
+Returning effects does not commit them.
+
+### Fixed changes
+
 Effects apply in the order you declare them. `fromEffect` can reference only earlier creates.
 Writes to the same target produce one revision. Conflicting writes to one field fail `check`.
 
-- Fixed Plans: patch `target.fromInput` must be `required: true` (`breg.action.effect-target-required`).
-  `structured` inputs must reject top-level `null` (`breg.action.input-structured-nullable`).
-  Omitted optional inputs skip their `set` (keeps existing value on patch, explicit JSON `null` is
-  invalid, use `clear` to empty a field), and an effect with nothing to write returns
-  `400 request.invalid` naming the first optional input in declaration order.
-- Scripted Rhai Plans (`registry.action-plan/v1`): bounded by declared `inputs`, `writes` (write
-  ceiling only, never CRUD), and `refusals`:
+For a patch, set `required: true` on the input named by `target.fromInput` (`breg.action.effect-target-required`).
+`structured` inputs must reject top-level `null` (`breg.action.input-structured-nullable`).
+If you omit an optional input, BReg skips its `set` and keeps the existing value on a patch.
+Use `clear` to empty a field. An explicit JSON `null` is invalid.
+An effect with nothing to write returns `400 request.invalid` naming the first optional input in declaration order.
+
+### Rhai scripts
+
+In `correct-address`, `plan.actionPlan` names the `correct-address-plan` entry under `actionPlans` in `registry.yaml`.
+That entry sets `source` to `plans/correct-address.rhai` and `entrypoint` to `plan`, the function BReg calls.
+The Action declares which inputs the script can use, which changes it can return (`writes`) and which refusals it can report.
+The `writes` list grants no direct Record access.
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     plan:
@@ -216,7 +239,10 @@ fn plan(ctx) {
     }
 ```
 
-Scripted ABI bounds:
+The script refuses a postal code that is blank after trimming spaces.
+Otherwise it returns the proposed address fields for review.
+
+The script interface (`registry.action-plan/v1`) has these limits.
 
 - Scalar inputs only (`crs84-point`, `crs84-polygon`, and `structured` fail with
   `breg.action.handler-input-type-unsupported`, `decimal` arrives as canonical string, `string`/`text`
@@ -228,8 +254,8 @@ Scripted ABI bounds:
   `project.timezone`, evaluates once at Proposal Submit), `add_days(date, -365000..365000)`,
   `add_months(date, -12000..12000)` (clamps to month end), and `evidence::resolve` on immediate
   Actions.
-- Plans run only on Action invocation: withhold ordinary Create/Patch profiles if rules must not
-  be bypassed. Timer-only immediate Actions omit public routes (see
+- Direct Create and Patch requests bypass Action logic. Restrict those grants if the rule must always apply.
+  Timer-only immediate Actions omit public routes (see
   [Record timers](../breg-record-timers/)).
 - Evidence: immediate scripted Actions may declare up to two `evidence` capabilities for
   `evidence::resolve`. Proposals forbid plan-time `evidence`
@@ -237,15 +263,16 @@ Scripted ABI bounds:
   `commitGuards.evidence` (on Proposals, Submit freezes target selector fields without calling the
   provider, and Apply verifies Evidence and rechecks locked live rows).
 
-Test scripted Plans offline (passing `--evaluation-date` if using `today()`, and `--expect` for
-effects, refusals, or `{"failure":{"code":"action.handler.result"}}`, see
-[Test a scripted Action Plan](../breg-journeys/#test-a-scripted-action-plan)):
+[Test Action logic offline](../breg-journeys/#test-a-scripted-action-plan) before you submit a correction.
+Pass `--evaluation-date` if the script uses `today()`.
+Use `--expect` to check effects, a refusal or `{"failure":{"code":"action.handler.result"}}`.
 
 ```sh test-skip="requires input JSON and optional expectation file"
 rstack breg project action-test facility --action correct-address --input input.json
 ```
 
-{/* Evidence: crates/registry-breg/src/plan.rs; crates/registry-breg/src/action_handler.rs;
+{/* Evidence: products/breg/examples/facility/registry.yaml; products/breg/examples/facility/plans/correct-address.rhai;
+    crates/registry-breg/src/plan.rs; crates/registry-breg/src/action_handler.rs;
     crates/registry-breg/src/rhai_planner.rs; crates/registry-breg/src/immediate_actions/commit_evidence.rs;
     crates/registry-breg/src/action_evidence_contracts.rs;
     crates/registry-breg/tests/immediate_action_handler.rs;

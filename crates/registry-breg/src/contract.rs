@@ -604,6 +604,24 @@ pub struct ApprovalGuardSource {
         schemars(with = "UniqueSet<LocalId>", length(min = 1))
     )]
     pub required_answers: UniqueSet<String>,
+    /// Required Action inputs that must equal values of the same public name
+    /// in the authenticated approval result. Omit for an ordinary approval.
+    #[serde(
+        default,
+        skip_serializing_if = "UniqueSet::is_empty",
+        deserialize_with = "unique_local_id_set"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
+    pub result_fields: UniqueSet<String>,
+    /// Restricted string inputs holding canonical file facts of the same
+    /// public name in the approved result, either a single file or a list.
+    #[serde(
+        default,
+        skip_serializing_if = "UniqueSet::is_empty",
+        deserialize_with = "unique_local_id_set"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
+    pub result_files: UniqueSet<String>,
 }
 
 fn required_answer_ids<'de, D: Deserializer<'de>>(
@@ -1233,8 +1251,20 @@ fn default_proposal_message_count() -> u32 {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProposalOwnerVerificationSource {
+    pub issuer: registry_platform_yaml::Url,
+    pub principal_claim: registry_platform_yaml::ExternalId,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalPermissionSource {
     pub action: String,
+    /// Opt in to a positive owner match for an exact, submitted Proposal.
+    /// Requires a direct service Get and a self-only human submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_owner: Option<ProposalOwnerVerificationSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<ActingForSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

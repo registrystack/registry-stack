@@ -1,0 +1,348 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: licensing
+  version: '1'
+  defaultLanguage: en
+  canonicalBaseIri: https://licensing.example.test
+  label: Licence renewal
+package:
+  sourceRevision: licensing-1
+datasets:
+  licensing: {}
+vocabularies:
+  filing-state:
+    values:
+    - active
+    - filed
+    - renewed
+  category:
+    values:
+    - retail
+    - professional
+reviewAuthorities:
+  licensing:
+    protocol: id.registrystack.org/protocols/review/v1
+recordTypes:
+  licence:
+    route: licences
+    primaryDataset: licensing
+    mutationMode: mutable
+    classification: restricted
+    fields:
+    - id: registration-number
+      type: string
+      classification: restricted
+      minimumLength: 1
+      maximumLength: 64
+      required: true
+      apiName: registrationNumber
+    - id: category
+      type: vocabulary-code
+      classification: restricted
+      vocabulary: category
+      required: true
+    - id: current-expiry
+      type: date
+      classification: restricted
+      required: true
+      apiName: currentExpiry
+    - id: status
+      type: vocabulary-code
+      classification: restricted
+      vocabulary: filing-state
+      required: true
+    - id: first-submitted-at
+      type: timestamp
+      classification: restricted
+      apiName: firstSubmittedAt
+    - id: submitter-issuer
+      type: string
+      classification: restricted
+      maximumLength: 1024
+      apiName: submitterIssuer
+    - id: submitter-claim
+      type: string
+      classification: restricted
+      maximumLength: 128
+      apiName: submitterClaim
+    - id: submitter-subject
+      type: string
+      classification: restricted
+      maximumLength: 1024
+      apiName: submitterSubject
+    - id: proposed-expiry
+      type: date
+      classification: restricted
+      required: false
+      apiName: proposedExpiry
+    - id: approval-request
+      type: uuid
+      classification: restricted
+      required: false
+      apiName: approvalRequestId
+    - id: approval-result
+      type: uuid
+      classification: restricted
+      required: false
+      apiName: approvalResultId
+    constraints:
+    - id: unique-number
+      type: unique
+      fields:
+      - registration-number
+    hooks:
+    - id: renewal_filed
+      phase: after
+      trigger: patched
+      when:
+        after:
+          field: status
+          equals: filed
+      projection:
+      - status
+      handler:
+        type: url
+        destinationId: submissions
+actions:
+  create_licence:
+    execution:
+      mode: immediate
+    inputs:
+    - id: registration-number
+      type: string
+      classification: restricted
+      minimumLength: 1
+      maximumLength: 64
+      required: true
+      apiName: registrationNumber
+    - id: category
+      type: vocabulary-code
+      classification: restricted
+      vocabulary: category
+      required: true
+    - id: current-expiry
+      type: date
+      classification: restricted
+      required: true
+      apiName: currentExpiry
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          recordType: licence
+        operation: create
+        set:
+          status:
+            value: active
+          registration-number:
+            fromInput: registration-number
+          category:
+            fromInput: category
+          current-expiry:
+            fromInput: current-expiry
+  file_renewal:
+    execution:
+      mode: immediate
+    inputs:
+    - id: licence
+      type: reference
+      classification: restricted
+      target: licence
+      required: true
+      apiName: licenceId
+    - id: proposed-expiry
+      type: date
+      classification: restricted
+      required: true
+      apiName: proposedExpiry
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          fromInput: licence
+        operation: patch
+        set:
+          status:
+            value: filed
+          proposed-expiry:
+            fromInput: proposed-expiry
+          first-submitted-at:
+            fromSystem: request-time
+          submitter-issuer:
+            fromSystem: human-issuer
+          submitter-claim:
+            fromSystem: human-principal-claim
+          submitter-subject:
+            fromSystem: human-subject
+    commitGuards:
+      targets:
+      - input: licence
+        when:
+          field: status
+          equals: active
+  renew_licence:
+    execution:
+      mode: immediate
+    inputs:
+    - id: licence
+      type: reference
+      classification: restricted
+      target: licence
+      required: true
+      apiName: licenceId
+    - id: new-expiry
+      type: date
+      classification: restricted
+      required: true
+      apiName: newExpiry
+    - id: approval-request
+      type: uuid
+      classification: restricted
+      required: true
+      apiName: approvalRequestId
+    - id: approval-result
+      type: uuid
+      classification: restricted
+      required: true
+      apiName: approvalResultId
+    - id: approval-submission
+      type: string
+      classification: restricted
+      minimumLength: 1
+      maximumLength: 65536
+      required: true
+      apiName: approvalSubmission
+    plan:
+      type: fixed
+      effects:
+      - id: licence
+        target:
+          fromInput: licence
+        operation: patch
+        set:
+          status:
+            value: renewed
+          current-expiry:
+            fromInput: new-expiry
+          approval-request:
+            fromInput: approval-request
+          approval-result:
+            fromInput: approval-result
+    commitGuards:
+      targets:
+      - input: licence
+        when:
+          field: status
+          equals: filed
+      approval:
+        authority: licensing
+        policy:
+          id: licence_renewal
+          version: '1'
+          digest: sha256:30fccadc1bb73fdd845753398e4530ddd23a1467313094c14b01983a2f41a4d7
+        target: licence
+        request: approval-request
+        result: approval-result
+        submission: approval-submission
+        initiator:
+          issuer: submitter-issuer
+          principalClaim: submitter-claim
+          subject: submitter-subject
+        firstSubmittedAt: first-submitted-at
+        subjectFields:
+        - registration-number
+        - category
+        - current-expiry
+        - proposed-expiry
+        contextFields:
+        - registration-number
+        - current-expiry
+        contextInputs:
+        - new-expiry
+accessProfiles:
+  licensing_clerk:
+    actorKind: human
+    principalClaim: sub
+    requiredScopes:
+    - registry:licensing:file
+    permissions:
+      actions:
+      - action: create_licence
+        operations:
+        - invoke
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted
+        results:
+        - licence
+      - action: file_renewal
+        operations:
+        - invoke
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted
+        results:
+        - licence
+    default: true
+  licensing_read:
+    actorKind: service
+    principalClaim: sub
+    requiredScopes:
+    - registry:licensing:read
+    permissions:
+      records:
+      - recordType: licence
+        operations:
+        - get
+        readableFields:
+        - registration-number
+        - category
+        - current-expiry
+        - proposed-expiry
+        - first-submitted-at
+        - submitter-issuer
+        - submitter-claim
+        - submitter-subject
+        rowBoundaries: unrestricted
+    requesterClients:
+    - licensing-worker
+  licensing_write:
+    actorKind: service
+    principalClaim: sub
+    requiredScopes:
+    - registry:licensing:renew
+    permissions:
+      actions:
+      - action: renew_licence
+        operations:
+        - invoke
+        targets:
+        - recordType: licence
+          rowBoundaries: unrestricted
+        results:
+        - licence
+    requesterClients:
+    - licensing-worker
+  licensing_inspector:
+    actorKind: human
+    principalClaim: sub
+    requiredScopes:
+    - registry:licensing:inspect
+    permissions:
+      records:
+      - recordType: licence
+        operations:
+        - get
+        - list
+        readableFields:
+        - registration-number
+        - category
+        - current-expiry
+        - status
+        - proposed-expiry
+        - approval-request
+        - approval-result
+        rowBoundaries: unrestricted

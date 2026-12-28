@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Freeze one client-built command, including every opaque compare-and-swap
+//! condition. Receipt observation can only inspect that original command.
+use super::*;
+use registry_breg_client::{
+    BRegActionBinding, BRegActionInvocationRequest, BRegActionMode,
+    BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProblemCode,
+    TransportKind,
+};
+
+type Targets = BTreeMap<String, (String, u64)>;
+
+pub(super) struct Command {
+    key: BRegIdempotencyKey,
+    inputs: Map<String, Value>,
+    targets: Targets,
+    supporting: BTreeMap<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Preparation {
+    scope: ContentDigest,
+    // Preserve the canonical byte sequence through JSONB storage.
+    command: String,
+}
+
+impl Target {
+    pub(super) fn supporting(&self, source: &Value, identity: &str) -> Result<Value> {
+        let row = &source["evidence"];
+        require(
+            row["historical"] == false
+                && row["identity"] == identity
+                && row["route"] == self.route.as_str()
+                && row["dataset"] == self.dataset.as_str(),
+        )?;
+        let mut fields = row["selection"]
+            .as_object()
+            .ok_or(Error::Invalid)?
+            .iter()
+            .filter(|(_, name)| *name == self.field.as_str());
+        let (key, _) = fields.next().ok_or(Error::Invalid)?;
+        require(fields.next().is_none())?;
+        source["output"].get(key).cloned().ok_or(Error::Invalid)
+    }
+}
+
+impl Action {
+    pub(super) fn check(&self, op: &Operation) -> Result<()> {
+        require(
+            op.settings.get("action").map(String::as_str) == Some(self.name.as_str())
+                && !self.effects.is_empty()
+                && op.exclusive_key.is_some(),
+        )?;
+        let mut inputs = BTreeSet::new();
+        for field in self.inputs.values() {
+            require(op.inputs.contains_key(field.as_str()) && inputs.insert(field.as_str()))?;
+        }
+        let mut outputs = BTreeSet::new();
+        declare(&mut outputs, &op.outputs, "status", Type::Code)?;
+        require(op.outputs["status"].accepts(&json!("committed")))?;
+        let mut targets = BTreeSet::new();
+        for effect in self.effects.values() {
+            if let Some(api) = &effect.target {
+                let target = self.targets.get(api).ok_or(Error::Incompatible)?;
+                require(
+                    target.record_type == effect.record_type
+                        && self.inputs.contains_key(api)
+                        && targets.insert(api)
+                        && op.inputs[self.inputs[api].as_str()].kind == Type::Reference,
+                )?;
+            }
+            if let Some(name) = &effect.record_id {
+                declare(&mut outputs, &op.outputs, name.as_str(), Type::Reference)?;
+            }
+            if let Some(name) = &effect.revision {
+                declare(&mut outputs, &op.outputs, name.as_str(), Type::Integer)?;
+            }
+        }
+        if let Some(approval) = &self.approval {
+            approval.check(self, op)?;
+            require(
+                inputs.insert(approval.receipt.as_str())
+                    && inputs.insert(approval.subject.as_str()),
+            )?;
+        }
+        require(
+            inputs.len() == op.inputs.len()
+                && outputs.len() == op.outputs.len()
+                && targets.len() == self.targets.len(),
+        )
+    }
+
+    pub(super) async fn grant(&self, host: &Register) -> Result<BRegActionBinding> {
+        let metadata = host.metadata(&host.client, &host.profile).await?;
+        let binding = metadata
+            .select_action(self.name.as_str(), &host.profile)
+            .map_err(|_| Error::Denied)?;
+        let d = metadata
+            .actions()
+            .iter()
+            .find(|action| action.identifier() == self.name.as_str())
+            .ok_or(Error::Denied)?;
+        require(
+            binding.mode() == BRegActionMode::Immediate
+                && !binding.is_handler()
+                && binding.definition_revision() == self.definition_revision.as_str()
+                && d.attachments().is_empty()
+                && binding.target_conditions_path().is_some() != self.targets.is_empty()
+                && binding
+                    .required_condition_keys()
+                    .iter()
+                    .map(String::as_str)
+                    .eq(self.targets.keys().map(ExternalId::as_str))
+                && d.result_effects().len() == self.effects.len()
+                && d.inputs().len()
+                    == self.inputs.len()
+                        + self
+                            .approval
+                            .as_ref()
+                            .map_or(0, |approval| 3 + approval.result_files.len()),
+        )?;
+        if let Some(approval) = &self.approval {
+            for api in &approval.result_files {
+                require(d.inputs().iter().any(|f| {
+                    f.api_name() == api.as_str() && f.required() && f.schema()["type"] == "string"
+                }))?;
+            }
+        }
+        for (api, name) in &self.inputs {
+            let input = d
+                .inputs()
+                .iter()
+                .find(|v| v.api_name() == api.as_str())
+                .ok_or(Error::Incompatible)?;
+            let field = &host.export.inputs[name.as_str()];
+            require(
+                read::schema_matches(field, input.schema())
+                    && (!input.required() || !field.optional),
+            )?;
+        }
+        for (api, target) in &self.targets {
+            require(binding.reference_inputs().iter().any(|r| {
+                r.api_name() == api.as_str()
+                    && r.target_record_type() == target.record_type.as_str()
+            }))?;
+        }
+        let mut targets = json!({});
+        for (name, effect) in &self.effects {
+            let item = d
+                .result_effects()
+                .iter()
+                .find(|e| e.effect_identifier() == name.as_str())
+                .ok_or(Error::Incompatible)?;
+            require(item.record_type_identifier() == effect.record_type.as_str())?;
+            if let Some(target) = &effect.target {
+                require(*item.operation() == BRegOperationKind::Patch)?;
+                targets[name.as_str()] = json!(target);
+            } else {
+                require(*item.operation() == BRegOperationKind::Create)?;
+            }
+        }
+        let approval = self
+            .approval
+            .as_ref()
+            .map(Approval::descriptor)
+            .transpose()?;
+        let description = metadata
+            .action_metadata()
+            .and_then(Value::as_array)
+            .and_then(|actions| actions.iter().find(|v| v["id"] == self.name.as_str()))
+            .ok_or(Error::Incompatible)?;
+        require(
+            description["immediateBinding"]
+                == json!({
+                    "version":1,"receiptLookup":true,"targets":targets,"approvalDigest":approval
+                }),
+        )?;
+        Ok(binding)
+    }
+
+    pub(super) async fn check_readers(&self, host: &Register) -> Result<()> {
+        for (api, target) in &self.targets {
+            let reader = host.readers.get(api.as_str()).ok_or(Error::Denied)?;
+            let metadata = host.metadata(&reader.client, &reader.profile).await?;
+            read::permitted_fields(
+                &metadata,
+                &reader.profile,
+                target.route.as_str(),
+                target.dataset.as_str(),
+                target.record_type.as_str(),
+                false,
+                &BTreeSet::from([target.field.as_str()]),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn command(&self, host: &Register, request: &Invocation) -> Result<Command> {
+        let values = host.values(request)?;
+        let mut inputs = Map::new();
+        for (api, key) in &self.inputs {
+            if let Some(value) = values.get(key.as_str()) {
+                inputs.insert(api.to_string(), value.clone());
+            }
+        }
+        let mut targets = Targets::new();
+        let mut supporting = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for (api, target) in &self.targets {
+            let name = self.inputs[api].as_str();
+            let proof = host.proofs.get(name).ok_or(Error::Invalid)?;
+            let source = proof.selected(&request.protected)?;
+            let record = &source["evidence"];
+            let id = values[name].as_str().ok_or(Error::Invalid)?;
+            check_id(id)?;
+            let revision = record["revision"]
+                .as_u64()
+                .filter(|n| (1..MAX_REVISION).contains(n))
+                .ok_or(Error::Invalid)?;
+            require(
+                source["output"][&proof.field] == id
+                    && record["recordId"] == id
+                    && record["recordType"] == target.record_type.as_str()
+                    && record["source"] == host.config.source.as_str()
+                    && seen.insert((&target.record_type, id)),
+            )?;
+            supporting.insert(api.to_string(), target.supporting(source, &proof.field)?);
+            targets.insert(api.to_string(), (id.to_owned(), revision));
+        }
+        if let Some(approval) = &self.approval {
+            approval.attach(host, request, &mut inputs)?;
+        }
+        let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
+        Ok(Command {
+            inputs,
+            key,
+            targets,
+            supporting,
+        })
+    }
+
+    async fn conditions(
+        &self,
+        host: &Register,
+        action: &BRegActionBinding,
+        command: &Command,
+    ) -> Result<BRegActionInvocationRequest> {
+        let mut conditions = None;
+        if !self.targets.is_empty() {
+            let refs = command
+                .targets
+                .iter()
+                .map(|(key, (id, _))| (key.clone(), json!(id)))
+                .collect();
+            let request =
+                BRegActionTargetConditionsRequest::new(action, refs).map_err(|_| Error::Invalid)?;
+            conditions = Some(
+                host.client
+                    .action_target_conditions(action, &request)
+                    .await
+                    .map_err(breg_error)?
+                    .value,
+            );
+            // After obtaining opaque conditions, verify each original, monotonic
+            // revision. Movement thereafter is guarded atomically by the owner.
+            self.check_readers(host).await?;
+            for (api, target) in &self.targets {
+                let reader = host.readers.get(api.as_str()).ok_or(Error::Denied)?;
+                let (id, revision) = &command.targets[api.as_str()];
+                let options = read::options(&reader.profile, [target.field.as_str()])?;
+                let row = reader
+                    .client
+                    .get_record(target.route.as_str(), id, &options)
+                    .await
+                    .map_err(breg_error)?
+                    .value;
+                require(
+                    row.meta.registry_id == host.config.source.as_str()
+                        && row.meta.dataset_id == target.dataset.as_str()
+                        && row.meta.record_type_id == target.record_type.as_str()
+                        && row.data.record_id == *id
+                        && row.data.revision_id == revision.to_string()
+                        && row.data.domain_data.len() == 1
+                        && row.data.domain_data.get(target.field.as_str())
+                            == Some(&command.supporting[api.as_str()]),
+                )?;
+            }
+        }
+        BRegActionInvocationRequest::new(action, command.inputs.clone(), conditions.as_ref())
+            .map_err(|_| Error::Invalid)
+    }
+
+    fn scope(
+        &self,
+        host: &Register,
+        request: &Invocation,
+        command: &Command,
+        prepared: &str,
+    ) -> Result<ContentDigest> {
+        digest(&json!({
+            "run":request.run,"step":request.step,"process":host.process,"operation":request.operation,
+            "key":request.operation_key,"destination":request.destination,"audience":request.audience,
+            "role":request.service_role,"binding":request.binding_revision,
+            "registry":host.config.registry_revision,"definition":self.definition_revision,"profile":host.profile,
+            "call":request.call,"targets":command.targets,"supporting":command.supporting,"inputs":command.inputs,"prepared":prepared
+        }))
+    }
+
+    pub(super) async fn prepare(&self, host: &Register, request: &Invocation) -> Result<Value> {
+        require(request.protected.get("prepared").is_none())?;
+        let command = self.command(host, request)?;
+        let action = self.grant(host).await?;
+        BRegActionInvocationRequest::validate_inputs(&action, &command.inputs)
+            .map_err(|_| Error::Invalid)?;
+        let invocation = self.conditions(host, &action, &command).await?;
+        let frozen = host
+            .client
+            .prepare_action(&action, &invocation, &command.key)
+            .map_err(breg_error)?;
+        let bytes = std::str::from_utf8(frozen.as_bytes()).map_err(|_| Error::Invalid)?;
+        Ok(serde_json::to_value(Preparation {
+            scope: self.scope(host, request, &command, bytes)?,
+            command: bytes.to_owned(),
+        })?)
+    }
+
+    pub(super) fn project_effects(&self, expected: &Targets, results: &Value) -> Result<Value> {
+        require(
+            results
+                .as_object()
+                .is_some_and(|r| r.len() == self.effects.len()),
+        )?;
+        let mut output = json!({"status":"committed"});
+        let mut identities = BTreeSet::new();
+        for (name, effect) in &self.effects {
+            let row = &results[name.as_str()];
+            let id = row["recordId"].as_str().ok_or(Error::Invalid)?;
+            check_id(id)?;
+            require(
+                row["recordType"] == effect.record_type.as_str()
+                    && identities.insert((&effect.record_type, id)),
+            )?;
+            if let Some(key) = &effect.target {
+                let (record, revision) = expected.get(key.as_str()).ok_or(Error::Invalid)?;
+                require(
+                    record == id
+                        && row["revision"] == revision.checked_add(1).ok_or(Error::Invalid)?,
+                )?;
+            } else {
+                require(row["revision"] == 1)?;
+            }
+            if let Some(key) = &effect.record_id {
+                output[key.as_str()] = json!(id);
+            }
+            if let Some(key) = &effect.revision {
+                output[key.as_str()] = row["revision"].clone();
+            }
+        }
+        Ok(output)
+    }
+
+    pub(super) async fn observe(
+        &self,
+        host: &Register,
+        request: &Invocation,
+        mode: Mode,
+    ) -> Result<Observation> {
+        let command = self.command(host, request)?;
+        let prepared: Preparation = serde_json::from_value(request.protected["prepared"].clone())?;
+        require(prepared.scope == self.scope(host, request, &command, &prepared.command)?)?;
+        let frozen = BRegPreparedAction::from_slice(prepared.command.as_bytes())
+            .map_err(|_| Error::Invalid)?;
+        let binding = self.grant(host).await?;
+        let response = match mode {
+            Mode::Dispatch => {
+                let invocation = host
+                    .client
+                    .recover_action(&binding, &frozen, &command.inputs, &command.key)
+                    .map_err(|_| Error::Invalid)?;
+                host.client
+                    .invoke_action(&binding, &invocation, &command.key)
+                    .await
+            }
+            Mode::Lookup => {
+                host.client
+                    .observe_action_receipt(&binding, &frozen, &command.inputs, &command.key)
+                    .await
+            }
+            Mode::Close => return Err(Error::Invalid),
+        };
+        match response {
+            Ok(response) => {
+                let receipt = response.value;
+                require(
+                    receipt.action_identifier() == self.name.as_str()
+                        && receipt.acting_for().is_none()
+                        && !receipt.application_identifier().is_nil(),
+                )?;
+                let evidence = serde_json::to_value(receipt)?;
+                let output = self.project_effects(&command.targets, &evidence["results"])?;
+                Ok(Observation::Confirmed {
+                    output,
+                    evidence,
+                    completed_at: None,
+                })
+            }
+            Err(error)
+                if mode == Mode::Lookup
+                    && error.problem_code() == Some(BRegProblemCode::ActionReceiptAbsent) =>
+            {
+                Ok(Observation::NoReceipt)
+            }
+            Err(BaseRegistryClientError::Transport {
+                kind: TransportKind::Connect,
+            }) if mode == Mode::Dispatch => Ok(Observation::NotDispatched),
+            Err(error) => Ok(match breg_error(error) {
+                Error::Unavailable if mode == Mode::Lookup => Observation::Pending,
+                Error::Unavailable => Observation::Unknown,
+                Error::Denied => Observation::Denied,
+                _ => Observation::Invalid,
+            }),
+        }
+    }
+}

@@ -9,13 +9,30 @@ use uuid::Uuid;
 #[path = "limits_tests.rs"]
 mod limits;
 
+#[path = "answer_tests.rs"]
+mod answers;
+
 #[tokio::test]
-async fn a_lost_review_receipt_is_unknown_and_lookup_never_recreates_work() {
-    let owner = PermitOwner::install(installation()).unwrap();
-    let request = review(&owner);
-    for mode in [Mode::Lookup, Mode::Close] {
+async fn lost_acceptance_needs_current_authority_and_close_cannot_start_work() {
+    struct Revoked;
+    #[async_trait::async_trait]
+    impl TokenProvider for Revoked {
+        async fn bearer_token(&self) -> std::result::Result<BearerToken, TokenError> {
+            Err(TokenError::Unavailable)
+        }
+    }
+    let mut config = installation();
+    config.office_token = Arc::new(Revoked);
+    let owner = PermitOwner::install(config).unwrap();
+    let mut request = review(&owner);
+    for deadline in [None, Some(2_592_000)] {
+        request.deadline_seconds = deadline;
         assert!(matches!(
-            owner.observe(&request, mode, None).await,
+            owner.observe(&request, Mode::Lookup, None).await,
+            Observation::Denied
+        ));
+        assert!(matches!(
+            owner.observe(&request, Mode::Close, None).await,
             Observation::Unknown
         ));
     }
@@ -221,6 +238,79 @@ fn review(owner: &PermitOwner) -> Invocation {
     r.call = json!({"step":r.step,"operation":r.operation,"policy":owner.config.policy.id,
         "values":{"subject":output["application"],"venue":output["venue"],"day":output["day"],"band":"higher"}});
     r
+}
+
+#[tokio::test]
+async fn identical_review_calls_use_the_admitted_process_and_its_own_origin() {
+    let base = registry_flow_core::load("../../products/flow/examples/permit").unwrap();
+    let mut files = base.sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    let manifest = String::from_utf8(files["flow.yaml"].clone()).unwrap();
+    let (_, body) = manifest.split_once("processes:\n").unwrap();
+    let (definition, _) = body.split_once("decisions:").unwrap();
+    let extra = definition
+        .replace("permit_issue", "other")
+        .replace("issue.bpmn", "other.bpmn");
+    files.insert(
+        "flow.yaml".into(),
+        manifest
+            .replace("decisions:", &format!("{extra}decisions:"))
+            .into_bytes(),
+    );
+    let second = String::from_utf8(files["processes/issue.bpmn"].clone())
+        .unwrap()
+        .replace("permit_issue", "other")
+        .replace(r#""read""#, r#""fetch""#)
+        .replace("read.", "fetch.");
+    files.insert("processes/other.bpmn".into(), second.into_bytes());
+    let project = registry_flow_core::load_sources(files).unwrap();
+    let owner = PermitOwner::install(installation()).unwrap();
+    let select = |r: &Invocation| crate::selection::select(&project.plan, r);
+    for (process, step) in [("permit_issue", "read"), ("other", "fetch")] {
+        let mut r = read();
+        r.step = step.into();
+        r.call["step"] = json!(step);
+        let Observation::Confirmed {
+            output, evidence, ..
+        } = projected(&r, submission(&r)).unwrap()
+        else {
+            panic!()
+        };
+        r.protected["steps"][step] =
+            json!({"operation":r.operation,"output":output,"evidence":evidence,"acceptance":null});
+        let first = &r.protected["steps"][step]["output"];
+        r.step = "review".into();
+        r.operation = "offices.review".into();
+        r.call = json!({"step":r.step,"operation":r.operation,"policy":"street_event",
+        "values":{"subject":first["application"],"venue":first["venue"],"day":first["day"],"band":"higher"}});
+        r.protected["initiator"] = first["initiator"].clone();
+        r.protected["process"] = json!(process);
+        let selected = select(&r).unwrap();
+        owner.prepare(&selected).await.unwrap();
+        let mut wrong = read();
+        wrong.step = "second".into();
+        wrong.call["step"] = json!("second");
+        let Observation::Confirmed {
+            output, evidence, ..
+        } = projected(&wrong, submission(&wrong)).unwrap()
+        else {
+            panic!()
+        };
+        let mut swapped = r.clone();
+        swapped.protected["steps"][step] = json!({"operation":wrong.operation,"output":output,"evidence":evidence,"acceptance":null});
+        assert!(owner.prepare(&select(&swapped).unwrap()).await.is_err());
+        r.protected["process"] = json!(if process == "other" {
+            "permit_issue"
+        } else {
+            "other"
+        });
+        assert!(select(&r).is_err());
+        r.protected["process"] = json!(process);
+        r.protected["steps"][step]["operation"] = json!("offices.review");
+        assert!(select(&r).is_err());
+        r.protected["steps"].as_object_mut().unwrap().remove(step);
+        assert!(select(&r).is_err());
+    }
 }
 
 fn round(owner: &PermitOwner, request: &Invocation) -> round::Round {
@@ -590,7 +680,47 @@ fn unset_optional_fields_are_omitted_from_the_checked_projection() {
     assert!(projected(&request, record).is_err());
 }
 
+fn answer_pin(id: &str) -> AnswerPin {
+    pin_with_outputs(id, |_| {})
+}
+
+fn pin_with_outputs(id: &str, change: impl FnOnce(&mut Value)) -> AnswerPin {
+    let bytes = include_bytes!(
+        "../../../../products/flow/examples/permit-resources/contracts/providers/casework.municipal.json"
+    );
+    let mut provider: Value = serde_json::from_slice(bytes).unwrap();
+    let variants = provider["operations"]["ask"].as_array_mut().unwrap();
+    let index = variants
+        .iter()
+        .position(|op| op["settings"]["policy"] == id)
+        .unwrap();
+    change(&mut variants[index]["outputs"]);
+    let bytes = serde_json::to_vec(&provider).unwrap();
+    let export = registry_flow_core::verify_provider(
+        &bytes,
+        "casework.municipal",
+        &registry_platform_config::sha256_uri(&bytes),
+    )
+    .unwrap();
+    let op = &export.operations["ask"][index];
+    AnswerPin::new(
+        PolicyBinding {
+            id: id.into(),
+            version: op.settings["version"].clone(),
+            digest: ContentDigest::for_bytes(id.as_bytes()),
+        },
+        op.settings["office"].clone(),
+        &op.outputs,
+        Arc::new(NoAuthority),
+    )
+    .unwrap()
+}
+
 fn with_fire() -> (PermitOwner, Invocation) {
+    with_fire_pin(answer_pin("fire_safety"))
+}
+
+fn with_fire_pin(pin: AnswerPin) -> (PermitOwner, Invocation) {
     let mut owner = PermitOwner::install(installation()).unwrap();
     let mut req = review(&owner);
     req.step = "assessment".into();
@@ -600,18 +730,6 @@ fn with_fire() -> (PermitOwner, Invocation) {
     values.as_object_mut().unwrap().remove("band");
     req.call = json!({"step":req.step,"operation":req.operation,"office":"fire",
                       "policy":"fire_safety","values":values});
-    let pin = AnswerPin {
-        policy: PolicyBinding {
-            id: "fire_safety".into(),
-            version: "1".into(),
-            digest: ContentDigest::for_bytes(b"fire"),
-        },
-        office: "fire".into(),
-        fields: ["access", "capacity", "conditions"]
-            .map(String::from)
-            .into(),
-        token: Arc::new(NoAuthority),
-    };
     owner.install_answers(vec![pin]).unwrap();
     (owner, req)
 }
@@ -624,6 +742,16 @@ async fn an_office_only_receives_confirmed_display_fields_for_its_own_submission
         panic!()
     };
     let (original, create) = owner.question(&request, &fields).unwrap();
+    assert!(create.work.is_none());
+    let mut later = request.clone();
+    later.protected["process"] = json!("application");
+    later.protected["repeated"] = json!([later.step]);
+    let (_, repeated) = owner.question(&later, &fields).unwrap();
+    let work = repeated.work.unwrap();
+    assert_eq!(
+        (work.procedure.as_str(), work.step.as_str(), work.round),
+        ("application", later.step.as_str(), 1)
+    );
     assert_eq!(create.subject, original.subject);
     assert_eq!(create.initiator, Some(original.initiator));
     assert_eq!(
@@ -692,6 +820,23 @@ async fn the_answer_never_becomes_approval_or_an_unrequested_projection() {
         output,
         json!({"status":"answered","access":"clear","capacity":240,"conditions":"Keep the east exit open"})
     );
+    let mut unable = result.clone();
+    unable.outcome = Some("unable".into());
+    unable.result.as_mut().unwrap()["capacity"] = json!(10001);
+    unable.check().unwrap();
+    assert!(round.terminal_for(unable, None, Some(pin)).is_err());
+    let mut explained = result.clone();
+    explained.public_reason = Some("Checked on site".into());
+    let Observation::Confirmed {
+        output: projected,
+        evidence,
+        ..
+    } = round.terminal_for(explained, None, Some(pin)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(projected, output);
+    assert_eq!(evidence["result"]["publicReason"], "Checked on site");
     result.result.as_mut().unwrap()["approval"] = json!(true);
     assert!(round.terminal_for(result.clone(), None, Some(pin)).is_err());
     result.outcome = Some("unable".into());

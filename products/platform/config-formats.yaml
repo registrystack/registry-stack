@@ -3027,6 +3027,42 @@ formats:
       boolean: none
     securityMembers: []
     restrictingMembers: []
+  - id: flow/mapping
+    product: flow
+    title: Mapping from owner definitions to Flow activities
+    files: [mappings/*/*.json]
+    syntax: json
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha1
+      kind: FlowMapping
+      checkedBy:
+        file: crates/registry-flow-core/src/native.rs
+        symbol: MAPPING_FORMAT
+    target:
+      apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha1
+      kind: FlowMapping
+    schema:
+      path: products/flow/generated/authoring/mapping.schema.json
+      id: https://id.registrystack.org/schemas/flow/mapping/mapping.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+      driftCheck: crates/registry-flow-core/tests/schema.rs
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/native.rs
+      function: decode
+      type: FlowMapping
+    check: flow export {file} --owner-report {report} --output {output}
+    example: products/flow/mappings/enquiry/casework.json
+    conformance:
+      requiredText: /provider
+      optionalText: none
+      integer: /capabilityVersion
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
   - id: flow/example
     product: flow
     title: Registry Flow simulation

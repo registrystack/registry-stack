@@ -25,7 +25,7 @@ use registry_documents_core::{
     admit_reservation, allowed_actions, check_custodian_quota, place_custody, standing, ActorKind,
     Caller, ContentType, CustodianRef, Custody, CustodyAsk, DocumentAction, DocumentPage,
     DocumentPolicy, DocumentPolicyList, DocumentPolicyView, DocumentStatus, DocumentVersionView,
-    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode,
+    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode, Receipt,
     ReservationAsk, ReservationView, ReserveDocumentRequest, Reserver, Standing, UploadState,
     VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
 };
@@ -1117,6 +1117,17 @@ impl DocumentService {
         DocumentPolicyList { items }
     }
 
+    /// Read a reservation under its exact original request. The read holds
+    /// the same admission fence and idempotency lock as the write.
+    pub async fn reservation_receipt(
+        &self,
+        caller: &Caller,
+        key: &str,
+        request: &ReserveDocumentRequest,
+    ) -> Result<Receipt<ReservationView>, ServiceError> {
+        self.process_reservation(caller, key, request, true).await
+    }
+
     /// Reserve one document and the upload of its single version, under
     /// the idempotency key `key`. Custody, size, media type, and the
     /// custodian's quota are refused here, before any byte moves. The
@@ -1130,12 +1141,29 @@ impl DocumentService {
         key: &str,
         request: &ReserveDocumentRequest,
     ) -> Result<ReservationView, ServiceError> {
+        match self
+            .process_reservation(caller, key, request, false)
+            .await?
+        {
+            Receipt::Found(view) => Ok(view),
+            Receipt::Absent => Err(unavailable("reservation", &"missing creation result")),
+        }
+    }
+
+    async fn process_reservation(
+        &self,
+        caller: &Caller,
+        key: &str,
+        request: &ReserveDocumentRequest,
+        lookup_only: bool,
+    ) -> Result<Receipt<ReservationView>, ServiceError> {
         let reference = self.actor_reference(caller)?;
         let audit = self
             .begin(
                 UPLOAD_RESERVATION_EVENT,
                 json!({
                     "event": UPLOAD_RESERVATION_EVENT,
+                    "lookupOnly": lookup_only,
                     "actor": reference,
                     "profile": caller.profile_id,
                     "policyId": checked(LocalId::new(request.policy_id.as_str()).ok()),
@@ -1144,11 +1172,14 @@ impl DocumentService {
                 }),
             )
             .await?;
-        let result = self.reserve_inner(caller, key, request).await;
+        let result = self.reserve_inner(caller, key, request, lookup_only).await;
         let success = match &result {
-            Ok(view) => json!({
+            Ok(Receipt::Absent) => {
+                json!({"event":UPLOAD_RESERVATION_EVENT,"outcome":"receipt-absent"})
+            }
+            Ok(Receipt::Found(view)) => json!({
                 "event": UPLOAD_RESERVATION_EVENT,
-                "outcome": "reserved",
+                "outcome": if lookup_only { "receipt-found" } else { "reserved" },
                 "documentId": view.document.id,
                 "versionId": view.document.version.id,
             }),
@@ -1163,7 +1194,8 @@ impl DocumentService {
         caller: &Caller,
         key: &str,
         request: &ReserveDocumentRequest,
-    ) -> Result<ReservationView, ServiceError> {
+        lookup_only: bool,
+    ) -> Result<Receipt<ReservationView>, ServiceError> {
         let admitted = admit_reservation(
             &self.project,
             ReservationAsk {
@@ -1240,7 +1272,15 @@ impl DocumentService {
                 .commit()
                 .await
                 .map_err(|error| unavailable("reservation commit", &error))?;
-            return self.reservation_view_in(&**client, caller, &record).await;
+            return self
+                .reservation_view_in(&**client, caller, &record)
+                .await
+                .map(Receipt::Found);
+        }
+        // Never fall through to quota accounting, creation or event capture
+        // on a read, even if a concurrent first request is still in flight.
+        if lookup_only {
+            return Ok(Receipt::Absent);
         }
         let lock = format!(
             "{}\n{}\n{}\n{}",
@@ -1353,7 +1393,9 @@ impl DocumentService {
             .commit()
             .await
             .map_err(|error| unavailable("reservation commit", &error))?;
-        self.reservation_view_in(&**client, caller, &record).await
+        self.reservation_view_in(&**client, caller, &record)
+            .await
+            .map(Receipt::Found)
     }
 
     async fn reservation_view_in<C: tokio_postgres::GenericClient>(

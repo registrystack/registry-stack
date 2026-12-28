@@ -17,8 +17,8 @@ from services import STACK
 RESOURCES = STACK / "products/flow/examples/permit-resources/contracts/providers"
 ROLE = "permit-worker"
 PINS = {
-    "breg.events": "9828a45a65bd38a41272dacdd7b3dbc94d089faacb56d2010fbf6717c76566db",
-    "casework.municipal": "716045096e8ffb569fa6a24db655589a974488a4e70e7fbc58561f586b417a4b",
+    "breg.events": "b362dba7a2f704dc4cdca70b581a64163a4c1ec41fcee4a030d0a5950d84a31d",
+    "casework.municipal": "acd92ed150c272f7254cc8dc28d319cde4df35c657f49b49086ea4d458e77709",
     "render.certificates": "dfb262ce3afadf0cb427f3273044e33f5000facd0d1a2984e92de13eed23261a",
     "documents.municipal": "c763b2fac41d96e30604a8299e2506075eb8cc43a0985719acaffe18c63b5f38",
     "messaging.counter": "ff6d91a50eda3bdf8b81058f15bba7825e48c2f4b2431cdcb12666ef56e37fb7",

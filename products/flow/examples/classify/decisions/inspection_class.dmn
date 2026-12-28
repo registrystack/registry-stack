@@ -1,0 +1,16 @@
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="rules" name="Rules" namespace="urn:example:rules">
+  <decision id="inspection_class" name="Classify">
+    <decisionTable id="table" hitPolicy="UNIQUE">
+      <input id="in_finding"><inputExpression id="expr_finding" typeRef="string"><text>finding</text></inputExpression></input>
+      <output id="out" name="route" typeRef="string"><outputValues><text>"allow","hold"</text></outputValues></output>
+      <rule id="rule_0">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <outputEntry><text>"allow"</text></outputEntry>
+      </rule>
+      <rule id="rule_1">
+        <inputEntry><text>"blocked"</text></inputEntry>
+        <outputEntry><text>"hold"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

@@ -20,7 +20,7 @@ This page states what Base Registry Engine (BReg) guarantees, what stays outside
 BReg keeps Records inside each access profile's row and field boundaries, refuses rather than guesses, and audits disclosures. No runtime API edits access profiles, Record types, or webhook destinations, and a running process reloads only issuer JWKS (changes require a new package via migration or a runtime-file restart). Packages are verified by `SHA256SUMS` SHA-256 digests without signatures.
 Review the Rhai code in the package alongside the grants for each Action and hook.
 Keep mandatory validation in BReg. A service function only checks requests that pass through it, and a Record or Proposal hook runs after commit.
-If a rule lives in an Action Plan, restrict direct writes that could bypass the Action.
+If only an Action enforces a rule, restrict direct writes that could bypass the Action.
 
 | Party | Trusted for | Not defended against |
 | --- | --- | --- |

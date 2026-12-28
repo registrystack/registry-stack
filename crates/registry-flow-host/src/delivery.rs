@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A separately installed owner for each reviewed delivery operation.
+#[cfg(test)]
+mod tests;
+
+use async_trait::async_trait;
+use chrono::{DateTime, TimeDelta, Utc};
+use registry_documents_client::{DocumentsClient, DocumentsClientConfig, PolicyBinding};
+use registry_flow::{
+    Acceptance, Binding, Database, Error, Invocation, Mode, Observation, Owner, Result,
+};
+use registry_flow_core::{Activity, Basis, Mapping, Operation, Settings, Type};
+use registry_flow_delivery::{
+    delivery::ResultKind,
+    documents::{ContentRef, DocumentTemplate, Grant, Ready, Store},
+    handoff::Handoff,
+    notices::{Evidence, Sender, Template, Transport},
+    Effect, Failure, Mode as Exchange,
+};
+use registry_messaging_client::MessagingClientConfig;
+use registry_platform_config::{SecretReference, SecretResolver};
+use registry_platform_httputil::client::{BearerToken, TokenProvider};
+use registry_platform_yaml::{BoundedU32, Digest, ExternalId, LocalId};
+use registry_render_client::{RenderClient, RenderClientConfig};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use crate::binding::{Connection, Context};
+
+mod directory;
+mod dispatch;
+mod file;
+mod install;
+pub(crate) use install::install;
+
+type Projection = BTreeMap<ExternalId, ExternalId>;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DeliveryConfig"))]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Config {
+    Render {
+        package_digest: Digest,
+        data: Projection,
+    },
+    Store {
+        policy: Policy,
+        custodian: ExternalId,
+        content_role: LocalId,
+        file_field: Option<ExternalId>,
+    },
+    Grant {
+        policy: Policy,
+        custodian: ExternalId,
+        directory: Directory,
+        document_role: Option<LocalId>,
+    },
+    Message {
+        transport: Channel,
+        directory: Directory,
+        data: Projection,
+        access: Option<Access>,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DeliveryChannel"))]
+#[serde(rename_all = "kebab-case")]
+pub enum Channel {
+    Email,
+    Smtp,
+    Sms,
+    SmsReports,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DeliveryDirectory"))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Directory {
+    entries_ref: SecretReference,
+    entries_digest: Digest,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DeliveryPolicy"))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Policy {
+    id: LocalId,
+    version: ExternalId,
+    digest: Digest,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DeliveryAccess"))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Access {
+    grant_role: LocalId,
+    document_role: LocalId,
+    policy: Policy,
+    custodian: ExternalId,
+    expiry_hours: BoundedU32<1, 87600>,
+}
+
+struct Source {
+    role: String,
+    step: String,
+    operation: String,
+    fields: BTreeMap<String, String>,
+    required_fields: BTreeSet<String>,
+}
+
+struct GrantCheck {
+    document: Source,
+    grant: Source,
+    store: Store,
+    connection: Connection,
+}
+
+enum Task {
+    Render {
+        client: RenderClient,
+        template: DocumentTemplate,
+        data: Projection,
+    },
+    Store {
+        store: Store,
+        source: Source,
+        file: Option<Box<file::Office>>,
+    },
+    Grant {
+        store: Store,
+        directory: Directory,
+        source: Option<Source>,
+    },
+    Message {
+        sender: Sender,
+        template: Template,
+        directory: Directory,
+        data: Projection,
+        access: Option<Box<GrantCheck>>,
+        evidence: Evidence,
+    },
+}
+
+struct Delivery {
+    process: String,
+    step: String,
+    operation: String,
+    settings: Settings,
+    fields: registry_flow_core::Fields,
+    binding: Binding,
+    pin: String,
+    token: Arc<dyn TokenProvider>,
+    resolver: Arc<SecretResolver>,
+    database: Option<Database>,
+    task: Task,
+}
+
+fn require(ok: bool) -> Result<()> {
+    ok.then_some(()).ok_or(Error::Invalid)
+}
+fn digest(value: &impl Serialize) -> Result<String> {
+    let bytes = registry_platform_canonical_json::canonicalize_json(&serde_json::to_value(value)?)
+        .map_err(|_| Error::Invalid)?;
+    Ok(registry_platform_config::sha256_uri(&bytes))
+}
+fn failure(error: Failure) -> Error {
+    match error {
+        Failure::Denied | Failure::InactiveGrant => Error::Denied,
+        Failure::Unavailable | Failure::Unknown | Failure::UnsafeRepeat => Error::Unavailable,
+        Failure::Binding | Failure::Expired | Failure::InvalidEvidence => Error::Invalid,
+    }
+}
+async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
+    provider
+        .bearer_token()
+        .await
+        .map_err(|_| Error::Unavailable)
+}
+fn text<'a>(object: &'a Value, name: &str) -> Result<&'a str> {
+    object[name]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.trim() == *s && !s.chars().any(char::is_control))
+        .ok_or(Error::Invalid)
+}
+
+fn project(data: &Projection, values: &Value, reserved: &[&str]) -> Result<Value> {
+    let object = values.as_object().ok_or(Error::Invalid)?;
+    require(
+        !data.is_empty()
+            && data.len() <= 64
+            && object.len() == data.len() + reserved.len()
+            && reserved.iter().all(|n| object.contains_key(*n)),
+    )?;
+    let mut names = BTreeSet::new();
+    let mut projected = serde_json::Map::new();
+    for (field, source) in data {
+        require(names.insert(source) && !reserved.contains(&source.as_str()))?;
+        let value = object.get(source.as_str()).ok_or(Error::Invalid)?;
+        require(!value.is_null())?;
+        projected.insert(field.to_string(), value.clone());
+    }
+    Ok(Value::Object(projected))
+}

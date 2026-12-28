@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use registry_review_protocol::ReviewRequestAccepted;
+use uuid::Uuid;
+
+fn configuration() -> Config {
+    serde_json::from_value(json!({
+        "producerId":"water","source":"waterworks","subjectType":"well",
+        "policy":{"id":"sampling","version":"4","digest":ContentDigest::for_bytes(b"sampling")},
+        "initiatorIssuer":"https://id.example.test","initiatorClaim":"sub",
+        "subject":"sourceHandle",
+        "display":{"zone":"area"},
+        "results":{"sampleDate":"collected","quality":"finding"},
+        "outcomes":{"sampled":{"code":"ready","settlement":"answered"},"unreachable":{"code":"blocked","settlement":"answered"}},
+        "outcome":"response","completedAt":"answeredAt"
+    })).unwrap()
+}
+
+fn filing() -> (Value, Value) {
+    let record = Uuid::new_v4();
+    let submission = json!({
+        "subject":{"source":"waterworks","type":"well","id":record,"version":"9","digest":ContentDigest::for_bytes(b"well")},
+        "initiator":{"issuer":"https://id.example.test","principalClaim":"sub","subject":"staff-24"},
+        "firstSubmittedAt":"2026-03-14T08:30:00Z"
+    });
+    let subject = digest(&submission).unwrap();
+    let initiator = digest(&submission["initiator"]).unwrap();
+    let proof = json!({"process":"test_water","initiator":initiator,
+        "roles":{"source":"load.sourceHandle"},
+        "steps":{"load":{"operation":"water.get","output":{"sourceHandle":subject,"actor":initiator,"zone":"33"},
+            "evidence":{"recordId":record,"revision":9,"source":"waterworks","recordType":"well","submission":submission}}}
+    });
+    (json!({"sourceHandle":subject, "area":"33"}), proof)
+}
+
+fn body(step: &str, timer: Option<i64>) -> Body {
+    let (values, protected) = filing();
+    configuration()
+        .body(step, "operation-key", timer, &values, &protected, "source")
+        .unwrap()
+}
+
+#[test]
+fn same_policy_distinct_steps_and_closed_display() {
+    let config = configuration();
+    let (values, proof) = filing();
+    let mut submissions = BTreeSet::new();
+    for step in ["first", "second", "third"] {
+        let body = config
+            .body(step, "operation-key", None, &values, &proof, "source")
+            .unwrap();
+        let request = body.request();
+        assert_eq!(request.work.as_ref().unwrap().step, step);
+        assert_eq!(request.work.as_ref().unwrap().procedure, "test_water");
+        assert_eq!(
+            request.context,
+            ReviewContext::Submitted {
+                snapshot: json!({"zone":"33"})
+            }
+        );
+        assert_eq!(
+            request.first_submitted_at,
+            Some("2026-03-14T08:30:00Z".parse().unwrap())
+        );
+        assert!(submissions.insert(body.digest(&config).unwrap().to_string()));
+    }
+    for path in [
+        "/roles/source",
+        "/initiator",
+        "/steps/load/evidence/recordId",
+        "/steps/load/evidence/revision",
+        "/steps/load/evidence/submission/firstSubmittedAt",
+        "/steps/load/evidence/submission/subject/digest",
+        "/steps/load/evidence/submission/initiator/issuer",
+    ] {
+        let mut changed = proof.clone();
+        *changed.pointer_mut(path).unwrap() = json!("foreign");
+        assert!(
+            config
+                .body("first", "operation-key", None, &values, &changed, "source")
+                .is_err(),
+            "{path}"
+        );
+    }
+}
+
+fn acceptance(config: &Config, request: &Body) -> ReviewAcceptance {
+    let created_at = "2026-03-15T10:00:00Z".parse().unwrap();
+    ReviewAcceptance {
+        accepted: ReviewRequestAccepted {
+            request_id: Uuid::new_v4(),
+            subject: request.request().subject.clone(),
+            policy: config.binding().unwrap(),
+            submission_digest: request.digest(config).unwrap(),
+        },
+        created_at,
+        due_at: request
+            .seconds()
+            .map(|n| created_at + chrono::TimeDelta::seconds(n.into())),
+        recovery_deadline: "2026-03-18T10:00:00Z".parse().unwrap(),
+        available_until: None,
+    }
+}
+
+#[test]
+fn exact_policy_submission_timer_and_result_correlation() {
+    let config = configuration();
+    for timer in [None, Some(3600)] {
+        let request = body("question", timer);
+        let receipt = acceptance(&config, &request);
+        request.check(&config, &receipt).unwrap();
+        let mut wrong = receipt.clone();
+        wrong.accepted.policy.version = "5".into();
+        assert!(request.check(&config, &wrong).is_err());
+        let mut wrong = receipt.clone();
+        wrong.due_at = Some(receipt.created_at + chrono::TimeDelta::seconds(1));
+        assert!(request.check(&config, &wrong).is_err());
+        let mut result = ReviewResult {
+            request_id: receipt.accepted.request_id,
+            result_id: Uuid::new_v4(),
+            status: TimedReviewResultStatus::Review(ReviewResultStatus::Answered),
+            subject: receipt.accepted.subject.clone(),
+            policy: receipt.accepted.policy.clone(),
+            submission_digest: receipt.accepted.submission_digest.clone(),
+            outcome: Some("sampled".into()),
+            public_reason: None,
+            result: Some(json!({"quality":"safe","sampleDate":"2026-03-15"})),
+            completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
+            available_until: receipt.recovery_deadline,
+        };
+        check_result(&receipt, &result).unwrap();
+        let output = config.project(&result).unwrap();
+        assert_eq!(
+            output,
+            json!({"status":"ready","response":"sampled","answeredAt":"2026-03-15T10:00:45Z","finding":"safe","collected":"2026-03-15"})
+        );
+        result.outcome = Some("unmapped".into());
+        assert!(config.project(&result).is_err());
+        result.outcome = Some("unreachable".into());
+        result.result = None;
+        assert!(config.project(&result).unwrap().get("finding").is_none());
+        let mut different = result.clone();
+        different.subject.version = "10".into();
+        assert!(check_result(&receipt, &different).is_err());
+        result.completed_at = receipt.created_at - chrono::TimeDelta::seconds(1);
+        assert!(check_result(&receipt, &result).is_err());
+        if let Some(due) = receipt.due_at {
+            result.completed_at = due;
+            assert!(check_result(&receipt, &result).is_err());
+            result.status = TimedReviewResultStatus::Expired;
+            result.outcome = None;
+            check_result(&receipt, &result).unwrap();
+        }
+    }
+}
+
+fn operation() -> Operation {
+    serde_json::from_value(json!({
+        "activity":"ask-an-office","recipient":"lab","purpose":"measurement",
+        "settings":{"policy":"sampling","version":"4"},
+        "inputs":{"sourceHandle":{"type":"reference","basis":"confirmed"},
+            "area":{"type":"string","maximumLength":30,"basis":"confirmed"}},
+        "outputs":{"status":{"type":"code","codes":["ready","blocked"],"basis":"confirmed"},
+            "response":{"type":"code","codes":["sampled","unreachable"],"basis":"confirmed"},
+            "answeredAt":{"type":"instant","basis":"confirmed"},
+            "collected":{"type":"date","basis":"confirmed","on":["ready"]},
+            "finding":{"type":"code","codes":["safe","unsafe"],"basis":"confirmed","on":["ready"]}},
+        "origins":{},
+        "recovery":{"method":"lookup","protection":"business-key","maximumAttempts":1,
+            "retryDelaySeconds":1,"windowSeconds":3600,"evidenceSeconds":3600}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn rejects_partial_incompatible_and_ambiguous_mappings() {
+    let c = configuration();
+    let op = operation();
+    c.check_operation(&op).unwrap();
+    let mut missing = op.clone();
+    missing.outputs.remove("finding");
+    assert!(c.check_operation(&missing).is_err());
+    let mut changed = op.clone();
+    changed.settings.insert("version".into(), "9".into());
+    assert!(c.check_operation(&changed).is_err());
+    let mut extra = c.clone();
+    extra
+        .display
+        .insert("who".parse().unwrap(), c.subject.clone());
+    assert!(extra.check_operation(&op).is_err());
+    let mut wrong = c.clone();
+    wrong.outcomes.values_mut().next().unwrap().settlement = Settlement::Approved;
+    assert!(wrong.check_operation(&op).is_err());
+    let mut duplicate = c.clone();
+    duplicate.receipt = c.outcome.clone();
+    assert!(duplicate.check_operation(&op).is_err());
+}
+
+#[test]
+fn projects_only_the_named_file_version_and_requires_a_complete_file_reference() {
+    let mut config = configuration();
+    config.file_versions =
+        serde_json::from_value(json!({"page":{"field":"attachments","index":1}})).unwrap();
+    let request = body("collect", None);
+    let receipt = acceptance(&config, &request);
+    let page = |id| {
+        json!({"documentId":Uuid::new_v4(),"versionId":id,"digest":ContentDigest::for_bytes(b"sample"),
+                        "mediaType":"application/pdf","byteSize":6})
+    };
+    let id = Uuid::new_v4();
+    let mut result = ReviewResult {
+        request_id: receipt.accepted.request_id,
+        result_id: Uuid::new_v4(),
+        status: ReviewResultStatus::Answered,
+        subject: receipt.accepted.subject,
+        policy: receipt.accepted.policy,
+        submission_digest: receipt.accepted.submission_digest,
+        outcome: Some("sampled".into()),
+        public_reason: None,
+        completed_at: receipt.created_at,
+        available_until: receipt.recovery_deadline,
+        result: Some(json!({"attachments":[page(Uuid::new_v4()),page(id)]})),
+    };
+    let projection = config.project(&result).unwrap();
+    assert_eq!(projection["page"], json!(id));
+    assert!(projection.get("attachments").is_none());
+    result.result.as_mut().unwrap()["attachments"][1] = json!({"versionId":id});
+    assert!(config.project(&result).is_err());
+    result.result = Some(json!({"attachments":[page(Uuid::new_v4())]}));
+    assert!(config.project(&result).unwrap().get("page").is_none());
+}
+
+#[test]
+fn proposal_filing_requires_the_exact_submission_and_effect_and_is_not_a_record() {
+    let (mut values, mut proof) = filing();
+    let mut config = configuration();
+    config.subject_type = ExternalId::new("proposal").unwrap();
+    let evidence = &mut proof["steps"]["load"]["evidence"];
+    let mut filing = evidence["submission"].clone();
+    filing["subject"]["type"] = json!("proposal");
+    filing["subject"]["version"] = json!("2");
+    let handle = json!(digest(&filing).unwrap());
+    values["sourceHandle"] = handle.clone();
+    *evidence = json!({
+        "source":"waterworks","action":"apply","actionRevision":ContentDigest::for_bytes(b"action"),
+        "proposalId":filing["subject"]["id"],"revision":7,"submissionVersion":2,
+        "effectDigest":filing["subject"]["digest"],"targetId":Uuid::new_v4(),
+        "targetRevision":3,"filingDigest":ContentDigest::for_bytes(b"writer"),
+        "submission":filing
+    });
+    proof["steps"]["load"]["output"]["sourceHandle"] = handle;
+    let build =
+        |evidence: &Value| config.body("inspect", "work-key", None, &values, evidence, "source");
+    let body = build(&proof).unwrap();
+    assert_eq!(body.request().subject.version, "2");
+    for (field, wrong) in [
+        ("revision", json!(0)),
+        ("proposalId", json!(Uuid::new_v4())),
+        ("submissionVersion", json!(7)),
+        ("effectDigest", json!(ContentDigest::for_bytes(b"other"))),
+        ("recordId", filing["subject"]["id"].clone()),
+        ("targetId", json!(null)),
+        ("targetRevision", json!(0)),
+        ("filingDigest", json!("unknown")),
+    ] {
+        let mut changed = proof.clone();
+        changed["steps"]["load"]["evidence"][field] = wrong;
+        assert!(build(&changed).is_err(), "{field}");
+    }
+}

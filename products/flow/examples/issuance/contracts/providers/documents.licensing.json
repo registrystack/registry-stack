@@ -1,0 +1,373 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "documents.licensing",
+  "version": "1",
+  "capabilityVersion": 2,
+  "operations": {
+    "archive": [
+      {
+        "activity": "store-document",
+        "recipient": "licensing",
+        "purpose": "issuance",
+        "settings": {
+          "policy": "renewal_letters",
+          "custodian": "office"
+        },
+        "inputs": {
+          "application": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "content": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "outputs": {
+          "document": {
+            "type": "reference",
+            "publish": true,
+            "on": [
+              "ready"
+            ],
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "reference",
+            "publish": true,
+            "on": [
+              "ready"
+            ],
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "codes": [
+              "ready",
+              "rejected"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "application": {
+            "group": "issued",
+            "field": "mandate",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "content": {
+            "group": "rendered",
+            "field": "content",
+            "provider": "render.licensing",
+            "operation": "compose",
+            "settings": {
+              "documentType": "letter",
+              "template": "letter",
+              "version": "2",
+              "locale": "en"
+            }
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "store-document",
+        "recipient": "licensing",
+        "purpose": "issuance",
+        "settings": {
+          "policy": "current_licences",
+          "custodian": "office"
+        },
+        "inputs": {
+          "application": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "content": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "outputs": {
+          "document": {
+            "type": "reference",
+            "publish": true,
+            "on": [
+              "ready"
+            ],
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "reference",
+            "publish": true,
+            "on": [
+              "ready"
+            ],
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "codes": [
+              "ready",
+              "rejected"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "application": {
+            "group": "issued",
+            "field": "mandate",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "content": {
+            "group": "rendered",
+            "field": "content",
+            "provider": "render.licensing",
+            "operation": "compose",
+            "settings": {
+              "documentType": "licence-pdf",
+              "template": "licence-pdf",
+              "version": "1",
+              "locale": "en"
+            }
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "release": [
+      {
+        "activity": "grant-document-access",
+        "recipient": "licensing",
+        "purpose": "issuance",
+        "settings": {
+          "policy": "renewal_letters",
+          "selector": "representative",
+          "expiryHours": "12",
+          "granteeKind": "human"
+        },
+        "inputs": {
+          "application": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "document": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "outputs": {
+          "grant": {
+            "type": "reference",
+            "publish": true,
+            "basis": "confirmed"
+          },
+          "expiry": {
+            "type": "instant",
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "codes": [
+              "active"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "application": {
+            "group": "issued",
+            "field": "mandate",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "document": {
+            "group": "archived",
+            "field": "document",
+            "provider": "documents.licensing",
+            "operation": "archive",
+            "settings": {
+              "policy": "renewal_letters",
+              "custodian": "office"
+            },
+            "inputs": {
+              "application": {
+                "group": "issued",
+                "field": "mandate",
+                "provider": "breg.licensing",
+                "operation": "issued",
+                "settings": {
+                  "projection": "issued"
+                }
+              }
+            }
+          },
+          "version": {
+            "group": "archived",
+            "field": "version",
+            "provider": "documents.licensing",
+            "operation": "archive",
+            "settings": {
+              "policy": "renewal_letters",
+              "custodian": "office"
+            },
+            "inputs": {
+              "application": {
+                "group": "issued",
+                "field": "mandate",
+                "provider": "breg.licensing",
+                "operation": "issued",
+                "settings": {
+                  "projection": "issued"
+                }
+              }
+            }
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "grant-document-access",
+        "recipient": "licensing",
+        "purpose": "issuance",
+        "settings": {
+          "policy": "current_licences",
+          "selector": "applicant",
+          "expiryHours": "48",
+          "granteeKind": "human"
+        },
+        "inputs": {
+          "application": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "document": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "outputs": {
+          "grant": {
+            "type": "reference",
+            "publish": true,
+            "basis": "confirmed"
+          },
+          "expiry": {
+            "type": "instant",
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "codes": [
+              "active"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "application": {
+            "group": "issued",
+            "field": "mandate",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "document": {
+            "group": "archived",
+            "field": "document",
+            "provider": "documents.licensing",
+            "operation": "archive",
+            "settings": {
+              "policy": "current_licences",
+              "custodian": "office"
+            },
+            "inputs": {
+              "application": {
+                "group": "issued",
+                "field": "mandate",
+                "provider": "breg.licensing",
+                "operation": "issued",
+                "settings": {
+                  "projection": "issued"
+                }
+              }
+            }
+          },
+          "version": {
+            "group": "archived",
+            "field": "version",
+            "provider": "documents.licensing",
+            "operation": "archive",
+            "settings": {
+              "policy": "current_licences",
+              "custodian": "office"
+            },
+            "inputs": {
+              "application": {
+                "group": "issued",
+                "field": "mandate",
+                "provider": "breg.licensing",
+                "operation": "issued",
+                "settings": {
+                  "projection": "issued"
+                }
+              }
+            }
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

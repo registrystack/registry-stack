@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::call::{require, Review};
-use super::register::Submission;
+use super::register::{Change, Submission};
 use super::round::{Body, Round};
 use super::*;
 use registry_casework_client::{
@@ -68,6 +68,9 @@ impl PermitOwner {
             || !policy.stages.iter().all(|s| s.exclude_initiator)
         {
             return Err(Error::Denied);
+        }
+        if let Some(pin) = self.selection(request)? {
+            pin.check_result(&policy)?;
         }
         Ok(())
     }
@@ -196,16 +199,52 @@ impl PermitOwner {
         ))
     }
 
+    /// A lost creation response may already represent an assigned task.
+    /// Resolve it by its original signed producer, key and submission only.
+    async fn lookup(
+        &self,
+        request: &Invocation,
+        submission: ReviewCreateRequest,
+    ) -> Result<Observation> {
+        let body = Body::new(submission, request.deadline_seconds)?;
+        let digest = body.digest(&self.config)?;
+        let token = self.office_token(request).await?;
+        let auth = self.auth(&token);
+        let key = &request.operation_key;
+        let result = match &body {
+            Body::Ordinary(create) => {
+                self.office
+                    .lookup_review_acceptance(auth, key, create, &digest)
+                    .await
+            }
+            Body::Timed(create) => {
+                self.office
+                    .lookup_timed_review_acceptance(auth, key, create, &digest)
+                    .await
+            }
+        };
+        let receipt = match result {
+            Ok(response) => response.value,
+            // A concealed or unavailable original never rearms dispatch.
+            Err(CaseworkClientError::Problem {
+                status: 404 | 410, ..
+            }) => return Ok(Observation::Pending),
+            Err(error) => return Err(office_error(error)),
+        };
+        Ok(Observation::Accepted(
+            self.round(request, body, receipt)?.acceptance()?,
+        ))
+    }
+
     async fn close(
         &self,
         request: &Invocation,
         round: &Round,
-        replacement: Option<Value>,
+        change: Option<Change>,
     ) -> Result<Observation> {
-        let reason = if replacement.is_some() {
-            "submission-replaced"
-        } else {
-            "withdrawn"
+        let reason = match &change {
+            Some(Change::Superseded(_)) => "submission-replaced",
+            Some(Change::Withdrawn(_)) | None => "withdrawn",
         };
         let cancellation = ReviewCancelRequest {
             subject: round.receipt.accepted.subject.clone(),
@@ -221,7 +260,7 @@ impl PermitOwner {
                 .await
                 .map_err(office_error)?
                 .value;
-            return Self::closed(round, replacement, response, self.selection(request)?);
+            return Self::closed(round, change, response, self.selection(request)?);
         }
         let response = self
             .office
@@ -229,12 +268,12 @@ impl PermitOwner {
             .await
             .map_err(office_error)?
             .value;
-        Self::closed(round, replacement, response, self.selection(request)?)
+        Self::closed(round, change, response, self.selection(request)?)
     }
 
-    fn closed<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
+    pub(super) fn closed<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
         round: &Round,
-        replacement: Option<Value>,
+        change: Option<Change>,
         response: ReviewCancelResponse<S>,
         pin: Option<&AnswerPin>,
     ) -> Result<Observation> {
@@ -243,14 +282,14 @@ impl PermitOwner {
                 require(result.status.into() == ReviewResultStatus::Cancelled)?;
                 result
             }
-            ReviewCancelResponse::AlreadyTerminal { result } if replacement.is_some() => {
-                // A cancellation from another source is not proof of replacement.
+            ReviewCancelResponse::AlreadyTerminal { result } if change.is_some() => {
+                // A different cancellation cannot attest to this register change.
                 return round.terminal_for(result, None, pin);
             }
             ReviewCancelResponse::AlreadyTerminal { result } => result,
         };
-        if replacement.is_some() {
-            return round.terminal_for(result, replacement, pin);
+        if change.is_some() {
+            return round.terminal_for(result, change, pin);
         }
         round.check_result(&result)?;
         Ok(Observation::Closed {
@@ -266,15 +305,13 @@ impl PermitOwner {
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
         let Some(accepted) = accepted else {
-            // The producer create route can start new work. No POST to that
-            // route is allowed for a lookup-only reservation or withdrawal.
-            if mode != Mode::Dispatch {
-                // Without an authenticated request id we cannot even know
-                // whether the office received the submission. Preserve the
-                // uncertain status until an owner receipt can be recovered.
+            if mode == Mode::Close {
                 return Ok(Observation::Unknown);
             }
             self.check_policy(request).await?;
+            if mode == Mode::Lookup {
+                return self.lookup(request, submission).await;
+            }
             return self.open(request, submission).await;
         };
         let round: Round = serde_json::from_value(accepted.binding.clone())?;
@@ -315,19 +352,32 @@ impl PermitOwner {
         round: &Round,
         status: ReviewResultResponse<ReviewResult<S>>,
     ) -> Result<Observation> {
-        match status {
-            ReviewResultResponse::Available(result) => match self.selection(request)? {
-                None => round.terminal(result.value, None),
-                pin => round.terminal_for(result.value, None, pin),
-            },
-            ReviewResultResponse::Pending { .. } => {
-                match self.replacement(request, original).await? {
-                    Some(evidence) => self.close(request, round, Some(evidence)).await,
-                    None => Ok(Observation::Pending),
+        let cancelled = match status {
+            ReviewResultResponse::Available(result) => {
+                if result.value.status.into() != ReviewResultStatus::Cancelled {
+                    return match self.selection(request)? {
+                        None => round.terminal(result.value, None),
+                        pin => round.terminal_for(result.value, None, pin),
+                    };
                 }
+                // We may have lost the cancellation acknowledgement. Recheck
+                // the register and replay only the original reason-bound key.
+                round.check_result(&result.value)?;
+                Some(serde_json::to_value(result.value)?)
             }
-            ReviewResultResponse::ConcealedOrUnknown { .. } => Err(Error::Denied),
-            ReviewResultResponse::Expired { .. } => Err(Error::Invalid),
+            ReviewResultResponse::Pending { .. } => None,
+            ReviewResultResponse::ConcealedOrUnknown { .. } => return Err(Error::Denied),
+            ReviewResultResponse::Expired { .. } => return Err(Error::Invalid),
+        };
+        let Some(change) = self.change(request, original).await? else {
+            require(cancelled.is_none())?;
+            return Ok(Observation::Pending);
+        };
+        let closed = self.close(request, round, Some(change)).await?;
+        if let Some(expected) = cancelled {
+            require(matches!(&closed, Observation::Confirmed { evidence, .. }
+                if evidence["result"] == expected))?;
         }
+        Ok(closed)
     }
 }

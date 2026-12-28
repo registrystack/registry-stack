@@ -1,0 +1,162 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "kind": "FlowMapping",
+  "capabilityVersion": 2,
+  "provider": "casework.licensing",
+  "version": "1",
+  "operations": {
+    "review": [
+      {
+        "contract": {
+          "activity": "request-decision",
+          "recipient": "licensing",
+          "purpose": "renewal",
+          "settings": {
+            "policy": "licence_renewal",
+            "version": "1",
+            "office": "licensing"
+          },
+          "inputs": {
+            "subject": {
+              "type": "reference",
+              "basis": "confirmed"
+            }
+          },
+          "origins": {
+            "subject": {
+              "group": "filing",
+              "field": "subject",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            },
+            "registrationNumber": {
+              "group": "filing",
+              "field": "registrationNumber",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            },
+            "currentExpiry": {
+              "group": "filing",
+              "field": "currentExpiry",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            },
+            "newExpiry": {
+              "group": "filing",
+              "field": "proposedExpiry",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              },
+              "basis": "proposed"
+            },
+            "class": {
+              "group": "classification",
+              "field": "class",
+              "decision": "renewal_class",
+              "inputs": {
+                "category": {
+                  "group": "filing",
+                  "field": "category",
+                  "provider": "breg.licensing",
+                  "operation": "read",
+                  "settings": {
+                    "projection": "renewal"
+                  }
+                }
+              }
+            }
+          },
+          "requires": [
+            {
+              "group": "filing",
+              "field": "subject",
+              "provider": "breg.licensing",
+              "operation": "read",
+              "settings": {
+                "projection": "renewal"
+              }
+            }
+          ],
+          "initiator": {
+            "group": "filing",
+            "field": "initiator",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {
+              "projection": "renewal"
+            }
+          },
+          "outputs": {
+            "status": {
+              "type": "code",
+              "codes": [
+                "approved",
+                "rejected",
+                "superseded",
+                "cancelled"
+              ],
+              "basis": "confirmed"
+            },
+            "outcome": {
+              "type": "code",
+              "codes": [
+                "renew",
+                "decline"
+              ],
+              "basis": "confirmed",
+              "on": [
+                "approved",
+                "rejected"
+              ]
+            },
+            "completedAt": {
+              "type": "instant",
+              "basis": "confirmed",
+              "on": [
+                "approved",
+                "rejected"
+              ]
+            },
+            "receipt": {
+              "type": "reference",
+              "basis": "confirmed",
+              "on": [
+                "approved"
+              ]
+            }
+          },
+          "recovery": {
+            "method": "lookup",
+            "protection": "none",
+            "maximumAttempts": 1,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          }
+        },
+        "inputs": {
+          "registrationNumber": "registrationNumber",
+          "currentExpiry": "currentExpiry",
+          "newExpiry": "newExpiry",
+          "class": "class"
+        },
+        "outputs": {}
+      }
+    ]
+  },
+  "owner": {
+    "product": "casework",
+    "project": "licensing"
+  }
+}

@@ -260,4 +260,33 @@ fn signed_submission_keeps_predecessor_out_of_the_public_input() {
         .unwrap()
         .get("predecessor")
         .is_none());
+
+    // V2 opts in by the pinned hook. No event name has intrinsic meaning.
+    source.schema = "urn:test:licence".into();
+    source.object_type = "licence".into();
+    source.event_type = "renewal".into();
+    event["type"] = json!(source.event_type);
+    event["dataschema"] = json!(source.schema);
+    event["data"]["recordType"] = json!("licence");
+    event["data"]["values"] = json!({"prior":3,"replaces-revision":1});
+    source.subject = HookSubject::BoundRecord {
+        predecessor: Some("prior".into()),
+    };
+    let checked = signed(&event, &source).unwrap();
+    assert_eq!(checked.input, json!({"recordId":record,"revision":4}));
+    assert_eq!(
+        serde_json::to_value(checked.producer).unwrap()["predecessor"],
+        json!({"revision":3})
+    );
+    event["data"]["values"]["prior"] = json!(4);
+    assert!(signed(&event, &source).is_err());
+    source.subject = HookSubject::BoundRecord { predecessor: None };
+    assert!(
+        serde_json::to_value(signed(&event, &source).unwrap().producer)
+            .unwrap()
+            .get("predecessor")
+            .is_none()
+    );
+    event["data"]["recordType"] = json!("other");
+    assert!(signed(&event, &source).is_err());
 }

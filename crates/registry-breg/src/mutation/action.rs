@@ -5057,7 +5057,8 @@ impl MutationTransaction {
         }
         if intent == ActionIntent::LookupReceipt {
             // Absence at this instant never authorizes a first execution.
-            return Err(MutationError::Conflict);
+            check_current_action_grant(claims)?;
+            return Err(MutationError::ActionReceiptAbsent);
         }
         if let Some(refusal) = input_refusal {
             return Err(refusal);

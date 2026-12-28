@@ -53,7 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut input_roots = Vec::<String>::new();
     macro_rules! input {($($ty:ty),* $(,)?)=>{$(add::<$ty>(&mut schemas,stringify!($ty),Contract::Deserialize);input_roots.push(stringify!($ty).to_owned());)*};}
     macro_rules! output {($($ty:ty),* $(,)?)=>{$(add::<$ty>(&mut schemas,stringify!($ty),Contract::Serialize);)*};}
+    type InputFollowUpReply = FollowUpReply;
     input!(
+        FollowUpRequest,
+        InputFollowUpReply,
+        ReviewCorrection,
         ReviewCreateRequest,
         TimedReviewCreateRequest,
         TimedReviewRequestAccepted,
@@ -100,6 +104,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SupervisoryReviewTaskPage,
         ReviewTaskDraft,
         ReviewTaskFile,
+        ReviewFollowUp,
+        ReviewFollowUps,
+        ReviewSuccessor,
         ReviewHistoryPage,
         ReviewHistoryEntry,
         ReviewAccountabilityRecord,

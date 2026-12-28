@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The routes of the one file a review result may name.
+//! The routes of the files a review result may name.
 use super::*;
 use crate::{NewReviewFile, OpenedFile};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::HeaderName;
 use registry_casework_core::{
-    ContentDigest, ReviewTaskFile, CONTENT_DIGEST_HEADER, MAXIMUM_RESULT_FILE_BYTES,
+    ContentDigest, ReviewFileSlot, ReviewTaskFile, CONTENT_DIGEST_HEADER, FILE_FIELD_HEADER,
+    FILE_INDEX_HEADER, FILE_VERSION_HEADER, MAXIMUM_RESULT_FILE_BYTES,
 };
 
 /// The routes of a review task's file. They stand apart because an upload is
 /// larger than any other request body, and one path cannot have two limits.
 pub(super) fn upload_edge(state: HttpState, recorder: Arc<RefusalRecorder>) -> Router<HttpState> {
     let router = Router::new()
+        .route(
+            "/v1/review-tasks/{task_id}/follow-ups/{followup_id}/file",
+            get(open_supplement),
+        )
+        .route(
+            "/v1/review-requests/{request_id}/follow-ups/{followup_id}/file",
+            axum::routing::put(put_supplement),
+        )
         .route(
             "/v1/review-tasks/{task_id}/file",
             get(get_review_task_file)
@@ -35,6 +44,50 @@ pub(super) fn upload_edge(state: HttpState, recorder: Arc<RefusalRecorder>) -> R
     )
 }
 
+async fn put_supplement(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path((request, id)): Path<(Uuid, Uuid)>,
+    content: axum::body::Body,
+) -> Result<Json<ReviewTaskFile>, HttpError> {
+    reject_source_profile(&headers)?;
+    if version(&headers)?.is_some() {
+        return Err(HttpError::Invalid);
+    }
+    let new = new_file(&headers)?;
+    let (actor, _) = authenticate_with_fit(
+        &state,
+        &headers,
+        profile.as_deref(),
+        REVIEW_ROLES,
+        crate::auth::RequesterFit::TrustedProducerOrInitiator,
+    )
+    .await?;
+    Ok(Json(
+        state
+            .service
+            .attach_supplement(&actor, request, id, &new, content)
+            .await?,
+    ))
+}
+async fn open_supplement(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path((task, id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
+    let version = version(&headers)?.ok_or(HttpError::Invalid)?;
+    Ok(file_response(
+        state
+            .service
+            .open_supplement(&actor, task, id, version)
+            .await?,
+    ))
+}
+
 async fn get_review_task_file(
     RequestState(state): RequestState,
     headers: HeaderMap,
@@ -46,7 +99,7 @@ async fn get_review_task_file(
     Ok(Json(
         state
             .service
-            .review_task_file(&actor, task_id, source_profile_id)
+            .review_task_file_at(&actor, task_id, source_profile_id, slot(&headers)?.as_ref())
             .await?,
     ))
 }
@@ -64,7 +117,14 @@ async fn put_review_task_file(
     Ok(Json(
         state
             .service
-            .attach_review_file(&actor, task_id, source_profile_id, &new, content)
+            .attach_review_file_at(
+                &actor,
+                task_id,
+                source_profile_id,
+                &new,
+                content,
+                slot(&headers)?.as_ref(),
+            )
             .await?,
     ))
 }
@@ -79,7 +139,7 @@ async fn delete_review_task_file(
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     state
         .service
-        .remove_review_file(&actor, task_id, source_profile_id)
+        .remove_review_file_at(&actor, task_id, source_profile_id, slot(&headers)?.as_ref())
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -94,7 +154,7 @@ async fn open_review_task_file(
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     let file = state
         .service
-        .open_review_task_file(&actor, task_id, source_profile_id)
+        .open_review_task_file_at(&actor, task_id, source_profile_id, version(&headers)?)
         .await?;
     Ok(file_response(file))
 }
@@ -109,7 +169,7 @@ async fn open_review_task_context_file(
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
     let file = state
         .service
-        .open_review_task_context_file(&actor, task_id, source_profile_id)
+        .open_review_task_context_file_at(&actor, task_id, source_profile_id, version(&headers)?)
         .await?;
     Ok(file_response(file))
 }
@@ -124,9 +184,47 @@ pub(super) async fn open_review_result_file(
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
     let file = state
         .service
-        .open_review_result_file(&actor, request_id)
+        .open_review_result_file_at(&actor, request_id, version(&headers)?)
         .await?;
     Ok(file_response(file))
+}
+
+fn slot(headers: &HeaderMap) -> Result<Option<ReviewFileSlot>, HttpError> {
+    if headers.contains_key(FILE_VERSION_HEADER) {
+        return Err(HttpError::Invalid);
+    }
+    if !headers.contains_key(FILE_FIELD_HEADER) && !headers.contains_key(FILE_INDEX_HEADER) {
+        return Ok(None);
+    }
+    let field = one_header(headers, &HeaderName::from_static(FILE_FIELD_HEADER))?;
+    if !registry_casework_core::valid_slot_name(field) {
+        return Err(HttpError::Invalid);
+    }
+    let index = one_header(headers, &HeaderName::from_static(FILE_INDEX_HEADER))?;
+    let index = index
+        .parse::<u32>()
+        .ok()
+        .filter(|n| n.to_string() == index)
+        .ok_or(HttpError::Invalid)?;
+    Ok(Some(ReviewFileSlot {
+        field: registry_platform_yaml::ExternalId::new(field).map_err(|_| HttpError::Invalid)?,
+        index: registry_platform_yaml::BoundedU32::new(index).map_err(|_| HttpError::Invalid)?,
+    }))
+}
+
+fn version(headers: &HeaderMap) -> Result<Option<Uuid>, HttpError> {
+    if headers.contains_key(FILE_FIELD_HEADER) || headers.contains_key(FILE_INDEX_HEADER) {
+        return Err(HttpError::Invalid);
+    }
+    if !headers.contains_key(FILE_VERSION_HEADER) {
+        return Ok(None);
+    }
+    let raw = one_header(headers, &HeaderName::from_static(FILE_VERSION_HEADER))?;
+    Uuid::parse_str(raw)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == raw)
+        .map(Some)
+        .ok_or(HttpError::Invalid)
 }
 
 /// Read what the caller says about the file before any of it is read.

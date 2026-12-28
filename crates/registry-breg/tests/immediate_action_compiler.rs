@@ -1172,6 +1172,10 @@ fn approval_requires_a_pinned_policy_and_a_conditional_patch() {
     for (pointer, replacement) in [
         ("/commitGuards/approval/target", serde_json::json!("band")),
         (
+            "/commitGuards/approval/contextInputs",
+            serde_json::json!([]),
+        ),
+        (
             "/commitGuards/approval/authority",
             serde_json::json!("unknown"),
         ),

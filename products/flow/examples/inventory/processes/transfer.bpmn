@@ -1,0 +1,79 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inventory">
+  <process id="transfer" isExecutable="true">
+    <startEvent id="start" name="Transfer requested">
+      <extensionElements><flow:request ref="intake.order"/></extensionElements>
+    </startEvent>
+    <serviceTask id="origin" name="Open the source slot">
+      <extensionElements>
+        <flow:call ref="register.action" action="create_slot" projection="from">
+          <flow:input name="label" from="start.label"/>
+          <flow:input name="quantity" from="start.fromQuantity"/>
+          <flow:input name="businessId" from="start.fromSerial"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="destination" name="Open the destination slot">
+      <extensionElements>
+        <flow:call ref="register.action" action="create_slot" projection="into">
+          <flow:input name="label" from="start.label"/>
+          <flow:input name="quantity" from="start.intoQuantity"/>
+          <flow:input name="businessId" from="start.intoSerial"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="original" name="Read the original label">
+      <extensionElements>
+        <flow:call ref="register.read" projection="slot">
+          <flow:input name="recordId" from="origin.slot"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="rename" name="Set the source label">
+      <extensionElements>
+        <flow:call ref="register.action" action="relabel" projection="from">
+          <flow:input name="slot" from="original.slot"/>
+          <flow:input name="label" from="start.updated"/>
+          <flow:input name="businessId" from="start.change"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="outgoing" name="Read the source balance">
+      <extensionElements>
+        <flow:call ref="register.read" projection="slot">
+          <flow:input name="recordId" from="rename.slot"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="incoming" name="Read the destination balance">
+      <extensionElements>
+        <flow:call ref="register.read" projection="slot">
+          <flow:input name="recordId" from="destination.slot"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="move" name="Move one stock unit">
+      <extensionElements>
+        <flow:call ref="register.action" action="move_unit">
+          <flow:input name="fromSlot" from="outgoing.slot"/>
+          <flow:input name="intoSlot" from="incoming.slot"/>
+          <flow:input name="businessId" from="start.movement"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="moved" name="Stock moved">
+      <extensionElements>
+        <flow:output name="fromSlot" from="move.fromSlot"/>
+        <flow:output name="intoSlot" from="move.intoSlot"/>
+      </extensionElements>
+    </endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="origin"/>
+    <sequenceFlow id="s1" sourceRef="origin" targetRef="destination"/>
+    <sequenceFlow id="s2" sourceRef="destination" targetRef="original"/>
+    <sequenceFlow id="s3" sourceRef="original" targetRef="rename"/>
+    <sequenceFlow id="s4" sourceRef="rename" targetRef="outgoing"/>
+    <sequenceFlow id="s5" sourceRef="outgoing" targetRef="incoming"/>
+    <sequenceFlow id="s6" sourceRef="incoming" targetRef="move"/>
+    <sequenceFlow id="s7" sourceRef="move" targetRef="moved"/>
+  </process>
+</definitions>

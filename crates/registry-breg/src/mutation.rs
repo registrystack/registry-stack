@@ -2948,6 +2948,10 @@ pub enum MutationError {
     ProposalReviewResultMismatch,
     #[error("mutation conflicts with current state")]
     Conflict,
+    /// Receipt preflight found no committed receipt. No claim is made
+    /// about attempts which may still be in flight.
+    #[error("action receipt is not currently held")]
+    ActionReceiptAbsent,
     #[error("membership validity window overlaps an active row")]
     MembershipValidityOverlap,
     #[error("hierarchy write would create a cycle")]
@@ -3146,6 +3150,7 @@ impl MutationError {
             | Self::MembershipKeyDrift
             | Self::ProposalTargetChanged
             | Self::ProposalReviewResultMismatch
+            | Self::ActionReceiptAbsent
             | Self::Conflict
             | Self::MembershipValidityOverlap
             | Self::HierarchyCycle

@@ -52,6 +52,8 @@ def serve(root, token, ttl, ready):
             )
         """)
 
+        connection.execute("CREATE TABLE IF NOT EXISTS attempts (method TEXT, operation TEXT)")
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -76,7 +78,8 @@ def serve(root, token, ttl, ready):
             if not self.path.startswith(PATH + "/"):
                 return self.respond(404)
             operation = self.path[len(PATH) + 1:]
-            with closing(sqlite3.connect(store)) as db:
+            with closing(sqlite3.connect(store)) as db, db:
+                db.execute("INSERT INTO attempts VALUES ('GET', ?)", (operation,))
                 row = db.execute(
                     "SELECT event, record, acknowledgement FROM notifications "
                     "WHERE operation = ? AND expiry > ?", (operation, time.time())
@@ -114,6 +117,7 @@ def serve(root, token, ttl, ready):
             # The unique event and original key survive lookup expiry. An earlier
             # attempt delayed before this transaction can never create another row.
             with closing(sqlite3.connect(store)) as db, db:
+                db.execute("INSERT INTO attempts VALUES ('POST', ?)", (keys[0],))
                 db.execute(
                     "INSERT INTO notifications VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                     (event, record, keys[0], uuid.uuid4().hex, time.time() + ttl)

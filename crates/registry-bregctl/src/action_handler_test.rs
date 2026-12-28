@@ -948,13 +948,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         for guidance in [
-            "pair with --input",
+            "ID of the scripted action to test",
             "With --action and --input",
             "without an HTTP envelope",
             "Fixed trusted date",
         ] {
             assert!(help.contains(guidance), "{help}");
         }
+    }
+
+    fn human_action_test_report(report: &ActionTestSuccessReport) -> String {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            write_action_test_success(report, OutputFormat::Human, &mut stdout, &mut stderr),
+            ExitCode::SUCCESS
+        );
+        assert!(stderr.is_empty());
+        let human = String::from_utf8(stdout).unwrap();
+        anstream::adapter::strip_str(&human).to_string()
     }
 
     #[test]
@@ -991,6 +1003,11 @@ mod tests {
         for canary in ["Mina", "Example", "0123456789012", "fn handle", "scripts/"] {
             assert!(!rendered.contains(canary));
         }
+        let human = human_action_test_report(&report);
+        assert!(
+            human.starts_with("The script returned 1 effect.\n"),
+            "{human}"
+        );
         fs::write(&expect, br#"{"effects":[]}"#).unwrap();
         let failure = run(&args, &compiled).expect_err("omitted expected effect is a mismatch");
         assert_eq!(failure.diagnostics[0].code, "action-test.expect.mismatch");
@@ -1013,30 +1030,16 @@ mod tests {
             .unwrap()
             .get("disposition")
             .is_none());
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        assert_eq!(
-            write_action_test_success(&report, OutputFormat::Human, &mut stdout, &mut stderr),
-            ExitCode::SUCCESS
-        );
-        assert!(stderr.is_empty());
-        let human = String::from_utf8(stdout).unwrap();
-        let human = anstream::adapter::strip_str(&human).to_string();
+        let human = human_action_test_report(&report);
         let aligned = human.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(human.starts_with("Ran the handler. Returned a declared refusal.\n"));
+        assert!(human.starts_with("The script returned a declared refusal.\n"));
         assert!(aligned.contains("refusal blank-name (At least one name part is required.)"));
         assert!(aligned.contains("refusal input given-name"));
         assert!(!human.contains("disposition"));
         assert!(!human.contains("0123456789012"));
 
         report.refusal.as_mut().unwrap()["label"] = json!("safe\nFORGED\u{1b}[2J");
-        let mut stdout = Vec::new();
-        assert_eq!(
-            write_action_test_success(&report, OutputFormat::Human, &mut stdout, &mut stderr),
-            ExitCode::SUCCESS
-        );
-        let human = String::from_utf8(stdout).unwrap();
-        let human = anstream::adapter::strip_str(&human).to_string();
+        let human = human_action_test_report(&report);
         assert!(human.contains("safe\\nFORGED"));
         assert!(!human.contains("\nFORGED"));
     }

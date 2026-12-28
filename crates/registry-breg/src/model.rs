@@ -963,6 +963,8 @@ pub enum CompiledProposalRetentionMode {
 pub struct CompiledProposalPermission {
     pub profile_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_owner: Option<crate::contract::ProposalOwnerVerificationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<crate::contract::ActingForSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_authority: Option<String>,

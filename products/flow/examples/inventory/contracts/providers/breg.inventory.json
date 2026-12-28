@@ -1,0 +1,428 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "version": "1",
+  "capabilityVersion": 2,
+  "provider": "breg.inventory",
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stock-control",
+        "inputs": {
+          "recordId": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "serial": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64
+          },
+          "label": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64
+          },
+          "quantity": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "current"
+            ]
+          },
+          "slot": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "origins": {
+          "recordId": {
+            "provider": "breg.inventory",
+            "operation": "action",
+            "group": "slot",
+            "field": "slot",
+            "settings": {
+              "action": "create_slot",
+              "projection": "from"
+            },
+            "alternativeSettings": [
+              {
+                "action": "create_slot",
+                "projection": "into"
+              },
+              {
+                "action": "relabel",
+                "projection": "from"
+              }
+            ]
+          }
+        },
+        "settings": {
+          "projection": "slot"
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 4,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "action": [
+      {
+        "activity": "run-registry-action",
+        "recipient": "inventory",
+        "purpose": "stock-control",
+        "inputs": {
+          "label": {
+            "type": "string",
+            "maximumLength": 64
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "businessId": {
+            "type": "string",
+            "maximumLength": 64
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "committed"
+            ]
+          },
+          "slot": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "origins": {
+          "label": {
+            "group": "order",
+            "field": "label",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          },
+          "quantity": {
+            "group": "order",
+            "field": "fromQuantity",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          },
+          "businessId": {
+            "group": "order",
+            "field": "fromSerial",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          }
+        },
+        "settings": {
+          "action": "create_slot",
+          "projection": "from"
+        },
+        "exclusiveKey": "businessId",
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 4,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "run-registry-action",
+        "recipient": "inventory",
+        "purpose": "stock-control",
+        "inputs": {
+          "label": {
+            "type": "string",
+            "maximumLength": 64
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "businessId": {
+            "type": "string",
+            "maximumLength": 64
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "committed"
+            ]
+          },
+          "slot": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "origins": {
+          "label": {
+            "group": "order",
+            "field": "label",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          },
+          "quantity": {
+            "group": "order",
+            "field": "intoQuantity",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          },
+          "businessId": {
+            "group": "order",
+            "field": "intoSerial",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          }
+        },
+        "settings": {
+          "action": "create_slot",
+          "projection": "into"
+        },
+        "exclusiveKey": "businessId",
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 4,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "run-registry-action",
+        "recipient": "inventory",
+        "purpose": "stock-control",
+        "inputs": {
+          "slot": {
+            "type": "reference"
+          },
+          "label": {
+            "type": "string",
+            "maximumLength": 64
+          },
+          "businessId": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "committed"
+            ]
+          },
+          "slot": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "origins": {
+          "slot": {
+            "provider": "breg.inventory",
+            "operation": "read",
+            "settings": {
+              "projection": "slot"
+            },
+            "group": "changed",
+            "field": "slot"
+          },
+          "label": {
+            "group": "order",
+            "field": "updated",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          },
+          "businessId": {
+            "group": "order",
+            "field": "change",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          }
+        },
+        "settings": {
+          "action": "relabel",
+          "projection": "from"
+        },
+        "exclusiveKey": "businessId",
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 4,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "run-registry-action",
+        "recipient": "inventory",
+        "purpose": "stock-control",
+        "inputs": {
+          "fromSlot": {
+            "type": "reference"
+          },
+          "intoSlot": {
+            "type": "reference"
+          },
+          "businessId": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "committed"
+            ]
+          },
+          "fromSlot": {
+            "type": "reference",
+            "basis": "confirmed",
+            "publish": true
+          },
+          "intoSlot": {
+            "type": "reference",
+            "basis": "confirmed",
+            "publish": true
+          },
+          "fromVersion": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "intoVersion": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "origins": {
+          "fromSlot": {
+            "provider": "breg.inventory",
+            "operation": "read",
+            "settings": {
+              "projection": "slot"
+            },
+            "group": "debit",
+            "field": "slot"
+          },
+          "intoSlot": {
+            "provider": "breg.inventory",
+            "operation": "read",
+            "settings": {
+              "projection": "slot"
+            },
+            "group": "credit",
+            "field": "slot"
+          },
+          "businessId": {
+            "group": "order",
+            "field": "movement",
+            "start": true,
+            "trigger": {
+              "provider": "service.inventory",
+              "request": "order",
+              "version": "1"
+            }
+          }
+        },
+        "settings": {
+          "action": "move_unit"
+        },
+        "exclusiveKey": "businessId",
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 4,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

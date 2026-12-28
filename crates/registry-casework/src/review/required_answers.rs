@@ -52,16 +52,66 @@ impl Evidence<'_> {
             // Only already answered requests can be locked. In particular a
             // pair of untrusted references cannot make two approvals wait
             // on each other. Erasure takes a conflicting request row lock.
+            let source = requirement.from.as_ref();
+            let target = source.map_or(id.as_str(), |s| s.policy.as_str());
+            // Serialise each named answer check with admission of newer
+            // work, even between an approval request and its final signature.
+            // Only approval policies can require answers, so the shared
+            // answer lock does not introduce a cycle of dependencies.
+            if source.is_some() {
+                let key = subject_lock_key(&self.producer.id, self.subject, target);
+                tx.query_one(
+                    "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
+                    &[&key],
+                )
+                .await?;
+            }
             let row = tx
                 .query_opt(
                     &request_query(
                         "producer_id=$1 AND request_id=$2 AND policy_id=$3
                     AND lifecycle='answered' AND result_erased_at IS NULL FOR SHARE",
                     ),
-                    &[&self.producer.id, &proof.request_id, id],
+                    &[&self.producer.id, &proof.request_id, &target],
                 )
                 .await?
                 .ok_or(ReviewRuntimeError::Invalid)?;
+            // The predecessor row is locked FOR SHARE. A material correction
+            // must lock it FOR UPDATE before linking the new request. Query in
+            // a separate statement so a correction committed while this read
+            // waited is visible. This applies to legacy whole-policy proofs too.
+            if tx
+                .query_opt(
+                    "SELECT 1 FROM casework_review_successors WHERE previous_request_id=$1",
+                    &[&proof.request_id],
+                )
+                .await?
+                .is_some()
+            {
+                return Err(ReviewRuntimeError::Invalid);
+            }
+            if let Some(source) = source {
+                if row.get::<_,String>("work_procedure") != source.procedure.as_str()
+                    || row.get::<_,String>("work_step") != source.step.as_str()
+                    || tx.query_opt(
+                    "SELECT 1 FROM casework_review_requests
+                     WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
+                       AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
+                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9
+                       AND CASE
+                         WHEN subject_version=$10 THEN work_round>$11 OR subject_digest<>$12
+                         WHEN subject_version ~ '^[1-9][0-9]{0,19}$' AND $10 ~ '^[1-9][0-9]{0,19}$'
+                         THEN subject_version::numeric > $10::text::numeric
+                         ELSE TRUE
+                       END LIMIT 1",
+                    &[&self.producer.id, &self.producer.issuer,&self.producer.subject,&self.subject.source,
+                      &self.subject.subject_type, &self.subject.id,&target,&source.procedure.as_str(),
+                      &source.step.as_str(),&self.subject.version,&row.get::<_,i64>("work_round"), &self.subject.digest.as_str()],
+                    ).await?.is_some()
+                {
+                    return Err(ReviewRuntimeError::Invalid);
+                }
+            }
             let answer = request_from_row(&row)?;
             ensure_review_producer_access(&answer, self.producer)
                 .map_err(|_| ReviewRuntimeError::Invalid)?;
@@ -69,7 +119,13 @@ impl Evidence<'_> {
             let Some(ReviewContext::Submitted { snapshot: question }) = &answer.context else {
                 return Err(ReviewRuntimeError::Invalid);
             };
-            let accepted = answer.timed_binding().ok_or(ReviewRuntimeError::Invalid)?;
+            let interval_matches = match answer.timed_binding() {
+                Some(accepted) => requirement
+                    .expires_after_seconds
+                    .iter()
+                    .any(|s| accepted.check_duration(*s).is_ok()),
+                None => source.is_some_and(|s| s.untimed),
+            };
             if policy.purpose != ReviewPurpose::Answer
                 || policy.identity.version != requirement.version
                 || policy.identity.digest != requirement.digest
@@ -78,11 +134,8 @@ impl Evidence<'_> {
                 || answer.first_submitted_at.map(|at| at.timestamp_micros())
                     != self.first_submitted_at.map(|at| at.timestamp_micros())
                 || answer.submission_digest != proof.submission_digest
-                || !requirement
-                    .expires_after_seconds
-                    .iter()
-                    .any(|s| accepted.check_duration(*s).is_ok())
-                || !self.includes(question)
+                || !interval_matches
+                || !self.includes(question, source.map(|s| &s.question))
             {
                 return Err(ReviewRuntimeError::Invalid);
             }
@@ -93,7 +146,7 @@ impl Evidence<'_> {
                 || !result
                     .result
                     .as_ref()
-                    .is_some_and(|facts| self.includes(facts))
+                    .is_some_and(|facts| self.includes(facts, source.map(|s| &s.result)))
                 || answer.result_available_until != Some(result.available_until)
             {
                 return Err(ReviewRuntimeError::Invalid);
@@ -103,7 +156,20 @@ impl Evidence<'_> {
         Ok(until)
     }
 
-    fn includes(&self, facts: &Value) -> bool {
+    fn includes(
+        &self,
+        facts: &Value,
+        mapping: Option<
+            &BTreeMap<registry_platform_yaml::ExternalId, registry_platform_yaml::ExternalId>,
+        >,
+    ) -> bool {
+        if let Some(mapping) = mapping {
+            return mapping.iter().all(|(source, target)| {
+                facts
+                    .get(source.as_str())
+                    .is_some_and(|value| self.display.get(target.as_str()) == Some(value))
+            });
+        }
         facts.as_object().is_some_and(|fields| {
             !fields.is_empty()
                 && fields

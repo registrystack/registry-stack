@@ -78,8 +78,10 @@ impl Recipient {
         let Ok(token) = self.token.bearer_token().await else {
             return Observation::Denied;
         };
-        match self.connection.exchange(&command, &token, exchange).await {
-            Ok(receipt) => Observation::Confirmed {
+        match self.connection.observe(&command, &token, exchange).await {
+            Ok(None) if mode == Mode::Lookup => Observation::NoReceipt,
+            Ok(None) => Observation::Invalid,
+            Ok(Some(receipt)) => Observation::Confirmed {
                 output: receipt.output(),
                 evidence: json!({"receipt":receipt,"key":command.key(),"digest":command.digest()}),
                 completed_at: None,
@@ -100,6 +102,7 @@ pub struct ProductOwner {
     revision: String,
     bindings: BTreeMap<String, Binding>,
     recipients: BTreeMap<String, Recipient>,
+    components: BTreeMap<(String, String), (String, Arc<dyn Owner>)>,
     permit: Option<PermitOwner>,
     documents: Option<DocumentOwner>,
     publication: Option<PublicationOwner>,
@@ -116,6 +119,7 @@ impl ProductOwner {
             revision,
             bindings: package.bindings.clone(),
             recipients: BTreeMap::new(),
+            components: BTreeMap::new(),
             permit: None,
             documents: None,
             publication: None,
@@ -294,10 +298,41 @@ impl ProductOwner {
         Ok(())
     }
 
+    pub(crate) fn install_component(
+        &mut self,
+        process: &str,
+        step: &registry_flow_core::Step,
+        owner: Arc<dyn Owner>,
+    ) -> Result<()> {
+        if !self.bindings.contains_key(&step.reference)
+            || self
+                .components
+                .insert(
+                    (process.to_owned(), step.id.clone()),
+                    (step.reference.clone(), owner),
+                )
+                .is_some()
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+
+    fn component(&self, request: &Invocation) -> Option<&dyn Owner> {
+        let id = request.protected["process"].as_str()?;
+        let (operation, owner) = self
+            .components
+            .get(&(id.to_owned(), request.step.clone()))?;
+        (operation == &request.operation).then_some(owner.as_ref())
+    }
+
     /// Require every reviewed operation to have its approved product owner.
     pub fn validate(&self) -> Result<()> {
         if self.bindings.keys().all(|op| {
-            self.recipients.contains_key(op)
+            self.components
+                .values()
+                .any(|(operation, _)| operation == op)
+                || self.recipients.contains_key(op)
                 || self.permit_for(op).is_some()
                 || self.documents_for(op).is_some()
                 || self.publication_for(op).is_some()
@@ -323,7 +358,38 @@ impl ProductOwner {
 
 #[async_trait]
 impl Owner for ProductOwner {
+    async fn preflight(&self) -> Result<()> {
+        for (_, owner) in self.components.values() {
+            owner.preflight().await?;
+        }
+        Ok(())
+    }
+
+    async fn access(&self, request: &Invocation) -> Result<()> {
+        if !self.authorized(request) {
+            return Err(Error::Denied);
+        }
+        if let Some(owner) = self.component(request) {
+            return owner.access(request).await;
+        }
+        if self.permits(request).await {
+            Ok(())
+        } else {
+            Err(Error::Denied)
+        }
+    }
+
     fn migrations(&self) -> &'static [registry_flow::Migration] {
+        // Only delivery owns additional tables. Every delivery operation
+        // uses the same compiled journal and migration digest.
+        if let Some(m) = self
+            .components
+            .values()
+            .map(|(_, o)| o.migrations())
+            .find(|m| !m.is_empty())
+        {
+            return m;
+        }
         if let Some(owner) = &self.publication {
             return owner.migrations();
         }
@@ -335,6 +401,9 @@ impl Owner for ProductOwner {
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         if !self.authorized(request) || request.protected.get("prepared").is_some() {
             return Err(Error::Denied);
+        }
+        if let Some(owner) = self.component(request) {
+            return owner.prepare(request).await;
         }
         if let Some(permit) = self.permit_for(&request.operation) {
             return permit.prepare(request).await;
@@ -355,6 +424,9 @@ impl Owner for ProductOwner {
     async fn permits(&self, request: &Invocation) -> bool {
         if !self.authorized(request) {
             return false;
+        }
+        if let Some(owner) = self.component(request) {
+            return owner.access(request).await.is_ok();
         }
         if let Some(permit) = self.permit_for(&request.operation) {
             return permit.permits(request).await;
@@ -381,6 +453,9 @@ impl Owner for ProductOwner {
     ) -> Observation {
         if !self.authorized(request) {
             return Observation::Denied;
+        }
+        if let Some(owner) = self.component(request) {
+            return owner.observe(request, mode, accepted).await;
         }
         if let Some(permit) = self.permit_for(&request.operation) {
             return permit.observe(request, mode, accepted).await;

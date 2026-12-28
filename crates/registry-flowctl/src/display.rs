@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Text output describes decisions and disclosures without dumping requests,
 //! responses or the values of mapped constants to the terminal.
+use registry_flow_core::Diagnostic;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
@@ -20,6 +21,41 @@ fn items(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
 
 fn label(value: &Value) -> &str {
     value.as_str().filter(|s| !s.is_empty()).unwrap_or("—")
+}
+
+pub(super) fn diagnostic(out: &mut impl Write, d: &Diagnostic) -> io::Result<()> {
+    write!(out, "{}", d.render_human())?;
+    // Only the decision proof supplies generated inputs and matching rule IDs.
+    let Some(witness) = &d.counterexample else {
+        return Ok(());
+    };
+    if let Some(steps) = &d.affected {
+        writeln!(
+            out,
+            "  Affects {}",
+            steps
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )?;
+    }
+    let inputs = items(&witness["inputs"])
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>();
+    if inputs.is_empty() {
+        writeln!(out, "  All inputs omitted")?;
+    } else {
+        writeln!(out, "  Fails for {}", inputs.join(", "))?;
+    }
+    if let Some(rules) = witness["rules"].as_array().filter(|v| !v.is_empty()) {
+        writeln!(
+            out,
+            "  Matches rules {}",
+            rules.iter().map(label).collect::<Vec<_>>().join(", ")
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {

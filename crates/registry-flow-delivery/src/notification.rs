@@ -216,11 +216,18 @@ impl Connection {
         struct Call {
             step: String,
             operation: String,
+            #[serde(default)]
+            settings: BTreeMap<String, Value>,
             values: Notification,
         }
         let call: Call = serde_json::from_value(call.clone()).map_err(|_| Failure::Binding)?;
         let (alias, name) = operation.split_once('.').ok_or(Failure::Binding)?;
-        if call.step != step || call.operation != operation || alias.is_empty() || step.is_empty() {
+        if !call.settings.is_empty()
+            || call.step != step
+            || call.operation != operation
+            || alias.is_empty()
+            || step.is_empty()
+        {
             return Err(Failure::Binding);
         }
         self.prepare_key(destination, name, version, key, call.values)
@@ -276,6 +283,20 @@ impl Connection {
         bearer: &BearerToken,
         mode: Mode,
     ) -> Result<Acknowledgement, Failure> {
+        self.observe(command, bearer, mode)
+            .await?
+            .ok_or(Failure::Unknown)
+    }
+
+    /// The office reports absence with a closed empty JSON object. This is
+    /// authoritative for the instant of lookup only. A delayed submission
+    /// or an expired receipt can have the same answer.
+    pub async fn observe(
+        &self,
+        command: &Prepared,
+        bearer: &BearerToken,
+        mode: Mode,
+    ) -> Result<Option<Acknowledgement>, Failure> {
         self.validate(command)?;
         if mode == Mode::Repeat && command.operation.protection != Protection::UniqueEvent {
             return Err(Failure::UnsafeRepeat);
@@ -299,8 +320,10 @@ impl Connection {
             .send()
             .await
             .map_err(|_| Failure::Unknown)?;
+        let absent = mode == Mode::Lookup && response.status() == StatusCode::NOT_FOUND;
         match response.status() {
             StatusCode::OK => (),
+            StatusCode::NOT_FOUND if absent => (),
             StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => return Err(Failure::Denied),
             StatusCode::GONE => return Err(Failure::Expired),
             StatusCode::CONFLICT => return Err(Failure::Binding),
@@ -318,6 +341,13 @@ impl Connection {
             .await
             .map_err(|_| Failure::Unknown)?;
         let value = parse_json_strict(&raw).map_err(|_| Failure::InvalidEvidence)?;
+        if absent {
+            return if value == json!({}) {
+                Ok(None)
+            } else {
+                Err(Failure::InvalidEvidence)
+            };
+        }
         let ack: Acknowledgement =
             serde_json::from_value(value).map_err(|_| Failure::InvalidEvidence)?;
         if ack.acknowledgement.is_nil()
@@ -326,6 +356,6 @@ impl Connection {
         {
             return Err(Failure::InvalidEvidence);
         }
-        Ok(ack)
+        Ok(Some(ack))
     }
 }

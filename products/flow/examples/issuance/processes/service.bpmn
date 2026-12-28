@@ -1,0 +1,212 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:issuance"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="issuance" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <userTask id="review">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="licence_renewal" version="1" office="licensing">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+          <flow:input name="currentExpiry" from="read.currentExpiry"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="review_route" gatewayDirection="Diverging"/>
+    <serviceTask id="renew">
+      <extensionElements>
+        <flow:call ref="register.action" action="renew_licence">
+          <flow:input name="licence" from="read.licence"/>
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="approval" from="review.receipt"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="review_rejected"/>
+    <endEvent id="review_superseded"/>
+    <endEvent id="review_cancelled"/>
+    <serviceTask id="confirmed">
+      <extensionElements>
+        <flow:call ref="register.issued" projection="issued">
+          <flow:input name="recordId" from="renew.licence"/>
+          <flow:input name="revision" from="renew.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="letter">
+      <extensionElements>
+        <flow:call ref="press.compose" documentType="letter" template="letter" version="2" locale="en">
+          <flow:input name="holder" from="confirmed.holder"/>
+          <flow:input name="registrationNumber" from="confirmed.registrationNumber"/>
+          <flow:input name="issuedAt" from="confirmed.issuedAt"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="licence_pdf">
+      <extensionElements>
+        <flow:call ref="press.compose" documentType="licence-pdf" template="licence-pdf" version="1" locale="en">
+          <flow:input name="holder" from="confirmed.holder"/>
+          <flow:input name="registrationNumber" from="confirmed.registrationNumber"/>
+          <flow:input name="currentExpiry" from="confirmed.currentExpiry"/>
+          <flow:input name="issuedAt" from="confirmed.issuedAt"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="letter_copy">
+      <extensionElements>
+        <flow:call ref="custody.archive" policy="renewal_letters" custodian="office">
+          <flow:input name="application" from="confirmed.mandate"/>
+          <flow:input name="content" from="letter.content"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="letter_copy_route" gatewayDirection="Diverging"/>
+    <endEvent id="letter_rejected"/>
+    <serviceTask id="licence_copy">
+      <extensionElements>
+        <flow:call ref="custody.archive" policy="current_licences" custodian="office">
+          <flow:input name="application" from="confirmed.mandate"/>
+          <flow:input name="content" from="licence_pdf.content"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="licence_copy_route" gatewayDirection="Diverging"/>
+    <endEvent id="licence_rejected"/>
+    <serviceTask id="representative">
+      <extensionElements>
+        <flow:call ref="custody.release" policy="renewal_letters" selector="representative" expiryHours="12" granteeKind="human">
+          <flow:input name="application" from="confirmed.mandate"/>
+          <flow:input name="document" from="letter_copy.document"/>
+          <flow:input name="version" from="letter_copy.version"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="applicant">
+      <extensionElements>
+        <flow:call ref="custody.release" policy="current_licences" selector="applicant" expiryHours="48" granteeKind="human">
+          <flow:input name="application" from="confirmed.mandate"/>
+          <flow:input name="document" from="licence_copy.document"/>
+          <flow:input name="version" from="licence_copy.version"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="notify">
+      <extensionElements>
+        <flow:call ref="outbox.deliver" sender="mobile" template="ready" version="1" locale="en" evidence="delivered" selector="applicant">
+          <flow:input name="application" from="confirmed.mandate"/>
+          <flow:input name="document" from="licence_copy.document"/>
+          <flow:source role="permission" step="applicant"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="notify_route" gatewayDirection="Diverging"/>
+    <endEvent id="notify_delivered">
+      <extensionElements>
+        <flow:output name="letter" from="letter_copy.document"/>
+        <flow:output name="letterVersion" from="letter_copy.version"/>
+        <flow:output name="licencePdf" from="licence_copy.document"/>
+        <flow:output name="licenceVersion" from="licence_copy.version"/>
+        <flow:output name="representativeGrant" from="representative.grant"/>
+        <flow:output name="applicantGrant" from="applicant.grant"/>
+        <flow:output name="message" from="notify.message"/>
+      </extensionElements>
+    </endEvent>
+    <endEvent id="notify_failed">
+      <extensionElements>
+        <flow:output name="letter" from="letter_copy.document"/>
+        <flow:output name="letterVersion" from="letter_copy.version"/>
+        <flow:output name="licencePdf" from="licence_copy.document"/>
+        <flow:output name="licenceVersion" from="licence_copy.version"/>
+        <flow:output name="representativeGrant" from="representative.grant"/>
+        <flow:output name="applicantGrant" from="applicant.grant"/>
+        <flow:output name="message" from="notify.message"/>
+      </extensionElements>
+    </endEvent>
+    <endEvent id="notify_delivery_expired">
+      <extensionElements>
+        <flow:output name="letter" from="letter_copy.document"/>
+        <flow:output name="letterVersion" from="letter_copy.version"/>
+        <flow:output name="licencePdf" from="licence_copy.document"/>
+        <flow:output name="licenceVersion" from="licence_copy.version"/>
+        <flow:output name="representativeGrant" from="representative.grant"/>
+        <flow:output name="applicantGrant" from="applicant.grant"/>
+        <flow:output name="message" from="notify.message"/>
+      </extensionElements>
+    </endEvent>
+    <endEvent id="notify_cancelled">
+      <extensionElements>
+        <flow:output name="letter" from="letter_copy.document"/>
+        <flow:output name="letterVersion" from="letter_copy.version"/>
+        <flow:output name="licencePdf" from="licence_copy.document"/>
+        <flow:output name="licenceVersion" from="licence_copy.version"/>
+        <flow:output name="representativeGrant" from="representative.grant"/>
+        <flow:output name="applicantGrant" from="applicant.grant"/>
+        <flow:output name="message" from="notify.message"/>
+      </extensionElements>
+    </endEvent>
+    <sequenceFlow id="path1" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="path2" sourceRef="read" targetRef="review"/>
+    <sequenceFlow id="path3" sourceRef="review" targetRef="review_route"/>
+    <sequenceFlow id="path4" sourceRef="review_route" targetRef="review_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path5" sourceRef="review_route" targetRef="review_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path6" sourceRef="review_route" targetRef="review_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path7" sourceRef="review_route" targetRef="renew">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path8" sourceRef="renew" targetRef="confirmed"/>
+    <sequenceFlow id="path9" sourceRef="confirmed" targetRef="letter"/>
+    <sequenceFlow id="path10" sourceRef="letter" targetRef="licence_pdf"/>
+    <sequenceFlow id="path11" sourceRef="licence_pdf" targetRef="letter_copy"/>
+    <sequenceFlow id="path12" sourceRef="letter_copy" targetRef="letter_copy_route"/>
+    <sequenceFlow id="path13" sourceRef="letter_copy_route" targetRef="letter_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">letter_copy.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path14" sourceRef="letter_copy_route" targetRef="licence_copy">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">letter_copy.status = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path15" sourceRef="licence_copy" targetRef="licence_copy_route"/>
+    <sequenceFlow id="path16" sourceRef="licence_copy_route" targetRef="licence_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">licence_copy.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path17" sourceRef="licence_copy_route" targetRef="representative">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">licence_copy.status = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path18" sourceRef="representative" targetRef="applicant"/>
+    <sequenceFlow id="path19" sourceRef="applicant" targetRef="notify"/>
+    <sequenceFlow id="path20" sourceRef="notify" targetRef="notify_route"/>
+    <sequenceFlow id="path21" sourceRef="notify_route" targetRef="notify_delivered">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "delivered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path22" sourceRef="notify_route" targetRef="notify_failed">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "failed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path23" sourceRef="notify_route" targetRef="notify_delivery_expired">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "delivery-expired"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path24" sourceRef="notify_route" targetRef="notify_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

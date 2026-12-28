@@ -710,6 +710,27 @@ response_wire!(ReviewTaskDraftWire => registry_casework_core::ReviewTaskDraft {
     updated_at: chrono::DateTime<chrono::Utc>,
 });
 
+response_wire!(ReviewFollowUpWire => registry_casework_core::ReviewFollowUp {
+    request_id: uuid::Uuid,
+    followup_id: uuid::Uuid,
+    question: String,
+    prompt: String,
+    optional: bool,
+    input: ResponseObject<registry_casework_core::FollowUpInput>,
+    asked_at: chrono::DateTime<chrono::Utc>,
+    replied_at: Option<chrono::DateTime<chrono::Utc>>,
+    reply: Option<ResponseObject<registry_casework_core::FollowUpReply>>,
+});
+
+response_wire!(ReviewFollowUpsWire => registry_casework_core::ReviewFollowUps {
+    items: Vec<ResponseObject<ReviewFollowUpWire>>,
+});
+
+response_wire!(ReviewSuccessorWire => registry_casework_core::ReviewSuccessor {
+    previous: ResponseObject<registry_casework_core::ReviewAnswerReference>,
+    accepted: ResponseObject<registry_casework_core::ReviewRequestAccepted>,
+});
+
 response_wire!(ReviewTaskFileWire => registry_casework_core::ReviewTaskFile {
     file: ReviewResultFileWire,
     #[serde(deserialize_with = "deserialize_string_enum")]
@@ -1321,6 +1342,8 @@ enum ReviewTaskContextDataWire {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewTaskContextWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_form: Option<registry_casework_core::SignedReviewForm>,
     task_id: uuid::Uuid,
     request_id: uuid::Uuid,
     subject: ResponseObject<SubjectBindingWire>,

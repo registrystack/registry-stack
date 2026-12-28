@@ -1606,7 +1606,14 @@ fn immediate_action_422_examples_and_schema_follow_declared_refusals() {
         ("401", &["authentication.refused"][..]),
         ("403", &["profile.not-authorized"][..]),
         ("404", &["resource.not-found"][..]),
-        ("409", &["idempotency.key-reused", "mutation.conflict"][..]),
+        (
+            "409",
+            &[
+                "action.receipt-absent",
+                "idempotency.key-reused",
+                "mutation.conflict",
+            ][..],
+        ),
         ("410", &["idempotency.expired"][..]),
         ("412", &["precondition.failed"][..]),
         ("415", &["unsupported.media-type"][..]),
@@ -4006,4 +4013,35 @@ fn action_attachment_and_promotion_changes_require_migration_review() {
             context,
         );
     }
+}
+
+#[test]
+fn owner_binding_checks_every_submitter_and_the_selected_reference() {
+    let mut value = proposal_source(&["get", "edit", "submit", "cancel"], &["item", "label"]);
+    value["actions"]["rename-item"]["execution"]["proposal"]["subject"] =
+        json!({"input":"item","field":"label"});
+    value["accessProfiles"]["operator"]["actorKind"] = json!("human");
+    value["accessProfiles"]["operator"]["permissions"]["proposals"][0]["party"] = json!("owner");
+    value["accessProfiles"]["observer"] = json!({
+        "actorKind":"service","requesterClients":["observer"],"principalClaim":"sub",
+        "requiredScopes":["observe"],
+        "permissions":{"records":[{"recordType":"item","operations":["get"],
+            "readableFields":["label"],"rowBoundaries":"unrestricted"}],
+            "proposals":[{"action":"rename-item","operations":["get"],
+            "readableInputs":["item"],"verifyOwner":{"issuer":"https://identity.example.test","principalClaim":"principal"},
+            "targets":[{"recordType":"item","rowBoundaries":"unrestricted"}]}]}
+    });
+    let _ = compile(&value);
+    for (profile, key, bad) in [
+        ("observer", "readableInputs", json!([])),
+        ("observer", "party", json!("owner")),
+        ("operator", "submitsFor", json!("anyone")),
+        ("operator", "party", json!("subject")),
+    ] {
+        let mut invalid = value.clone();
+        invalid["accessProfiles"][profile]["permissions"]["proposals"][0][key] = bad;
+        assert!(compile_diagnostics(&invalid).contains("breg.proposal.owner-binding-invalid"));
+    }
+    value["accessProfiles"]["operator"]["principalClaim"] = json!("another");
+    assert!(compile_diagnostics(&value).contains("breg.proposal.owner-binding-invalid"));
 }

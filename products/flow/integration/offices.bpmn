@@ -1,0 +1,222 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:permits"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Application submitted"/>
+  <process id="request" isExecutable="true">
+    <startEvent id="start" name="Application received">
+      <extensionElements><flow:event ref="register.application_submitted" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read" name="Read submitted application">
+      <extensionElements>
+        <flow:call ref="register.read" projection="permit_review_current">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="submitted" gatewayDirection="Diverging"/>
+    <businessRuleTask id="fee" name="Determine fee band">
+      <extensionElements>
+        <flow:decision ref="fee_band">
+          <flow:input name="level" from="read.socialLevel"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <exclusiveGateway id="rate" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="known" gatewayDirection="Converging"/>
+    <userTask id="places" name="Check the site">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="public_places" office="places" version="1">
+          <flow:input name="subject" from="read.application"/>
+          <flow:input name="venue" from="read.venue"/>
+          <flow:input name="day" from="read.day"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <boundaryEvent id="places_limit" attachedToRef="places" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P2D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <exclusiveGateway id="places_status" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="site" gatewayDirection="Diverging"/>
+    <userTask id="fire" name="Assess access and capacity">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="fire_safety" office="fire" version="1">
+          <flow:input name="subject" from="read.application"/>
+          <flow:input name="venue" from="read.venue"/>
+          <flow:input name="day" from="read.day"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <boundaryEvent id="fire_limit" attachedToRef="fire" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <exclusiveGateway id="fire_status" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="access" gatewayDirection="Diverging"/>
+    <userTask id="second" name="Request an independent second assessment">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="fire_safety" office="fire" version="1">
+          <flow:input name="subject" from="read.application"/>
+          <flow:input name="venue" from="read.venue"/>
+          <flow:input name="day" from="read.day"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <boundaryEvent id="second_limit" attachedToRef="second" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <exclusiveGateway id="second_status" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="stopped" gatewayDirection="Converging"/>
+    <exclusiveGateway id="expired" gatewayDirection="Converging"/>
+    <endEvent id="unavailable" name="Assessment unavailable"/>
+    <endEvent id="timed_out" name="Question expired"/>
+    <userTask id="review" name="Review application">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="street_event" version="2">
+          <flow:input name="subject" from="read.application"/>
+          <flow:input name="venue" from="read.venue"/>
+          <flow:input name="day" from="read.day"/>
+          <flow:input name="attendance" from="read.attendance"/>
+          <flow:input name="band" from="fee.band"/>
+          <flow:input name="site" from="places.site"/>
+          <flow:input name="access" from="fire.access"/>
+          <flow:input name="capacity" from="fire.capacity"/>
+          <flow:input name="conditions" from="fire.conditions"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <serviceTask id="issue" name="Register permit">
+      <extensionElements>
+        <flow:call ref="register.action" action="issue_permit">
+          <flow:input name="application" from="read.application"/>
+          <flow:input name="approval" from="review.receipt"/>
+          <flow:input name="band" from="fee.band"/>
+          <flow:input name="site" from="places.site"/>
+          <flow:input name="access" from="fire.access"/>
+          <flow:input name="capacity" from="fire.capacity"/>
+          <flow:input name="conditions" from="fire.conditions"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="registration" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="replaced" gatewayDirection="Converging"/>
+    <exclusiveGateway id="withdrawals" gatewayDirection="Converging"/>
+    <endEvent id="withdrawn" name="Application withdrawn"/>
+    <endEvent id="application_changed" name="Application changed"/>
+    <endEvent id="needs_information" name="Needs information"/>
+    <endEvent id="unlisted" name="No listed rate"/>
+    <endEvent id="refused" name="Refused"/>
+    <endEvent id="issued" name="Issued">
+      <extensionElements><flow:output name="permit" from="issue.permit"/></extensionElements>
+    </endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="s1" sourceRef="read" targetRef="submitted"/>
+    <sequenceFlow id="current" sourceRef="submitted" targetRef="fee">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "current"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="read_withdrawn" sourceRef="submitted" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s2" sourceRef="fee" targetRef="rate"/>
+    <sequenceFlow id="s3" sourceRef="rate" targetRef="needs_information">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "missing"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s4" sourceRef="rate" targetRef="unlisted">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "unlisted"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s5" sourceRef="rate" targetRef="known">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "lower"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s6" sourceRef="rate" targetRef="known">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "higher"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s7" sourceRef="known" targetRef="places"/>
+    <sequenceFlow id="places_done" sourceRef="places" targetRef="places_status"/>
+    <sequenceFlow id="places_timeout" sourceRef="places_limit" targetRef="expired"/>
+    <sequenceFlow id="places_answered" sourceRef="places_status" targetRef="site">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="places_unable" sourceRef="places_status" targetRef="stopped">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="places_changed" sourceRef="places_status" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="places_withdrawn" sourceRef="places_status" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="free" sourceRef="site" targetRef="fire">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.site = "free"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="occupied" sourceRef="site" targetRef="stopped">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.site = "occupied"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="fire_done" sourceRef="fire" targetRef="fire_status"/>
+    <sequenceFlow id="fire_timeout" sourceRef="fire_limit" targetRef="expired"/>
+    <sequenceFlow id="fire_answered" sourceRef="fire_status" targetRef="access">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="fire_unable" sourceRef="fire_status" targetRef="stopped">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="fire_changed" sourceRef="fire_status" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="fire_withdrawn" sourceRef="fire_status" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="clear" sourceRef="access" targetRef="second">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.access = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="blocked" sourceRef="access" targetRef="stopped">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.access = "blocked"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="second_done" sourceRef="second" targetRef="second_status"/>
+    <sequenceFlow id="second_timeout" sourceRef="second_limit" targetRef="expired"/>
+    <sequenceFlow id="second_answered" sourceRef="second_status" targetRef="review">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="second_unable" sourceRef="second_status" targetRef="stopped">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="second_changed" sourceRef="second_status" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="second_withdrawn" sourceRef="second_status" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="stop" sourceRef="stopped" targetRef="unavailable"/>
+    <sequenceFlow id="timeout" sourceRef="expired" targetRef="timed_out"/>
+    <sequenceFlow id="s9" sourceRef="review" targetRef="result"/>
+    <sequenceFlow id="s10" sourceRef="result" targetRef="issue">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s11" sourceRef="result" targetRef="refused">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_while_waiting" sourceRef="result" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="review_withdrawn" sourceRef="result" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s12" sourceRef="issue" targetRef="registration"/>
+    <sequenceFlow id="committed" sourceRef="registration" targetRef="issued">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "committed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_before_issue" sourceRef="registration" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="issue_withdrawn" sourceRef="registration" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed" sourceRef="replaced" targetRef="application_changed"/>
+    <sequenceFlow id="withdraw" sourceRef="withdrawals" targetRef="withdrawn"/>
+  </process>
+</definitions>

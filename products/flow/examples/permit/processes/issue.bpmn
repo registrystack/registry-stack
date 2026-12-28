@@ -49,6 +49,8 @@
     </serviceTask>
     <exclusiveGateway id="registration" gatewayDirection="Diverging"/>
     <exclusiveGateway id="replaced" gatewayDirection="Converging"/>
+    <exclusiveGateway id="withdrawals" gatewayDirection="Converging"/>
+    <endEvent id="withdrawn" name="Application withdrawn"/>
     <endEvent id="application_changed" name="Application changed"/>
     <endEvent id="needs_information" name="Needs information"/>
     <endEvent id="unlisted" name="No listed rate"/>
@@ -65,6 +67,9 @@
     </sequenceFlow>
     <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="replaced">
       <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="withdrawn_before_read" sourceRef="submitted" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "withdrawn"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="s2" sourceRef="fee" targetRef="rate"/>
     <sequenceFlow id="s3" sourceRef="rate" targetRef="needs_information">
@@ -90,6 +95,9 @@
     <sequenceFlow id="changed_while_waiting" sourceRef="result" targetRef="replaced">
       <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
     </sequenceFlow>
+    <sequenceFlow id="withdrawn_while_waiting" sourceRef="result" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
     <sequenceFlow id="s12" sourceRef="issue" targetRef="registration"/>
     <sequenceFlow id="committed" sourceRef="registration" targetRef="issued">
       <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "committed"</conditionExpression>
@@ -97,6 +105,10 @@
     <sequenceFlow id="changed_before_issue" sourceRef="registration" targetRef="replaced">
       <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "superseded"</conditionExpression>
     </sequenceFlow>
+    <sequenceFlow id="withdrawn_before_issue" sourceRef="registration" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
     <sequenceFlow id="changed" sourceRef="replaced" targetRef="application_changed"/>
+    <sequenceFlow id="withdraw" sourceRef="withdrawals" targetRef="withdrawn"/>
   </process>
 </definitions>

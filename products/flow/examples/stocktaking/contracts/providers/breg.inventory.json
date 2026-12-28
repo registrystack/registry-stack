@@ -1,0 +1,804 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "version": "1",
+  "capabilityVersion": 2,
+  "provider": "breg.inventory",
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "recordId": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          }
+        },
+        "outputs": {
+          "serial": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64
+          },
+          "label": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64,
+            "publish": true
+          },
+          "quantity": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "slot": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "current"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "slot"
+        },
+        "origins": {
+          "recordId": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "first"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "recordId": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "outputs": {
+          "serial": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64
+          },
+          "label": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64,
+            "publish": true
+          },
+          "quantity": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "slot": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "historical"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "historic"
+        },
+        "origins": {
+          "recordId": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "first"
+          },
+          "version": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "historic"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "fromSlot": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          },
+          "intoSlot": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          }
+        },
+        "outputs": {
+          "slots": {
+            "type": "collection",
+            "basis": "confirmed",
+            "maximumItems": 4,
+            "maximumBytes": 32768,
+            "identity": "slot",
+            "items": {
+              "serial": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "label": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "quantity": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "slot": {
+                "type": "reference",
+                "basis": "confirmed",
+                "resource": {
+                  "source": "breg.inventory",
+                  "kind": "record",
+                  "name": "slot"
+                }
+              },
+              "version": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "pair"
+        },
+        "origins": {
+          "fromSlot": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "first"
+          },
+          "intoSlot": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "other"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "aisle": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "aisle"
+            }
+          }
+        },
+        "outputs": {
+          "slots": {
+            "type": "collection",
+            "basis": "confirmed",
+            "maximumItems": 4,
+            "maximumBytes": 32768,
+            "identity": "slot",
+            "items": {
+              "serial": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "label": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "quantity": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "slot": {
+                "type": "reference",
+                "basis": "confirmed",
+                "resource": {
+                  "source": "breg.inventory",
+                  "kind": "record",
+                  "name": "slot"
+                }
+              },
+              "version": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "linked"
+        },
+        "origins": {
+          "aisle": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "aisle"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {},
+        "outputs": {
+          "slots": {
+            "type": "collection",
+            "basis": "confirmed",
+            "maximumItems": 4,
+            "maximumBytes": 32768,
+            "identity": "slot",
+            "items": {
+              "serial": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "label": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "quantity": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "slot": {
+                "type": "reference",
+                "basis": "confirmed",
+                "resource": {
+                  "source": "breg.inventory",
+                  "kind": "record",
+                  "name": "slot"
+                }
+              },
+              "version": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "snapshot"
+        },
+        "origins": {},
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "label": {
+            "type": "string",
+            "maximumLength": 64
+          }
+        },
+        "outputs": {
+          "slots": {
+            "type": "collection",
+            "basis": "confirmed",
+            "maximumItems": 4,
+            "maximumBytes": 32768,
+            "identity": "slot",
+            "items": {
+              "serial": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "label": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              },
+              "quantity": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "slot": {
+                "type": "reference",
+                "basis": "confirmed",
+                "resource": {
+                  "source": "breg.inventory",
+                  "kind": "record",
+                  "name": "slot"
+                }
+              },
+              "version": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "search"
+        },
+        "origins": {
+          "label": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "label"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "detail": [
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "proposal",
+              "name": "suggest"
+            }
+          },
+          "observed": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "outputs": {
+          "proposal": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "proposal",
+              "name": "suggest"
+            }
+          },
+          "submission": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "version": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "state": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "submitted"
+            ]
+          },
+          "suggested": {
+            "type": "string",
+            "basis": "proposed",
+            "maximumLength": 64
+          },
+          "requestedSlot": {
+            "type": "reference",
+            "basis": "proposed",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "proposal"
+        },
+        "origins": {
+          "proposalId": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "proposal"
+          },
+          "observed": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "observed"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "proposal",
+              "name": "suggest"
+            }
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "outputs": {
+          "proposal": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "proposal",
+              "name": "suggest"
+            }
+          },
+          "submission": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "latest": {
+            "type": "boolean",
+            "basis": "confirmed",
+            "publish": true
+          },
+          "frozen": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "retained"
+        },
+        "origins": {
+          "proposalId": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "proposal"
+          },
+          "version": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "submission"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "related": [
+      {
+        "activity": "read-record",
+        "recipient": "inventory",
+        "purpose": "stocktaking",
+        "inputs": {
+          "slot": {
+            "type": "reference",
+            "resource": {
+              "source": "breg.inventory",
+              "kind": "record",
+              "name": "slot"
+            }
+          }
+        },
+        "outputs": {
+          "proposals": {
+            "type": "collection",
+            "basis": "confirmed",
+            "maximumItems": 4,
+            "maximumBytes": 32768,
+            "identity": "proposal",
+            "items": {
+              "proposal": {
+                "type": "reference",
+                "basis": "confirmed",
+                "resource": {
+                  "source": "breg.inventory",
+                  "kind": "proposal",
+                  "name": "suggest"
+                }
+              },
+              "submission": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "version": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "state": {
+                "type": "code",
+                "basis": "confirmed",
+                "codes": [
+                  "submitted"
+                ]
+              }
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "related"
+        },
+        "origins": {
+          "slot": {
+            "group": "order",
+            "start": true,
+            "trigger": {
+              "provider": "service.stocktaking",
+              "request": "count",
+              "version": "1"
+            },
+            "field": "first"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

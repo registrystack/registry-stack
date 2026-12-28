@@ -1,0 +1,20 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+capabilityVersion: 2
+project:
+  id: stocktaking
+  version: '1'
+processes:
+  count:
+    file: processes/count.bpmn
+    callers:
+      machine:
+        roles:
+        - counter-intake
+    asService:
+      role: inventory-worker
+      products:
+      - register
+connections:
+  intake: service.stocktaking
+  register: breg.inventory

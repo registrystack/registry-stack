@@ -140,6 +140,13 @@
       "const": "id.registrystack.org/formats/flow/project/v1alpha1",
       "type": "string"
     },
+    "capabilityVersion": {
+      "description": "Omit for the original scalar capability set.",
+      "format": "uint32",
+      "maximum": 2,
+      "minimum": 2,
+      "type": "integer"
+    },
     "connections": {
       "additionalProperties": false,
       "default": {},

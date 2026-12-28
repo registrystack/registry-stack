@@ -155,7 +155,7 @@ class Capture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None):
+def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate=None):
     from projects import project, read
 
     if not __debug__:
@@ -192,10 +192,21 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None):
             else:
                 loopback(hook_origin)
                 source = project(root, variant, hook_origin, bin_dir)
+            if candidate is not None:
+                from licensing import stage_definitions
+                stage_definitions(candidate / "owners", source)
+            custody = None
+            if variant == "renewal-files":
+                import signed_runs
+                custody = resources.enter_context(signed_runs.launch(root, source, bin_dir, pg))
             env.update(resources.enter_context(database(root, pg, test_clock=test_clock)))
             try:
                 owners = Owners(source, bin_dir, env)
                 owners.events = events
+                if custody:
+                    origin, staff = custody
+                    owners.origins["casework"] = origin
+                    owners.roles.update(staff)
                 yield owners
             finally:
                 for run in PLATFORM["live_runs"](state):

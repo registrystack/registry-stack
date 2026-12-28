@@ -440,6 +440,8 @@ invariants:
       retention.receiptRetentionDays; after that the key stays spent and a
       replay under it answers idempotency.expired. The row holds only the key
       and request digests and the resource id, so it is never pruned.
+      Receipt reads use this same authorization and key lock. An absent key
+      returns no resource and never reaches the creation transaction's writes.
     refusal: >-
       Answer 409 idempotency.key-reused for another body under a held key and
       410 idempotency.expired after the key lapses, reserving nothing in either

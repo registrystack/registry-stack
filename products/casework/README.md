@@ -202,7 +202,7 @@ that requires Rebase and fresh Review.
 Human reviewers read `GET /v1/review-tasks`, then claim, assign, delegate,
 release, draft privately, or decide a task under its current revision. Send
 `If-Match` and `Idempotency-Key` on the documented mutations. The decision
-vocabulary belongs to the policy: `approve`, `reject`, `changes-requested`,
+vocabulary includes `approve`, `approve-form`, `reject`, `changes-requested`,
 or `answer`, each naming one of the policy's declared outcomes, with a reason
 or structured result when the selected outcome requires them. An approval
 names an outcome too; one without it is refused at `$.outcome`, and the
@@ -211,11 +211,16 @@ outcomes. Each outcome declares `publicReason: required`, `optional` or
 `none`: a public reason of at most 2000 UTF-8 bytes reaches the producer on
 the ReviewResult, while the private `reason` stays in the accountability
 record and the audit journal records only that a public reason was given.
-An approval carries no private `reason`: only `outcome` and `publicReason`. A
+An approval carries no private `reason`. Ordinary `approve` keeps its
+outcome and optional public reason. Use [signed forms](signed-forms.md) for a
+decision that requires all signers to agree on fields and files. A
 member the request type does not declare, such as `reason` on an approval, is
 refused with 422 `request.unprocessable`, and the
 `Registry-Casework-Validation-Path` header names it (`$.decision.reason`) with
 reason `schema-mismatch`; the submitted value is never echoed.
+For a supplementary question, an applicant upload or an explicit
+successor to a settled result, see [office exchanges](office-exchanges.md).
+
 Stage thresholds count independent
 eligible reviewers. Every approval in one stage names the same outcome: one
 naming another outcome than the stage already chose is refused at
@@ -252,7 +257,13 @@ returned the same producer's latest round for that subject and policy, only if
 that round settled changes-requested. A later approved, rejected, cancelled or
 still-open round starts at the first stage. When a request names `work`, only
 rounds of the same procedure and step count, and only those are closed by a
-new request. Casework reads the stage of the settling decision. Casework resumes
+new request. Casework checks every retained sibling under the subject lock.
+Use a higher round only with the same revision and subject digest. For a
+changed filing, send an increasing positive decimal revision without leading
+zeros, up to 18446744073709551615. A late, conflicting or incomparable
+replacement fails without closing work. Repeating the exact original
+submission recovers its existing acceptance while the receipt is retained.
+Casework reads the stage of the settling decision. Casework resumes
 within the earlier request's result retention, and starts later resubmissions
 at the first stage. Any revision of the policy also starts at the first stage. Casework resumes
 only when every input the producer names in `changedInputs` is in the policy's

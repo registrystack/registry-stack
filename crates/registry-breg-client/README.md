@@ -320,6 +320,23 @@ that application can never occur.
 well-formed reason, so a register can add one. Treat a reason you do not know
 as blocked, never as a decision.
 
+Use `read_proposal_submission_by_id(&get, action, id, version)` to read one
+retained submission directly under a current direct Get grant. It checks the
+Action, Proposal UUID and positive submission version. The returned `current`
+flag describes that exact submission. Never substitute the live Proposal for
+an expired or withheld submission.
+
+For a service that must verify a direct human owner, opt in with `verifyOwner`
+on its BReg Proposal Get permission. Check the advertised
+`owner_binding_digest()` against the approved issuer, principal claim, input,
+Record type and field. Require the same digest and a positive target revision
+from `verified_owner()` on the submitted Proposal. BReg withholds this proof
+on a mismatch. Read the referenced Record under a separate authorized Get at
+that exact revision. For human identity, require the caller-filtered
+`trusted_filing_digests()` to include the approved system-field tuple and
+check the returned issuer and principal claim. Use the Proposal's own
+`first_submitted_at()`, submission version and effect digest for the filing.
+
 When the selected profile also holds the supplemental
 `get-application-actor` Proposal operation, Proposal Get and
 `read_proposal_submission` include `appliedBy`, the stored keyed actor
@@ -434,6 +451,13 @@ If a first write would now be too late, use
 Action without attachments. This checks the original inputs and key and makes
 one receipt request, also for a command from a listed register. It never invokes the Action. A missing receipt leaves
 the outcome unresolved. Keep the attempt for reconciliation.
+
+Use `observe_action_receipt(&binding, &prepared, &inputs, &key)` when the
+caller needs to distinguish an absent receipt from an ambiguous failure. Only
+`409 action.receipt-absent` proves that BReg held no receipt at observation
+time. An in-flight command may still commit. Retry only when permitted, under
+the original key and with the exact prepared bytes. Preserve the attempt for
+reconciliation after a denial, expiry or unknown outcome.
 
 These APIs do not authenticate saved evidence or bind a token provider to a
 principal. The application must protect its state and bind attempts to its exact

@@ -2,6 +2,7 @@
 //! The receipt, complete original submission and terminal result travel only
 //! through the worker's protected evidence channel.
 use super::call::require;
+use super::register::Change;
 use super::*;
 use registry_review_protocol::{
     submission_digest, timed_submission_digest, ContentDigest, ReviewAcceptance,
@@ -126,15 +127,15 @@ impl Round {
     pub fn terminal<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
         &self,
         result: ReviewResult<S>,
-        replacement: Option<Value>,
+        change: Option<Change>,
     ) -> Result<Observation> {
-        self.terminal_for(result, replacement, None)
+        self.terminal_for(result, change, None)
     }
 
     pub fn terminal_for<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
         &self,
         result: ReviewResult<S>,
-        replacement: Option<Value>,
+        change: Option<Change>,
         answer: Option<&AnswerPin>,
     ) -> Result<Observation> {
         self.check_result(&result)?;
@@ -147,16 +148,10 @@ impl Round {
                 expired_at: result.completed_at,
             });
         };
-        let output = match (status, result.outcome.as_deref()) {
-            (ReviewResultStatus::Answered, outcome) => {
-                let mut output = answer
-                    .ok_or(Error::Invalid)?
-                    .project(outcome, result.result.as_ref())?;
-                if let Some(correlation) = &self.correlation {
-                    output["subject"] = json!(correlation);
-                }
-                output
-            }
+        let mut output = match (status, result.outcome.as_deref()) {
+            (ReviewResultStatus::Answered, outcome) => answer
+                .ok_or(Error::Invalid)?
+                .project(outcome, result.result.as_ref())?,
             (ReviewResultStatus::Approved, Some("approved")) if answer.is_none() => {
                 json!({"status":"approved","completedAt":result.completed_at,"receipt":result.result_id})
             }
@@ -167,14 +162,24 @@ impl Round {
                 json!({"status":"rejected","completedAt":result.completed_at,"publicReason":reason})
             }
             (ReviewResultStatus::Superseded, None) => json!({"status":"superseded"}),
-            (ReviewResultStatus::Cancelled, None) if replacement.is_some() => {
-                json!({"status":"superseded"})
+            (ReviewResultStatus::Cancelled, None) => {
+                json!({"status":change.as_ref().ok_or(Error::Invalid)?.status()})
             }
             _ => return Err(Error::Invalid),
         };
+        if let Some(correlation) = &self.correlation {
+            require(answer.is_some())?;
+            output["subject"] = json!(correlation);
+        }
+        let mut evidence = json!({"round":self,"result":result,"replacement":null});
+        match change {
+            Some(Change::Superseded(proof)) => evidence["replacement"] = proof,
+            Some(Change::Withdrawn(proof)) => evidence["withdrawal"] = proof,
+            None => {}
+        }
         Ok(Observation::Confirmed {
             output,
-            evidence: json!({"round":self,"result":result,"replacement":replacement}),
+            evidence,
             completed_at: Some(result.completed_at),
         })
     }

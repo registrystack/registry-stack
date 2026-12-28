@@ -58,15 +58,26 @@ impl Receiver {
 
 #[async_trait]
 impl Owner for Receiver {
+    async fn access(&self, request: &Invocation) -> Result<()> {
+        if scenario(request) == "outage" {
+            return Err(Error::Unavailable);
+        }
+        if self.permits(request).await {
+            Ok(())
+        } else {
+            Err(Error::Denied)
+        }
+    }
     async fn permits(&self, r: &Invocation) -> bool {
         if r.step == "issue" && scenario(r) == "before" {
             self.pause().await;
         }
         // Stop after the owner has committed and both the original
-        // response and the first receipt reply were lost. The next
-        // dispatch is still only a candidate, not yet authorized.
+        // response and the first receipt reply were lost. An unsuccessful
+        // receipt lookup must never be treated as proof of absence.
         if r.step == "issue" && scenario(r) == "ambiguous"
-            && self.1.query_opt("SELECT 1 FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='retryable'", &[&r.operation_key]).await.unwrap().is_some()
+            && self.0.lock().unwrap().lookups.contains(&r.operation_key)
+            && self.1.query_opt("SELECT 1 FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='unknown'", &[&r.operation_key]).await.unwrap().is_some()
         {
             self.pause().await;
         }
@@ -104,6 +115,23 @@ impl Owner for Receiver {
     ) -> Observation {
         let case = scenario(r);
         if r.step == "issue" {
+            if case == "not-sent" {
+                let first = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .lookups
+                    .iter()
+                    .all(|k| k != &r.operation_key);
+                if first && mode == Mode::Lookup {
+                    self.0.lock().unwrap().lookups.push(r.operation_key.clone());
+                    return Observation::NoReceipt;
+                }
+                if first && mode == Mode::Dispatch {
+                    self.0.lock().unwrap().writes.push(r.operation_key.clone());
+                    return Observation::Unknown;
+                }
+            }
             if mode == Mode::Dispatch {
                 if case == "after" {
                     self.pause().await
@@ -457,20 +485,21 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .await,
         Err(Error::Incompatible)
     ));
-    db.activate(
-        p,
-        &p.binding_revision().unwrap(),
-        "fixture",
-        Some(active),
-        "operator",
-    )
-    .await
-    .unwrap();
+    let revision = p.binding_revision().unwrap();
+    assert!(matches!(
+        db.activate(p, &revision, "fixture", Some(active), "operator")
+            .await,
+        Err(Error::Incompatible)
+    ));
+    let priors: Vec<Arc<dyn Plan>> = vec![first];
+    db.activate_with_priors(p, &revision, "fixture", Some(active), "operator", &priors)
+        .await
+        .unwrap();
     assert!(Flow::open(
         db.clone(),
         "wrong",
         next.clone(),
-        vec![first.clone()],
+        priors.clone(),
         receiver.clone(),
         journal.clone(),
         keys.clone()
@@ -488,17 +517,9 @@ async fn durable_admission_wait_recovery_and_finalization() {
     )
     .await
     .is_err());
-    let flow = Flow::open(
-        db,
-        "fixture",
-        next,
-        vec![first],
-        receiver.clone(),
-        journal,
-        keys,
-    )
-    .await
-    .unwrap();
+    let flow = Flow::open(db, "fixture", next, priors, receiver.clone(), journal, keys)
+        .await
+        .unwrap();
     assert_eq!(
         flow.admit(&user, "replacement", "one", input.clone(), Some(&reference))
             .await
@@ -710,6 +731,42 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .as_deref(),
         Some("issued")
     );
+    // A verified absence, unlike a lost lookup, permits the identical
+    // prepared write within a durable business-key owner's budget.
+    let absent = flow
+        .admit(
+            &user,
+            "replacement",
+            "not-sent",
+            submission("not-sent"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait(&flow, &engine, absent.run, "completed")
+            .await
+            .outcome
+            .as_deref(),
+        Some("issued")
+    );
+    let row = inspect.query_one("SELECT attempts,e.operation_key FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id, operation_key) WHERE run_id=$1 AND step='issue'", &[&absent.run]).await.unwrap();
+    assert_eq!(row.get::<_, i16>(0), 2);
+    let key = row.get::<_, String>(1);
+    {
+        let f = receiver.0.lock().unwrap();
+        assert_eq!(f.writes.iter().filter(|k| **k == key).count(), 2);
+        assert_eq!(f.lookups.iter().filter(|k| **k == key).count(), 2);
+        assert_eq!(f.preparations.iter().filter(|k| **k == key).count(), 1);
+    }
+
+    let outage = flow
+        .admit(&user, "replacement", "outage", submission("outage"), None)
+        .await
+        .unwrap();
+    let blocked = wait(&flow, &engine, outage.run, "blocked").await;
+    assert_eq!(blocked.reason.as_deref(), Some("owner-unavailable"));
+
     let ambiguous = flow
         .admit(
             &user,

@@ -997,6 +997,22 @@
         "result": {
           "$ref": "#/$defs/LocalId"
         },
+        "resultFields": {
+          "description": "Required Action inputs that must equal values of the same public name\nin the authenticated approval result. Omit for an ordinary approval.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "resultFiles": {
+          "description": "Restricted string inputs holding canonical file facts of the same\npublic name in the approved result, either a single file or a list.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "subjectFields": {
           "items": {
             "$ref": "#/$defs/LocalId"

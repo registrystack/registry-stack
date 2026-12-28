@@ -47,8 +47,15 @@ pub enum HookField {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HookSubject {
+    /// Compatibility with installed v1 hooks and their archived producer proof.
     Record,
-    Proposal { action_id: String },
+    /// V2 reads predecessor evidence only from this operator-selected field.
+    BoundRecord {
+        predecessor: Option<String>,
+    },
+    Proposal {
+        action_id: String,
+    },
 }
 
 #[derive(serde::Serialize)]
@@ -74,7 +81,31 @@ pub struct Event {
 
 // Called only after the exact source, event type, schema, subject and
 // delivery have been verified. Other record events may reuse the field name.
-fn submission_predecessor(e: &registry_platform_hooks::HookEnvelope) -> Result<Predecessor> {
+fn submission_predecessor(
+    source: &HookSource,
+    e: &registry_platform_hooks::HookEnvelope,
+) -> Result<Predecessor> {
+    match &source.subject {
+        HookSubject::Proposal { .. } => return Ok(Predecessor::Absent),
+        HookSubject::BoundRecord { predecessor } => {
+            if e.data["recordType"] != source.object_type
+                || e.data["revision"].as_i64() != Some(e.subject.revision())
+            {
+                return Err(Error::Invalid);
+            }
+            return match predecessor {
+                Some(field) if e.data["trigger"] == "patched" => predecessor_field(e, field),
+                Some(_) => Err(Error::Invalid),
+                None => Ok(Predecessor::Absent),
+            };
+        }
+        HookSubject::Record => {}
+    }
+    legacy_predecessor(e)
+}
+
+// Changing the proof for an existing delivery invalidates its replay digest.
+fn legacy_predecessor(e: &registry_platform_hooks::HookEnvelope) -> Result<Predecessor> {
     // The schema fingerprint fixes the field type, nullability, trigger
     // and exact projection. A different contract needs its own validation.
     const SCHEMA: &str = concat!(
@@ -94,14 +125,18 @@ fn submission_predecessor(e: &registry_platform_hooks::HookEnvelope) -> Result<P
     {
         return Err(Error::Invalid);
     }
+    predecessor_field(e, "replaces-revision")
+}
+
+fn predecessor_field(
+    e: &registry_platform_hooks::HookEnvelope,
+    field: &str,
+) -> Result<Predecessor> {
+    let revision = e.subject.revision();
     let Some(values) = e.data.get("values") else {
         return Ok(Predecessor::Absent);
     };
-    match values
-        .as_object()
-        .ok_or(Error::Invalid)?
-        .get("replaces-revision")
-    {
+    match values.as_object().ok_or(Error::Invalid)?.get(field) {
         None => Ok(Predecessor::Absent),
         Some(Value::Null) => Ok(Predecessor::FirstSubmission),
         Some(value) => value
@@ -132,7 +167,10 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         || e.dataschema != source.schema
         || source.object_type.is_empty()
         || !match (&source.subject, &e.subject) {
-            (HookSubject::Record, EventSubject::Record { .. }) => true,
+            (
+                HookSubject::Record | HookSubject::BoundRecord { .. },
+                EventSubject::Record { .. },
+            ) => true,
             (
                 HookSubject::Proposal { action_id },
                 EventSubject::Proposal {
@@ -161,7 +199,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
     {
         return Err(Error::Denied);
     }
-    let predecessor = submission_predecessor(&e)?;
+    let predecessor = submission_predecessor(source, &e)?;
     let mut input = json!({});
     for (name, selection) in &source.projection {
         input[name] = match selection {
@@ -196,7 +234,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
             digest: model::digest(&decode(body)?)?,
             action_id: match &source.subject {
                 HookSubject::Proposal { action_id } => Some(action_id.clone()),
-                HookSubject::Record => None,
+                HookSubject::Record | HookSubject::BoundRecord { .. } => None,
             },
         },
         reference,

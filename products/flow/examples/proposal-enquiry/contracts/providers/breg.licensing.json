@@ -1,0 +1,512 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "version": "1",
+  "capabilityVersion": 2,
+  "provider": "breg.licensing",
+  "events": {
+    "submitted": {
+      "version": "1",
+      "fields": {
+        "proposalId": {
+          "type": "reference",
+          "basis": "confirmed",
+          "resource": {
+            "source": "breg.licensing",
+            "kind": "proposal",
+            "name": "renew"
+          }
+        },
+        "revision": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "submissionVersion": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    }
+  },
+  "operations": {
+    "detail": [
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "enquiry",
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "proposal",
+              "name": "renew"
+            }
+          },
+          "observed": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "expected": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "outputs": {
+          "proposal": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "proposal",
+              "name": "renew"
+            }
+          },
+          "submissionVersion": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "proposalRevision": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "state": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "submitted"
+            ]
+          },
+          "newExpiry": {
+            "type": "date",
+            "basis": "proposed"
+          },
+          "requestedLicence": {
+            "type": "reference",
+            "basis": "proposed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "licence"
+            }
+          },
+          "target": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "licence"
+            }
+          },
+          "targetRevision": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "subject": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "initiator": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "current"
+        },
+        "origins": {
+          "proposalId": {
+            "group": "event",
+            "start": true,
+            "trigger": {
+              "provider": "breg.licensing",
+              "event": "submitted",
+              "version": "1"
+            },
+            "field": "proposalId"
+          },
+          "observed": {
+            "group": "event",
+            "start": true,
+            "trigger": {
+              "provider": "breg.licensing",
+              "event": "submitted",
+              "version": "1"
+            },
+            "field": "revision"
+          },
+          "expected": {
+            "group": "event",
+            "start": true,
+            "trigger": {
+              "provider": "breg.licensing",
+              "event": "submitted",
+              "version": "1"
+            },
+            "field": "submissionVersion"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "enquiry",
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "proposal",
+              "name": "renew"
+            }
+          },
+          "expected": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 4294967295
+          }
+        },
+        "outputs": {
+          "proposal": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "proposal",
+              "name": "renew"
+            }
+          },
+          "submissionVersion": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "latest": {
+            "type": "boolean",
+            "basis": "confirmed"
+          },
+          "frozen": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "retained"
+        },
+        "origins": {
+          "proposalId": {
+            "group": "filing",
+            "provider": "breg.licensing",
+            "operation": "detail",
+            "settings": {
+              "projection": "current"
+            },
+            "field": "proposal"
+          },
+          "expected": {
+            "group": "filing",
+            "provider": "breg.licensing",
+            "operation": "detail",
+            "settings": {
+              "projection": "current"
+            },
+            "field": "submissionVersion"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "read": [
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "enquiry",
+        "inputs": {
+          "recordId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "licence"
+            }
+          },
+          "observed": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "outputs": {
+          "licence": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "licence"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "business": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "business"
+            }
+          },
+          "registrationNumber": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64
+          },
+          "currentExpiry": {
+            "type": "date",
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "licence"
+        },
+        "origins": {
+          "recordId": {
+            "group": "filing",
+            "provider": "breg.licensing",
+            "operation": "detail",
+            "settings": {
+              "projection": "current"
+            },
+            "field": "target"
+          },
+          "observed": {
+            "group": "filing",
+            "provider": "breg.licensing",
+            "operation": "detail",
+            "settings": {
+              "projection": "current"
+            },
+            "field": "targetRevision"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "enquiry",
+        "inputs": {
+          "recordId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "business"
+            }
+          }
+        },
+        "outputs": {
+          "business": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "business"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "basis": "confirmed",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "businessName": {
+            "type": "string",
+            "basis": "confirmed",
+            "maximumLength": 64
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "business"
+        },
+        "origins": {
+          "recordId": {
+            "group": "licence",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {
+              "projection": "licence"
+            },
+            "field": "business"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "enquiry",
+        "inputs": {
+          "licence": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {
+              "source": "breg.licensing",
+              "kind": "record",
+              "name": "licence"
+            }
+          }
+        },
+        "outputs": {
+          "inspections": {
+            "type": "collection",
+            "basis": "confirmed",
+            "maximumItems": 3,
+            "maximumBytes": 32768,
+            "identity": "inspection",
+            "items": {
+              "inspection": {
+                "type": "reference",
+                "basis": "confirmed",
+                "resource": {
+                  "source": "breg.licensing",
+                  "kind": "record",
+                  "name": "inspection"
+                }
+              },
+              "revision": {
+                "type": "integer",
+                "basis": "confirmed",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "date": {
+                "type": "date",
+                "basis": "confirmed"
+              },
+              "note": {
+                "type": "string",
+                "basis": "confirmed",
+                "maximumLength": 64
+              }
+            }
+          },
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "loaded"
+            ]
+          }
+        },
+        "settings": {
+          "projection": "linked"
+        },
+        "origins": {
+          "licence": {
+            "group": "licence",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {
+              "projection": "licence"
+            },
+            "field": "licence"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 3,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

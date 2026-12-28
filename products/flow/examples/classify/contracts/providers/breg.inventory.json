@@ -1,0 +1,35 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "capabilityVersion": 2,
+  "provider": "breg.inventory",
+  "version": "1",
+  "events": {
+    "list_ready": {
+      "version": "1",
+      "fields": {
+        "visits": {
+          "type": "collection",
+          "items": {
+            "id": {
+              "type": "reference",
+              "basis": "confirmed"
+            },
+            "finding": {
+              "type": "code",
+              "codes": [
+                "clear",
+                "blocked"
+              ],
+              "basis": "confirmed"
+            }
+          },
+          "identity": "id",
+          "maximumItems": 100,
+          "maximumBytes": 65536,
+          "basis": "confirmed"
+        }
+      }
+    }
+  }
+}

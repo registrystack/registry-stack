@@ -16,6 +16,8 @@ use crate::contract::{
 use crate::diagnostics::Diagnostic;
 use crate::logical_names::{default_api_name, reserved_logical_name, valid_api_name};
 mod approval;
+#[cfg(feature = "runtime")]
+pub(crate) use approval::trusted_filing_digests;
 mod commit_evidence;
 use crate::model::{
     ActionRouteKind, CompiledAction, CompiledActionAccessEntry, CompiledActionAttachment,
@@ -3612,6 +3614,86 @@ fn validate_party_grant(
     }
 }
 
+/// Admission is closed over all possible writers. Never infer a human filing
+/// from the observer's rights or a subject value proposed by a caller.
+fn owner_binding_allowed(
+    action: &ActionSource,
+    profiles: &[ProjectAccessProfileSource],
+    permissions: &[crate::model::CompiledProposalPermission],
+    reader: &crate::model::CompiledProposalPermission,
+    binding: &crate::contract::ProposalOwnerVerificationSource,
+    subject: Option<&crate::contract::ProposalSubjectSource>,
+) -> bool {
+    use crate::contract::{ActionPlanSource, ActorKindSource, ProposalOperation, ProposalParty};
+    let Some(crate::contract::ProposalSubjectSource {
+        input,
+        field: Some(field),
+    }) = subject
+    else {
+        return false;
+    };
+    let Some(FieldTypeSource::Reference { target, .. }) = action
+        .inputs
+        .iter()
+        .find(|f| f.id == *input && f.required)
+        .map(|f| &f.field_type)
+    else {
+        return false;
+    };
+    let claim = binding.principal_claim.as_str();
+    let mut submitters = permissions
+        .iter()
+        .filter(|p| p.operations.contains(&ProposalOperation::Submit))
+        .peekable();
+    binding.issuer.is_https()
+        && reader.actor_kind == Some(ActorKindSource::Service)
+        && reader.party.is_none()
+        && reader.acting_for.is_none()
+        && reader.task_grant.is_none()
+        && reader.operations.len() == 1
+        && reader.operations.contains(&ProposalOperation::Get)
+        && reader.readable_inputs.contains(input)
+        && matches!(&action.plan,ActionPlanSource::Fixed{effects} if effects.iter().any(|e|
+            e.operation == Operation::Patch && e.target.from_field.as_ref() == Some(input)))
+        && profiles.iter().any(|p| {
+            p.id == reader.profile_id
+                && p.permissions.entities.iter().any(|r| {
+                    r.entity == *target
+                        && r.operations.contains(&Operation::Get)
+                        && r.acting_for.is_none()
+                        && r.readable_fields.contains(field)
+                        && r.require_consent.is_empty()
+                        && r.membership_row_boundaries.is_empty()
+                        && reader.targets.iter().any(|a| {
+                            a.entity_id == *target
+                                && a.row_boundaries == r.row_boundaries
+                                && a.membership_boundaries.is_empty()
+                        })
+                })
+        })
+        && submitters.peek().is_some()
+        && submitters.all(|p| {
+            p.party == Some(ProposalParty::Owner)
+                && p.actor_kind == Some(ActorKindSource::Human)
+                && p.acting_for.is_none()
+                && p.task_grant.is_none()
+                && !p.submits_for_anyone
+                && p.principal_claim.as_deref() == Some(claim)
+        })
+        && profiles.iter().all(|p| {
+            p.permissions
+                .actions
+                .iter()
+                .filter(|a| a.action == action.id && a.operations.contains(&Operation::Start))
+                .all(|a| {
+                    p.actor_kind == Some(ActorKindSource::Human)
+                        && p.principal_claim == claim
+                        && a.acting_for.is_none()
+                        && p.task_grant.is_none()
+                })
+        })
+}
+
 fn compile_execution(
     action: &ActionSource,
     entities: &BTreeMap<String, CompiledEntity>,
@@ -4277,6 +4359,7 @@ fn compile_execution(
             }
             permissions.push(CompiledProposalPermission {
                 profile_id: profile.id.clone(),
+                verify_owner: grant.verify_owner.clone(),
                 acting_for: grant.acting_for.clone(),
                 review_authority: grant.review_authority.clone(),
                 readable_review_progress: grant.readable_review_progress,
@@ -4314,6 +4397,22 @@ fn compile_execution(
         }
     }
     validate_single_default_proposal_grants(&action.id, &permissions, errors);
+    for reader in &permissions {
+        if let Some(binding) = &reader.verify_owner {
+            if !owner_binding_allowed(
+                action,
+                profiles,
+                &permissions,
+                reader,
+                binding,
+                subject.as_ref(),
+            ) {
+                errors.push(Diagnostic::error("breg.proposal.owner-binding-invalid",
+                    format!("accessProfiles[id={}].permissions.proposals[action={}].verifyOwner",reader.profile_id,action.id),
+                    "Verify owner requires a direct service Get of the readable subject reference and its field, only human owners submitting for themselves under the named principal claim, and a fixed patch of the referenced Record."));
+            }
+        }
+    }
     if let Some(context) = &proposal.review_context {
         validate_id(
             &context.id,

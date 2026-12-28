@@ -1,6 +1,6 @@
-//! The one file a review result may name, and a later case may show.
+//! Exact files a review result may name and a later case may show.
 //!
-//! A policy author marks one property of `resultSchema` with
+//! A policy author marks a property or a bounded array item of `resultSchema` with
 //! [`RESULT_FILE_KEYWORD`]. The result then carries a reference to one exact
 //! version in a document store, never the bytes. The same keyword in
 //! `displaySchema` marks the property in which a producer shows a reviewer
@@ -15,9 +15,28 @@ use uuid::Uuid;
 /// The JSON Schema keyword that marks the property holding the file.
 pub const RESULT_FILE_KEYWORD: &str = "x-registry-file";
 /// The most bytes a policy may accept in one file.
+pub const MAXIMUM_RESULT_FILES: u32 = 16;
 pub const MAXIMUM_RESULT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAXIMUM_RESULT_FILE_MEDIA_TYPES: usize = 16;
 const MAXIMUM_MEDIA_TYPE_BYTES: usize = 127;
+
+/// Address a declared file slot on the task the caller holds. A singleton
+/// field uses index zero. Omitting both headers selects only a legacy file.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReviewFileSlot {
+    pub field: registry_platform_yaml::ExternalId,
+    pub index: registry_platform_yaml::BoundedU32<0, 15>,
+}
+pub const FILE_FIELD_HEADER: &str = "registry-review-file-field";
+pub const FILE_INDEX_HEADER: &str = "registry-review-file-index";
+pub const FILE_VERSION_HEADER: &str = "registry-review-file-version";
+
+/// A single, unambiguous header value, with no comma-delimited list.
+pub fn valid_slot_name(name: &str) -> bool {
+    (1..=128).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_graphic() && b != b',')
+}
 
 /// One exact file version, as a result names it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -67,6 +86,8 @@ pub struct ResultFileRule {
     pub field: String,
     pub media_types: Vec<String>,
     pub maximum_bytes: u64,
+    /// A bounded array uses its index to distinguish file slots.
+    pub maximum_items: Option<u32>,
 }
 
 impl ResultFileRule {
@@ -88,11 +109,20 @@ impl ResultFileRule {
         let Some(value) = values.get(&self.field) else {
             return Ok(None);
         };
-        serde_json::from_value::<ReviewResultFile>(value.clone())
-            .ok()
-            .filter(|file| self.accepts(&file.media_type, file.byte_size))
-            .map(Some)
-            .ok_or(InvalidResultFile)
+        self.read_one(value).map(Some)
+    }
+
+    fn read_one(&self, value: &Value) -> Result<ReviewResultFile, InvalidResultFile> {
+        let file: ReviewResultFile =
+            serde_json::from_value(value.clone()).map_err(|_| InvalidResultFile)?;
+        if file.version_id.is_nil()
+            || file.document_id.is_nil()
+            || !self.accepts(&file.media_type, file.byte_size)
+            || serde_json::to_value(&file).as_ref().ok() != Some(value)
+        {
+            return Err(InvalidResultFile);
+        }
+        Ok(file)
     }
 }
 
@@ -118,42 +148,151 @@ struct Marker {
 const MARKER_ACTION: &str =
     "Write x-registry-file: {mediaTypes: [application/pdf], maximumBytes: 10485760}.";
 
-/// The file rule `schema` declares, or none for a schema without the marker.
-pub(crate) fn result_file_rule(
-    schema: &Value,
-) -> Result<Option<ResultFileRule>, FileMarkerRefusal> {
-    let mut found = Vec::new();
-    collect_markers(schema, "", &mut found);
-    if found.is_empty() {
-        return Ok(None);
-    }
-    let properties = schema.get("properties").and_then(Value::as_object);
-    let mut rule = None;
-    for pointer in found {
-        let property = properties.and_then(|properties| {
-            properties
-                .iter()
-                .find(|(name, _)| pointer == format!("/properties/{}", escape(name)))
-        });
-        let Some((field, declaration)) = property else {
-            return Err(FileMarkerRefusal {
-                pointer,
-                message: format!(
-                    "{RESULT_FILE_KEYWORD} is read only on a property directly under the schema's properties"
-                ),
-                action: "Move the file property to the top level of the schema's properties.",
-            });
+/// A named slot in settled evidence. Lists preserve their original order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedFileReference {
+    pub field: String,
+    pub index: u32,
+    pub file: ReviewResultFile,
+}
+
+/// Validate every declared slot. Reject aliases across fields and lists.
+/// On failure return only the policy field name, never a document identifier.
+pub fn read_file_references(
+    rules: &[ResultFileRule],
+    values: &Value,
+) -> Result<Vec<NamedFileReference>, String> {
+    let mut files = Vec::new();
+    let mut documents = std::collections::BTreeSet::new();
+    let mut versions = std::collections::BTreeSet::new();
+    for rule in rules {
+        let Some(value) = values.get(&rule.field) else {
+            continue;
         };
-        if rule.is_some() {
-            return Err(FileMarkerRefusal {
-                pointer,
-                message: "a schema marks at most one file".to_owned(),
-                action: "Keep one property marked as the file.",
+        let items = match rule.maximum_items {
+            Some(maximum) => value
+                .as_array()
+                .filter(|v| v.len() <= maximum as usize)
+                .ok_or_else(|| rule.field.clone())?
+                .as_slice(),
+            None => std::slice::from_ref(value),
+        };
+        for (index, item) in items.iter().enumerate() {
+            let file = rule.read_one(item).map_err(|_| rule.field.clone())?;
+            if !documents.insert(file.document_id) || !versions.insert(file.version_id) {
+                return Err(rule.field.clone());
+            }
+            files.push(NamedFileReference {
+                field: rule.field.clone(),
+                index: index as u32,
+                file,
             });
         }
-        rule = Some(read_marker(field, declaration, &pointer)?);
     }
-    Ok(rule)
+    Ok(files)
+}
+
+/// The maximum possible number and total size are checked at installation,
+/// including optional and repeated slots. Concurrent uploads cannot raise the
+/// aggregate budget by racing a read of the other files.
+pub(crate) fn result_file_rules(schema: &Value) -> Result<Vec<ResultFileRule>, FileMarkerRefusal> {
+    let mut found = Vec::new();
+    collect_markers(schema, "", &mut found);
+    let mut rules = Vec::new();
+    let mut count = 0u32;
+    let mut bytes = 0u64;
+    let mut names = std::collections::BTreeSet::new();
+    for pointer in found {
+        let refusal = || {
+            FileMarkerRefusal {
+            pointer:pointer.clone(),
+            message:format!("{RESULT_FILE_KEYWORD} requires a named property or bounded list item, with at most {MAXIMUM_RESULT_FILES} files and {MAXIMUM_RESULT_FILE_BYTES} bytes in total"),
+            action:"Declare each file at the top level and bound the combined slot count and bytes.",
+        }
+        };
+        let (field, property) = schema["properties"]
+            .as_object()
+            .and_then(|props| {
+                props.iter().find(|(name, _)| {
+                    pointer == format!("/properties/{}", escape(name))
+                        || pointer == format!("/properties/{}/items", escape(name))
+                })
+            })
+            .ok_or_else(refusal)?;
+        if !names.insert(field) {
+            return Err(refusal());
+        }
+        let rule = if pointer == format!("/properties/{}", escape(field)) {
+            read_marker(field, property, &pointer)?
+        } else {
+            if property["type"] != "array"
+                || property.as_object().is_none_or(|o| {
+                    o.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "type" | "minItems" | "maxItems" | "items" | "title" | "description"
+                        )
+                    })
+                })
+            {
+                return Err(refusal());
+            }
+            let maximum = property["maxItems"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=MAXIMUM_RESULT_FILES).contains(n))
+                .ok_or_else(refusal)?;
+            if property["minItems"]
+                .as_u64()
+                .is_some_and(|n| n > u64::from(maximum))
+            {
+                return Err(refusal());
+            }
+            let mut rule = read_marker(field, &property["items"], &pointer)?;
+            rule.maximum_items = Some(maximum);
+            rule
+        };
+        let size = rule.maximum_items.unwrap_or(1);
+        count += size;
+        bytes += u64::from(size) * rule.maximum_bytes;
+        if count > MAXIMUM_RESULT_FILES || bytes > MAXIMUM_RESULT_FILE_BYTES {
+            return Err(refusal());
+        }
+        rules.push(rule);
+    }
+    if named_slots(&rules) && rules.iter().any(|r| !valid_slot_name(&r.field)) {
+        return Err(FileMarkerRefusal {
+            pointer: "/properties".into(),
+            message: "named file fields must fit a single HTTP header".into(),
+            action: "Use 1 to 128 visible ASCII characters without commas for each name.",
+        });
+    }
+    Ok(rules)
+}
+
+/// Multi-file schemas require explicit selectors, even for one list item.
+pub fn named_slots(rules: &[ResultFileRule]) -> bool {
+    rules.len() > 1 || rules.iter().any(|r| r.maximum_items.is_some())
+}
+
+/// The file rules of a checked schema, in property order.
+pub fn declared_result_files(schema: Option<&Value>) -> Vec<ResultFileRule> {
+    schema
+        .and_then(|schema| result_file_rules(schema).ok())
+        .unwrap_or_default()
+}
+
+// Singular access must never silently choose the first of several slots.
+fn result_file_rule(schema: &Value) -> Result<Option<ResultFileRule>, FileMarkerRefusal> {
+    let mut rules = result_file_rules(schema)?;
+    if named_slots(&rules) {
+        return Err(FileMarkerRefusal {
+            pointer: rules.last().expect("a named file").pointer(),
+            message: "a file slot must be selected".into(),
+            action: "Specify the field and list index.",
+        });
+    }
+    Ok(rules.pop())
 }
 
 /// The file rule of one of a policy's schemas, if it has one.
@@ -234,6 +373,7 @@ fn read_marker(
         field: field.to_owned(),
         media_types: marker.media_types,
         maximum_bytes: marker.maximum_bytes,
+        maximum_items: None,
     })
 }
 
@@ -430,5 +570,39 @@ mod tests {
             rule.read(&json!({"report": "L-2041"})),
             Err(InvalidResultFile)
         );
+    }
+
+    #[test]
+    fn bounded_ordered_files_have_exact_nonduplicated_references() {
+        let pages = |n| json!({"type":"array","maxItems":n,"items":marked()});
+        let slots =
+            result_file_rules(&schema(json!({"report":marked(),"pages":pages(2)}))).unwrap();
+        let first = reference();
+        let mut second = reference();
+        second["documentId"] = json!(Uuid::new_v4());
+        second["versionId"] = json!(Uuid::new_v4());
+        let approved = json!({"report":first,"pages":[second]});
+        assert_eq!(read_file_references(&slots, &approved).unwrap().len(), 2);
+        for bad in [
+            json!({"report":first,"pages":[first]}),
+            json!({"pages":first}),
+            json!({"pages":[first,second,first]}),
+            json!({"pages":[null]}),
+        ] {
+            assert!(read_file_references(&slots, &bad).is_err());
+        }
+        let mut nil = approved;
+        nil["pages"][0]["versionId"] = json!(Uuid::nil());
+        assert!(read_file_references(&slots, &nil).is_err());
+        let mut huge = marked();
+        huge["x-registry-file"]["maximumBytes"] = json!(MAXIMUM_RESULT_FILE_BYTES);
+        for fields in [
+            json!({"a":marked(),"pages":pages(16)}),
+            json!({"a,b":marked(),"pages":pages(1)}),
+            json!({"a":huge,"b":marked()}),
+            json!({"pages":pages(0)}),
+        ] {
+            assert!(result_file_rules(&schema(fields)).is_err());
+        }
     }
 }

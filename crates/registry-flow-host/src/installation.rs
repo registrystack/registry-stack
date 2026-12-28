@@ -18,6 +18,8 @@ pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Installation {
+    pub capability_version: Option<BoundedU32<2, 2>>,
+    pub work_limits: Option<WorkLimits>,
     pub secret_providers: cfg::SecretProvidersConfig,
     pub providers: BTreeMap<LocalId, Provider>,
     pub hooks: BTreeMap<LocalId, Hook>,
@@ -26,6 +28,25 @@ pub struct Installation {
     pub publication: Option<Publication>,
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct WorkLimits {
+    pub rows: BoundedU32<1, 100000>,
+    pub predicates: BoundedU32<1, 1000000>,
+    pub tables: BoundedU32<1, 100000>,
+    pub bytes: BoundedU32<1, 67108864>,
+}
+impl WorkLimits {
+    fn budget(&self) -> registry_flow_core::Work {
+        registry_flow_core::Work {
+            rows: self.rows.get().into(),
+            predicates: self.predicates.get().into(),
+            tables: self.tables.get().into(),
+            bytes: self.bytes.get().into(),
+        }
+    }
+}
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -43,6 +64,8 @@ pub struct Provider {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Grant {
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
+    pub(crate) variants: Option<Vec<crate::components::Variant>>,
     pub role: LocalId,
     pub profile: LocalId,
     pub token_ref: cfg::SecretReference,
@@ -60,6 +83,7 @@ pub struct Hook {
     pub replay_seconds: BoundedU32<1, 31536000>,
     pub object_type: LocalId,
     pub action_id: Option<LocalId>,
+    pub predecessor_field: Option<LocalId>,
     pub hmac_sha256_key_ref: cfg::SecretReference,
     pub previous_hmac_sha256_key_ref: Option<cfg::SecretReference>,
     pub projection: BTreeMap<ExternalId, ExternalId>,
@@ -181,6 +205,7 @@ impl Installation {
             provider.provider.as_str(),
             provider.expected_digest.as_str(),
         )?;
+        self.version(&export)?;
         provider.binding(name, &export)
     }
 }
@@ -193,6 +218,7 @@ impl Provider {
             .ok_or(Error::Denied)?;
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
+        grant.check_variants(variants, export.capability_version.is_some())?;
         // A single installed operation may expose several selections. The
         // engine's retry policy must be safe for every one of them.
         let recovery = &operation.recovery;
@@ -239,6 +265,16 @@ impl Provider {
 }
 
 impl Installation {
+    pub(crate) fn version(&self, export: &FlowProvider) -> Result<()> {
+        if self.capability_version != export.capability_version
+            || self.capability_version.is_some()
+                && (self.permit.is_some() || self.documents.is_some() || self.publication.is_some())
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
+    }
+
     fn approved_providers(
         &self,
         roles: &cfg::service_roles::ServiceRoles,
@@ -263,7 +299,8 @@ impl Installation {
                     .ok_or(Error::Denied)?;
                 if roles.actor_kind != cfg::identity_facts::ActorKind::Service
                     || !profiles.contains(grant.profile.as_str())
-                    || (product == "breg"
+                    || (self.capability_version.is_none()
+                        && product == "breg"
                         && grant.profile.as_str() == "permit_review_attendance"
                         && !profiles.contains("permit_readback"))
                 {
@@ -291,10 +328,18 @@ impl Installation {
                 provider.provider.as_str(),
                 provider.expected_digest.as_str(),
             )?;
+            self.version(&export)?;
             let mut operations = json!({});
             for (name, grant) in &provider.operations {
                 provider.binding(name.as_str(), &export)?;
-                operations[name.as_str()] = json!({"role":grant.role.as_str()});
+                let mut available = json!({"role":grant.role.as_str()});
+                if let Some(variants) = &grant.variants {
+                    available["variants"]=json!(variants.iter().map(|variant| {
+                        let op=export.operations[name.as_str()].iter().find(|op|op.settings==variant.settings).ok_or(Error::Incompatible)?;
+                        Ok(json!({"contract":op,"installation":variant.kind(),"profile":grant.profile.as_str()}))
+                    }).collect::<Result<Vec<_>>>()?);
+                }
+                operations[name.as_str()] = available;
             }
             providers[alias.as_str()] = json!({"provider":export.provider,
                 "expectedDigest":provider.expected_digest.as_str(),"operations":operations});
@@ -328,7 +373,17 @@ impl Installation {
         plan: &registry_flow_core::Plan,
         roles: &cfg::service_roles::ServiceRoles,
     ) -> Result<()> {
-        if self.providers.len() != plan.contracts.len()
+        if self.capability_version.is_none() && self.work_limits.is_some()
+            || plan.processes.values().filter_map(|p| p.work).any(|cost| {
+                self.work_limits
+                    .as_ref()
+                    .is_none_or(|limits| !cost.within(limits.budget()))
+            })
+        {
+            return Err(Error::Incompatible);
+        }
+        if self.capability_version != plan.capability_version
+            || self.providers.len() != plan.contracts.len()
             || self.providers.iter().any(|(alias, provider)| {
                 plan.contracts
                     .get(alias.as_str())
@@ -336,6 +391,13 @@ impl Installation {
             })
         {
             return Err(Error::Incompatible);
+        }
+        for (alias, provider) in &self.providers {
+            let export = &plan.contracts[alias.as_str()];
+            self.version(export)?;
+            for name in provider.operations.keys() {
+                provider.binding(name.as_str(), export)?;
+            }
         }
         let trusted = self.approved_providers(roles)?;
         plan.check_installation(roles, &trusted)
@@ -365,6 +427,9 @@ impl Installation {
 
 impl Hook {
     fn event(&self) -> Result<&str> {
+        if self.predecessor_field.is_some() && self.action_id.is_some() {
+            return Err(Error::Incompatible);
+        }
         let kind = self.event_type.as_str();
         match (self.object_type.as_str(), self.action_id.as_ref()) {
             ("proposal", Some(_)) => kind.strip_prefix("proposal.").ok_or(Error::Incompatible),
@@ -391,6 +456,8 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
     for key in ["providers", "hooks"] {
         doc["properties"][key]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
     }
+    doc["$defs"]["Variant"]["oneOf"] = json!(["register", "human", "delivery", "notification"]
+        .map(|name| json!({"required":[name],"properties":{(name):{"type":"object"}}})));
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
     doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});

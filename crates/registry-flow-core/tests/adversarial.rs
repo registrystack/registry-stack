@@ -1160,6 +1160,59 @@ fn catalogue_rejects_unconfirmed_office_facts_and_approval_outcomes() {
 }
 
 #[test]
+fn receipt_sources_follow_selected_office_fields_and_ignore_a_later_answer() {
+    let mut files = starter("permit").sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    replace(&mut files, "flow.yaml", "permit_issue:", "request:");
+    let flow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow");
+    for (name, path) in [
+        (PERMIT, flow.join("integration/offices.bpmn")),
+        (
+            REGISTER,
+            flow.join("examples/permit-resources").join(REGISTER),
+        ),
+        (
+            OFFICES,
+            flow.join("examples/permit-resources").join(OFFICES),
+        ),
+    ] {
+        files.insert(name.into(), std::fs::read(path).unwrap());
+    }
+    let project = load_sources(files.clone()).unwrap();
+    let process = &project.plan.processes["request"];
+    let sources = |id| {
+        process
+            .receipt_sources(id)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sources("second"), ["read"]);
+    assert_eq!(sources("review"), ["fire", "places", "read"]);
+    assert_eq!(sources("issue"), ["fire", "places", "read", "review"]);
+    assert_eq!(
+        process.steps["review"].evidence_sources(),
+        ["places.site", "fire.access"]
+    );
+    for (source, code) in [
+        (
+            r#"<flow:input name="capacity" from="second.capacity"/>"#,
+            "flow.mapping.origin",
+        ),
+        ("", "flow.mapping.invalid"),
+    ] {
+        let mut wrong = files.clone();
+        replace(
+            &mut wrong,
+            PERMIT,
+            r#"<flow:input name="capacity" from="fire.capacity"/>"#,
+            source,
+        );
+        assert_eq!(load_sources(wrong).unwrap_err()[0].code, code);
+    }
+}
+
+#[test]
 fn evidence_is_owner_confirmed_and_exact_on_every_incoming_route() {
     const RENDER: &str = "contracts/providers/render.certificates.json";
     let mut files = starter("documents").sources().clone();
@@ -1179,6 +1232,14 @@ fn evidence_is_owner_confirmed_and_exact_on_every_incoming_route() {
     );
     let run = p.test();
     assert!(run.diagnostics.is_empty());
+    // The active grant is a prerequisite, never a message input.
+    let sources = p.plan.processes["approve_document"]
+        .receipt_sources("notice")
+        .unwrap();
+    assert_eq!(
+        sources.into_keys().collect::<Vec<_>>(),
+        ["grant", "make", "review", "store"]
+    );
     for response in run.examples.values() {
         for call in response.calls.iter().filter(|call| call.step == "make") {
             assert!(call.values.get("status").is_none());

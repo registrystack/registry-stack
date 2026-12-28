@@ -98,6 +98,7 @@ pub(super) struct ExpectedApproval {
     accepted: ReviewRequestAccepted,
     result_id: Uuid,
     expires_after_seconds: Option<u32>,
+    result_form: Option<Value>,
 }
 
 /// Keep the original typed envelope in the digest. A timed request and its
@@ -168,6 +169,7 @@ impl MutationTransaction {
                     &expected.authority,
                     &expected.accepted,
                     expected.expires_after_seconds,
+                    expected.result_form.as_ref(),
                 )
                 .await?,
         );
@@ -292,6 +294,53 @@ impl MutationTransaction {
         {
             return Err(MutationError::PreconditionFailed);
         }
+        let result_form = if guard.result_fields.is_empty() && guard.result_files.is_empty() {
+            None
+        } else {
+            let mut form = serde_json::Map::new();
+            let mut documents = BTreeSet::new();
+            for id in guard.result_fields.iter().chain(&guard.result_files) {
+                let item = action
+                    .inputs
+                    .iter()
+                    .find(|f| f.id == *id)
+                    .ok_or(MutationError::Unavailable)?;
+                let value = inputs
+                    .get(id)
+                    .filter(|v| !v.is_null())
+                    .ok_or(MutationError::InvalidRequest)?;
+                let expected = if guard.result_files.contains(id) {
+                    let bytes = value
+                        .as_str()
+                        .ok_or(MutationError::InvalidRequest)?
+                        .as_bytes();
+                    if bytes.len() > registry_review_protocol::MAXIMUM_RESULT_BYTES {
+                        return Err(MutationError::InvalidRequest);
+                    }
+                    let files = registry_platform_canonical_json::parse_json_strict(bytes)
+                        .map_err(|_| MutationError::InvalidRequest)?;
+                    if canonical_bytes(&files).map_err(|_| MutationError::InvalidRequest)? != bytes
+                        || !answers::valid_file_set(&files, &mut documents)
+                    {
+                        return Err(MutationError::PreconditionFailed);
+                    }
+                    files
+                } else {
+                    value.clone()
+                };
+                if form.insert(item.api_name.clone(), expected).is_some() {
+                    return Err(MutationError::Unavailable);
+                }
+            }
+            if canonical_bytes(&form)
+                .map_err(|_| MutationError::InvalidRequest)?
+                .len()
+                > registry_review_protocol::MAXIMUM_RESULT_BYTES
+            {
+                return Err(MutationError::InvalidRequest);
+            }
+            Some(Value::Object(form))
+        };
         let accepted = ReviewRequestAccepted {
             request_id: uuid(&guard.request)?,
             submission_digest,
@@ -299,6 +348,7 @@ impl MutationTransaction {
             policy,
         };
         Ok(Some(ExpectedApproval {
+            result_form,
             authority: guard.authority.clone(),
             accepted,
             result_id: uuid(&guard.result)?,

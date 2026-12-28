@@ -1285,6 +1285,13 @@ async fn registry_metadata(
                 if let Some(party) = grant.party {
                     entry["party"] = json!(party);
                 }
+                if operations.contains(&"get") {
+                    if let Some(digest) =
+                        crate::artifacts::owner_binding_digest(&service.registry, action, grant)
+                    {
+                        entry["ownerBindingDigest"] = json!(digest);
+                    }
+                }
                 inventory.push(entry);
             }
         }
@@ -7511,6 +7518,7 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::WriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::RowBoundary)
         }
+        MutationError::ActionReceiptAbsent => fixed_problem(ProblemCode::ActionReceiptAbsent),
         MutationError::Conflict
         | MutationError::ProposalUniqueConflict
         | MutationError::ProposalIdentifierExhausted => {

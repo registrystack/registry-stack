@@ -40,6 +40,8 @@ The generated OpenAPI description is in `generated/registry-documents.openapi.js
 |---|---|
 | `POST /v1/documents` | Reserve a document with an `Idempotency-Key`. A service may name a `party` under a policy with `representation` |
 | `PUT /v1/uploads/{uploadId}/content` | Send the reserved bytes once; the same bytes again answer the same view |
+| `POST /v1/document-reservation-receipts` | Observe a reservation under the original caller, key and body without creating one |
+| `POST /v1/documents/{documentId}/grant-receipts` | Observe a grant under the original caller, document, key and body without issuing one |
 | `GET /v1/documents` | List documents the caller reserved or holds in custody, or those covered by a mandate for the selected party |
 | `GET /v1/documents/{documentId}` | Read metadata and available actions for the caller or the selected party |
 | `GET /v1/documents/{documentId}/versions/{versionId}/content` | Download a releasable version as custodian, grant holder, or representative |
@@ -71,8 +73,12 @@ answers `201` with the resource the first request created, changes nothing,
 and reports no second event. The same key with another body is
 `idempotency.key-reused` (409). The Store answers retries for
 `retention.receiptRetentionDays`; after that the key stays spent and answers
-`idempotency.expired` (410). There is no route that reads a receipt by its
-key: a client that lost the answer retries within the retention period.
+`idempotency.expired` (410). To look up a lost answer, call the
+corresponding receipt route with the original body and key. The owner
+rechecks authority and returns `status: found` with the current resource
+under `value`, or `status: absent` if it has no committed match yet.
+A delayed first request can still commit. Keep the same key and body on
+any authorized retry. Lookup creates no resource, grant or event.
 
 Who may issue or revoke a grant is set by the policy, and only the custodian
 does so. The custodian is the institution (the `institution` rule) or the

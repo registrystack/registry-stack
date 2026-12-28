@@ -1,0 +1,54 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "version": "1",
+  "capabilityVersion": 2,
+  "provider": "service.inventory",
+  "requests": {
+    "order": {
+      "version": "1",
+      "fields": {
+        "fromSerial": {
+          "type": "string",
+          "basis": "confirmed",
+          "maximumLength": 64
+        },
+        "intoSerial": {
+          "type": "string",
+          "basis": "confirmed",
+          "maximumLength": 64
+        },
+        "label": {
+          "type": "string",
+          "basis": "confirmed",
+          "maximumLength": 64
+        },
+        "updated": {
+          "type": "string",
+          "basis": "confirmed",
+          "maximumLength": 64
+        },
+        "fromQuantity": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "intoQuantity": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "change": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "movement": {
+          "type": "reference",
+          "basis": "confirmed"
+        }
+      }
+    }
+  }
+}

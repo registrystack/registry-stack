@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) const PLACES: &str = "public_places";
+pub(super) const FIRE: &str = "fire_safety";
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Limits {
@@ -53,8 +56,8 @@ impl PermitOwner {
     ) -> Result<Value> {
         require(
             self.answers.len() == 2
-                && self.answers.contains_key("public_places")
-                && self.answers.contains_key("fire_safety"),
+                && self.answers.contains_key(PLACES)
+                && self.answers.contains_key(FIRE),
         )?;
         let mut answers = BTreeMap::new();
         let mut seen = BTreeSet::new();
@@ -70,6 +73,8 @@ impl PermitOwner {
             } = serde_json::from_value(prior["evidence"].clone())?;
             let pin = self.answers.get(&result.policy.id).ok_or(Error::Invalid)?;
             round.check_for(&self.config, &pin.policy)?;
+            // This also validates any public reason. It stays in the producer's
+            // evidence, outside the display and the required answer references.
             round.check_result(&result)?;
             let Body::Timed(timed) = &round.submission else {
                 return Err(Error::Invalid);
@@ -84,13 +89,14 @@ impl PermitOwner {
                     && matches!(timed.expires_after_seconds, 172800 | 259200 | 345600)
                     && timed.request
                         == self.question_body(
+                            r,
+                            step,
                             original,
                             &pin.policy,
                             &timed.request.requester_reference,
                         )?
                     && result.status == ReviewResultStatus::Answered
                     && result.outcome.as_deref() == Some("found")
-                    && result.public_reason.is_none()
                     && !result.request_id.is_nil()
                     && !result.result_id.is_nil()
                     && seen.insert(result.request_id)
@@ -99,7 +105,7 @@ impl PermitOwner {
             let mut output = pin.project(result.outcome.as_deref(), result.result.as_ref())?;
             output["subject"] = json!(subject);
             require(prior["output"] == output)?;
-            for key in &pin.fields {
+            for key in pin.fields.keys() {
                 require(
                     expected.get(key) == output.get(key)
                         && facts.insert(key.clone(), output[key].clone()).is_none(),

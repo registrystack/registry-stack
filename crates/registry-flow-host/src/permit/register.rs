@@ -54,8 +54,33 @@ pub(super) struct Submission {
     predecessor: Option<Predecessor>,
 }
 
-/// Only the admission verifier can establish lineage when the selected read
-/// excludes replacesRevision. Never interpret an omitted value as JSON null.
+/// A confirmed end to the reviewed submission, with private register evidence.
+pub(super) enum Change {
+    Superseded(Value),
+    Withdrawn(Value),
+}
+
+impl Change {
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Superseded(_) => "superseded",
+            Self::Withdrawn(_) => "withdrawn",
+        }
+    }
+
+    pub fn confirmed(self) -> Observation {
+        Observation::Confirmed {
+            output: json!({"status":self.status()}),
+            evidence: match self {
+                Self::Superseded(proof) | Self::Withdrawn(proof) => proof,
+            },
+            completed_at: None,
+        }
+    }
+}
+
+/// Only the admission verifier can establish the admitted revision's lineage
+/// when the selected read excludes replacesRevision.
 fn predecessor(request: &Invocation, read: &Read) -> Result<Option<Predecessor>> {
     let Some(value) = request.protected.get("producer") else {
         return Ok(None);
@@ -146,6 +171,23 @@ pub(super) fn breg_error(error: BaseRegistryClientError) -> Error {
     }
 }
 
+/// Never combine a reduced read with evidence from another record or revision.
+pub(super) fn bind_lineage(
+    record: &mut RegistryRecordSingleResponse,
+    proof: RegistryRecordSingleResponse,
+) -> Result<()> {
+    require(
+        proof.meta == record.meta
+            && proof.data.record_id == record.data.record_id
+            && proof.data.revision_id == record.data.revision_id
+            && proof.data.domain_data.len() == 1
+            && proof.data.domain_data.contains_key("replacesRevision")
+            && !record.data.domain_data.contains_key("replacesRevision"),
+    )?;
+    record.data.domain_data.extend(proof.data.domain_data);
+    Ok(())
+}
+
 impl PermitOwner {
     fn fields(&self, current_only: bool) -> Vec<&'static str> {
         let mut fields = FIELDS.to_vec();
@@ -188,17 +230,13 @@ impl PermitOwner {
         Ok(())
     }
 
-    async fn record(
-        &self,
-        read: &Read,
-        current_only: bool,
-    ) -> Result<RegistryRecordSingleResponse> {
+    async fn record(&self, read: &Read, fields: Vec<&str>) -> Result<RegistryRecordSingleResponse> {
         read.check()?;
         self.check_read().await?;
         let options = BRegRecordOptions::default()
             .access_profile(&self.config.read_profile)
             .map_err(|_| Error::Incompatible)?
-            .select(self.fields(current_only))
+            .select(fields)
             .map_err(|_| Error::Incompatible)?;
         self.read
             .get_record(&self.config.record_route, &read.record_id, &options)
@@ -208,20 +246,25 @@ impl PermitOwner {
     }
 
     pub(super) async fn load(&self, request: &Invocation, input: &Read) -> Result<Observation> {
-        self.project(
-            request,
-            input,
-            self.record(input, request.call["projection"] == CURRENT)
-                .await?,
-        )
+        let current_only = request.call["projection"] == CURRENT;
+        let mut record = self.record(input, self.fields(current_only)).await?;
+        if current_only && self.revision(input, &record)? > input.revision {
+            // The notice proves the admitted revision's predecessor, not the
+            // newer one's. Fetch only that field under the same checked grant.
+            require(
+                record
+                    .data
+                    .domain_data
+                    .get("status")
+                    .is_some_and(|s| s == "submitted" || s == "withdrawn"),
+            )?;
+            let prior = self.record(input, vec!["replacesRevision"]).await?;
+            bind_lineage(&mut record, prior)?;
+        }
+        self.project(request, input, record)
     }
 
-    pub(super) fn project(
-        &self,
-        request: &Invocation,
-        input: &Read,
-        record: RegistryRecordSingleResponse,
-    ) -> Result<Observation> {
+    fn revision(&self, input: &Read, record: &RegistryRecordSingleResponse) -> Result<u64> {
         let c = &self.config;
         input.check()?;
         require(
@@ -239,39 +282,54 @@ impl PermitOwner {
                 && revision >= input.revision
                 && revision <= 9_007_199_254_740_991,
         )?;
+        Ok(revision)
+    }
+
+    pub(super) fn project(
+        &self,
+        request: &Invocation,
+        input: &Read,
+        record: RegistryRecordSingleResponse,
+    ) -> Result<Observation> {
+        let c = &self.config;
+        let revision = self.revision(input, &record)?;
+        let lineage = predecessor(request, input)?;
         // A selected but unset optional BReg field is JSON null. Only the
         // typed optional fields may be absent from the business projection.
         let current_only = request.call["projection"] == CURRENT;
         let has_prior = record.data.domain_data.contains_key("replacesRevision");
-        require(
-            record.data.domain_data.contains_key("attendance") == self.with_attendance()
-                && (!self.with_attendance() || has_prior != current_only),
-        )?;
+        require(record.data.domain_data.contains_key("attendance") == self.with_attendance())?;
+        if self.with_attendance() {
+            let needs_prior_field = !current_only || revision > input.revision;
+            require(lineage.is_some() && has_prior == needs_prior_field)?;
+        }
         let fields: Fields =
             serde_json::from_value(serde_json::to_value(record.data.domain_data)?)?;
+        let withdrawn = fields.status == "withdrawn";
         require(
-            fields.status == "submitted"
+            (fields.status == "submitted" || withdrawn)
                 && fields.social_level.is_none_or(|level| level <= 99)
                 && fields
                     .replaces_revision
                     .is_none_or(|n| n > 0 && n < revision),
         )?;
-        if revision != input.revision {
+        if withdrawn {
+            // The guarded withdrawal changes only status. A gap could hide a
+            // different submission. Require the exact signed lineage as well.
+            require(revision == input.revision + 1 && has_prior && lineage.is_some())?;
+        } else if revision != input.revision {
             require(
                 fields
                     .replaces_revision
                     .is_some_and(|prior| prior >= input.revision),
             )?;
-            return Ok(Observation::Confirmed {
-                output: json!({"status":"superseded"}),
-                evidence: json!({"recordId": input.record_id, "revision": revision,
+            return Ok(Change::Superseded(
+                json!({"recordId": input.record_id, "revision": revision,
                     "replacesRevision":fields.replaces_revision,"reviewedRevision":input.revision}),
-                completed_at: None,
-            });
+            )
+            .confirmed());
         }
-        // A later revision describes a different submission. Compare the
-        // protected event with a full read only on the admitted revision.
-        let lineage = predecessor(request, input)?;
+        // A withdrawal preserves the predecessor of the submitted revision.
         if let Some(prior) = lineage.filter(|_| has_prior) {
             let observed = match fields.replaces_revision {
                 Some(n) => Predecessor::Revision(i64::try_from(n).map_err(|_| Error::Invalid)?),
@@ -285,7 +343,7 @@ impl PermitOwner {
                 source: c.source.clone(),
                 subject_type: c.record_type.clone(),
                 id: input.record_id.clone(),
-                version: revision.to_string(),
+                version: input.revision.to_string(),
                 digest: subject_digest(input, &fields.venue, &fields.day, fields.attendance)?,
             },
             initiator: HumanIdentity {
@@ -314,6 +372,22 @@ impl PermitOwner {
         if let Some(count) = submission.attendance {
             output["attendance"] = json!(count);
         }
+        if withdrawn {
+            // Bind every reviewed fact (including the rating) to the original
+            // protected read before closing office work.
+            if let Some(prior) = request.protected["steps"].get(&request.step) {
+                require(
+                    prior["output"] == output
+                        && prior["evidence"] == serde_json::to_value(&submission)?,
+                )?;
+            }
+            return Ok(Change::Withdrawn(json!({
+                "recordId":input.record_id,"reviewedRevision":input.revision,
+                "revision":revision,"application":output["application"],
+                "replacesRevision":fields.replaces_revision
+            }))
+            .confirmed());
+        }
         Ok(Observation::Confirmed {
             output,
             evidence: serde_json::to_value(submission)?,
@@ -334,13 +408,12 @@ impl PermitOwner {
         Ok(original)
     }
 
-    /// Check for an authoritative replacement. A newer revision by itself
-    /// does not prove supersession, particularly after an ambiguous write.
-    pub(super) async fn replacement(
+    /// A newer revision alone cannot settle a review or an ambiguous write.
+    pub(super) async fn change(
         &self,
         request: &Invocation,
         original: &Submission,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Option<Change>> {
         let (step, _) = proof(request, READ)?;
         let mut read = request.clone();
         read.step = step.to_owned();
@@ -350,7 +423,14 @@ impl PermitOwner {
         match self.load(&read, &original.input()?).await? {
             Observation::Confirmed {
                 output, evidence, ..
-            } if output["status"] == "superseded" => Ok(Some(evidence)),
+            } if output["status"] == "superseded" => Ok(Some(Change::Superseded(evidence))),
+            Observation::Confirmed {
+                output, evidence, ..
+            } if output["status"] == "withdrawn"
+                && evidence["application"] == original.reference()? =>
+            {
+                Ok(Some(Change::Withdrawn(evidence)))
+            }
             Observation::Confirmed { evidence, .. }
                 if evidence == serde_json::to_value(original)? =>
             {

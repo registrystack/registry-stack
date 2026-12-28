@@ -15,6 +15,7 @@ struct FlowReport {
     status: String,
     version: String,
     digest: Option<Digest>,
+    export: Option<crate::export::Comparison>,
     simulated: Option<bool>,
     plan: Option<Plan>,
     examples: Option<Index<Progress>>,
@@ -151,6 +152,10 @@ pub fn documents() -> Result<Index<Vec<u8>>, serde_json::Error> {
         (
             "project.schema.json".into(),
             document::<FlowProject>("project", "FlowProject")?,
+        ),
+        (
+            "mapping.schema.json".into(),
+            document::<crate::export::FlowMapping>("mapping", "FlowMapping")?,
         ),
         (
             "provider.schema.json".into(),

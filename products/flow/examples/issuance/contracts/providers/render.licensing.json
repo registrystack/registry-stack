@@ -1,0 +1,216 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "render.licensing",
+  "version": "1",
+  "capabilityVersion": 2,
+  "operations": {
+    "compose": [
+      {
+        "activity": "render-document",
+        "recipient": "licensing",
+        "purpose": "issuance",
+        "settings": {
+          "documentType": "letter",
+          "template": "letter",
+          "version": "2",
+          "locale": "en"
+        },
+        "inputs": {
+          "holder": {
+            "type": "string",
+            "maximumLength": 64,
+            "basis": "confirmed"
+          },
+          "registrationNumber": {
+            "type": "string",
+            "maximumLength": 64,
+            "basis": "confirmed"
+          },
+          "issuedAt": {
+            "type": "instant",
+            "basis": "confirmed"
+          }
+        },
+        "outputs": {
+          "content": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "digest": {
+            "type": "string",
+            "maximumLength": 71,
+            "publish": true,
+            "basis": "confirmed"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16777216,
+            "basis": "confirmed"
+          },
+          "mediaType": {
+            "type": "code",
+            "codes": [
+              "pdf"
+            ],
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "codes": [
+              "rendered"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "holder": {
+            "group": "issued",
+            "field": "holder",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "registrationNumber": {
+            "group": "issued",
+            "field": "registrationNumber",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "issuedAt": {
+            "group": "issued",
+            "field": "issuedAt",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "render-document",
+        "recipient": "licensing",
+        "purpose": "issuance",
+        "settings": {
+          "documentType": "licence-pdf",
+          "template": "licence-pdf",
+          "version": "1",
+          "locale": "en"
+        },
+        "inputs": {
+          "holder": {
+            "type": "string",
+            "maximumLength": 64,
+            "basis": "confirmed"
+          },
+          "registrationNumber": {
+            "type": "string",
+            "maximumLength": 64,
+            "basis": "confirmed"
+          },
+          "currentExpiry": {
+            "type": "date",
+            "basis": "confirmed"
+          },
+          "issuedAt": {
+            "type": "instant",
+            "basis": "confirmed"
+          }
+        },
+        "outputs": {
+          "content": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "digest": {
+            "type": "string",
+            "maximumLength": 71,
+            "publish": true,
+            "basis": "confirmed"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16777216,
+            "basis": "confirmed"
+          },
+          "mediaType": {
+            "type": "code",
+            "codes": [
+              "pdf"
+            ],
+            "basis": "confirmed"
+          },
+          "status": {
+            "type": "code",
+            "codes": [
+              "rendered"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "holder": {
+            "group": "issued",
+            "field": "holder",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "registrationNumber": {
+            "group": "issued",
+            "field": "registrationNumber",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "currentExpiry": {
+            "group": "issued",
+            "field": "currentExpiry",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          },
+          "issuedAt": {
+            "group": "issued",
+            "field": "issuedAt",
+            "provider": "breg.licensing",
+            "operation": "issued",
+            "settings": {
+              "projection": "issued"
+            }
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

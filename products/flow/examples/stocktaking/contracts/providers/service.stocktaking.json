@@ -1,0 +1,73 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "version": "1",
+  "capabilityVersion": 2,
+  "provider": "service.stocktaking",
+  "requests": {
+    "count": {
+      "version": "1",
+      "fields": {
+        "first": {
+          "type": "reference",
+          "basis": "confirmed",
+          "resource": {
+            "source": "breg.inventory",
+            "kind": "record",
+            "name": "slot"
+          }
+        },
+        "other": {
+          "type": "reference",
+          "basis": "confirmed",
+          "resource": {
+            "source": "breg.inventory",
+            "kind": "record",
+            "name": "slot"
+          }
+        },
+        "aisle": {
+          "type": "reference",
+          "basis": "confirmed",
+          "resource": {
+            "source": "breg.inventory",
+            "kind": "record",
+            "name": "aisle"
+          }
+        },
+        "historic": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "label": {
+          "type": "string",
+          "basis": "confirmed",
+          "maximumLength": 64
+        },
+        "proposal": {
+          "type": "reference",
+          "basis": "confirmed",
+          "resource": {
+            "source": "breg.inventory",
+            "kind": "proposal",
+            "name": "suggest"
+          }
+        },
+        "observed": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "submission": {
+          "type": "integer",
+          "basis": "confirmed",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    }
+  }
+}

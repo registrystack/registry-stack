@@ -25,8 +25,8 @@
 //!
 //! Every call is one HTTP exchange; the client never resends a request. A
 //! caller whose reservation or grant has an unknown outcome recovers by
-//! sending the same request under its own idempotency key, which the service
-//! replays; an operator replay or discard recovers the same way. A download is checked against the digest the caller expects
+//! reading the receipt under its original key and request body. Creation
+//! under the same key remains idempotent; an operator replay or discard recovers the same way. A download is checked against the digest the caller expects
 //! before any of its bytes is returned.
 
 #![deny(unsafe_code)]
@@ -45,8 +45,8 @@ pub use registry_documents_core::{
     DocumentStatus, DocumentVersionView, DocumentView, ErasureJobPage, ErasureJobView, GrantState,
     GranteeRef, HookDeliveryPage, HookDeliveryView, IssueGrantRequest, JobFailureClass,
     OperatorActionRequest, OperatorReasonCode, OperatorReference, PolicyBinding, ProblemCode,
-    ReservationView, ReserveDocumentRequest, VerificationJobPage, VerificationJobView, WorkState,
-    DEFAULT_PAGE_SIZE, DOCUMENTS_PROBLEM_TYPE_BASE, HEALTH_PATH, MAXIMUM_LABEL_BYTES,
+    Receipt, ReservationView, ReserveDocumentRequest, VerificationJobPage, VerificationJobView,
+    WorkState, DEFAULT_PAGE_SIZE, DOCUMENTS_PROBLEM_TYPE_BASE, HEALTH_PATH, MAXIMUM_LABEL_BYTES,
     MAXIMUM_OPERATOR_REFERENCE_CHARS, MAXIMUM_PAGE_SIZE, READY_PATH,
 };
 pub use registry_platform_httputil::client::{BearerToken, TransportKind};

@@ -372,7 +372,9 @@ impl<S: DeserializeOwned> ClientResponse for ReviewCancelResponse<S> {
     }
 }
 
+#[derive(Clone)]
 pub struct ReviewClient {
+    approval_form: Option<crate::PolicyBinding>,
     peer_policy: PeerPolicy,
     http: reqwest::Client,
     base_url: ServiceBaseUrl,
@@ -408,7 +410,17 @@ impl ReviewClient {
             maximum_response_bytes: config.maximum_response_bytes,
             attempt_timeout: config.attempt_timeout,
             trace: None,
+            approval_form: None,
         })
+    }
+
+    /// Permit a structured approval only from this exact installed policy.
+    /// Obtain the pin independently of any response. By default an approval
+    /// carrying result data is a protocol failure.
+    #[must_use]
+    pub fn with_approval_form(mut self, policy: crate::PolicyBinding) -> Self {
+        self.approval_form = Some(policy);
+        self
     }
 
     /// Scope Review exchanges to one inbound request.
@@ -423,6 +435,7 @@ impl ReviewClient {
             maximum_response_bytes: self.maximum_response_bytes,
             attempt_timeout: self.attempt_timeout,
             trace: trace.cloned(),
+            approval_form: self.approval_form.clone(),
         }
     }
 
@@ -869,7 +882,12 @@ impl ReviewClient {
             )
             .await?;
         if let ReviewResultResponse::Available(result) = &reply {
-            check_timed_result(&result.value, expected, &result.trace_id)?;
+            check_timed_result(
+                &result.value,
+                expected,
+                &result.trace_id,
+                self.approval_form.as_ref(),
+            )?;
         }
         Ok(reply)
     }
@@ -896,9 +914,11 @@ impl ReviewClient {
                     ));
                 }
                 let result: ReviewResult<S> = self.read_json(response, status, &trace_id).await?;
-                result.check().map_err(|_| {
-                    protocol(status, ReviewProtocolFailure::Body, Some(trace_id.clone()))
-                })?;
+                result
+                    .check_with_approval_form(self.approval_form.as_ref())
+                    .map_err(|_| {
+                        protocol(status, ReviewProtocolFailure::Body, Some(trace_id.clone()))
+                    })?;
                 if result.request_id != request_id
                     || result.subject != expected.subject
                     || result.policy != expected.policy
@@ -973,7 +993,12 @@ impl ReviewClient {
             .await?;
         let (ReviewCancelResponse::Cancelled { result }
         | ReviewCancelResponse::AlreadyTerminal { result }) = &reply.value;
-        check_timed_result(result, expected, &reply.trace_id)?;
+        check_timed_result(
+            result,
+            expected,
+            &reply.trace_id,
+            self.approval_form.as_ref(),
+        )?;
         Ok(reply)
     }
 
@@ -1007,13 +1032,15 @@ impl ReviewClient {
             ReviewCancelResponse::Cancelled { result }
             | ReviewCancelResponse::AlreadyTerminal { result } => result,
         };
-        result.check().map_err(|_| {
-            protocol(
-                StatusCode::OK,
-                ReviewProtocolFailure::Body,
-                Some(complete.trace_id.clone()),
-            )
-        })?;
+        result
+            .check_with_approval_form(self.approval_form.as_ref())
+            .map_err(|_| {
+                protocol(
+                    StatusCode::OK,
+                    ReviewProtocolFailure::Body,
+                    Some(complete.trace_id.clone()),
+                )
+            })?;
         if result.request_id != request_id
             || result.subject != expected.subject
             || result.policy != expected.policy
@@ -1526,14 +1553,17 @@ fn check_timed_result(
     result: &TimedReviewResult,
     expected: &TimedReviewRequestAccepted,
     trace_id: &str,
+    form: Option<&crate::PolicyBinding>,
 ) -> Result<(), ReviewClientError> {
-    result.check_for(expected).map_err(|_| {
-        protocol(
-            StatusCode::OK,
-            ReviewProtocolFailure::Body,
-            Some(trace_id.to_owned()),
-        )
-    })
+    result
+        .check_for_with_approval_form(expected, form)
+        .map_err(|_| {
+            protocol(
+                StatusCode::OK,
+                ReviewProtocolFailure::Body,
+                Some(trace_id.to_owned()),
+            )
+        })
 }
 
 fn check_accepted(

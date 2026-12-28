@@ -1,0 +1,340 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Run the hosted refusals with test_register_modes.py --bin-dir /path/to/bin."""
+
+from contextlib import contextmanager
+from copy import deepcopy
+from pathlib import Path
+import tempfile
+import unittest
+
+from projects import read, write
+import register_runs as register
+
+
+class RegisterModes(unittest.TestCase):
+    def test_owner_publishes_two_actions_with_identical_input_and_effects(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            inventory_with_proposal(root)
+            owner = read(root / "breg/registry.yaml")
+            create, propose = (owner["actions"][name] for name in ("create_slot", "propose_slot"))
+            self.assertEqual(create["execution"], {"mode": "immediate"})
+            self.assertEqual(propose["execution"]["mode"], "proposal")
+            self.assertEqual(create["inputs"], propose["inputs"])
+            self.assertEqual(create["plan"], propose["plan"])
+            writes = owner["accessProfiles"]["inventory_write"]["permissions"]
+            self.assertEqual([(a["action"], a["operations"]) for a in writes["actions"]
+                              if a["action"].endswith("_slot")],
+                             [("create_slot", ["invoke"]), ("propose_slot", ["start"])])
+            self.assertNotIn("apply", writes["proposals"][0]["operations"])
+
+
+_inventory = register.inventory
+
+
+def inventory_with_proposal(root):
+    """Same schema and grants over the same target, differing only in execution rights."""
+    result = _inventory(root)
+    path = root / "breg/registry.yaml"
+    owner = read(path)
+    proposal = deepcopy(owner["actions"]["create_slot"])
+    proposal["execution"] = dict(mode="proposal", proposal=dict(
+        review=dict(type="none"), application=dict(mode="manual"), retention=dict(mode="retain")))
+    owner["actions"]["propose_slot"] = proposal
+    permissions = owner["accessProfiles"]["inventory_write"]["permissions"]
+    start = dict(action="propose_slot", operations=["start"], targets=permissions["actions"][0]["targets"])
+    permissions["actions"].append(start)
+    permissions["proposals"] = [dict(start, operations=["get", "submit", "cancel"], party="owner",
+                                     readableInputs=["serial", "label", "quantity"])]
+    write(path, owner)
+    return result
+
+
+def _host(hosted, root, address, service, binaries, base_env, proposal, endpoint):
+    import shutil
+
+    root.mkdir(mode=0o700)
+    env = dict(base_env)
+    project = Path(__file__).resolve().parents[1] / "examples/inventory"
+    if proposal:
+        project = shutil.copytree(project, root / "inventory")
+        for path in ("processes/transfer.bpmn", "contracts/providers/breg.inventory.json"):
+            file = project / path
+            file.write_text(file.read_text().replace("create_slot", "propose_slot"))
+    package = hosted.run([binaries / "flow", "build", project, "--output", root / "package",
+                          "--format", "json"], env)
+    config, roles = register._inventory_installation(project, service, env, hosted)
+    owner = config["providers"]["register"]
+    owner["endpoint"] = endpoint
+    if proposal:
+        metadata = service.request("breg", "/v1/registry?accessProfile=inventory_write", "write-worker")[1]
+        proposed, = [a for a in metadata["actions"] if a["id"] == "propose_slot"]
+        assert proposed["execution"]["mode"] == "proposal"
+        for variant in owner["operations"]["action"]["variants"]:
+            if variant["settings"]["action"] == "create_slot":
+                variant["settings"]["action"] = "propose_slot"
+                variant["register"]["action"].update(name="propose_slot", definitionRevision=proposed["revision"])
+    settings = hosted.runtime(root, package["digest"], address)
+    settings["clients"]["counter-intake"] = dict(
+        role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own",
+                                       "flow:result": "read-result"})
+    write(root / "installation.yaml", config)
+    write(root / "runtime.yaml", settings)
+    write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
+                                      kind="RStackService", roles=roles))
+    command = [binaries / "flow-host", "--posture", "development", "--runtime", root / "runtime.yaml",
+               "--installation", root / "installation.yaml"]
+    host = hosted.Host("http://" + address, command, env, None)
+    host.cli("capabilities")
+    return host
+
+
+def _check_plans(hosted, root, address, service, binaries, env, endpoint, pinned):
+    import json
+    import subprocess
+
+    proposed = _host(hosted, root / "proposed", address, service, binaries, env, True, endpoint)
+    proposed.cli("migrate")
+    pinned.clear()
+    result = subprocess.run(proposed.command + ["plan"], capture_output=True, timeout=60, env=proposed.env)
+    assert result.returncode == 1 and pinned
+    refusal = json.loads(result.stderr)
+    assert list(refusal) == ["code"]
+    assert refusal["code"] in ("flow.request.invalid", "flow.deployment.incompatible", "flow.access.denied")
+    assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
+    print("Rejected Proposal-mode action at plan", refusal["code"], flush=True)
+    immediate = _host(hosted, root / "immediate", address, service, binaries, env, False, endpoint)
+    plan = immediate.cli("plan")
+    immediate.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
+    print("Installed immediate action control", plan["planDigest"], flush=True)
+    return immediate
+
+
+def _inventory_and_office(root):
+    """Offer a real staff approval over the submitted Proposal without granting Apply."""
+    import human_runs as office
+    from projects import closed
+
+    inventory, store, _ = inventory_with_proposal(root)
+    path = root / "breg/registry.yaml"
+    model = read(path)
+    writer = model["accessProfiles"]["inventory_write"]["permissions"]
+    clerk = dict(actions=[writer["actions"][-1]], proposals=writer["proposals"])
+    model["accessProfiles"]["inventory_clerk"] = dict(
+        actorKind="human", principalClaim="sub", requiredScopes=["inventory:clerk"], permissions=clerk)
+    write(path, model)
+    service, dev, probe = office.licensing_office(root)
+    path = root / "casework/casework.yaml"
+    casework = read(path)
+    policy = casework["reviewPolicies"]["licence_renewal"]
+    policy["label"] = "Review a proposed slot"
+    policy["displaySchema"] = closed(serial=office.REGISTRATION, label=office.REGISTRATION,
+                                     quantity=dict(type="integer", minimum=0, maximum=1))
+    policy["outcomes"]["accept"] = dict(policy["outcomes"].pop("renew"), label="Accept")
+    casework["reviewPolicies"] = dict(slot_review=policy)
+    casework["trustedProducers"]["flow"].update(sourceNamespaces=["inventory"], reviewPolicies=["slot_review"])
+    write(path, casework)
+    service["products"].update(inventory["products"])
+    service["roles"].update(inventory["roles"], inventory_clerk=dict(
+        actorKind="human", accessProfiles={"breg": ["inventory_clerk"]}))
+    dev["audiences"].update(store["audiences"])
+    dev["people"].update(store["people"], clerk=dict(
+        subject="inventory-clerk", client="inventory-clerk", roles=["inventory_clerk"]))
+    return service, dev, probe
+
+
+def _non_receipt(service, body, kind):
+    """Three authentic responses, none of which records a BReg application."""
+    import human_runs as office
+
+    def clerk(path, **options):
+        return service.request("breg", "/v1/" + path + "?accessProfile=inventory_clerk", "clerk", **options)[1]
+
+    display = dict(serial=body["fromSerial"], quantity=body["fromQuantity"], label=body["label"])
+    started = clerk("actions/propose_slot/proposals", method="POST", key="propose-" + kind,
+                    body=dict(input=display), expected=(201,))
+    path = "proposals/" + started["id"]
+    if kind == "reference":
+        return display, started, started["id"], "draft"
+    link = clerk(path)["links"]["submit"]
+    submitted = clerk(path + "/submit", method="POST", key="submit-" + kind, body={},
+                      headers={"If-Match": link["ifMatch"]})
+    assert submitted["id"] == started["id"] and submitted["state"] == "submitted"
+    if kind == "submission":
+        return display, submitted, started["id"], "submitted"
+    office.staff_office(service)
+    subject = dict(source="inventory", type="proposal", id=submitted["id"],
+                   version=str(submitted["submissionVersion"]), digest=submitted["effectDigest"])
+    question = dict(policy=dict(id="slot_review"), subject=subject, requesterReference="slot-approval",
+                    initiator=dict(issuer=office.ISSUER, principalClaim="sub", subject="inventory-clerk"),
+                    context=dict(mode="submitted", snapshot=display))
+    accepted = service.request("casework", "/v1/review-requests", office.WORKER, method="POST",
+                               key="slot-approval", body=question, expected=(201,))[1]
+    result = office.decide(service, accepted["policy"], display, dict(type="approve", outcome="accept"))
+    assert result["subject"] == subject and result["status"] == "approved"
+    assert clerk(path)["state"] == "submitted"
+    return display, result, started["id"], "submitted"
+
+
+@contextmanager
+def _channel(service):
+    """Forward BReg metadata. Replace the selected action reply with actual owner evidence."""
+    from hashlib import sha256
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import json
+    from threading import Thread
+    from urllib.parse import urlsplit
+    from services import exchange, loopback
+
+    origin = service.origins["breg"]
+    loopback(origin)
+    variants, seen, pinned = {}, [], []
+
+    class Channel(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def forward(self):
+            path = urlsplit(self.path)
+            length = int(self.headers.get("Content-Length", "0"))
+            if path.scheme or path.netloc or not (0 <= length <= 1048576) or self.headers.get("Transfer-Encoding"):
+                return self.send_error(400)
+            if (self.command, path.path) not in (("GET", "/v1/registry"), ("POST", "/v1/actions/create_slot")):
+                seen.append("unexpected")
+                return self.send_error(403)
+            ignore = {"content-length", "connection", "transfer-encoding", "host"}
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
+            if self.command == "GET":
+                _, data, reply = exchange(origin, self.path, headers)
+                if any(a["id"] == "propose_slot" and a["execution"]["mode"] == "proposal"
+                       for a in data.get("actions", [])):
+                    pinned.append(True)
+            else:
+                raw = self.rfile.read(length)
+                lookup = "observeReceipt" in json.loads(raw)
+                if lookup:
+                    prefix = b'{"observeReceipt":'
+                    assert raw.startswith(prefix) and raw.endswith(b"}")
+                    command = raw[len(prefix):-1]
+                else:
+                    command = raw
+                payload = json.loads(command)["input"]
+                serial = payload["serial"]
+                assert self.headers["Idempotency-Key"]
+                expected, data = variants[serial]
+                assert payload == expected
+                # Ask the real BReg for the exact prepared receipt first. The command
+                # must have no application. A 200 carrying other proof cannot supply it.
+                observation = b'{"observeReceipt":' + command + b'}'
+                _, absent, reply = exchange(origin, self.path, headers, method="POST",
+                                            body=observation, expected=(409,))
+                assert absent["code"] == "action.receipt-absent"
+                assert not any(name in reply for name in ("ETag", "Location", "Link"))
+                seen.append((serial, lookup, self.headers["Idempotency-Key"], sha256(command).digest()))
+                ignore.update(("content-type", "cache-control", "vary"))
+            raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()
+            self.send_response(200)
+            for name, value in reply.items():
+                if name.lower() not in ignore:
+                    self.send_header(name, value)
+            if self.command == "POST":
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Vary", "authorization, accept")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = forward
+        do_POST = forward
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Channel) as channel:
+        thread = Thread(target=channel.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{channel.server_port}", variants, seen, pinned
+        finally:
+            channel.shutdown()
+            thread.join(timeout=5)
+
+
+def _check_responses(hosted, host, service, variants, seen):
+    from uuid import uuid4
+
+    project = Path(__file__).resolve().parents[1] / "examples/inventory"
+    base = read(project / "examples/transfer.json")["input"]
+    for index, kind in enumerate(("reference", "submission", "approval")):
+        serial = "S-" + str(index)
+        order = dict(base, movement=str(uuid4()), fromSerial=serial)
+        display, proof, proposal, state = _non_receipt(service, order, kind)
+        variants[serial] = (display, proof)
+        admission = register._inventory_order(hosted, host, order)
+
+        def rejected():
+            status = host.status(admission)
+            assert not status["outcome"] and not status.get("receipt") and not status.get("output")
+            assert status["state"] not in ("failed", "completed", "blocked")
+            # An unrelated response does not settle the command. Observe the
+            # same unresolved request twice without issuing a second mutation.
+            lookups = [row for row in seen if row[0] == serial and row[1]]
+            if len(lookups) >= 2 and status["reason"] == "awaiting-evidence":
+                return status
+
+        refusal = hosted.wait_for(rejected, 75)
+        assert register._inventory_order(hosted, host, order) == admission
+        assert "unexpected" not in seen
+        assert [row[0] for row in seen if not row[1]] == list(variants)
+        for key in variants:
+            assert len({row[2:] for row in seen if row[0] == key}) == 1
+        current = service.request("breg", "/v1/proposals/" + proposal + "?accessProfile=inventory_clerk",
+                                  "clerk")[1]
+        assert current["state"] == state and not current.get("application")
+        assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
+        print("Rejected", kind, refusal["reason"], "no BReg receipt or record", flush=True)
+
+
+def exercise(binaries, postgres):
+    from contextlib import ExitStack
+    import os
+    import secrets
+    import socket
+    from unittest.mock import patch
+    import hosted
+
+    with tempfile.TemporaryDirectory(prefix="register-modes-") as work, ExitStack() as stack:
+        root = Path(work)
+        pg = root / "database"
+        pg.mkdir(mode=0o700)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            address = "127.0.0.1:" + str(sock.getsockname()[1])
+        db = stack.enter_context(hosted.database(pg, postgres))
+        # Change only the disposable example's source before launching the real owner.
+        with patch.object(register, "inventory", _inventory_and_office):
+            service = stack.enter_context(hosted.launch("inventory", binaries, postgres,
+                                                       hook_origin="http://" + address))
+        env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
+               if name in os.environ}
+        env.update(hosted.operator(documents=True), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
+                   CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
+        endpoint, variants, seen, pinned = stack.enter_context(_channel(service))
+        host = _check_plans(hosted, root, address, service, binaries, env, endpoint, pinned)
+        assert not seen
+        with hosted.serving(host.command, host.env, host.origin):
+            _check_responses(hosted, host, service, variants, seen)
+
+
+def main(argv=None):
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin-dir", type=Path, required=True)
+    parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
+                        required="FLOW_PG_BIN" not in os.environ)
+    args = parser.parse_args(argv)
+    exercise(args.bin_dir.resolve(), args.postgres_bin_dir.resolve())
+
+
+if __name__ == "__main__":
+    main()

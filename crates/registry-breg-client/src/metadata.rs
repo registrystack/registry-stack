@@ -651,9 +651,16 @@ pub struct BRegMetadataOperation {
     query: Option<BRegQueryDescriptor>,
     selectors: Vec<BRegLookupSelectorDescriptor>,
     read_path: Option<BRegReadPathDescriptor>,
+    trusted_filing_digests: Vec<String>,
 }
 
 impl BRegMetadataOperation {
+    /// Canonical public names of the issuer, claim, human subject and
+    /// request time, attested on a caller-readable Get operation.
+    pub fn trusted_filing_digests(&self) -> &[String] {
+        &self.trusted_filing_digests
+    }
+
     /// Use only this caller projection's declared readable title fields.
     /// The permitted opaque identity is the fallback when no title was disclosed.
     pub fn title_for_record(&self, record: &crate::RegistryRecord) -> String {
@@ -1077,6 +1084,8 @@ pub struct BRegProposalActionDescriptor {
     operations: Vec<String>,
     readable_inputs: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    owner_binding_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     writable_inputs: Option<Vec<String>>,
     readable_context_fields: Vec<String>,
 }
@@ -1096,6 +1105,11 @@ impl BRegProposalActionDescriptor {
     }
     pub fn operations(&self) -> &[String] {
         &self.operations
+    }
+    /// Digest of the configured owner-matching rule. A per-document
+    /// assertion is separately required for reliance on the identity.
+    pub fn owner_binding_digest(&self) -> Option<&str> {
+        self.owner_binding_digest.as_deref()
     }
     pub fn readable_inputs(&self) -> &[String] {
         &self.readable_inputs
@@ -1399,6 +1413,14 @@ pub struct BRegMetadata {
 }
 
 impl BRegMetadata {
+    /// Caller-filtered route and dataset identity. Neither is authority.
+    pub fn record_surface(&self, record_type: &str) -> Option<(&str, &str)> {
+        self.entities
+            .iter()
+            .find(|e| e.id == record_type)
+            .map(|e| (e.route.as_str(), e.dataset_identifier.as_str()))
+    }
+
     /// Select only a caller-visible, action-specific review-context read.
     pub fn select_proposal_review_context(
         &self,
@@ -3237,8 +3259,24 @@ fn parse_operation(value: Value) -> Result<BRegMetadataOperation, BRegMetadataEr
         .remove("readPath")
         .map(parse_read_path)
         .transpose()?;
+    let trusted_filing_digests = operation
+        .remove("trustedFilingDigests")
+        .map(array)
+        .transpose()?
+        .unwrap_or_default()
+        .into_iter()
+        .map(string)
+        .collect::<Result<Vec<_>, _>>()?;
+    if trusted_filing_digests
+        .iter()
+        .any(|digest| !valid_revision(digest))
+    {
+        return Err(metadata_error(BRegMetadataErrorKind::Revision));
+    }
+    ensure_unique(trusted_filing_digests.iter().map(String::as_str))?;
     finish(operation)?;
     Ok(BRegMetadataOperation {
+        trusted_filing_digests,
         id,
         method,
         path,
@@ -3915,6 +3953,33 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             )?)?,
         };
         finish(bounds_value)?;
+        if let Some(value) = action.remove("immediateBinding") {
+            let mut binding = object(value)?;
+            if mode != BRegActionMode::Immediate
+                || input_mode.as_deref() == Some("handler")
+                || positive_integer(required(&mut binding, "version")?)? != 1
+            {
+                return Err(metadata_error(BRegMetadataErrorKind::Shape));
+            }
+            boolean(required(&mut binding, "receiptLookup")?)?;
+            let digest = required(&mut binding, "approvalDigest")?;
+            if !digest.is_null() && !digest.as_str().is_some_and(valid_revision) {
+                return Err(metadata_error(BRegMetadataErrorKind::Revision));
+            }
+            let targets = object(required(&mut binding, "targets")?)?;
+            for (name, target) in targets {
+                if !result_effects.iter().any(|e| {
+                    e.effect == name
+                        && e.operation == BRegOperationKind::Patch
+                        && reference_inputs
+                            .iter()
+                            .any(|r| r.api_name == target && e.entity == r.target_record_type)
+                }) {
+                    return Err(metadata_error(BRegMetadataErrorKind::DanglingReference));
+                }
+            }
+            finish(binding)?;
+        }
         finish(action)?;
         parsed.push(BRegActionDescriptor {
             id,
@@ -4032,8 +4097,24 @@ fn parse_proposal_actions(
             {
                 return Err(metadata_error(BRegMetadataErrorKind::Shape));
             }
+            let owner_binding_digest = entry
+                .remove("ownerBindingDigest")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|s| valid_revision(s))
+                        .map(str::to_owned)
+                        .ok_or_else(|| metadata_error(BRegMetadataErrorKind::Shape))
+                })
+                .transpose()?;
+            if owner_binding_digest.is_some()
+                && (operations != ["get"] || party.is_some() || readable_inputs.is_empty())
+            {
+                return Err(metadata_error(BRegMetadataErrorKind::Shape));
+            }
             finish(entry)?;
             Ok(BRegProposalActionDescriptor {
+                owner_binding_digest,
                 action_id,
                 access_profile,
                 party,

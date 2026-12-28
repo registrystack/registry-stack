@@ -108,13 +108,16 @@ For map data, set `geojson.geometryField` to the stored point or polygon you wan
     crates/registry-breg/src/contract.rs, ReadPathSource;
     products/breg/acceptance/spatial-service-sites/registry.yaml. */}
 
-## Declare Actions and plan code
+<a id="declare-actions-and-plan-code"></a>
+
+## Define Actions
 
 The facility's `mutationPolicy` requires a [Proposal](../../reference/glossary/#proposal) even if a profile grants `patch`.
 Compare `register-facility` with `correct-address` under `actions`.
-The first uses fixed effects.
+The first lists two fixed changes under `plan.effects`. It creates a facility and assigns its first operator.
 The second runs `facility/plans/correct-address.rhai` to propose a correction.
-Its [Action Plan](../breg-actions/) limits the fields the script can change.
+The `writes` list under `plan` limits the script to the address fields.
+See [Action logic](../breg-actions/#action-logic) to choose between fixed changes and a script.
 
 To tell another service about committed changes, [declare a webhook](../../operate/breg-webhooks/).
 

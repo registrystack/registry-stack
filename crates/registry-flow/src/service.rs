@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    db::{audit, intent},
+    db::{audit, intent, NEEDS_DEPLOYMENT},
     model::{digest, identity},
     *,
 };
@@ -45,10 +45,10 @@ impl Flow {
         let client = db.client().await?;
         let open = client
             .query(
-                "SELECT DISTINCT p.activation_id,p.package,p.bindings,p.version,p.binding_revision,
+                &format!("SELECT DISTINCT p.activation_id,p.package,p.bindings,p.version,p.binding_revision,
             p.institution,p.project,a.package_digest,r.engine_version,r.interpreter_version
             FROM flow_runs r JOIN flow_packages p USING (activation_id)
-            JOIN flow_activations a USING (activation_id) WHERE r.ended_at IS NULL",
+            JOIN flow_activations a USING (activation_id) WHERE {NEEDS_DEPLOYMENT}"),
                 &[],
             )
             .await?;
@@ -60,18 +60,7 @@ impl Flow {
             }
             let plan = std::iter::once(&current)
                 .chain(&prior)
-                .find(|plan| {
-                    let p = plan.package();
-                    row.get::<_, Vec<u8>>("package") == p.bytes
-                        && row.get::<_, String>("version") == p.version
-                        && row.get::<_, String>("package_digest") == p.package_digest
-                        && row.get::<_, String>("institution") == p.institution
-                        && row.get::<_, String>("project") == p.project
-                        && p.binding_revision()
-                            .is_ok_and(|r| r == row.get::<_, String>("binding_revision"))
-                        && serde_json::to_value(&p.bindings)
-                            .is_ok_and(|b| b == row.get::<_, Value>("bindings"))
-                })
+                .find(|plan| db::matches_activation(plan.package(), &row))
                 .ok_or(Error::Incompatible)?;
             plans.insert(row.get("activation_id"), plan.clone());
         }
@@ -393,7 +382,7 @@ impl Flow {
                 if let Some(found) = late.take() {
                     found.attach(&tx, &actor).await?;
                 } else {
-                    let lookup = late::Lookup::read(&tx, run, &actor).await?;
+                    let lookup = late::Lookup::read(self, &tx, run, &actor).await?;
                     tx.commit().await?;
                     drop(client);
                     late = Some(lookup.observe(self).await?);

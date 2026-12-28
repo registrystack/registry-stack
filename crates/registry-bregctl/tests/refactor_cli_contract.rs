@@ -247,6 +247,12 @@ fn cli_catalogue_exposes_only_current_action_and_proposal_commands() {
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("action-test"));
     assert!(!help.contains("planner-test"));
+    assert!(help.contains("Test an action's Rhai script"), "{help}");
+    let output = run(&["project", "action-test", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("ID of the scripted action to test"), "{help}");
+    assert!(!help.contains("Action Plan"), "{help}");
     assert!(!run(&["explain", "actions"]).status.success());
     for arguments in [
         vec!["data", "validate", "--help"],

@@ -228,3 +228,31 @@ async fn lost_ack_is_recovered_after_restart_and_late_arrival_has_one_effect() {
         ]
     );
 }
+
+#[tokio::test]
+async fn authenticated_absence_is_not_proof_of_non_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+    let secret = Uuid::new_v4().simple().to_string();
+    let token = BearerToken::new(secret.clone()).unwrap();
+    let (_server, url) = start(home, &secret, 300);
+    for protection in [Protection::UniqueEvent, Protection::LookupOnly] {
+        let office = installed(&url, protection);
+        let message = Notification::new("e", "r").unwrap();
+        let cmd = office
+            .prepare_key(DEST, "remind", 1, "key", message)
+            .unwrap();
+        assert!(office
+            .observe(&cmd, &token, Mode::Lookup)
+            .await
+            .unwrap()
+            .is_none());
+        let wrong = BearerToken::new("wrong").unwrap();
+        assert!(matches!(
+            office.observe(&cmd, &wrong, Mode::Lookup).await,
+            Err(Failure::Denied)
+        ));
+    }
+    assert!(rows(home).is_empty());
+}

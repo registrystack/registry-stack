@@ -5491,6 +5491,51 @@ impl MutationTransaction {
         .await
     }
 
+    /// Match the frozen pre-effect subject, its immutable first-submission
+    /// binding, and the original direct human owner. Only a positive match
+    /// yields the revision. No identifier or private comparison key leaves
+    /// BReg. Current Record disclosure still requires a separate authorized Get.
+    fn matched_owner_revision(
+        &self,
+        document: &ProposalDocument,
+        action: &CompiledAction,
+        binding: &crate::contract::ProposalOwnerVerificationSource,
+        targets: &[crate::proposal_prepare::ProposalTargetSnapshot],
+    ) -> Option<i64> {
+        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return None;
+        };
+        let subject = proposal.subject.as_ref()?;
+        let input = action.inputs.iter().find(|i| i.id == subject.input)?;
+        let crate::contract::FieldTypeSource::Reference { target, .. } = &input.field_type else {
+            return None;
+        };
+        let id = Uuid::parse_str(document.input.as_ref()?.get(&input.id)?.as_str()?).ok()?;
+        let mut rows = targets.iter().filter(|r| {
+            r.record_id == id && r.entity_id == *target && r.operation == Operation::Patch
+        });
+        let row = rows.next()?;
+        if rows.next().is_some() {
+            return None;
+        }
+        let principal = row
+            .before
+            .as_ref()?
+            .get(subject.field.as_ref()?)?
+            .as_str()?;
+        let revision = row.expected_revision?;
+        (revision > 0
+            && !principal.is_empty()
+            && document.header.owner_reference
+                == self.proposal_owner_reference(binding.issuer.as_str(), principal)
+            && self.proposal_subject_matches(
+                document.header.subject_reference.as_deref(),
+                principal,
+                true,
+            ))
+        .then_some(revision)
+    }
+
     pub(crate) async fn proposal_public_value(
         &self,
         guarded: &mut crate::postgres::GuardedTransaction<'_>,
@@ -5686,6 +5731,49 @@ impl MutationTransaction {
                 return Err(MutationError::InvalidRequest);
             };
             if let Some(permission) = get_authority.permission(proposal) {
+                if let Some(binding) = &permission.verify_owner {
+                    if document.header.state == "submitted"
+                        && !document.header.current_proposal_erased
+                        && document.header.acting_for_party.is_none()
+                        && document.current_action_revision() == document.action_revision
+                        && matches!(
+                            current.operation,
+                            ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get)
+                        )
+                    {
+                        let targets = proposal_store::load_targets(
+                            guarded.transaction(),
+                            &document.action_id,
+                            document.proposal_id,
+                            document.header.submission_version,
+                        )
+                        .await?;
+                        let frozen = workflow
+                            .as_ref()
+                            .and_then(|w| w.current_proposal())
+                            .ok_or(MutationError::PreconditionFailed)?;
+                        frozen
+                            .verify_digest(&crate::proposal_workflow::ProposalKey::new(
+                                EntityId::new(&document.action_id).map_err(workflow_error)?,
+                                RecordId::new(document.proposal_id.to_string())
+                                    .map_err(workflow_error)?,
+                            ))
+                            .map_err(workflow_error)?;
+                        proposal_prepare::validate_frozen_targets(
+                            registry, action, frozen, &targets,
+                        )?;
+                        if let Some(revision) =
+                            self.matched_owner_revision(document, action, binding, &targets)
+                        {
+                            let digest = crate::artifacts::owner_binding_digest(
+                                registry, action, permission,
+                            )
+                            .ok_or(MutationError::Unavailable)?;
+                            value["verifiedOwner"] =
+                                json!({"version":1,"targetRevision":revision,"digest":digest});
+                        }
+                    }
+                }
                 if let Some(inputs) =
                     public_inputs(action, &permission.readable_inputs, document.input.as_ref())
                 {

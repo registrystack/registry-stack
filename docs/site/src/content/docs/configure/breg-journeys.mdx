@@ -86,12 +86,12 @@ rstack breg explain actions facility
   correct-address (proposal)
     inputs  facility, address-line, city, postal-code
     attachment supporting-document: restricted, optional
-    Action Plan  plans/correct-address.rhai
+    Action logic  Rhai script (plans/correct-address.rhai)
     write ceiling: patch facility, fields address-line, city, postal-code
     commit guard facility: revision unchanged
 ```
 
-Compare the write ceiling with your intended edits.
+The write ceiling lists the fields the script may change. Compare them with your intended edits.
 For access rules, run `rstack breg explain access facility`.
 The [command reference](../../reference/cli/bregctl/explain/) lists the other subjects and options.
 
@@ -103,7 +103,11 @@ The outer report has its own version.
     crates/registry-bregctl/tests/explain_contract.rs;
     products/breg/contracts/explain/ActionsExplanation.schema.json. */}
 
-### Test a scripted Action Plan
+<a id="test-a-scripted-action-plan"></a>
+
+### Test Action logic offline
+
+Run the Rhai script for `correct-address` to see what it would change without updating a Record.
 
 Save a request in `correction-input.json` using the input IDs from the project.
 
@@ -116,11 +120,10 @@ rstack breg project action-test facility --action correct-address --input correc
 ```
 
 ```text test-excerpt
-Ran the handler. Returned 1 effect.
+The script returned 1 effect.
 ```
 
 Add `--expect <file>` to check exact effects or a refusal.
-This runs only the script.
 Use a journey to test permissions and commit guards.
 
 ### Wait for automatic application

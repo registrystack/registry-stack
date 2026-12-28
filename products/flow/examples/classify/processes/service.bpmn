@@ -1,0 +1,38 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:classify"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="classify" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="inventory.list_ready" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <task id="summary">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="visits" from="start.visits"/>
+          <flow:count name="blockedCount" items="visits" field="finding" value="blocked"/>
+          <flow:any name="anyBlocked" items="visits" field="finding" value="blocked"/>
+          <flow:filter name="problems" items="visits" field="finding" value="blocked">
+            <flow:keep name="finding"/>
+          </flow:filter>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <task id="classes">
+      <extensionElements>
+        <flow:each items="start.visits" item="visit" output="items" maxItems="100" maxBytes="65536">
+          <flow:decision ref="inspection_class">
+            <flow:input name="finding" from="visit.finding"/>
+          </flow:decision>
+        </flow:each>
+      </extensionElements>
+    </task>
+    <endEvent id="done"/>
+    <sequenceFlow id="path1" sourceRef="start" targetRef="summary"/>
+    <sequenceFlow id="path2" sourceRef="summary" targetRef="classes"/>
+    <sequenceFlow id="path3" sourceRef="classes" targetRef="done"/>
+  </process>
+</definitions>

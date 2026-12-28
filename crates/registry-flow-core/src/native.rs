@@ -16,7 +16,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 macro_rules! format_spec {
@@ -37,8 +37,9 @@ macro_rules! format_spec {
 }
 pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project");
 pub const EXAMPLE_FORMAT: FormatSpec = format_spec!("FlowExample", "example");
+pub const MAPPING_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping");
 pub const PROVIDER_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider");
-const JSON_SCHEMA: FormatSpec = FormatSpec {
+pub(super) const JSON_SCHEMA: FormatSpec = FormatSpec {
     kind: "JSONSchema",
     envelope: EnvelopeRule::Exempt {
         reason: "JSON Schema 2020-12",
@@ -52,6 +53,8 @@ pub struct Project {
     pub plan: Plan,
     pub examples: Index<FlowExample>,
     pub(crate) sources: Index<Vec<u8>>,
+    // Disk location for build output checks only. Never part of the plan or digest.
+    pub(crate) source_root: Option<PathBuf>,
 }
 
 impl Project {
@@ -151,14 +154,16 @@ pub fn load(path: impl AsRef<Path>) -> Result<Project, Errors> {
         path
     };
     let files = read_files(root, false)?;
-    load_sources(files).map_err(|mut errors| {
+    let mut project = load_sources(files).map_err(|mut errors| {
         for d in &mut errors {
             if let Some(source) = &mut d.finding.source {
                 source.file = root.join(&source.file).display().to_string()
             }
         }
         errors
-    })
+    })?;
+    project.source_root = Some(root.canonicalize().map_err(|_| vec![file_error(ROOT)])?);
+    Ok(project)
 }
 
 fn report(r: Report) -> Errors {
@@ -168,7 +173,7 @@ fn report(r: Report) -> Errors {
         .collect()
 }
 
-fn decode<T: DeserializeOwned>(
+pub(crate) fn decode<T: DeserializeOwned>(
     file: &str,
     bytes: &[u8],
     spec: &FormatSpec,
@@ -282,6 +287,7 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     }
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
+        capability_version: manifest.capability_version,
         profile: "registry-flow/v1alpha1",
         project: manifest.project,
         processes: Index::new(),
@@ -357,6 +363,15 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             errors.push(d.at(&name));
             return Err(errors);
         }
+        if contract.capability_version.is_some() && plan.capability_version.is_none() {
+            return Err(vec![problem(
+                "provider.capability",
+                alias.as_str(),
+                "This export requires capability version 2.",
+                "Review the export and select capabilityVersion 2 in the project.",
+            )
+            .at(ROOT)]);
+        }
         plan.provider_digests
             .insert(alias.to_string(), sha256_uri(bytes));
         plan.contracts.insert(alias.to_string(), contract);
@@ -408,14 +423,32 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
             let name = format!("contracts/requests/{request}.schema.json");
             if consumed.insert(name.clone()) {
                 let bytes = files.get(&name).ok_or_else(|| vec![file_error(&name)])?;
-                let fields = decode::<RequestSchema>(&name, bytes, &JSON_SCHEMA)?
-                    .value
-                    .into_fields()
-                    .map_err(|d| vec![d.at(&name)])?;
+                let schema = decode::<RequestSchema>(&name, bytes, &JSON_SCHEMA)?;
+                let fields = schema.value.into_fields().map_err(|mut d| {
+                    d.object_id = request.into();
+                    d.examples = affected();
+                    // A missing bound has no position. Point to its property key.
+                    if let Some(span) = d
+                        .path
+                        .rsplit_once('/')
+                        .and_then(|(parent, _)| schema.document.key_span_of(parent))
+                    {
+                        d.finding.source = Some(registry_platform_yaml::Source {
+                            file: name.clone(),
+                            line: Some(span.start.line),
+                            column: Some(span.start.column),
+                        });
+                    }
+                    vec![d.at(&name)]
+                })?;
                 plan.local.insert(request.into(), fields);
             }
         }
-        for step in p.steps.values().filter(|s| s.kind == Kind::Decide) {
+        for step in p
+            .steps
+            .values()
+            .filter(|s| s.kind == Kind::Decide || s.kind == Kind::Local && !s.reference.is_empty())
+        {
             used.insert(step.reference.clone());
         }
         if let Err(mut d) = plan.check_process(&mut p) {
@@ -435,12 +468,29 @@ pub fn load_sources(files: Index<Vec<u8>>) -> Result<Project, Errors> {
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    if plan.decisions.keys().any(|id| !used.contains(id)) || consumed.len() != files.len() {
-        return Err(fail());
+    if let Some(d) = plan.decisions.values().find(|d| !used.contains(&d.id)) {
+        let finding = problem(
+            "decision.unused",
+            &d.id,
+            "No process uses this decision.",
+            "Reference the decision in a process or remove its file and entry in flow.yaml.",
+        )
+        .at(&d.file);
+        return Err(vec![xml::locate(finding, text(&files, &d.file)?)]);
+    }
+    if let Some(name) = files.keys().find(|name| !consumed.contains(*name)) {
+        return Err(vec![problem(
+            "project.unreferenced",
+            "",
+            "This file is not used by the project.",
+            "Reference this file or move it outside the project. Keep notes in a sibling directory.",
+        )
+        .at(name)]);
     }
     Ok(Project {
         plan,
         examples,
         sources: files,
+        source_root: None,
     })
 }

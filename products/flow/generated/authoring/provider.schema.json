@@ -23,6 +23,11 @@
       ],
       "type": "string"
     },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
     "ExternalId": {
       "description": "An identifier another system issues, written exactly as its issuer gives it.",
       "maxLength": 512,
@@ -53,10 +58,34 @@
           "default": false,
           "type": "boolean"
         },
+        "identity": {
+          "type": "string"
+        },
+        "items": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "maximum": {
           "format": "int64",
           "maximum": 9007199254740991,
           "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
           "type": "integer"
         },
         "maximumLength": {
@@ -104,6 +133,9 @@
           "default": false,
           "type": "boolean"
         },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
         "scale": {
           "format": "uint32",
           "maximum": 18,
@@ -131,6 +163,57 @@
         "reconcile"
       ],
       "type": "string"
+    },
+    "Native": {
+      "additionalProperties": false,
+      "description": "Native API names and digests, never root paths or credentials.",
+      "properties": {
+        "actionRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "inputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "project": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "project",
+        "revision",
+        "inputs",
+        "outputs",
+        "effects"
+      ],
+      "type": "object"
     },
     "Operation": {
       "additionalProperties": false,
@@ -171,6 +254,9 @@
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
+        },
+        "native": {
+          "$ref": "#/$defs/Native"
         },
         "origins": {
           "additionalProperties": {
@@ -261,6 +347,10 @@
           "minItems": 1,
           "type": "array",
           "uniqueItems": true
+        },
+        "basis": {
+          "$ref": "#/$defs/Basis",
+          "description": "Only a data input can opt in to a proposed value. Never authority."
         },
         "code": {
           "$ref": "#/$defs/LocalId",
@@ -367,6 +457,26 @@
       ],
       "type": "object"
     },
+    "Resource": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "kind",
+        "name"
+      ],
+      "type": "object"
+    },
     "Trigger": {
       "additionalProperties": false,
       "properties": {
@@ -421,7 +531,8 @@
         "code",
         "date",
         "instant",
-        "reference"
+        "reference",
+        "collection"
       ],
       "type": "string"
     }
@@ -433,6 +544,13 @@
     "apiVersion": {
       "const": "id.registrystack.org/formats/flow/provider/v1alpha1",
       "type": "string"
+    },
+    "capabilityVersion": {
+      "description": "Omit for the original scalar capability set.",
+      "format": "uint32",
+      "maximum": 2,
+      "minimum": 2,
+      "type": "integer"
     },
     "events": {
       "additionalProperties": {

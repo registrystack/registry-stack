@@ -1,0 +1,308 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "capabilityVersion": 2,
+  "events": {},
+  "kind": "FlowProvider",
+  "operations": {
+    "ask": [
+      {
+        "activity": "ask-an-office",
+        "correlates": {
+          "subject": "subject"
+        },
+        "enforcesExpiry": false,
+        "initiator": {
+          "field": "initiator",
+          "group": "filing",
+          "inputs": {},
+          "operation": "detail",
+          "provider": "breg.licensing",
+          "settings": {
+            "projection": "current"
+          },
+          "start": false
+        },
+        "inputs": {
+          "businessName": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "maximumLength": 64,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "string"
+          },
+          "currentExpiry": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "date"
+          },
+          "newExpiry": {
+            "allowEmpty": false,
+            "basis": "proposed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "date"
+          },
+          "proposalRevision": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "integer"
+          },
+          "registrationNumber": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "maximumLength": 64,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "string"
+          },
+          "subject": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "submissionVersion": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "integer"
+          }
+        },
+        "native": {
+          "effects": [],
+          "inputs": {
+            "businessName": "businessName",
+            "currentExpiry": "currentExpiry",
+            "newExpiry": "newExpiry",
+            "proposalRevision": "proposalRevision",
+            "registrationNumber": "registrationNumber",
+            "submissionVersion": "submissionVersion"
+          },
+          "outputs": {
+            "finding": "finding",
+            "inspectedOn": "inspectedOn"
+          },
+          "project": "licensing",
+          "revision": "sha256:262cbf6a65a9e676b5b2637f69d3e4f919853f656fffcf0650d7be7b858a363d"
+        },
+        "origins": {
+          "businessName": {
+            "field": "businessName",
+            "group": "business",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "business"
+            },
+            "start": false
+          },
+          "currentExpiry": {
+            "field": "currentExpiry",
+            "group": "licence",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "licence"
+            },
+            "start": false
+          },
+          "newExpiry": {
+            "basis": "proposed",
+            "field": "newExpiry",
+            "group": "filing",
+            "inputs": {},
+            "operation": "detail",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "current"
+            },
+            "start": false
+          },
+          "proposalRevision": {
+            "field": "proposalRevision",
+            "group": "filing",
+            "inputs": {},
+            "operation": "detail",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "current"
+            },
+            "start": false
+          },
+          "registrationNumber": {
+            "field": "registrationNumber",
+            "group": "licence",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "licence"
+            },
+            "start": false
+          },
+          "subject": {
+            "field": "subject",
+            "group": "filing",
+            "inputs": {},
+            "operation": "detail",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "current"
+            },
+            "start": false
+          },
+          "submissionVersion": {
+            "field": "submissionVersion",
+            "group": "filing",
+            "inputs": {},
+            "operation": "detail",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "current"
+            },
+            "start": false
+          }
+        },
+        "outputs": {
+          "finding": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "clear",
+              "blocked"
+            ],
+            "constant": false,
+            "on": [
+              "answered"
+            ],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "inspectedOn": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [
+              "answered"
+            ],
+            "optional": false,
+            "publish": false,
+            "type": "date"
+          },
+          "status": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "answered",
+              "unable"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "subject": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          }
+        },
+        "purpose": "enquiry",
+        "recipient": "licensing",
+        "recovery": {
+          "evidenceSeconds": 86400,
+          "maximumAttempts": 1,
+          "method": "lookup",
+          "protection": "none",
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600
+        },
+        "requires": [
+          {
+            "field": "proposal",
+            "group": "filing",
+            "inputs": {},
+            "operation": "detail",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "current"
+            },
+            "start": false
+          },
+          {
+            "field": "frozen",
+            "group": "retained",
+            "inputs": {},
+            "operation": "detail",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "retained"
+            },
+            "start": false
+          },
+          {
+            "field": "inspections",
+            "group": "visits",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "linked"
+            },
+            "start": false
+          }
+        ],
+        "settings": {
+          "office": "licensing",
+          "policy": "premises_inspection",
+          "version": "1"
+        }
+      }
+    ]
+  },
+  "provider": "casework.licensing",
+  "requests": {},
+  "version": "1"
+}

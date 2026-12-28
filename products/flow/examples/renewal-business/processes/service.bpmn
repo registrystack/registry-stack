@@ -1,0 +1,80 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:renewal_business"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="renewal_business" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="company">
+      <extensionElements>
+        <flow:call ref="register.read" projection="company">
+          <flow:input name="business" from="read.businessId"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <userTask id="review">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="licence_renewal" version="1" office="licensing">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+          <flow:input name="currentExpiry" from="read.currentExpiry"/>
+          <flow:input name="businessName" from="company.businessName"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="review_route" gatewayDirection="Diverging"/>
+    <serviceTask id="later">
+      <extensionElements>
+        <flow:call ref="register.read" projection="company">
+          <flow:input name="business" from="read.businessId"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="renew">
+      <extensionElements>
+        <flow:call ref="register.action" action="renew_licence">
+          <flow:input name="licence" from="read.licence"/>
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="approval" from="review.receipt"/>
+          <flow:input name="businessName" from="company.businessName"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="review_rejected"/>
+    <endEvent id="review_superseded"/>
+    <endEvent id="review_cancelled"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="path1" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="path2" sourceRef="read" targetRef="company"/>
+    <sequenceFlow id="supported" sourceRef="company" targetRef="review"/>
+    <sequenceFlow id="path3" sourceRef="review" targetRef="review_route"/>
+    <sequenceFlow id="path4" sourceRef="review_route" targetRef="review_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path5" sourceRef="review_route" targetRef="review_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path6" sourceRef="review_route" targetRef="review_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path7" sourceRef="review_route" targetRef="later">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="observed" sourceRef="later" targetRef="renew"/>
+    <sequenceFlow id="path8" sourceRef="renew" targetRef="done"/>
+  </process>
+</definitions>
