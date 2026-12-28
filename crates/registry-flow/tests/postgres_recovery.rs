@@ -304,6 +304,24 @@ async fn durable_admission_wait_recovery_and_finalization() {
     db.migrate_with(HOST).await.unwrap();
     db.migrate_with(HOST).await.unwrap();
     db.verify_migrations(HOST).await.unwrap();
+    // An ordinary idle connection using the ledger role must be enough to
+    // prevent an in-place extension upgrade. Never disconnect that session.
+    assert!(matches!(
+        db.migrate_with(&[Migration {
+            id: "new-extension",
+            sql: "CREATE TABLE flow_extension_after_stop(id uuid)",
+        }])
+        .await,
+        Err(Error::Incompatible)
+    ));
+    assert!(inspect
+        .query_one(
+            "SELECT to_regclass('registry_flow.flow_extension_after_stop') IS NULL",
+            &[]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
     assert!(db
         .migrate_with(&[Migration {
             id: "test-handoff",

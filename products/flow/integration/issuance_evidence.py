@@ -79,6 +79,21 @@ class Observations(Evidence):
             provider = config["providers"][alias]
             provider["endpoint"] = stack.enter_context(transport(provider["endpoint"], routes, self))
 
+    @staticmethod
+    def classify(tag, body):
+        # BReg serves receipt observations on the same action endpoint.
+        # Only the exact one-field envelope qualifies as a lookup.
+        if tag == "commit":
+            for prefix in (b'{"observeReceipt":', b'{"lookupReceipt":'):
+                if body.startswith(prefix) and body.endswith(b"}"):
+                    original = body[len(prefix):-1]
+                    try:
+                        if isinstance(json.loads(original), dict):
+                            return "commit-read", original
+                    except ValueError:
+                        pass
+        return tag, body
+
     def summary(self):
         counts = Counter((tag, status) for tag, _, _, status in self.events)
         print("Owner HTTP responses", dict(counts), flush=True)
@@ -124,6 +139,9 @@ class Observations(Evidence):
 
     def verify(self, record, issued_at, sent):
         counts = Counter(tag for tag, *_ in self.events)
+        # Reducing repeated receipts to lookups cannot hide a new invocation.
+        invoked, = [(key, body) for tag, key, body, _ in self.events if tag == "commit"]
+        assert all((key, body) == invoked for tag, key, body, _ in self.events if tag == "commit-read")
         assert self.effects == [(record, 3)]
         assert self.projected_at == issued_at
         assert self.projections == [(record, 3, ["licensing_issued"], set(PROJECTION.values()))]

@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -53,13 +54,19 @@ class SignedJourney(base.Journey):
             "staff": people("officer", "signer"), "supervisors": people("lead"),
         }, revision=0).expect(200)
 
-    def upload(self, path, field, index, content):
+    def upload(self, path, field, index, content, *, competing=False):
         slot = {"registry-review-file-field": field, "registry-review-file-index": str(index)}
         send = dict(slot, **{"content-type": "application/pdf", "registry-content-digest": base.sha256(content)})
+
         def put():
-            return self.as_("officer", "PUT", path + "/file", content, headers=send).expect(200).json()["file"]
-        version = put()
-        assert put() == version
+            return self.as_("officer", "PUT", path + "/file", content, headers=send)
+
+        reply = put()
+        if competing and reply.status == 409:
+            reply.expect(409, "review.file-not-attached")
+            return None
+        version = reply.expect(200).json()["file"]
+        assert put().expect(200).json()["file"] == version
         assert version["digest"] == base.sha256(content) and version["byteSize"] == len(content)
 
         def ready():
@@ -148,8 +155,24 @@ class SignedJourney(base.Journey):
         base.step("replace one file and sign two report pages and an appendix")
         obsolete = self.upload(a, "report", 0, base.CORRECTED)
         page = self.upload(a, "report", 0, base.REPORT)
-        second = self.upload(a, "report", 1, base.CORRECTED)
-        appendix = self.upload(a, "appendix", 0, base.REPORT)
+        base.step("upload and retry independent report and appendix slots concurrently")
+        items = [("report", 1, base.CORRECTED), ("appendix", 0, base.REPORT)]
+        with ThreadPoolExecutor(max_workers=2) as uploads:
+            pending = [uploads.submit(self.upload, a, *item, competing=True) for item in items]
+            attached = [attempt.result() for attempt in pending]
+        # The owner serializes changes to a task. If the other slot
+        # advanced that history, reconcile the unused slot just once.
+        assert attached.count(None) <= 1
+        for position, (field, index, content) in enumerate(items):
+            if attached[position] is not None:
+                continue
+            held = self.as_("officer", "GET", a).expect(200).json()
+            assert held["heldByCaller"] and held["requestId"] == request
+            slot = {"registry-review-file-field": field, "registry-review-file-index": str(index)}
+            self.as_("officer", "GET", a + "/file", headers=slot).expect(404, "request.not-found")
+            base.step("confirmed an empty slot on the same held task and retried its unchanged upload")
+            attached[position] = self.upload(a, field, index, content)
+        second, appendix = attached
         assert len({file["versionId"] for file in (obsolete, page, second, appendix)}) == 4
         form = dict(lot="LOT-7", authorization=42, report=[page, second], appendix=appendix)
         approval = dict(type="approve-form", outcome="certified", result=form)
@@ -216,6 +239,10 @@ class SignedJourney(base.Journey):
         releases = [json.loads(line)["record"] for line in journal.splitlines()]
         assert sum(r.get("event") == "casework.review-file-opened" and "documentPseudonym" in r
                    for r in releases) == len(kept)*2
+        self.after_settlement(outcome, obsolete, [file for file, _ in kept], status, direct)
+
+    def after_settlement(self, outcome, obsolete, retained, status, direct):
+        """Optional checks before tearing down the isolated custodians."""
 
 
 def main():

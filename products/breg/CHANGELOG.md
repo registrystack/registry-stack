@@ -7,13 +7,25 @@
   that is not a whole number in range, as `invalid-request` before any request.
   Before, it truncated a fraction and wrapped a large limit or submission
   version, so `2 ** 32 + 2` read submission 2.
+- A review submission can now use an RFC 3339 offset such as `+00:00` for
+  `firstSubmittedAt`. The instant must match the original filing, to at
+  most nanosecond precision. The signed review digest stays unchanged.
+
 - A service can opt in to owner verification on a Proposal Get grant. The
   `verifyOwner` setting pins the issuer and principal claim. A matching
   direct human filing receives a declaration digest and the frozen target
   revision. The caller still needs separate Record access to read any fields.
+  Enabling verification or changing its issuer or claim changes the Action
+  revision. Review open Proposals before upgrading. An older submission
+  cannot receive verification under a later declaration.
 - The metadata for authorized reads and fixed immediate Actions can now
   include trusted filing and Action bindings. An approval guard can bind
   named result fields and the complete ordered set of file references.
+  Use `contextFiles` with `requiredAnswers` for files shown from prior
+  answers and `resultFiles` for files in the signed decision. Each file
+  input holds canonical JSON in a required restricted string. The review
+  must contain the matching object or ordered list. A displayed file input
+  cannot also write a Record field. Existing approvals keep their digests.
 - The `observeReceipt` request checks an immediate Action's exact key and
   prepared body without submitting a write. `409 action.receipt-absent`
   reports absence only at observation time. An in-flight write may still

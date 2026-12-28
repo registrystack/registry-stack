@@ -12,6 +12,18 @@ import register_runs as register
 
 
 class RegisterModes(unittest.TestCase):
+    def test_handler_is_immediate_but_has_no_fixed_commit_shape(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            inventory_with_proposal(root)
+            owner = read(root / "breg/registry.yaml")
+            create, handler = (owner["actions"][name] for name in ("create_slot", "plan_slot"))
+            self.assertEqual(handler["execution"], create["execution"])
+            self.assertEqual(handler["inputs"], create["inputs"])
+            self.assertEqual(handler["plan"]["type"], "scripted")
+            self.assertEqual(handler["plan"]["writes"][0]["id"], "slot")
+            self.assertTrue((root / "breg/scripts/plan.rhai").is_file())
+
     def test_owner_publishes_two_actions_with_identical_input_and_effects(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -25,7 +37,8 @@ class RegisterModes(unittest.TestCase):
             writes = owner["accessProfiles"]["inventory_write"]["permissions"]
             self.assertEqual([(a["action"], a["operations"]) for a in writes["actions"]
                               if a["action"].endswith("_slot")],
-                             [("create_slot", ["invoke"]), ("propose_slot", ["start"])])
+                             [("create_slot", ["invoke"]), ("plan_slot", ["invoke"]),
+                              ("propose_slot", ["start"])])
             self.assertNotIn("apply", writes["proposals"][0]["operations"])
 
 
@@ -42,6 +55,19 @@ def inventory_with_proposal(root):
         review=dict(type="none"), application=dict(mode="manual"), retention=dict(mode="retain")))
     owner["actions"]["propose_slot"] = proposal
     permissions = owner["accessProfiles"]["inventory_write"]["permissions"]
+    handler = deepcopy(owner["actions"]["create_slot"])
+    owner["actionPlans"] = {"slot-plan": dict(runtime="rhai", source="scripts/plan.rhai",
+                                              entrypoint="handle", abi="registry.action-plan/v1")}
+    handler["plan"] = dict(type="scripted", actionPlan="slot-plan", inputs=["serial", "label", "quantity"],
+                            writes=[dict(id="slot", target=dict(recordType="slot"), operation="create",
+                                         fields=["label", "serial", "quantity"])])
+    owner["actions"]["plan_slot"] = handler
+    directory = root / "breg/scripts"
+    directory.mkdir()
+    (directory / "plan.rhai").write_text(
+        'fn handle(ctx) { #{effects:[#{id:"slot",set:#{label:ctx.inputs.label,serial:ctx.inputs.serial,'
+        'quantity:ctx.inputs.quantity}}]} }\n')
+    permissions["actions"].append(dict(permissions["actions"][0], action="plan_slot"))
     start = dict(action="propose_slot", operations=["start"], targets=permissions["actions"][0]["targets"])
     permissions["actions"].append(start)
     permissions["proposals"] = [dict(start, operations=["get", "submit", "cancel"], party="owner",
@@ -50,30 +76,33 @@ def inventory_with_proposal(root):
     return result
 
 
-def _host(hosted, root, address, service, binaries, base_env, proposal, endpoint):
+def _host(hosted, root, address, service, binaries, base_env, action, endpoint):
     import shutil
 
     root.mkdir(mode=0o700)
     env = dict(base_env)
     project = Path(__file__).resolve().parents[1] / "examples/inventory"
-    if proposal:
+    if action != "create_slot":
         project = shutil.copytree(project, root / "inventory")
         for path in ("processes/transfer.bpmn", "contracts/providers/breg.inventory.json"):
             file = project / path
-            file.write_text(file.read_text().replace("create_slot", "propose_slot"))
+            file.write_text(file.read_text().replace("create_slot", action))
     package = hosted.run([binaries / "flow", "build", project, "--output", root / "package",
                           "--format", "json"], env)
     config, roles = register._inventory_installation(project, service, env, hosted)
     owner = config["providers"]["register"]
     owner["endpoint"] = endpoint
-    if proposal:
+    if action != "create_slot":
         metadata = service.request("breg", "/v1/registry?accessProfile=inventory_write", "write-worker")[1]
-        proposed, = [a for a in metadata["actions"] if a["id"] == "propose_slot"]
-        assert proposed["execution"]["mode"] == "proposal"
+        proposed, = [a for a in metadata["actions"] if a["id"] == action]
+        if action == "propose_slot":
+            assert proposed["execution"]["mode"] == "proposal"
+        else:
+            assert proposed["execution"]["mode"] == "immediate" and proposed["inputMode"] == "handler"
         for variant in owner["operations"]["action"]["variants"]:
             if variant["settings"]["action"] == "create_slot":
-                variant["settings"]["action"] = "propose_slot"
-                variant["register"]["action"].update(name="propose_slot", definitionRevision=proposed["revision"])
+                variant["settings"]["action"] = action
+                variant["register"]["action"].update(name=action, definitionRevision=proposed["revision"])
     settings = hosted.runtime(root, package["digest"], address)
     settings["clients"]["counter-intake"] = dict(
         role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own",
@@ -93,17 +122,18 @@ def _check_plans(hosted, root, address, service, binaries, env, endpoint, pinned
     import json
     import subprocess
 
-    proposed = _host(hosted, root / "proposed", address, service, binaries, env, True, endpoint)
-    proposed.cli("migrate")
-    pinned.clear()
-    result = subprocess.run(proposed.command + ["plan"], capture_output=True, timeout=60, env=proposed.env)
-    assert result.returncode == 1 and pinned
-    refusal = json.loads(result.stderr)
-    assert list(refusal) == ["code"]
-    assert refusal["code"] in ("flow.request.invalid", "flow.deployment.incompatible", "flow.access.denied")
-    assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
-    print("Rejected Proposal-mode action at plan", refusal["code"], flush=True)
-    immediate = _host(hosted, root / "immediate", address, service, binaries, env, False, endpoint)
+    for name in ("propose_slot", "plan_slot"):
+        candidate = _host(hosted, root / name, address, service, binaries, env, name, endpoint)
+        candidate.cli("migrate")
+        pinned.clear()
+        result = subprocess.run(candidate.command + ["plan"], capture_output=True, timeout=60, env=candidate.env)
+        assert result.returncode == 1 and pinned
+        refusal = json.loads(result.stderr)
+        assert list(refusal) == ["code"]
+        assert refusal["code"] in ("flow.request.invalid", "flow.deployment.incompatible", "flow.access.denied")
+        assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
+        print("Rejected", name, "at plan", refusal["code"], flush=True)
+    immediate = _host(hosted, root / "immediate", address, service, binaries, env, "create_slot", endpoint)
     plan = immediate.cli("plan")
     immediate.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
     print("Installed immediate action control", plan["planDigest"], flush=True)
@@ -265,7 +295,10 @@ def _check_responses(hosted, host, service, variants, seen):
     base = read(project / "examples/transfer.json")["input"]
     for index, kind in enumerate(("reference", "submission", "approval")):
         serial = "S-" + str(index)
-        order = dict(base, movement=str(uuid4()), fromSerial=serial)
+        # Both unconditional creates claim their known business identities
+        # before dispatch. Keep separate negative cases independent.
+        order = dict(base, movement=str(uuid4()), change=str(uuid4()),
+                     fromSerial=serial, intoSerial="D-" + str(index))
         display, proof, proposal, state = _non_receipt(service, order, kind)
         variants[serial] = (display, proof)
         admission = register._inventory_order(hosted, host, order)
@@ -291,6 +324,14 @@ def _check_responses(hosted, host, service, variants, seen):
         assert current["state"] == state and not current.get("application")
         assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
         print("Rejected", kind, refusal["reason"], "no BReg receipt or record", flush=True)
+        if index == 0:
+            other = dict(order, fromSerial="S-1", movement=str(uuid4()), change=str(uuid4()))
+            duplicate = register._inventory_order(hosted, host, other)
+            hosted.wait_for(lambda: host.status(duplicate)["state"] == "blocked", 75)
+            state = host.status(duplicate)
+            assert state["reason"] == "duplicate-business-key" and not state.get("receipt")
+            assert all(row[0] == serial for row in seen)
+            print("Unresolved destination retained its original claim before any later call", flush=True)
 
 
 def exercise(binaries, postgres):

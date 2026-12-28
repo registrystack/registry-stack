@@ -4031,7 +4031,26 @@ fn owner_binding_checks_every_submitter_and_the_selected_reference() {
             "readableInputs":["item"],"verifyOwner":{"issuer":"https://identity.example.test","principalClaim":"principal"},
             "targets":[{"recordType":"item","rowBoundaries":"unrestricted"}]}]}
     });
-    let _ = compile(&value);
+    let checked = compile(&value);
+    let mut previous = value.clone();
+    previous["accessProfiles"]["observer"]["permissions"]["proposals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("verifyOwner");
+    let previous = compile(&previous);
+    assert_action_changed_requires_review(
+        &previous,
+        &checked,
+        "rename-item",
+        "the old submission carries no owner attestation",
+    );
+    let mut changed_issuer = value.clone();
+    changed_issuer["accessProfiles"]["observer"]["permissions"]["proposals"][0]["verifyOwner"]
+        ["issuer"] = json!("https://other.example.test");
+    assert_ne!(
+        find_action(&checked, "rename-item").definition_revision,
+        find_action(&compile(&changed_issuer), "rename-item").definition_revision,
+    );
     for (profile, key, bad) in [
         ("observer", "readableInputs", json!([])),
         ("observer", "party", json!("owner")),

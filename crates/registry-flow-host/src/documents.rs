@@ -92,18 +92,7 @@ struct Delivery {
     message_token: Arc<dyn TokenProvider>,
 }
 
-fn migrations() -> &'static [registry_flow::Migration] {
-    &[
-        registry_flow::Migration {
-            id: "handoff-v1",
-            sql: registry_flow_delivery::handoff::MIGRATION,
-        },
-        registry_flow::Migration {
-            id: "handoff-retention-v1",
-            sql: registry_flow_delivery::handoff::RETENTION,
-        },
-    ]
-}
+use crate::delivery::migrations;
 
 impl Delivery {
     fn install(c: PublicationInstallation) -> Result<Self> {
@@ -253,16 +242,11 @@ impl DocumentOwner {
         require(r.protected.get("prepared").is_some())?;
         let (trace, command) = self.plan(r).await?;
         if let Command::Review(submission) = command {
+            require(mode != Mode::ResumeUpload)?;
             return self.review(r, mode, accepted, trace, *submission).await;
         }
-        let exchange = match mode {
-            Mode::Dispatch if accepted.is_none() => Exchange::First,
-            Mode::Lookup => Exchange::Lookup,
-            _ => return Err(Error::Invalid),
-        };
-        require(accepted.is_none() || r.operation == NOTICE)?;
         self.delivery
-            .dispatch(r, exchange, accepted, trace, command)
+            .dispatch(r, mode, accepted, trace, command)
             .await
     }
 }
@@ -286,7 +270,11 @@ impl Owner for DocumentOwner {
     }
 
     async fn permits(&self, r: &Invocation) -> bool {
-        self.plan(r).await.is_ok()
+        self.access(r).await.is_ok()
+    }
+
+    async fn access(&self, r: &Invocation) -> Result<()> {
+        self.plan(r).await.map(|_| ())
     }
 
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {

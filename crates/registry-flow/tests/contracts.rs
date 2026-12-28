@@ -41,3 +41,21 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
         assert_eq!(runtime["$defs"][name], shared["$defs"][name], "{name}");
     }
 }
+
+#[test]
+fn installed_wire_hook_has_an_empty_ack_and_event_receipts_remain_available() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let submit = &api["paths"]["/v1/triggers/{trigger}/events"]["post"];
+    let hook = &api["paths"]["/v1/triggers/{trigger}/hooks"]["post"];
+    assert_eq!(
+        submit["responses"]["202"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/Admission"
+    );
+    assert!(hook["responses"]["204"].is_object());
+    assert!(hook["responses"]["204"].get("content").is_none());
+    for name in ["parameters", "requestBody", "security"] {
+        assert_eq!(hook[name], submit[name]);
+    }
+}

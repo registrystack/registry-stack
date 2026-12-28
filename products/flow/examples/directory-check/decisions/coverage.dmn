@@ -1,0 +1,30 @@
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+             id="rules" name="Directory rules" namespace="urn:example:coverage">
+  <decision id="coverage" name="Counter coverage">
+    <decisionTable id="table" hitPolicy="UNIQUE">
+      <input id="branch"><inputExpression id="branch_zone" typeRef="string"><text>district</text></inputExpression></input>
+      <input id="counter"><inputExpression id="counter_zone" typeRef="string"><text>area</text></inputExpression></input>
+      <output id="out" name="advice" typeRef="string"><outputValues><text>"match","to-north","to-south"</text></outputValues></output>
+      <rule id="both_north">
+        <inputEntry><text>"north"</text></inputEntry>
+        <inputEntry><text>"north"</text></inputEntry>
+        <outputEntry><text>"match"</text></outputEntry>
+      </rule>
+      <rule id="north_branch">
+        <inputEntry><text>"north"</text></inputEntry>
+        <inputEntry><text>"south"</text></inputEntry>
+        <outputEntry><text>"to-north"</text></outputEntry>
+      </rule>
+      <rule id="south_branch">
+        <inputEntry><text>"south"</text></inputEntry>
+        <inputEntry><text>"north"</text></inputEntry>
+        <outputEntry><text>"to-south"</text></outputEntry>
+      </rule>
+      <rule id="both_south">
+        <inputEntry><text>"south"</text></inputEntry>
+        <inputEntry><text>"south"</text></inputEntry>
+        <outputEntry><text>"match"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

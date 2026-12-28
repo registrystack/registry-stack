@@ -2073,6 +2073,7 @@ projects:
           path: /v1/proposals/{waiting-correction}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/verifyOwner: absent"
       - id: person-who-edits-and-reviews-elsewhere-reads-the-correction
         outcome: refused
         send:
@@ -2086,6 +2087,7 @@ projects:
           path: /v1/proposals/{waiting-correction}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/verifyOwner: absent"
       - id: reviewer-cancels-the-waiting-correction
         outcome: refused
         send:

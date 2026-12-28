@@ -391,7 +391,7 @@ impl DocumentOwner {
                 }
                 result
             }
-            Mode::Dispatch => return Err(Error::Invalid),
+            Mode::Dispatch | Mode::ResumeUpload => return Err(Error::Invalid),
         };
         let (_, output) = decision(&receipt, &result)?;
         Ok(Observation::Confirmed {

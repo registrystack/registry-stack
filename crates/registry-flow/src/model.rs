@@ -178,6 +178,20 @@ pub enum Advance {
 /// Arguments are the exact stored projection and immutable owner results.
 pub trait Plan: Send + Sync {
     fn package(&self) -> &Package;
+    /// Other occurrences of the same exclusive action on the immediate
+    /// unconditional route whose keys are already fixed by admission.
+    fn subsequent_business_keys(
+        &self,
+        _trigger: &str,
+        _step: &str,
+        _input: &Value,
+    ) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+    /// Only a checked document storage call may complete a prior reservation.
+    fn stores_document(&self, _trigger: &str, _step: &str) -> bool {
+        false
+    }
     fn authorize(&self, trigger: &str, role: &str) -> Result<()>;
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
     fn advance(

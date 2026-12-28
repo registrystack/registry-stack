@@ -593,6 +593,15 @@ pub struct ApprovalGuardSource {
     #[serde(deserialize_with = "unique_local_id_set")]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_inputs: UniqueSet<String>,
+    /// Restricted string inputs containing canonical file facts from retained
+    /// answers. The submitted display must carry the typed object or ordered list.
+    #[serde(
+        default,
+        skip_serializing_if = "UniqueSet::is_empty",
+        deserialize_with = "unique_local_id_set"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
+    pub context_files: UniqueSet<String>,
     /// Require the authority to bind the displayed fields to one verified answer per named policy.
     #[serde(
         default,

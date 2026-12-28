@@ -308,6 +308,9 @@ pub struct Field {
     pub maximum_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum_length: Option<BoundedU32<1, 65536>>,
+    /// Minimum Unicode scalar count. Omit for the original allowEmpty rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_length: Option<BoundedU32<1, 65536>>,
     /// Additional limit on the decoded string, in UTF-8 bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum_utf8_bytes: Option<BoundedU32<1, 262144>>,
@@ -480,6 +483,11 @@ impl Step {
             .filter_map(Mapping::source)
             .chain(self.initiator.as_deref())
             .chain(self.evidence_sources.iter().map(String::as_str))
+    }
+
+    /// Qualified source of an initiator reference. The value itself is protected.
+    pub fn initiator_source(&self) -> Option<&str> {
+        self.initiator.as_deref()
     }
 
     /// Qualified fields satisfying the selected operation's prerequisites,

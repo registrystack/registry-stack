@@ -1,0 +1,100 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "capabilityVersion": 2,
+  "events": {},
+  "kind": "FlowProvider",
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "correlates": {},
+        "enforcesExpiry": false,
+        "inputs": {
+          "recordId": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "resource": {
+              "kind": "record",
+              "name": "branch",
+              "source": "breg.branches"
+            },
+            "type": "reference"
+          }
+        },
+        "native": {
+          "effects": [],
+          "inputs": {},
+          "outputs": {
+            "zone": "district"
+          },
+          "project": "branches",
+          "recordType": "branch",
+          "revision": "sha256:744ae80cdc34a610dbcdd0b9a0fd0f2f016efa1c38bbac0de85cf8097a7270c9"
+        },
+        "origins": {
+          "recordId": {
+            "field": "branchId",
+            "group": "request",
+            "inputs": {},
+            "settings": {},
+            "start": true,
+            "trigger": {
+              "provider": "service.directory",
+              "request": "compare",
+              "version": "1"
+            }
+          }
+        },
+        "outputs": {
+          "status": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "current"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "zone": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "north",
+              "south"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          }
+        },
+        "purpose": "directory-check",
+        "recipient": "branches",
+        "recovery": {
+          "evidenceSeconds": 86400,
+          "maximumAttempts": 3,
+          "method": "read",
+          "protection": "none",
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600
+        },
+        "requires": [],
+        "settings": {
+          "projection": "zone"
+        }
+      }
+    ]
+  },
+  "provider": "breg.branches",
+  "requests": {},
+  "version": "1"
+}

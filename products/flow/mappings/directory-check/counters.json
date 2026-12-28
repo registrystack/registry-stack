@@ -1,0 +1,48 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "kind": "FlowMapping",
+  "capabilityVersion": 2,
+  "provider": "breg.counters",
+  "version": "1",
+  "owner": {"product": "breg", "project": "counters"},
+  "operations": {
+    "read": [
+      {
+        "contract": {
+          "activity": "read-record",
+          "recipient": "counters",
+          "purpose": "directory-check",
+          "settings": {"projection": "zone"},
+          "inputs": {
+            "recordId": {
+              "type": "reference",
+              "resource": {"source": "breg.counters", "kind": "record", "name": "counter"}
+            }
+          },
+          "origins": {
+            "recordId": {
+              "group": "request",
+              "field": "counterId",
+              "start": true,
+              "trigger": {"provider": "service.directory", "request": "compare", "version": "1"}
+            }
+          },
+          "recovery": {
+            "method": "read",
+            "protection": "none",
+            "maximumAttempts": 3,
+            "retryDelaySeconds": 5,
+            "windowSeconds": 3600,
+            "evidenceSeconds": 86400
+          },
+          "outputs": {
+            "status": {"type": "code", "codes": ["current"], "basis": "confirmed"}
+          }
+        },
+        "recordType": "counter",
+        "inputs": {},
+        "outputs": {"zone": "servingArea"}
+      }
+    ]
+  }
+}

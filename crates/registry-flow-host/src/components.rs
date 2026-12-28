@@ -74,10 +74,14 @@ impl Variant {
                 && pin.record_type.is_none()
                 && pin.action_revision.is_none()
                 && pin.effects.is_empty()
-                && pin.inputs.len() == human.display.len()
+                && pin.inputs.len() == human.display.len() + human.shown_files.len()
                 && pin.outputs.len() == human.results.len()
                 && human.display.iter().all(|(name, flow)| {
                     pin.inputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                })
+                && human.shown_files.iter().all(|(name, selection)| {
+                    pin.inputs.get(selection.input.as_str()).map(String::as_str)
+                        == Some(name.as_str())
                 })
                 && human.results.iter().all(|(name, flow)| {
                     pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())

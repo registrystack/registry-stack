@@ -91,10 +91,11 @@ def delivery_projects(source):
     (messaging / "templates/ready/1/en/text.j2").write_text("Licence ready {{ document }}")
 
 
-def owners(root, bin_dir, origin, *, issue=True):
+def owners(root, bin_dir, origin, *, issue=True, capture=False):
     source = projects.project(root, "renewal", origin, bin_dir)
     service, dev = read(source / "service.yaml"), read(source / "dev.yaml")
-    dev["externalBreg"]["hooks"]["submissions"]["path"] = "/v1/triggers/issuance/events"
+    suffix = "events" if capture else "hooks"
+    dev["externalBreg"]["hooks"]["submissions"]["path"] = f"/v1/triggers/issuance/{suffix}"
     register_project(source, issue=issue)
     service["roles"]["licensing_issued"] = dict(actorKind="service", accessProfiles=dict(breg=["licensing_issued"]))
     dev["people"]["issued-worker"] = dict(dev["people"]["read-worker"], roles=["licensing_issued"])

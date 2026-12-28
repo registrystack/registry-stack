@@ -135,6 +135,32 @@ def negative_installations(host, config, root):
         else:
             del data["access"]
         refuse(invalid)
+    for target in ("grant", "notice"):
+        for change in ("policy", "custodian"):
+            invalid = deepcopy(config)
+            custody = invalid["providers"]["custody"]["operations"]
+            if target == "notice":
+                binding = invalid["providers"]["outbox"]["operations"]["deliver"]["variants"][0]["delivery"]["access"]
+            else:
+                binding = next(v["delivery"] for v in custody["release"]["variants"]
+                               if v["settings"]["selector"] == "applicant")
+            if change == "custodian":
+                binding[change] = "other-office"
+            else:
+                alternate = next(v["delivery"]["policy"] for v in custody["archive"]["variants"]
+                                 if v["settings"]["policy"] == LETTER)
+                # Change just the policy binding, keeping endpoint, selector and ID.
+                assert binding[change]["id"] == LICENCE and alternate["id"] == LETTER
+                binding[change] = dict(binding[change], digest=alternate["digest"])
+                if binding[change] == next(v["delivery"]["policy"] for v in custody["archive"]["variants"]
+                                          if v["settings"]["policy"] == LICENCE):
+                    binding[change]["version"] = "other"
+            refuse(invalid)
+            print("Refused inconsistent", target, change, flush=True)
+    invalid = deepcopy(config)
+    grant = invalid["providers"]["custody"]["operations"]["release"]["variants"][0]["delivery"]
+    del grant["documentRole"]
+    refuse(invalid)
     missing = dict(host.env)
     del missing["ENTRY_SMS"]
     hosted.run(host.command + ["plan"], missing, denied=True)
@@ -169,7 +195,7 @@ def create_host(args, root, env, address, origin, hook, roles, package):
 def setup(args, root, stack):
     address, origin, env = host_environment(args, root, stack)
     issue = args.scenario != "missing-time"
-    prepare = partial(definitions.owners, issue=issue)
+    prepare = partial(definitions.owners, issue=issue, capture=args.loss)
     receiver = evidence.replay_listener(stack) if args.loss else None
     hook_origin = f"http://127.0.0.1:{receiver.server_port}" if receiver else origin
     service = stack.enter_context(delivery.owners(args.bin_dir, args.postgres_bin_dir, hook_origin, prepare=prepare))
@@ -201,9 +227,20 @@ def activate(root, host, config, package, check=negative_installations):
     host.cli("migrate")
     plan = host.cli("plan")
     check(host, config, root)
+    assert plan["inventory"]["active"] is None and not plan["inventory"]["open"]
+    assert host.cli("plan")["inventory"] == plan["inventory"]
     host.cli("apply", "--approved-plan", "different", "--operator", "supervisor", denied=True)
     host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
     print("Activated issuance", package, plan["planDigest"], flush=True)
+
+
+def untouched(service, store, reader):
+    """There are still no owner effects after the rejected installation variants."""
+    rows = service.request("breg", "/v1/records/licences?accessProfile=licensing_inspector", "inspector")[1]
+    assert not rows["items"] and not rows.get("nextCursor")
+    documents = store.request("documents", "/v1/documents", reader)[1]
+    assert not documents["items"] and not documents.get("nextCursor")
+    print("Confirmed zero licences and zero documents before serving", flush=True)
 
 
 def file(service):
@@ -315,6 +352,7 @@ def exercise(args):
         host, config, service, verdicts, gateway, package = setup(args, root, stack)
         trace = evidence.Observations(stack, config, args.loss)
         activate(root, host, config, package)
+        untouched(service, service, "documents-reader")
         workers = stack.enter_context(ExitStack())
 
         def start():

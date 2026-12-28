@@ -966,6 +966,14 @@
           "type": "array",
           "uniqueItems": true
         },
+        "contextFiles": {
+          "description": "Restricted string inputs containing canonical file facts from retained\nanswers. The submitted display must carry the typed object or ordered list.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "contextInputs": {
           "items": {
             "$ref": "#/$defs/LocalId"
@@ -4879,6 +4887,22 @@
       ],
       "type": "string"
     },
+    "ProposalOwnerVerificationSource": {
+      "additionalProperties": false,
+      "properties": {
+        "issuer": {
+          "$ref": "#/$defs/Url"
+        },
+        "principalClaim": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "issuer",
+        "principalClaim"
+      ],
+      "type": "object"
+    },
     "ProposalParty": {
       "oneOf": [
         {
@@ -4968,6 +4992,10 @@
             "$ref": "#/$defs/AuthoredTargetPermission"
           },
           "type": "array"
+        },
+        "verifyOwner": {
+          "$ref": "#/$defs/ProposalOwnerVerificationSource",
+          "description": "Opt in to a positive owner match for an exact, submitted Proposal.\nRequires a direct service Get and a self-only human submission."
         },
         "writableAttachments": {
           "default": [],

@@ -4895,6 +4895,19 @@ pub(crate) fn definition_revision(
             if let Some(subject) = &proposal.subject {
                 policy["subject"] = json!(subject);
             }
+            // An attestation is valid only for a filing admitted under the
+            // same issuer and claim rules. Do not let a new observer attest
+            // older service-owned submissions. Adding another observer for
+            // an existing rule leaves that rule and frozen work unchanged.
+            let verification: BTreeSet<_> = proposal
+                .permissions
+                .iter()
+                .filter_map(|permission| permission.verify_owner.as_ref())
+                .map(|rule| (rule.issuer.as_str(), rule.principal_claim.as_str()))
+                .collect();
+            if !verification.is_empty() {
+                policy["ownerVerification"] = json!(verification);
+            }
             // Submit guards change which grants may freeze work. Omission
             // preserves every unguarded Action's pre-feature revision. Guard
             // labels are presentation copy, so only the ids are hashed.

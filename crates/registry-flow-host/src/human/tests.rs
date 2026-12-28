@@ -268,3 +268,40 @@ fn proposal_filing_requires_the_exact_submission_and_effect_and_is_not_a_record(
         assert!(build(&changed).is_err(), "{field}");
     }
 }
+
+#[test]
+fn separate_change_settlement_is_not_an_open_supplement() {
+    for supported in ["approved", "rejected", "answered"] {
+        assert!(serde_json::from_value::<Settlement>(json!(supported)).is_ok());
+    }
+    assert!(serde_json::from_value::<Settlement>(json!("changes-requested")).is_err());
+}
+
+#[test]
+fn approval_reference_tracks_the_configured_settlement_only() {
+    let mut op = operation();
+    op.activity = Activity::RequestDecision;
+    let mut config = configuration();
+    for outcome in config.outcomes.values_mut() {
+        outcome.settlement = if outcome.code.as_str() == "ready" {
+            Settlement::Approved
+        } else {
+            Settlement::Rejected
+        };
+    }
+    for name in ["receipt", "confirmation"] {
+        let mut selected = op.clone();
+        let mut projected = config.clone();
+        projected.receipt = Some(name.parse().unwrap());
+        for (code, valid) in [("ready", true), ("blocked", false), ("superseded", false)] {
+            selected.outputs.insert(
+                name.into(),
+                serde_json::from_value(json!({
+                    "type":"reference", "basis":"confirmed", "on":[code]
+                }))
+                .unwrap(),
+            );
+            assert_eq!(projected.check_operation(&selected).is_ok(), valid);
+        }
+    }
+}

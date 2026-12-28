@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A local office with independent producer and human identities for the hosted suite."""
 
+import time
 from datetime import datetime, timedelta
 from hashlib import sha256
 
@@ -171,6 +172,26 @@ def staff_office(service):
     return staff_queue(service, "licensing", "licensing-office", ["staff", "relief"])
 
 
+class ReviewClient:
+    """Retry only Casework's explicitly retryable response for the same file slot."""
+
+    def __init__(self, owners):
+        self.owners = owners
+
+    def request(self, product, path, person, **options):
+        request = self.owners.request
+        if (product == "casework" and path.startswith("/v1/review-tasks/") and path.endswith("/file")
+                and options.get("method") == "PUT"):
+            for delay in (1, 2, 4):
+                result = request(product, path, person, expected=(200, 503), **options)
+                if result[0] == 200:
+                    return result
+                assert result[0] == 503 and result[1]["code"] == "review.file-store-unavailable"
+                print("Casework file store unavailable, retrying the identical attachment", flush=True)
+                time.sleep(delay)
+        return request(product, path, person, **options)
+
+
 def attach_report(call, task_path, person, number, content):
     slot = {"Registry-Review-File-Field": "report", "Registry-Review-File-Index": str(number)}
     digest = "sha256:" + sha256(content).hexdigest()
@@ -192,8 +213,10 @@ def attach_report(call, task_path, person, number, content):
 
 def decide(service, policy, display, decision, *, people=("staff",), seconds=None, reports=()):
     """Claim and settle via the live staff API, checking the producer receipt independently."""
+    client = ReviewClient(service) if reports else service
+
     def call(path, who, **options):
-        return service.request("casework", "/v1/" + path, who, **options)[1]
+        return client.request("casework", "/v1/" + path, who, **options)[1]
 
     request_id = None
     for index, person in enumerate(people):

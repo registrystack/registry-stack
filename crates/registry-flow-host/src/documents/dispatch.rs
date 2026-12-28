@@ -288,15 +288,22 @@ impl Delivery {
     pub(super) async fn dispatch(
         &self,
         r: &Invocation,
-        mode: Exchange,
+        mode: Mode,
         accepted: Option<&Acceptance>,
         trace: Trace,
         command: Command<'_>,
     ) -> Result<Observation> {
+        require(accepted.is_none() || r.operation == NOTICE)?;
+        let exchange = || match mode {
+            Mode::Dispatch if accepted.is_none() => Ok(Exchange::First),
+            Mode::Lookup => Ok(Exchange::Lookup),
+            _ => Err(Error::Invalid),
+        };
         let db = self.database.protected_session().await?;
         let journal = Handoff::new(&db);
         match command {
             Command::Render(render) => {
+                let mode = exchange()?;
                 let bearer = token(&self.render_token).await?;
                 if mode == Exchange::First {
                     journal
@@ -313,23 +320,30 @@ impl Delivery {
             }
             Command::Store(render, reservation) => {
                 let bearer = token(&self.store_token).await?;
-                if mode == Exchange::First {
+                let status = if mode == Mode::ResumeUpload {
                     journal
-                        .attach(&trace.key, &[reservation.key(), reservation.upload_key()])
+                        .resume_upload(&render, &reservation, &self.store, &bearer, self.budget)
                         .await
-                        .map_err(failure)?;
+                } else {
+                    let exchange = exchange()?;
+                    if exchange == Exchange::First {
+                        journal
+                            .attach(&trace.key, &[reservation.key(), reservation.upload_key()])
+                            .await
+                            .map_err(failure)?;
+                    }
+                    journal
+                        .store(
+                            &render,
+                            &reservation,
+                            &self.store,
+                            &bearer,
+                            exchange,
+                            self.budget,
+                        )
+                        .await
                 }
-                let status = journal
-                    .store(
-                        &render,
-                        &reservation,
-                        &self.store,
-                        &bearer,
-                        mode,
-                        self.budget,
-                    )
-                    .await
-                    .map_err(failure)?;
+                .map_err(failure)?;
                 Ok(match status {
                     Status::Ready(ready) => trace.confirm(&ready, ready_output(&ready)),
                     Status::Rejected => trace.confirm(
@@ -338,10 +352,12 @@ impl Delivery {
                         json!({"status":"rejected"}),
                     ),
                     Status::Pending => Observation::Pending,
+                    Status::AwaitingContent if mode == Mode::Lookup => Observation::UploadRequired,
                     Status::AwaitingContent => Observation::Unknown,
                 })
             }
             Command::Grant(cmd) => {
+                let mode = exchange()?;
                 let bearer = token(&self.grant_token).await?;
                 if mode == Exchange::First {
                     journal
@@ -356,6 +372,7 @@ impl Delivery {
                 Ok(trace.confirm(&grant, grant_output(&grant)?))
             }
             Command::Message(message) => {
+                let mode = exchange()?;
                 let notice = message.notice(self, r)?;
                 let reader = match *message {
                     Message::Ready(..) => Some(token(&self.grant_token).await?),

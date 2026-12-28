@@ -190,8 +190,41 @@ fn subject<'a>(
     for id in &guard.context_inputs {
         let input = required(id)?;
         if [&guard.submission, &guard.request, &guard.result].contains(&id)
-            || matches!(input.field_type, FieldTypeSource::Reference { .. })
+            || matches!(
+                input.field_type,
+                FieldTypeSource::Reference { .. }
+                    | FieldTypeSource::Structured { .. }
+                    | FieldTypeSource::Crs84Point { .. }
+                    | FieldTypeSource::Crs84Polygon { .. }
+            )
             || !names.insert(&input.api_name)
+        {
+            return None;
+        }
+    }
+    for id in &guard.context_files {
+        let input = required(id)?;
+        // Files received with an answer belong to the authenticated display.
+        // They are neither new approval results nor Record patch values.
+        if guard.required_answers.is_empty()
+            || id == &guard.submission
+            || guard.result_fields.contains(id)
+            || guard.result_files.contains(id)
+            || input.classification != Classification::Restricted
+            || !matches!(
+                input.field_type,
+                FieldTypeSource::String {
+                    max_length: 1..=65536,
+                    ..
+                }
+            )
+            || !names.insert(&input.api_name)
+            || action.title_field.as_ref() == Some(id)
+            || action
+                .effects()
+                .iter()
+                .flat_map(|effect| effect.set.values())
+                .any(|value| value.from_field.as_ref() == Some(id))
         {
             return None;
         }
@@ -237,6 +270,7 @@ fn subject<'a>(
         ]
         .contains(&term)
             && !guard.context_inputs.contains(term)
+            && !guard.context_files.contains(term)
             && !guard.result_fields.contains(term)
             && !guard.result_files.contains(term)
     }) {

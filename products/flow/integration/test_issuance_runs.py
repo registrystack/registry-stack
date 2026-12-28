@@ -16,6 +16,17 @@ PROJECT = PRODUCTS / "flow/examples/issuance"
 
 
 class IssuanceTests(unittest.TestCase):
+    def test_receipt_observation_is_separate_from_a_second_commit(self):
+        from issuance_evidence import Observations
+        body = b'{"input":{"name":"East"}}'
+        self.assertEqual(Observations.classify("commit", body), ("commit", body))
+        for field in (b"observeReceipt", b"lookupReceipt"):
+            observation = b'{"' + field + b'":' + body + b'}'
+            self.assertEqual(Observations.classify("commit", observation), ("commit-read", body))
+            self.assertEqual(Observations.classify("grant", observation), ("grant", observation))
+            mixed = observation[:-1] + b',"input":{}}'
+            self.assertEqual(Observations.classify("commit", mixed), ("commit", mixed))
+
     def test_application_comes_from_confirmed_commit(self):
         ops = read(PROJECT / "contracts/providers/breg.licensing.json")["operations"]
         readback, = ops["issued"]
@@ -66,6 +77,8 @@ class IssuanceTests(unittest.TestCase):
                                   ("confirmed.issuedAt", "review.completedAt"),
                                   ("confirmed.mandate", "read.mandate"),
                                   ("confirmed.currentExpiry", "read.proposedExpiry"),
+                                  ("letter.content", "licence_pdf.content"),
+                                  ("licence_pdf.content", "letter.content"),
                                   ("licence_copy.version", "letter_copy.version"),
                                   ('step="applicant"', 'step="representative"'),
                                   ("licence_copy.document", "letter_copy.document")):
@@ -225,7 +238,7 @@ class IssuanceTests(unittest.TestCase):
 
     def test_only_transient_file_storage_retries_the_exact_attachment(self):
         from unittest.mock import Mock, patch
-        from issuance_archive import ReviewClient
+        from human_runs import ReviewClient
         from delivery import digest
 
         service = Mock()
@@ -237,7 +250,7 @@ class IssuanceTests(unittest.TestCase):
         request = dict(method="PUT", body=data, headers=headers)
         success = (200, {"file": "synthetic"}, {})
         service.request.side_effect = [(503, {"code": "review.file-store-unavailable"}, {}), success]
-        with patch("issuance_archive.time.sleep"):
+        with patch("human_runs.time.sleep"):
             self.assertEqual(actor.request(*file, **request), success)
         first, retry = service.request.call_args_list
         self.assertEqual(first, retry)

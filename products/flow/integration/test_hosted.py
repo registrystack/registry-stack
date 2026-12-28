@@ -8,6 +8,16 @@ from office_runs import ANSWERS, check_answers
 
 
 class HostedTests(unittest.TestCase):
+    def test_owner_settlement_is_required_separately_from_admission(self):
+        from hosted import delivery_summary
+        self.assertEqual(delivery_summary([("delivered", 1, None)]), (1, 1))
+        self.assertEqual(delivery_summary([("delivered", 2, None), ("delivered", 1, None)]), (2, 3))
+        for rows in ([], [("pending", 1, "handler-source")], [("leased", 1, None)]):
+            self.assertIsNone(delivery_summary(rows))
+        for rows in ([("dead-lettered", 2, "handler-source")], [("delivered", 0, None)]):
+            with self.assertRaises(AssertionError):
+                delivery_summary(rows)
+
     def test_sources_are_bound_before_receiving_any_bytes(self):
         for variant, project, trigger, kind in (
                 ("move", "residents", "notify", "resident"),
@@ -47,3 +57,18 @@ class HostedTests(unittest.TestCase):
         permit_digest(PERMIT)
         with self.assertRaises(ValueError):
             permit_digest("sha256:" + "b" * 64)
+
+    def test_candidate_terminal_names_follow_the_reviewed_plan(self):
+        import licensing
+        steps = {"verify": dict(kind="user", settings=dict(policy="premises_inspection")),
+                 "passed": dict(kind="end"), "try_later": dict(kind="end")}
+        routes = {status: dict(condition=dict(field="verify.status", code=status), target=end)
+                  for status, end in (("answered", "passed"), ("unable", "try_later"))}
+        plan = dict(processes=dict(enquiry=dict(steps=steps, routes=routes)))
+        self.assertEqual(licensing.enquiry_ends(plan), dict(answered="passed", unable="try_later"))
+        routes["other"] = routes["unable"]
+        with self.assertRaises(ValueError):
+            licensing.enquiry_ends(plan)
+        del routes["other"], routes["unable"]
+        with self.assertRaises(ValueError):
+            licensing.enquiry_ends(plan)

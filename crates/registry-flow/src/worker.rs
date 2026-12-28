@@ -21,7 +21,25 @@ struct Attempt {
     revision: i64,
     attempts: i16,
     first: bool,
+    storage: bool,
     recovery_until: DateTime<Utc>,
+}
+
+impl Attempt {
+    fn can_resume_upload(&self) -> bool {
+        self.storage
+            && self.binding.kind == Kind::Other
+            && !self.binding.business_uniqueness
+            && self.binding.maximum_attempts == 1
+            && self.attempts == 1
+            && self.acceptance.is_none()
+            && !self.first
+            && self
+                .request
+                .protected
+                .get("prepared")
+                .is_some_and(Value::is_object)
+    }
 }
 
 async fn cached(tx: &Transaction<'_>, ticket: Ticket) -> Result<Option<Turn>> {
@@ -140,6 +158,74 @@ async fn finalize(
     }
     audit(&tx, ticket.run, state, "worker", json!({})).await?;
     commit(tx, ticket, Turn::Done(receipt)).await
+}
+
+/// Reserve adjacent, unconditional occurrences whose keys are fixed by
+/// admission. Select the claim from the original activation. A restart of
+/// that exact run and step may reclaim its own reservation. No other
+/// occurrence may reuse it, even after an authoritative refusal.
+async fn reserve_business(
+    tx: &Transaction<'_>,
+    plan: &dyn Plan,
+    trigger: &str,
+    input: &Value,
+    request: &Invocation,
+) -> Result<bool> {
+    let Some(business) = request.protected.get("business") else {
+        return Ok(true);
+    };
+    let provider = business["provider"].as_str().ok_or(Error::Invalid)?;
+    let action = business["action"].as_str().ok_or(Error::Invalid)?;
+    let key = business["key"].as_str().ok_or(Error::Invalid)?;
+    let mut identities = plan.subsequent_business_keys(trigger, &request.step, input)?;
+    identities.push((request.step.clone(), key.to_owned()));
+    // A fixed lock order also covers concurrent reversed pairs.
+    identities.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    tx.batch_execute("SAVEPOINT business_claims").await?;
+    for (step, key) in identities {
+        let inserted = tx
+            .execute(
+                "INSERT INTO flow_business_identities
+                    (provider,action,destination,key_digest,run_id,step)
+                 SELECT c.provider,c.action,c.destination,$1,$2,$3
+                 FROM flow_exclusive_targets c JOIN flow_runs r USING(activation_id)
+                 WHERE r.run_id=$2 AND r.trigger_id=c.trigger_id AND c.provider=$4
+                    AND c.action=$5 AND c.destination=$6 ON CONFLICT DO NOTHING",
+                &[
+                    &key,
+                    &request.run,
+                    &step,
+                    &provider,
+                    &action,
+                    &request.destination,
+                ],
+            )
+            .await?;
+        if inserted == 1 {
+            continue;
+        }
+        let original = tx
+            .query_opt(
+                "SELECT 1 FROM flow_business_identities
+                 WHERE provider=$1 AND action=$2 AND destination=$3
+                    AND key_digest=$4 AND run_id=$5 AND step=$6",
+                &[
+                    &provider,
+                    &action,
+                    &request.destination,
+                    &key,
+                    &request.run,
+                    &step,
+                ],
+            )
+            .await?;
+        if original.is_none() {
+            tx.batch_execute("ROLLBACK TO SAVEPOINT business_claims")
+                .await?;
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Flow {
@@ -344,6 +430,7 @@ impl Flow {
         }
         let now: DateTime<Utc> = row.get("observed");
         let mut a = Attempt {
+            storage: plan.stores_document(&trigger, &request.step),
             request,
             binding: binding.clone(),
             mode: Mode::Dispatch,
@@ -380,6 +467,10 @@ impl Flow {
                 && matches!(binding.kind, Kind::Review | Kind::Answer)
             {
                 Mode::Close
+            } else if phase == "retryable" && stopping.is_none() && a.can_resume_upload() {
+                // In the one-attempt store policy the only permissible
+                // continuation is the first upload under a prior reservation.
+                Mode::ResumeUpload
             } else if matches!(phase.as_str(), "unsent" | "retryable") && stopping.is_none() {
                 if a.attempts >= policy.maximum_attempts {
                     return block(tx, ticket, "attempts-exhausted").await;
@@ -399,40 +490,8 @@ impl Flow {
             }
         }
         // A duplicate occurrence must not even reacquire fresh conditions.
-        // On a restart the original step can reclaim its own reservation.
-        if a.first {
-            if let Some(business) = a.request.protected.get("business") {
-                let provider = business["provider"].as_str().ok_or(Error::Invalid)?;
-                let action = business["action"].as_str().ok_or(Error::Invalid)?;
-                let key = business["key"].as_str().ok_or(Error::Invalid)?;
-                // Select the claim from the original activation. A single
-                // insert arbitrates competing occurrences across workers.
-                if tx
-                    .execute(
-                        "INSERT INTO flow_business_identities
-                     (provider,action,destination,key_digest,run_id,step)
-                     SELECT c.provider,c.action,c.destination,$1,$2,$3
-                     FROM flow_exclusive_targets c JOIN flow_runs r USING(activation_id)
-                     WHERE r.run_id=$2 AND r.trigger_id=c.trigger_id AND c.provider=$4
-                        AND c.action=$5 AND c.destination=$6 ON CONFLICT DO NOTHING",
-                        &[
-                            &key,
-                            &run,
-                            &a.request.step,
-                            &provider,
-                            &action,
-                            &a.request.destination,
-                        ],
-                    )
-                    .await?
-                    != 1 && tx.query_opt(
-                    "SELECT 1 FROM flow_business_identities WHERE provider=$1 AND action=$2 AND destination=$3
-                       AND key_digest=$4 AND run_id=$5 AND step=$6",
-                    &[&provider,&action,&a.request.destination,&key,&run,&a.request.step]).await?.is_none()
-                {
-                    return block(tx, ticket, "duplicate-business-key").await;
-                }
-            }
+        if a.first && !reserve_business(&tx, plan.as_ref(), &trigger, &input, &a.request).await? {
+            return block(tx, ticket, "duplicate-business-key").await;
         }
         tx.commit().await?;
         drop(client);
@@ -480,7 +539,9 @@ impl Flow {
         }
         // Authority or condition acquisition may have used the last of the
         // recovery window. Never begin a replacement dispatch after expiry.
-        if a.mode == Mode::Dispatch && row.get::<_, DateTime<Utc>>("observed") >= a.recovery_until {
+        if matches!(a.mode, Mode::Dispatch | Mode::ResumeUpload)
+            && row.get::<_, DateTime<Utc>>("observed") >= a.recovery_until
+        {
             return block(tx, ticket, "recovery-expired").await;
         }
         if a.first {
@@ -502,6 +563,23 @@ impl Flow {
             tx.execute("INSERT INTO flow_effects (run_id,step,operation_key,request_digest,request,kind,phase,recovery_until)
               VALUES ($1,$2,$3,$4,$5,$6,'reserved',$7)",&[&run,&a.request.step,&a.request.operation_key,&hash,
                 &serde_json::to_value(&a.request)?,&kind.as_str().ok_or(Error::Invalid)?,&a.recovery_until]).await?;
+        } else if a.mode == Mode::ResumeUpload {
+            // Consume permission before the call. A crash here recovers by
+            // lookup, never by assuming the child was dispatched or absent.
+            let claimed = tx.execute("UPDATE flow_effects SET phase='unknown'
+                WHERE run_id=$1 AND step=$2 AND phase='retryable' AND attempts=1 AND acceptance IS NULL",
+                &[&run,&a.request.step]).await?;
+            if claimed != 1 {
+                return block(tx, ticket, "invalid-evidence").await;
+            }
+            audit(
+                &tx,
+                run,
+                "owner-upload",
+                &actor,
+                json!({"step":a.request.step}),
+            )
+            .await?;
         } else if a.mode == Mode::Dispatch {
             tx.execute("UPDATE flow_effects SET phase='reserved',attempts=attempts+1 WHERE run_id=$1 AND step=$2",
                 &[&run,&a.request.step]).await?;
@@ -526,7 +604,8 @@ impl Flow {
         )
         .await
         .unwrap_or(Observation::Unknown);
-        self.record(ticket, a, observation).await
+        let completion_field = self.owner.completion_field(&dispatch);
+        self.record(ticket, a, observation, completion_field).await
     }
 
     async fn record(
@@ -534,6 +613,7 @@ impl Flow {
         ticket: Ticket,
         mut a: Attempt,
         observation: Observation,
+        completion_field: Option<&str>,
     ) -> Result<Turn> {
         let run = ticket.run;
         let step = &a.request.step;
@@ -619,10 +699,8 @@ impl Flow {
             } => {
                 // A projected business date cannot replace the timestamp
                 // authenticated by the owner for this accepted request.
-                let conflicting_time = output.get("completedAt").is_some_and(|projected| {
-                    serde_json::from_value::<DateTime<Utc>>(projected.clone())
-                        .map_or(true, |time| Some(time) != completed_at)
-                });
+                let conflicting_time =
+                    conflicting_projection(&output, completed_at, completion_field);
                 if !evidence.is_object()
                     || !output.is_object()
                     || (human
@@ -687,7 +765,31 @@ impl Flow {
                 closed = true;
                 confirmed = Some((evidence, json!({})));
             }
-            Observation::NotDispatched if a.acceptance.is_none() => {
+            Observation::UploadRequired if a.mode == Mode::Lookup && a.can_resume_upload() => {
+                if stopping {
+                    return block(tx, ticket, "withdrawal-pending").await;
+                }
+                if now >= a.recovery_until {
+                    return block(tx, ticket, "recovery-expired").await;
+                }
+                tx.execute(
+                    "UPDATE flow_effects SET phase='retryable' WHERE run_id=$1 AND step=$2",
+                    &[&run, &step],
+                )
+                .await?;
+                audit(
+                    &tx,
+                    run,
+                    "owner-reservation-found",
+                    "worker",
+                    json!({"step":step}),
+                )
+                .await?;
+                delay = 0;
+            }
+            Observation::NotDispatched
+                if a.acceptance.is_none() && a.mode != Mode::ResumeUpload =>
+            {
                 tx.execute(
                     "UPDATE flow_effects SET phase='unsent' WHERE run_id=$1 AND step=$2",
                     &[&run, &step],
@@ -795,4 +897,41 @@ impl Flow {
         )
         .await
     }
+}
+
+fn conflicting_projection(
+    output: &Value,
+    completed_at: Option<DateTime<Utc>>,
+    field: Option<&str>,
+) -> bool {
+    field
+        .and_then(|name| output.get(name))
+        .is_some_and(|projected| {
+            serde_json::from_value::<DateTime<Utc>>(projected.clone())
+                .map_or(true, |time| Some(time) != completed_at)
+        })
+}
+
+#[test]
+fn installed_wire_only_compares_the_bound_settlement_field() {
+    let now = Utc::now();
+    let other = now - chrono::Duration::minutes(1);
+    let output = json!({"completedAt":"inspection field", "settled":now});
+    assert!(!conflicting_projection(&output, Some(now), Some("settled")));
+    assert!(!conflicting_projection(&output, Some(now), None));
+    assert!(conflicting_projection(
+        &output,
+        Some(other),
+        Some("settled")
+    ));
+    assert!(conflicting_projection(
+        &output,
+        Some(now),
+        Some("completedAt")
+    ));
+    assert!(conflicting_projection(
+        &json!({"completedAt":other}),
+        Some(now),
+        Some("completedAt")
+    ));
 }

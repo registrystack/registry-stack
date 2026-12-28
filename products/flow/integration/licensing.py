@@ -277,7 +277,28 @@ def review_findings(service, bindings, display, subject, pending, requests, inde
     return task
 
 
-def exercise(variant, host, service, committed_record, recovery=None, restart=None, *, different=False):
+def enquiry_ends(plan):
+    """Resolve the two live enquiry assertions from the approved, checked process."""
+    process = plan["processes"]["enquiry"]
+    steps = process["steps"]
+    fields = {name + ".status" for name, step in steps.items()
+              if step["kind"] == "user" and step["settings"].get("policy") == "premises_inspection"}
+    ends = {}
+    for route in process["routes"].values():
+        condition = route.get("condition") or {}
+        code = condition.get("code")
+        if condition.get("field") in fields and code in ("answered", "unable"):
+            target = route["target"]
+            if code in ends or steps[target]["kind"] != "end":
+                raise ValueError("The enquiry runner requires one terminal route for each result")
+            ends[code] = target
+    if len(fields) != 1 or len(ends) != 2:
+        raise ValueError("The enquiry runner requires one question with answered and unable routes")
+    return ends
+
+
+def exercise(variant, host, service, committed_record, recovery=None, restart=None, *, different=False,
+             ends=None):
     approval = variant != "enquiry"
     bindings = policies(service.source, service.bin_dir)
     office.staff_office(service)
@@ -315,7 +336,7 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
             display["businessName"] = name
             if index == 0:
                 business.company(service, number, "Updated Workshop", company)
-        expected = "done"
+        expected = ends["answered"] if ends else "done"
         signers = ("staff",)
         repeated = variant == "renewal-visits"
         findings = repeated or variant == "renewal-findings"
@@ -360,7 +381,7 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
             decision = dict(type="answer", outcome="inspected",
                             result=dict(inspectedOn="2027-01-10", finding="clear"))
         else:
-            expected = "inspect_unable"
+            expected = ends["unable"] if ends else "inspect_unable"
             decision = dict(type="answer", outcome="no-visit")
         reports = ()
         if variant == "renewal-files" and decision["type"] == "approve":

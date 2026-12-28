@@ -66,16 +66,20 @@ This page states Document Store's trust boundaries, operator obligations (1 to 1
 
 ### Recover a lost reservation or grant
 
-Send the original body and `Idempotency-Key` to `POST /v1/document-reservation-receipts`
-or `POST /v1/documents/{documentId}/grant-receipts`. The Store checks current
-authority for the original operation and audits the lookup. It returns the
-current resource state if the caller, operation, key and request digest match.
-A revoked grant stays revoked. An `absent` response means no receipt had
-committed when the Store checked. An earlier request can still arrive, so
-keep the same body and key if you need to repeat the operation.
+Use the original caller, body and `Idempotency-Key` with `POST /v1/document-reservation-receipts`
+or `POST /v1/documents/{documentId}/grant-receipts`.
+The key belongs to one issuer, subject, actor kind and operation. A grant key also belongs to one document.
+The Document Store checks current authority for the original operation and audits the lookup.
+The lookup creates no reservation or grant.
 
-{/* Evidence: crates/registry-documents/src/service.rs, reservation_receipt and reserve_inner;
-    crates/registry-documents/src/service/grants.rs, grant_receipt and issue_inner;
+- `status: found` returns the current resource under `value`. A revoked grant stays revoked and its expiry never moves.
+- `status: absent` means no receipt had committed when the Store checked. The original request can still arrive. Keep the same caller, body and key on any authorised retry.
+- `409 idempotency.key-reused` means the body differs from the original request. Check the original submission.
+- `410 idempotency.expired` means the receipt retention period has ended. The key stays spent. Reconcile the outcome with the custodian before requesting another reservation or grant.
+
+{/* Evidence: crates/registry-documents/src/service.rs, reservation_receipt, reserve_inner, key_digest,
+    request_digest, replay, an_idempotency_key_is_scoped_to_the_principal_and_the_operation;
+    crates/registry-documents/src/service/grants.rs, grant_receipt, issue_inner, a_grant_issue_key_is_scoped_to_its_document;
     crates/registry-documents/tests/postgres_documents.rs, receipt_reads_never_reserve_or_grant_and_recheck_authority_and_body. */}
 
 ### Operator routes (`/v1/operator`)

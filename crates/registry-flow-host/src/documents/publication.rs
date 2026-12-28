@@ -323,7 +323,11 @@ impl PublicationOwner {
     }
 
     pub async fn permits(&self, r: &Invocation, p: Publication) -> bool {
-        self.plan(r, &p).await.is_ok()
+        self.access(r, p).await.is_ok()
+    }
+
+    pub(crate) async fn access(&self, r: &Invocation, p: Publication) -> Result<()> {
+        self.plan(r, &p).await.map(|_| ())
     }
 
     pub async fn prepare(&self, r: &Invocation, p: Publication) -> Result<Option<Value>> {
@@ -342,13 +346,8 @@ impl PublicationOwner {
         let result = async {
             require(r.protected.get("prepared").is_some())?;
             let (trace, command) = self.plan(r, &p).await?;
-            let exchange = match mode {
-                Mode::Dispatch if accepted.is_none() => Exchange::First,
-                Mode::Lookup if accepted.is_none() || r.operation == NOTICE => Exchange::Lookup,
-                _ => return Err(Error::Invalid),
-            };
             self.delivery
-                .dispatch(r, exchange, accepted, trace, command)
+                .dispatch(r, mode, accepted, trace, command)
                 .await
         }
         .await;

@@ -1011,6 +1011,15 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
         "execution": action.execution,
         "inputs": action.inputs.iter().map(|input| {
             let mut value = action_input_metadata(input, action.handler.is_some());
+            // Only the authenticated submission and approval may provide these
+            // values. Expose that distinction in the local owner explanation.
+            if action.approval.as_ref().is_some_and(|guard| {
+                guard.request == input.id || guard.result == input.id
+                    || guard.submission == input.id || guard.context_files.contains(&input.id)
+                    || guard.result_files.contains(&input.id)
+            }) {
+                value["approvalEvidence"] = json!(true);
+            }
             flatten_inspected_display(&mut value);
             inspect_rules(&mut value, &[
                 ("requiredWhen", &input.required_when),
@@ -2400,6 +2409,9 @@ fn immediate_binding(
             "contextInputs":guard.context_inputs.iter().map(|id|input(id)).collect::<BTreeSet<_>>(),
             "answers":guard.required_answers,
         });
+        if !guard.context_files.is_empty() {
+            descriptor["contextFiles"]=json!(guard.context_files.iter().map(|id|input(id)).collect::<BTreeSet<_>>());
+        }
         if !guard.result_fields.is_empty()||!guard.result_files.is_empty(){
             descriptor["resultFields"]=json!(guard.result_fields.iter().map(|id|input(id)).collect::<BTreeSet<_>>());
             descriptor["resultFiles"]=json!(guard.result_files.iter().map(|id|input(id)).collect::<BTreeSet<_>>());

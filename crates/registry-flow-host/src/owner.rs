@@ -71,7 +71,7 @@ impl Recipient {
             return Observation::Denied;
         }
         let exchange = match mode {
-            Mode::Close => return Observation::Invalid,
+            Mode::Close | Mode::ResumeUpload => return Observation::Invalid,
             Mode::Lookup => Exchange::Lookup,
             Mode::Dispatch => Exchange::First,
         };
@@ -358,6 +358,11 @@ impl ProductOwner {
 
 #[async_trait]
 impl Owner for ProductOwner {
+    fn completion_field(&self, request: &Invocation) -> Option<&str> {
+        self.component(request)
+            .map_or(Some("completedAt"), |owner| owner.completion_field(request))
+    }
+
     async fn preflight(&self) -> Result<()> {
         for (_, owner) in self.components.values() {
             owner.preflight().await?;
@@ -372,11 +377,20 @@ impl Owner for ProductOwner {
         if let Some(owner) = self.component(request) {
             return owner.access(request).await;
         }
-        if self.permits(request).await {
-            Ok(())
-        } else {
-            Err(Error::Denied)
+        if let Some(permit) = self.permit_for(&request.operation) {
+            return permit.access(request).await;
         }
+        if let Some(documents) = self.documents_for(&request.operation) {
+            return documents.access(request).await;
+        }
+        if let Some((owner, permit)) = self.publication_for(&request.operation) {
+            return owner.access(request, permit.publication(request)?).await;
+        }
+        self.recipients
+            .get(&request.operation)
+            .filter(|recipient| recipient.permitted(request))
+            .map(|_| ())
+            .ok_or(Error::Denied)
     }
 
     fn migrations(&self) -> &'static [registry_flow::Migration] {
@@ -422,27 +436,7 @@ impl Owner for ProductOwner {
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
-        if !self.authorized(request) {
-            return false;
-        }
-        if let Some(owner) = self.component(request) {
-            return owner.access(request).await.is_ok();
-        }
-        if let Some(permit) = self.permit_for(&request.operation) {
-            return permit.permits(request).await;
-        }
-        if let Some(documents) = self.documents_for(&request.operation) {
-            return documents.permits(request).await;
-        }
-        if let Some((owner, permit)) = self.publication_for(&request.operation) {
-            let Ok(proof) = permit.publication(request) else {
-                return false;
-            };
-            return owner.permits(request, proof).await;
-        }
-        self.recipients
-            .get(&request.operation)
-            .is_some_and(|recipient| recipient.permitted(request))
+        self.access(request).await.is_ok()
     }
 
     async fn observe(

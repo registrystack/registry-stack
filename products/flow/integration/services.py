@@ -156,7 +156,7 @@ class Capture(BaseHTTPRequestHandler):
 
 @contextmanager
 def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate=None):
-    from projects import project, read
+    from projects import project, read, write
 
     if not __debug__:
         raise RuntimeError("tests require Python assertions")
@@ -180,9 +180,15 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
                 hook_origin = f"http://127.0.0.1:{listener.server_port}"
                 source = project(root, variant, hook_origin, bin_dir)
                 listener.binding = None
-                hooks = read(source / "dev.yaml").get("externalBreg", {}).get("hooks", {})
+                dev = read(source / "dev.yaml")
+                hooks = dev.get("externalBreg", {}).get("hooks", {})
                 if hooks:
                     [(name, config)] = hooks.items()
+                    # Capture acknowledges BReg itself. Replays use the separate
+                    # receipt API, including when exercising the previous host.
+                    assert config["path"].endswith("/hooks")
+                    config["path"] = config["path"].removesuffix("/hooks") + "/events"
+                    write(source / "dev.yaml", dev)
                     key = (source / "fixture" / (name + "-key")).read_bytes()
                     listener.binding = config["path"], key
                 thread = threading.Thread(target=listener.serve_forever, daemon=True)

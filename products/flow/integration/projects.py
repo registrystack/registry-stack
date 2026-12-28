@@ -97,7 +97,7 @@ def bind_hook(root, dev, destination, origin, trigger):
     secret.write_bytes(secrets.token_hex(32).encode())
     secret.chmod(0o600)
     dev["externalBreg"] = {"hooks": {destination: {
-        "origin": origin, "path": f"/v1/triggers/{trigger}/events",
+        "origin": origin, "path": f"/v1/triggers/{trigger}/hooks",
         "keyRef": f"secret:file/{secret.name}",
     }}}
 

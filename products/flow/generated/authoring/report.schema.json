@@ -389,6 +389,13 @@
           "minimum": -9007199254740991,
           "type": "integer"
         },
+        "minimumLength": {
+          "description": "Minimum Unicode scalar count. Omit for the original allowEmpty rule.",
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
         "minimumText": {
           "type": "string"
         },

@@ -35,6 +35,10 @@ class Evidence:
         self.events = []
         self.interrupted = threading.Event()
 
+    @staticmethod
+    def classify(tag, body):
+        return tag, body
+
     def drop_reply(self, tag, status, path, request, reply):
         return not tag.endswith("-read") and 200 <= status < 300
 
@@ -91,8 +95,9 @@ def transport(origin, routes, evidence):
             # Preserve only digests of the owner key and body. The upload path
             # carries an owner-generated id and serves as its operation key.
             key = path.path if tag == "upload" else self.headers.get("Idempotency-Key")
+            tag, command = evidence.classify(tag, data)
             evidence.events.append((tag, digest(key.encode()) if key else None,
-                                    digest(data), result.status))
+                                    digest(command), result.status))
             if evidence.drop_reply(tag, result.status, path, data, reply):
                 self.close_connection = True
                 evidence.interrupted.set()

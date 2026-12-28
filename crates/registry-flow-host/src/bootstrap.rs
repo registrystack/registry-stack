@@ -7,6 +7,7 @@
 mod carry;
 mod certificates;
 mod contacts;
+mod reviewed;
 
 use crate::{
     installation::{decode_export, Grant, Hook, Installation, Provider, ENVELOPE},
@@ -102,15 +103,22 @@ impl Hook {
                 "reference" => HookField::Reference,
                 "revision" => HookField::Revision,
                 other => {
-                    let data = other
-                        .strip_prefix("data.")
-                        .filter(|s| {
-                            !s.is_empty()
-                                && s.bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                        })
-                        .ok_or(Error::Invalid)?;
-                    HookField::Data(data.to_owned())
+                    let data = other.strip_prefix("data.").ok_or(Error::Invalid)?;
+                    // BReg signs projected filing fields inside its values object.
+                    // Select one explicit scalar, never an arbitrary path.
+                    let value = data.strip_prefix("values.");
+                    let field = value.unwrap_or(data);
+                    if field.is_empty()
+                        || !field
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    match value {
+                        Some(name) => HookField::RecordValue(name.to_owned()),
+                        None => HookField::Data(data.to_owned()),
+                    }
                 }
             };
             projection.insert(field.to_string(), selection);
@@ -386,6 +394,7 @@ impl Site {
                 let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
                 let grant = self.grant(&step.reference)?;
                 let variant = grant.selection(operation)?;
+                self.check_reviewed(plan, process, step, variant)?;
                 selected.insert((&step.reference, &step.settings));
                 if operation.activity == Activity::NotifyASystem {
                     crate::components::check_notification(process, step, operation)?;
@@ -481,6 +490,20 @@ impl Dispatch {
 
 #[async_trait]
 impl Owner for Dispatch {
+    fn completion_field(&self, request: &Invocation) -> Option<&str> {
+        // Read the immutable binding of this invocation, including prior
+        // deployments. Never consult the current selection on replay.
+        self.by_revision
+            .get()?
+            .get(&request.binding_revision)?
+            .owner
+            .completion_field(request)
+    }
+
+    fn access_profile(&self, operation: &str) -> Option<&str> {
+        Some(self.site.grant(operation).ok()?.profile.as_str())
+    }
+
     fn migrations(&self) -> &'static [registry_flow::Migration] {
         self.by_revision
             .get()

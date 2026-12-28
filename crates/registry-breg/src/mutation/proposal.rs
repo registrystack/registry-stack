@@ -5736,6 +5736,7 @@ impl MutationTransaction {
                         && !document.header.current_proposal_erased
                         && document.header.acting_for_party.is_none()
                         && document.current_action_revision() == document.action_revision
+                        && document.action_revision == action.definition_revision
                         && matches!(
                             current.operation,
                             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get)

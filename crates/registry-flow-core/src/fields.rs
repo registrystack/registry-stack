@@ -106,7 +106,12 @@ impl Field {
                 || !(self.allow_empty
                     || self.nonblank_without_controls
                     || self.maximum_utf8_bytes.is_some()))
-            && !(self.allow_empty && self.nonblank_without_controls)
+            && !(self.allow_empty
+                && (self.nonblank_without_controls || self.minimum_length.is_some()))
+            && self.minimum_length.is_none_or(|minimum| {
+                self.string_limits()
+                    .is_some_and(|(chars, _)| minimum.get() <= chars)
+            })
             && (k == Type::Decimal) == self.scale.is_some()
             && (k == Type::Code) != self.codes.is_empty()
             && self.codes.len() <= 128
@@ -118,6 +123,12 @@ impl Field {
         } else {
             v.as_i64()
         }
+    }
+
+    /// The lower bound in Unicode scalar values, including legacy fields.
+    pub fn minimum_chars(&self) -> u32 {
+        self.minimum_length
+            .map_or(u32::from(!self.allow_empty), |n| n.get())
     }
 
     // A Unicode scalar occupies one to four UTF-8 bytes. Both limits must
@@ -168,9 +179,10 @@ impl Field {
             }
             Type::String => {
                 v.is_string()
-                    && (!string.is_empty() || self.allow_empty)
                     && self.string_limits().is_some_and(|(chars, bytes)| {
-                        string.len() <= bytes as usize && string.chars().count() <= chars as usize
+                        string.len() <= bytes as usize
+                            && (self.minimum_chars()..=chars)
+                                .contains(&(string.chars().count() as u32))
                     })
                     && (!self.nonblank_without_controls
                         || (!string.trim().is_empty() && !string.chars().any(char::is_control)))
@@ -211,7 +223,7 @@ impl Field {
             }
             && match self.kind {
                 Type::String => {
-                    (self.allow_empty || !source.allow_empty)
+                    self.minimum_chars() <= source.minimum_chars()
                         && (!self.nonblank_without_controls || source.nonblank_without_controls)
                         && self
                             .string_limits()
@@ -292,7 +304,7 @@ struct Property {
     kind: String,
     minimum: Option<i64>,
     maximum: Option<i64>,
-    min_length: Option<BoundedU32<0, 1>>,
+    min_length: Option<BoundedU32<0, 65536>>,
     max_length: Option<BoundedU32<1, 65536>>,
     format: Option<String>,
     #[serde(rename = "enum", default)]
@@ -351,6 +363,10 @@ impl RequestSchema {
                 minimum: v.minimum,
                 maximum: v.maximum,
                 maximum_length: v.max_length,
+                minimum_length: v
+                    .min_length
+                    .filter(|n| n.get() > 1)
+                    .and_then(|n| BoundedU32::new(n.get()).ok()),
                 allow_empty: kind == Type::String && v.min_length.is_none_or(|m| m.get() == 0),
                 optional: !self.required.contains(&k),
                 codes: v.codes,

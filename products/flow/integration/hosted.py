@@ -271,9 +271,9 @@ def runtime(root, digest, address):
                        backupSeconds=604800))
 
 
-def committed_record(service, event_type, index):
-    # The register deliberately pseudonymises the subject. Read only its committed
-    # envelope identifiers in the disposable instance, never derive the HMAC.
+@contextmanager
+def register_observer(service):
+    """Read only the disposable owner's envelope identifiers and delivery state."""
     state = Path(service.env["RSTACK_DEV_STATE_DIR"]) / service.run
     address = urlsplit((state / "breg-runtime-url").read_text())
     assert address.hostname == "127.0.0.1" and service.run in address.path
@@ -281,6 +281,32 @@ def committed_record(service, event_type, index):
                          sslmode="verify-full", sslrootcert=service.env["RSTACK_DEV_DATABASE_CA"],
                          options="-c default_transaction_read_only=on") as db:
         assert db.pgconn.ssl_in_use
+        yield db
+
+
+def delivery_summary(rows):
+    for state, attempt, reason in rows:
+        assert state in ("pending", "leased", "delivered"), (state, reason)
+        if state == "delivered":
+            assert attempt >= 1 and reason is None
+    if rows and all(state == "delivered" for state, _, _ in rows):
+        return len(rows), sum(attempt for _, attempt, _ in rows)
+    return None
+
+
+def check_delivery(service):
+    with register_observer(service) as db:
+        def settled():
+            return delivery_summary(db.execute(
+                "SELECT state, attempt, dead_letter_reason "
+                "FROM registry_internal.registry_webhook_delivery_state").fetchall())
+        count, attempts = wait_for(settled, 45)
+        print("BReg delivery confirmed", count, "events in", attempts, "attempts", flush=True)
+
+
+def committed_record(service, event_type, index):
+    # BReg deliberately pseudonymises the subject. Use only its committed reference.
+    with register_observer(service) as db:
         rows = db.execute(
             "SELECT event_id, record_reference, record_revision FROM registry_internal.registry_outbox "
             "WHERE event_type = %s ORDER BY created_at", (event_type,)).fetchall()
@@ -488,6 +514,12 @@ def exercise(args):
             from certificate_runs import PACKAGE
             if digest != PACKAGE:
                 raise ValueError("unexpected certificate package")
+        ends = None
+        if args.candidate and variant == "enquiry":
+            checked = licensing.report(args.flow_bin_dir / "flow", "test", project)
+            if checked["digest"] != digest:
+                raise ValueError("Tested package differs from the approved candidate")
+            ends = licensing.enquiry_ends(checked["plan"])
         print("Package", digest, flush=True)
         if variant == "documents":
             from verifier import verified_store
@@ -572,7 +604,7 @@ def exercise(args):
             policy = licensing.policies(service.source, service.bin_dir)["licence_renewal"]
             filing_order.exercise(host, service, committed_record, delay, policy)
         elif variant in licensing.PROJECTS:
-            licensing.exercise(variant, host, service, committed_record, different=args.different_enquiry,
+            licensing.exercise(variant, host, service, committed_record, different=args.different_enquiry, ends=ends,
                                recovery=loss if args.review_recovery else None,
                                restart=restart if args.review_recovery else None)
         elif variant == "permits":
@@ -590,6 +622,8 @@ def exercise(args):
             notify_pair(host, service, box)
         elif variant in ("submission", "move"):
             notify_or_submit(variant, host, service, box, args.replay)
+        if variant != "documents":
+            check_delivery(service)
     print("Flow, owners and database teardown passed")
 
 

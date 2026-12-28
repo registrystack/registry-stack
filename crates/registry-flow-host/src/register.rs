@@ -378,7 +378,7 @@ impl Register {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
-        require(mode != Mode::Close && accepted.is_none())?;
+        require(matches!(mode, Mode::Dispatch | Mode::Lookup) && accepted.is_none())?;
         let values = self.values(request)?;
         let mut result = if let Some(action) = &self.config.action {
             action.observe(self, request, mode).await?

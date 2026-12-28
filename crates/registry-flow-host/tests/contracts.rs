@@ -18,6 +18,18 @@ fn installation_schema_tracks_the_loader_and_shared_secret_types() {
         assert!(doc["$defs"][field].is_object());
     }
     assert_eq!(doc["additionalProperties"], false);
+    let choices = &doc["$defs"]["RegisterConfig"]["oneOf"];
+    assert_eq!(choices.as_array().unwrap().len(), 4);
+    for operation in ["read", "action", "collection", "proposal"] {
+        assert!(choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |branch| branch["required"] == serde_json::json!([operation])
+                    && branch["properties"][operation]["type"] == "object"
+            ));
+    }
     assert_eq!(
         doc["properties"]["hooks"]["propertyNames"]["$ref"],
         "#/$defs/LocalId"

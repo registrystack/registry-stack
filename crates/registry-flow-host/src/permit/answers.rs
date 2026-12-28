@@ -53,7 +53,8 @@ fn fits(field: &Field, source: &Value) -> bool {
             };
             // Casework counts characters. Each may take four UTF-8 bytes.
             !field.nonblank_without_controls
-                && (field.allow_empty || source["minLength"].as_u64().is_some_and(|n| n > 0))
+                && source["minLength"].as_u64().unwrap_or_default()
+                    >= u64::from(field.minimum_chars())
                 && field
                     .maximum_length
                     .is_some_and(|n| max <= u64::from(n.get()))

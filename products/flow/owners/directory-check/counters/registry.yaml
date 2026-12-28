@@ -1,0 +1,62 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: counters
+  canonicalBaseIri: https://counters.example.test
+  version: '1'
+  defaultLanguage: en
+  label: Service counter directory
+package: {sourceRevision: counters-1}
+datasets:
+  provision: {}
+vocabularies:
+  area: {values: [north, south]}
+recordTypes:
+  counter:
+    route: counters
+    primaryDataset: provision
+    mutationMode: create-only
+    classification: restricted
+    fields:
+      - id: serving-area
+        apiName: servingArea
+        type: vocabulary-code
+        vocabulary: area
+        required: true
+        classification: restricted
+      - {id: jurisdiction, type: string, minimumLength: 1, maximumLength: 32, required: true, classification: internal}
+accessProfiles:
+  edit-counters:
+    actorKind: human
+    default: true
+    principalClaim: sub
+    requiredScopes: [counters:edit]
+    permissions:
+      records:
+        - recordType: counter
+          operations: [create, get, list]
+          readableFields: [serving-area, jurisdiction]
+          writableFields: [serving-area, jurisdiction]
+          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+  read-counters:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [counter-reader]
+    requiredScopes: [counters:read]
+    permissions:
+      records:
+        - recordType: counter
+          operations: [get]
+          readableFields: [serving-area]
+          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]
+  read-jurisdiction:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [jurisdiction-reader]
+    requiredScopes: [counters:jurisdiction]
+    permissions:
+      records:
+        - recordType: counter
+          operations: [get]
+          readableFields: [jurisdiction]
+          rowBoundaries: [{field: jurisdiction, claim: jurisdiction, operator: equals}]

@@ -56,7 +56,7 @@ reason. Check delivery separately even if the command succeeds.
 - **Progress, asks, forms, messages, and reasons**:
   - `include=progress` exposes only the pinned policy's optional `publicProgressCode` while reviewing (`CASEWORK-SEC-35`).
   - Displayed task context reads live BReg answers (`include=answers`), form values, and Proposal message threads (`unreadMessages` computed live) under the reviewer's own bearer without persisting them (`CASEWORK-SEC-46`, `CASEWORK-SEC-48`). Preflight, inbox hydration, and delegated reads omit asks, answers, and threads. Stages with `asks.requireAnswerBeforeApproval` block approval inside the decision transaction while the latest ask is open or expired (`CASEWORK-SEC-49`). Form asks verify the form ID against the source before storing.
-  - Private decision reasons stay in accountability records. Only the outcome and optional `publicReason` (max 2,000 UTF-8 bytes) reach producers (`CASEWORK-SEC-31`). Static task titles bind to the submission digest and erase with results.
+  - Private decision reasons stay in accountability records. Producers receive the declared outcome, permitted result fields and any `publicReason` (up to 2,000 UTF-8 bytes, `CASEWORK-SEC-31`). Static task titles bind to the submission digest and erase with results.
   - An outcome can set `maximumPublicReasonLength` to cap the number of Unicode scalar values in a public reason.
     Casework refuses a reason that exceeds this count or the protocol byte limit (`CASEWORK-SEC-61`).
 - **Timed reviews** use the database clock under the request lock (`CASEWORK-SEC-59`).
@@ -67,16 +67,68 @@ reason. Check delivery separately even if the command succeeds.
   Removing either permission also invalidates cursors for those entries.
   When a create response is lost, `GET /v1/review-submissions/acceptance` requires the original profile, idempotency key and submission digest.
   Casework releases a matching receipt only after audit. A missing receipt leaves the submission unresolved.
-- **Files of a result**: Document Store keeps the bytes and Casework decides who may open them. The person who holds the task can, and so can the producer that reads the retained result. The person who holds a later case can open a file its sender shows in the property the policy marks, while that sender may open it itself (`CASEWORK-SEC-57`). Supervisors, colleagues and past holders get the answer for a file that does not exist (`CASEWORK-SEC-54`). Casework checks access before it asks Document Store and again with the durable audit record, and compares the digest before the first byte leaves. The audit names the case, the caller and pseudonyms of the document and version, never the digest or content. Files are sent as downloads, so a browser does not run one inside the office's site. A decision can name only the file attached to that task, while Document Store releases it (`CASEWORK-SEC-55`). A deletion that waits keeps no case or person (`CASEWORK-SEC-56`). Casework reserves each file under a keyed hash of the task, the person and the file, or under a random value, so the key itself names none of them.
-- **Procedures that share a policy**: a request can name its procedure, step and round in `work`. It closes and resumes only requests of the same producer identity, subject, policy, procedure and step, so a return in one procedure never lets another skip a stage (`CASEWORK-SEC-58`). A producer can ask again about the same version of a record by naming another step or a later round. The new request starts at the first stage, unless it corrects a returned request of its own work. Each result belongs to one request, so a consumer must use the result of the request it sent. Casework trusts the producer to name the right procedure and step.
-- **Approvals that require office answers** use `requiredAnswers` to pin each answer policy, outcome and allowed deadline. Casework checks the producer, initiator, subject revision, filing time and retained results when it accepts the request and again before approval. The submission digest covers the complete snapshot. Reviewers see only the declared display fields. If an answer is no longer available, approval is blocked. Keep each answer available through the decision window. The producer still has to bind its original business facts to the right submission.
+- **Repeated reviews** use `work` to name a procedure, step and round.
+  Casework keeps each step's history and deadline separate for the same producer identity, subject and policy (`CASEWORK-SEC-58`).
+  Keep personal data out of procedure and step names. Casework retains these identifiers after erasure.
+  Use the original key, request and timer to recover a receipt. A delayed submission cannot displace a later round.
+  For another review of an unchanged revision, keep its digest and increase the round.
+  When the revision changes, use an increasing positive integer. Casework refuses ambiguous ordering (`CASEWORK-SEC-62`).
+  The producer chooses the procedure and step and must match each result to its own request.
+- **Required answers** belong to the review that produced them.
+  When a policy appears twice, give each answer its own role in `requiredAnswers`.
+  Pin the policy version, digest, outcome, procedure, step and permitted duration for each role.
+  Set `from.untimed` explicitly for an untimed source.
+  Map only the question and result fields the reviewer needs.
+  The older policy-keyed form requires timed evidence and all required fields.
+  The submission digest covers the display and the protected references. Reviewers see only the declared display.
+  Casework checks each distinct answer against the producer, initiator, subject revision, first filing time and displayed values on admission and before each approval.
+  Keep the answers available through the decision. A superseded or unavailable answer blocks approval (`CASEWORK-SEC-62`, `CASEWORK-SEC-65`).
+- **Follow-up questions** let the current holder request a supplement while the review remains open (`CASEWORK-SEC-64`).
+  With `x-registry-office`, pin the question to its stage and bind the direct initiator through `initiatorProfile`.
+  Casework checks the original and current authority. The initiator can decline only an optional question.
+  A file stays private until the initiator submits its ready version. A former holder loses access on release.
+  An unanswered required question blocks an approval or finding. Replies leave the reviewed facts and deadline unchanged and stay out of the result.
+  Closing the request ends access to supplementary files and queues their removal.
+- **Material corrections** require an explicit successor when `x-registry-office.corrections` is enabled (`CASEWORK-SEC-65`).
+  Start at round 1. For a change, the original producer must identify the retained predecessor by request ID, result ID and submission digest.
+  Keep the record identity, policy, procedure, step, initiator, first filing time and timer interval.
+  Advance the round by one and supply the higher revision, changed digest and corrected snapshot.
+  Casework preserves the previous result as history and starts at the first stage without carrying signatures.
+  Read the new deadline from the new acceptance. After a lost reply repeat the same successor request and key.
+  A competing successor is refused. Reconcile any earlier register change separately with the register.
+- **Files and signatures** stay bound to the task, field, index and exact version (`CASEWORK-SEC-54` to `CASEWORK-SEC-57`, `CASEWORK-SEC-63`).
+  Allow up to 16 result files and 64 MiB in total, counting the declared maximum for every optional and repeated item.
+  The Document Store holds the bytes. Casework checks access before opening a file and again when recording the audit, and verifies the digest before sending bytes as a download.
+  A decision can name only ready files in their declared order. Each subsequent signer must hold the task at that stage and sign the same outcome, fields and ordered versions.
+  They can inspect the signed form. Private drafts and other signers' identities stay hidden.
+  An officer requesting corrections or refusing the filing supplies their own attachments.
+  The authorised producer can read the versions in a retained result. A later holder can open a file shown in a declared display field only while its sender can still read it.
+  Supervisors, colleagues and past holders get the same response as for a missing file.
+  Audit records identify the case, caller and pseudonyms for the document and version. They omit the digest and content.
+  Reservation keys conceal the person's identity. Pending deletions retain no case or person.
 - **Policy inspection, task grants, completions, and activation**: `GET /v1/review-policies` returns the full closure (profiles, queues, teams, templates, issuers, audiences, without secrets) so keep confidential text out of labels/descriptions. Task grants cap at 900 s immediate / 7 days deferred (never Evidence deferred, invalidated permanently on assignment/decision/subject/template changes, `CASEWORK-SEC-18`, `CASEWORK-SEC-27`). Completion wakes carry no result or authority (`CASEWORK-SEC-08`). Only `caseworkctl apply` mutates schema/activation, and startup refuses weakened role boundaries (`CASEWORK-SEC-23` to `25`). CLI/dev helpers (`caseworkctl api`, `rstack dev`) add no product authority.
 - **Blocked reviews** ([resolve blocked open work](../../operate/casework/#resolve-blocked-open-work)): Casework verifies a stored policy over the stored document and never decides one it cannot fully read. The review is blocked, and other reviews go on (`CASEWORK-SEC-53`). An operator can only cancel a blocked review, with the migration credential. The check runs again on the locked review (`CASEWORK-SEC-52`).
 - **Posture**: run one posture stack-wide. Development adds `Registry-Posture: development`, `posture` audit fields, and `registry_posture: "development"` on task assertions. Production refuses development-marked primary/source tokens (`401`, or `404` on single-target pair reads) and development-marked completion responses.
 
-{/* Evidence: crates/registry-casework/src/review/required_answers.rs, before_approval,
+{/* Evidence: crates/registry-casework/tests/support/office_work.rs,
+    procedures_and_steps_that_share_a_policy_keep_their_own_open_task,
+    delayed_filing_and_earlier_round_never_displace_newer_work,
+    an_erased_later_request_stops_only_its_own_work_from_resuming,
+    pieces_of_work_have_separate_clocks,
+    the_same_work_with_other_content_is_a_conflict_and_a_repeat_is_recovered,
+    role_proofs_require_each_exact_step_and_only_selected_facts,
+    explicit_material_answer_successor_blocks_approval_without_delivery,
+    crates/registry-casework-core/src/review/required_answers.rs, check_required_answers, selected,
+    crates/registry-casework/src/review/required_answers.rs, before_approval,
     crates/registry-casework/tests/support/cross_office_http.rs,
     required_answers_check_owner_facts_before_review_and_keep_references_private */}
+{/* Evidence: crates/registry-casework/src/review/corrections.rs, check_fresh, check_recovery,
+    crates/registry-casework/src/review/followups.rs, applicant, ensure_answered,
+    crates/registry-casework/tests/support/office_exchanges.rs,
+    additional_questions_keep_one_assignment_and_one_timer_under_direct_human_authority,
+    followup_uses_current_respondent_authority_and_original_deadline,
+    applicant_upload_stays_private_until_offered_then_closes_with_the_request,
+    one_exact_material_successor_wins_and_replay_cannot_reopen_or_fork_it. */}
 {/* Evidence: crates/registry-casework/tests/support/review_expiry_http.rs,
     lookup_recovers_only_the_exact_recorded_submission_without_creating_or_settling_work,
     municipal_examples_keep_their_signed_policy_bindings_for_decisions_answers_and_expiry,
@@ -161,9 +213,13 @@ reason. Check delivery separately even if the command succeeds.
     crates/registry-casework/src/auth.rs verify_caller, verify_delegated_caller;
     crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at, failed_check, reason(). */}
 
-{/* Evidence: crates/registry-casework/src/review/files.rs, readable_file, open_file, ensure_named_file, release_files;
+{/* Evidence: crates/registry-casework-core/src/review_file.rs, result_file_rules, MAXIMUM_RESULT_FILES, MAXIMUM_RESULT_FILE_BYTES,
+    crates/registry-casework/src/review/files.rs, readable_file, open_file, ensure_named_file, release_files;
     crates/registry-casework/src/http/files.rs, file_response;
     crates/registry-casework/tests/review_files_postgres.rs,
+    named_files_are_independent_exact_versions_under_one_decision,
+    only_the_next_holder_can_inspect_and_cosign_the_prior_signed_file,
+    correction_and_refusal_files_belong_to_the_person_declaring_that_outcome,
     the_requester_opens_the_exact_report_the_laboratory_attached_and_nobody_else_does,
     an_opening_the_store_refuses_or_alters_releases_no_byte, a_result_names_only_the_ready_file_on_its_own_task,
     an_erased_result_takes_its_file_and_a_waiting_removal_names_no_one,

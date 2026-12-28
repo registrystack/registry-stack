@@ -63,6 +63,24 @@ fn an_owner_revision_and_input_domain_change_the_reviewed_export() {
         data["operations"]["ask"][0]["inputs"]["registrationNumber"]["maximumLength"],
         40
     );
+    for length in [2, 8, 40, 41] {
+        native["reviewPolicies"][0]["displaySchema"]["properties"]["registrationNumber"]
+            ["minLength"] = json!(length);
+        save(&native);
+        let file = format!("min-{length}.json");
+        let result = run(&file, None);
+        if length > 40 {
+            assert!(!result.status.success());
+            continue;
+        }
+        assert!(result.status.success());
+        let provider: Value =
+            serde_json::from_slice(&std::fs::read(root.path().join(file)).unwrap()).unwrap();
+        let input = &provider["operations"]["ask"][0]["inputs"]["registrationNumber"];
+        assert_eq!(input["minimumLength"], length);
+    }
+    native["reviewPolicies"][0]["displaySchema"]["properties"]["registrationNumber"]["minLength"] =
+        json!(1);
     native["reviewPolicies"][0]["binding"]["version"] = json!("2");
     save(&native);
     assert!(!run("mismatch.json", None).status.success());

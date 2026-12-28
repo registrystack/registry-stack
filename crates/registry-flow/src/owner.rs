@@ -42,6 +42,9 @@ impl Invocation {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Dispatch,
+    /// Perform only the unstarted content upload for a verified reservation.
+    /// This mode must never reserve, publish, or return to ordinary dispatch.
+    ResumeUpload,
     Lookup,
     /// Settle an existing review through the owner. Never create a task here.
     Close,
@@ -89,6 +92,9 @@ pub enum Observation {
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
+    /// The exact reservation exists but its separate content upload has
+    /// provably never started. Lookup itself has performed no mutation.
+    UploadRequired,
     Unknown,
     Denied,
     Invalid,
@@ -105,6 +111,18 @@ pub(crate) fn inactive_receipt(evidence: Value) -> Option<Value> {
 
 #[async_trait]
 pub trait Owner: Send + Sync {
+    /// Name of the optional projected settlement time. Only this field
+    /// duplicates the authenticated clock on a confirmed human observation.
+    /// Earlier implementations have a fixed projection.
+    fn completion_field(&self, _request: &Invocation) -> Option<&str> {
+        Some("completedAt")
+    }
+
+    /// Public name of the installed access profile, never a credential.
+    fn access_profile(&self, _operation: &str) -> Option<&str> {
+        None
+    }
+
     /// Compiled-in private adapter tables. Never accept SQL from a package
     /// or from runtime configuration.
     fn migrations(&self) -> &'static [crate::Migration] {

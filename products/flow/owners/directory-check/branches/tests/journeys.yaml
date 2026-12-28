@@ -1,0 +1,16 @@
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: empty-branches
+    steps:
+      - id: list
+        actor: editor
+        recordType: branch
+        accessProfile: edit-branches
+        claims:
+          principal: branch-editor
+          actorKind: human
+          scopes: [branches:edit]
+          directClaims: {jurisdiction: town}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}

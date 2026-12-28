@@ -914,6 +914,14 @@
           "type": "array",
           "uniqueItems": true
         },
+        "contextFiles": {
+          "description": "Restricted string inputs containing canonical file facts from retained\nanswers. The submitted display must carry the typed object or ordered list.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "contextInputs": {
           "items": {
             "$ref": "#/$defs/LocalId"

@@ -196,9 +196,9 @@ class Service:
         self.name, self.command, self.origin, self.log = name, [str(part) for part in command], origin, log
         self.process: subprocess.Popen | None = None
 
-    def start(self) -> None:
+    def start(self, *, env=None) -> None:
         with self.log.open("ab") as log:
-            self.process = subprocess.Popen(self.command, stdout=log, stderr=log)
+            self.process = subprocess.Popen(self.command, stdout=log, stderr=log, env=env)
 
         def ready() -> bool:
             if self.process.poll() is not None:
@@ -290,7 +290,7 @@ class Journey:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         private_file(directory / name, value)
 
-    def infrastructure(self) -> None:
+    def infrastructure(self, *, postgres_env=None) -> None:
         self.admin_password = secrets.token_hex(16)
         environment = self.work / "postgres.env"
         private_file(environment, f"POSTGRES_PASSWORD={self.admin_password}\n")
@@ -302,7 +302,7 @@ class Journey:
                 "--encoding=UTF8", "--auth-local=peer", "--auth-host=scram-sha-256", f"--pwfile={secret}")
             secret.unlink()
             run(Path(self.native) / "pg_ctl", "-D", self.cluster, "-l", self.work / "postgres.log",
-                "-o", f"-p {self.port_number} -h 127.0.0.1 -k ''", "-w", "start")
+                "-o", f"-p {self.port_number} -h 127.0.0.1 -k ''", "-w", "start", env=postgres_env)
         else:
             self.postgres = self.container("postgres", "--publish", "127.0.0.1::5432",
                                            "--env-file", environment, POSTGRES)

@@ -935,6 +935,15 @@
           "type": "array",
           "uniqueItems": true
         },
+        "contextFiles": {
+          "default": [],
+          "description": "Required, reviewed file selections in the protected submitted display.\nEach has its own restricted, canonical Action input.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "contextInputs": {
           "items": {
             "$ref": "#/$defs/ExternalId"
@@ -1178,6 +1187,48 @@
     },
     "RegisterConfig": {
       "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "read": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "read"
+          ]
+        },
+        {
+          "properties": {
+            "action": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "properties": {
+            "collection": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "collection"
+          ]
+        },
+        {
+          "properties": {
+            "proposal": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "proposal"
+          ]
+        }
+      ],
       "properties": {
         "action": {
           "anyOf": [
@@ -1304,6 +1355,7 @@
           "$ref": "#/$defs/ExternalId"
         },
         "subjectFields": {
+          "default": [],
           "items": {
             "$ref": "#/$defs/ExternalId"
           },
@@ -1319,8 +1371,7 @@
         "issuerField",
         "claimField",
         "subjectField",
-        "firstSubmittedAt",
-        "subjectFields"
+        "firstSubmittedAt"
       ],
       "type": "object"
     },
@@ -1384,6 +1435,47 @@
       ],
       "type": "object"
     },
+    "RegisterProposalFiling": {
+      "additionalProperties": false,
+      "description": "The target read is a separately authorized, revision-pinned check of\ntrusted system fields. A proposed identifier alone conveys no identity.",
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "identity": {
+          "$ref": "#/$defs/RegisterFiling"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "reference": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "route": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "submissionVersion": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "targetId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "targetRevision": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "reference",
+        "route",
+        "dataset",
+        "recordType",
+        "targetId",
+        "targetRevision",
+        "submissionVersion",
+        "identity"
+      ],
+      "type": "object"
+    },
     "RegisterProposalRequest": {
       "oneOf": [
         {
@@ -1397,6 +1489,16 @@
                 }
               },
               "type": "object"
+            },
+            "filing": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RegisterProposalFiling"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "kind": {
               "const": "current",
@@ -1721,7 +1823,6 @@
       "enum": [
         "approved",
         "rejected",
-        "changes-requested",
         "answered"
       ],
       "type": "string"

@@ -37,7 +37,49 @@ mod file;
 mod install;
 pub(crate) use install::install;
 
+pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
+    use registry_flow_delivery::handoff;
+    &[
+        registry_flow::Migration {
+            id: "handoff-v1",
+            sql: handoff::MIGRATION,
+        },
+        registry_flow::Migration {
+            id: "handoff-retention-v1",
+            sql: handoff::RETENTION,
+        },
+        registry_flow::Migration {
+            id: "handoff-upload-v1",
+            sql: handoff::UPLOAD,
+        },
+        registry_flow::Migration {
+            id: "handoff-terminal-v1",
+            sql: handoff::TERMINAL,
+        },
+    ]
+}
+
 type Projection = BTreeMap<ExternalId, ExternalId>;
+
+impl Config {
+    /// Resolve custody from the selected operation, independently of aliases.
+    /// The caller checks that the actual document producer is a store.
+    pub(crate) fn linked_custody(&self) -> Option<(&Policy, &ExternalId)> {
+        match self {
+            Self::Grant {
+                policy,
+                custodian,
+                document_role: Some(_),
+                ..
+            } => Some((policy, custodian)),
+            Self::Message {
+                access: Some(access),
+                ..
+            } => Some((&access.policy, &access.custodian)),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -93,7 +135,7 @@ pub struct Directory {
     entries_digest: Digest,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "DeliveryPolicy"))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -135,11 +177,14 @@ enum Task {
         client: RenderClient,
         template: DocumentTemplate,
         data: Projection,
+        consumed: bool,
     },
     Store {
         store: Store,
         source: Source,
         file: Option<Box<file::Office>>,
+        reuse_after_ready: bool,
+        reuse_after_rejection: bool,
     },
     Grant {
         store: Store,

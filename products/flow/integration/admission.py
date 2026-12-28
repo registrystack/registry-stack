@@ -44,9 +44,15 @@ def check_admission(service, origin, operator_headers, object_type):
         return exchange(origin, path, headers=fields, method="POST", body=body, expected=expected)[1]
 
     assert lookup() == []
+    assert route.endswith("/events")
+    hook = route.removesuffix("/events") + "/hooks"
     send(route, raw + b" ", headers, (401,))
+    send(hook, raw + b" ", headers, (401,))
     assert lookup() == []
+    # The bodyless hook and JSON receipt paths must share admission identity.
+    assert send(hook, raw, headers, (204,)) == b""
     first = send(route, raw, headers, (202,))
+    assert send(hook, raw, headers, (204,)) == b""
     for path, body, signed in service.events:
         assert body == raw and path == route
         assert send(path, body, signed, (202,)) == first

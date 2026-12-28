@@ -103,6 +103,7 @@ fn openapi() -> serde_json::Result<Value> {
             "Admission",
             "202",
         ),
+        (HOOK, "acknowledgeHook", Some("HookEnvelope"), "", "204"),
         (
             LOOKUP,
             "lookupRuns",
@@ -117,7 +118,7 @@ fn openapi() -> serde_json::Result<Value> {
     ] {
         let mut op = json!({"operationId":id,"responses":{}});
         let mut params = Vec::new();
-        if path == START || path == EVENT {
+        if matches!(path, START | EVENT | HOOK) {
             params.push(json!({"name":if path==START{"flow"}else{"trigger"},"in":"path","required":true,"schema":{"$ref":"#/components/schemas/LocalId"}}));
         }
         if path == COMMAND || path == STATUS {
@@ -125,7 +126,7 @@ fn openapi() -> serde_json::Result<Value> {
         }
         let required_headers: &[&str] = match path {
             START => &["Idempotency-Key"],
-            EVENT => {
+            EVENT | HOOK => {
                 op["security"] = json!([{"signature":[]}]);
                 &["webhook-id", "webhook-timestamp"]
             }
@@ -140,7 +141,9 @@ fn openapi() -> serde_json::Result<Value> {
         if let Some(schema) = body {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}});
         }
-        op["responses"][status] = if path == METRICS {
+        op["responses"][status] = if path == HOOK {
+            json!({"description":"Durable admission with an empty handler answer"})
+        } else if path == METRICS {
             json!({"description":"Current counts","content":{"text/plain":{"schema":{"type":"string"}}}})
         } else {
             json!({"description":if status=="202"{"Durable admission"}else{"Current permitted result"},

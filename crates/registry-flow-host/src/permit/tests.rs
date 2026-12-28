@@ -224,7 +224,13 @@ fn review(owner: &PermitOwner) -> Invocation {
     let mut r = read();
     let Observation::Confirmed {
         output, evidence, ..
-    } = projected(&r, submission(&r)).unwrap()
+    } = owner
+        .project(
+            &r,
+            &serde_json::from_value(r.call["values"].clone()).unwrap(),
+            submission(&r),
+        )
+        .unwrap()
     else {
         panic!("expected projection")
     };
@@ -850,4 +856,35 @@ async fn the_answer_never_becomes_approval_or_an_unrequested_projection() {
     assert_eq!(output, json!({"status":"unable"}));
     result.subject.id = Uuid::new_v4().to_string();
     assert!(round.terminal_for(result, None, Some(pin)).is_err());
+}
+
+#[tokio::test]
+async fn permit_policy_outage_preserves_unavailability_for_initial_and_recovery_checks() {
+    use registry_platform_httputil::client::StaticToken;
+    use std::io::{BufRead, BufReader, Write};
+
+    for deadline in [None, Some(2_592_000)] {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut config = installation();
+        config.office_token = Arc::new(StaticToken::new("fixture").unwrap());
+        config.office_url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let owner =
+            PermitOwner::install_with_peer_policy(config, PeerPolicy::AcceptDevelopmentPeer)
+                .unwrap();
+        let mut request = review(&owner);
+        request.deadline_seconds = deadline;
+        assert_eq!(owner.prepare(&request).await.unwrap(), None);
+        let server = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&peer).lines().map(|line| line.unwrap());
+            assert!(lines.next().unwrap().starts_with("GET "));
+            for _ in lines.take_while(|line| !line.is_empty()) {}
+            write!(peer, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let result = owner.access(&request).await;
+        assert_eq!(result, Err(Error::Unavailable));
+        server.join().unwrap();
+    }
 }
