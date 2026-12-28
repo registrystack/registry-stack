@@ -10607,6 +10607,26 @@ fn plan_and_status_refuse_before_database_authority_and_name_the_next_command() 
         }
     }
 
+    // `status` reads only the database, so it answers without the package
+    // directory. `plan` still needs it.
+    let moved = fixture.package.with_extension("moved");
+    fs::rename(&fixture.package, &moved).unwrap();
+    for (arguments, code) in [
+        (vec!["status"], "status.database-configuration.refused"),
+        (
+            vec!["plan", "--package", path(&moved)],
+            "breg.runtime.package-root-unavailable",
+        ),
+    ] {
+        let mut all = vec!["--format", "json"];
+        all.extend(arguments);
+        all.extend(["--runtime-config", path(&fixture.runtime_config)]);
+        let output = bregctl(&all);
+        let report = json_stdout(&output);
+        assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+    }
+    fs::rename(&moved, &fixture.package).unwrap();
+
     let malformed_backup = bregctl(&[
         "--format",
         "json",

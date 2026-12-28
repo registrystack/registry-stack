@@ -271,6 +271,15 @@ fn check_activation_posture(regression: Option<Regression>) {
                 if let Some(regression) = regression {
                     match regression {
                         Regression::Status => {
+                            // The ledger answers when the package directory is gone.
+                            let moved = package.with_extension("moved");
+                            fs::rename(&package, &moved).unwrap();
+                            let output = status(recorded);
+                            let report = json_stdout(&output);
+                            assert!(output.status.success(), "{report}");
+                            assert!(report["registryRevision"].is_string(), "{report}");
+                            fs::rename(&moved, &package).unwrap();
+
                             mutate_database(
                                 database_admin_url.clone(),
                                 "UPDATE registry_internal.registry_migrations SET posture = 'production'",
