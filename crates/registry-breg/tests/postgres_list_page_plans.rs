@@ -6,8 +6,8 @@
 //! to a row boundary reaches the index the compiler emits for that boundary,
 //! on its pages, its count and its lookups, even on a table whose Proposal
 //! policies the planner cannot see through. The assertions are on plan shape,
-//! never on timing: the index the page seeks, the absence of a sort, and how
-//! many rows each plan node reads to serve one page.
+//! never on timing: the index the page seeks, how many rows each plan node
+//! reads, and whether a sort is needed to merge bounded ranges.
 
 #![cfg(feature = "postgres-test")]
 
@@ -116,6 +116,96 @@ async fn a_filtered_page_sorted_by_a_low_cardinality_field_seeks_its_declared_in
     fixture
         .assert_first_and_deep_pages_seek(Some("status"), "by-kind-status")
         .await;
+    fixture.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nullable_order_seeks_and_walks_ties_and_nulls_for_both_readers() {
+    let fixture = Fixture::activate(&ASSET_SOURCES).await;
+    let asset = &fixture.registry.entities()["asset"];
+    let index = &fixture.registry.physical_names().entities["asset"].indexes["by-kind-priority"];
+    let expected = fixture
+        .database
+        .admin
+        .query(
+            &format!(
+                r#"SELECT record_id::text, "{}" FROM registry_data."{}"
+                   WHERE "{}" = 'kind-1' ORDER BY "{}" ASC NULLS LAST, record_id"#,
+                asset.fields["code"].physical_name,
+                asset.physical_table,
+                asset.fields["kind"].physical_name,
+                asset.fields["priority"].physical_name
+            ),
+            &[],
+        )
+        .await
+        .expect("reference order");
+    assert_eq!(expected.len(), ASSETS / 3);
+    assert_eq!(expected.len() % PAGE, 0, "exact last page");
+    for reader in ["reader", "regional-reader"] {
+        let endpoint = format!("/v1/records/assets?accessProfile={reader}");
+        let first = format!(
+            "{endpoint}&$filter=kind%20eq%20'kind-1'&$orderby=priority&$select=code&limit={PAGE}"
+        );
+        let mut url = first.clone();
+        for (page, rows) in expected.chunks_exact(PAGE).enumerate() {
+            let (status, body) = send(&fixture.app, &url).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let nodes = fixture.take_plan();
+            if page == DEEP_PAGES {
+                assert_rows_per_node(&nodes, "the deep nullable continuation");
+                assert_eq!(
+                    nodes
+                        .iter()
+                        .filter(|node| node["indexName"].as_str() == Some(index)
+                            && matches!(
+                                node["nodeType"].as_str(),
+                                Some("Index Scan" | "Index Only Scan")
+                            ))
+                        .count(),
+                    2,
+                    "the non-null tail and the nulls both seek {index}: {nodes:?}"
+                );
+            }
+            let items = body["items"].as_array().expect("items");
+            assert_eq!(items.len(), PAGE);
+            for (item, row) in items.iter().zip(rows) {
+                assert_eq!(item["recordId"], row.get::<_, String>(0));
+                assert_eq!(item["domainData"], json!({"code": row.get::<_, String>(1)}));
+            }
+            let next = &body["pageInfo"]["nextCursor"];
+            if (page + 1) * PAGE == expected.len() {
+                assert!(next.is_null(), "exact last page");
+            } else {
+                url = format!("{endpoint}&cursor={}", next.as_str().expect("continues"));
+            }
+        }
+
+        let mut url = format!("{first}&$count=true");
+        for _ in 0..2 {
+            let (status, body) = send(&fixture.app, &url).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["count"], json!(expected.len()));
+            let cursor = body["pageInfo"]["nextCursor"].as_str().expect("continues");
+            url = format!("{endpoint}&cursor={cursor}");
+        }
+        if reader == "reader" {
+            let (status, error) = send(
+                &fixture.app,
+                &url.replacen("=reader", "=regional-reader", 1),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+            assert_eq!(error["code"], "query.cursor-invalid");
+        }
+        let (status, other) = send(&fixture.app, &first.replace("kind-1", "kind-2")).await;
+        assert_eq!(status, StatusCode::OK, "{other}");
+        assert_eq!(
+            other["items"].as_array().expect("items").is_empty(),
+            reader == "regional-reader"
+        );
+        fixture.take_plan();
+    }
     fixture.cleanup().await;
 }
 
@@ -793,12 +883,16 @@ const MODULE: &[u8] = br#"{"apiVersion":"id.registrystack.org/formats/breg/modul
   "asset": {"primaryDataset":"list-page-plan-registry","route":"assets","mutationMode":"mutable","classification":"internal",
    "fields":[{"id":"kind","type":"string","maximumLength":16,"required":true,"classification":"internal"},
              {"id":"code","type":"string","maximumLength":24,"required":true,"classification":"internal"},
-             {"id":"status","type":"string","maximumLength":16,"required":true,"classification":"internal"}],
+             {"id":"status","type":"string","maximumLength":16,"required":true,"classification":"internal"},
+             {"id":"priority","type":"string","maximumLength":16,"required":false,"classification":"internal"}],
    "indexes":[{"id":"by-kind","fields":["kind"]},
               {"id":"by-kind-code","fields":["kind","code"]},
-              {"id":"by-kind-status","fields":["kind","status"]}],
+              {"id":"by-kind-status","fields":["kind","status"]},
+              {"id":"by-kind-priority","fields":["kind","priority"]}],
    "accessProfiles":{"reader": {"requiredScopes":"unrestricted","rowBoundaries":"unrestricted","principalClaim":"principal","operations":["get","list"],
-     "readableFields":["kind","code","status"],"filterableFields":["kind"],"sortableFields":["code","status"]}}}}}"#;
+     "readableFields":["kind","code","status","priority"],"filterableFields":["kind"],"sortableFields":["code","status","priority"],"allowCount":true},
+     "regional-reader":{"requiredScopes":"unrestricted","rowBoundaries":[{"field":"kind","claim":"kind","operator":"equals"}],"principalClaim":"principal","operations":["get","list"],
+     "readableFields":["kind","code","priority"],"filterableFields":["kind"],"sortableFields":["priority"],"allowCount":true}}}}}"#;
 
 /// One site table read by a reader held to its region. The Proposal Action
 /// on the same table gives it the Proposal policies a list read cannot match
@@ -981,17 +1075,21 @@ async fn seed_assets(
     let kind = &asset.fields["kind"].physical_name;
     let code = &asset.fields["code"].physical_name;
     let status = &asset.fields["status"].physical_name;
+    // The first kind-1 null falls at the end of a page with 99 non-null rows.
+    let priority = &asset.fields["priority"].physical_name;
     let revision = &active.activation_id;
     // The superuser session bypasses row security for bulk synthetic rows.
     database
         .admin
         .batch_execute(&format!(
             "SET registry.active_package_revision = '{revision}';
-             INSERT INTO registry_data.\"{table}\" (record_id, \"{kind}\", \"{code}\", \"{status}\")
+             INSERT INTO registry_data.\"{table}\" (record_id, \"{kind}\", \"{code}\", \"{status}\", \"{priority}\")
              SELECT gen_random_uuid(),
                     'kind-' || (n % 3),
                     'code-' || lpad((n / 6)::text, 8, '0'),
-                    'status-' || ((n / 3) % 3)
+                    'status-' || ((n / 3) % 3),
+                    CASE WHEN (n / 3) % 10 = 9 OR n / 3 = 0 THEN NULL
+                         ELSE 'priority-' || ((n / 3) % 3) END
              FROM generate_series(1, {ASSETS}) AS n;
              RESET registry.active_package_revision;
              ANALYZE registry_data.\"{table}\";"
@@ -1053,8 +1151,7 @@ async fn lookup(app: &axum::Router, code: &str) -> (StatusCode, Value) {
     respond(app, request).await
 }
 
-/// Answer one request as a caller in the bounded reader's region. The asset
-/// reader is unrestricted and ignores the region claim.
+/// Answer as a caller in one region and one asset kind.
 async fn respond(app: &axum::Router, mut request: Request<Body>) -> (StatusCode, Value) {
     request.extensions_mut().insert(
         VerifiedRequestClaims::authenticated(
@@ -1062,10 +1159,16 @@ async fn respond(app: &axum::Router, mut request: Request<Body>) -> (StatusCode,
             "test-principal",
             BTreeSet::from(["registry:sites:read".to_owned()]),
             None,
-            BTreeMap::from([(
-                "region".to_owned(),
-                VerifiedClaimValue::direct_string(region(CALLER_REGION)).expect("region claim"),
-            )]),
+            BTreeMap::from([
+                (
+                    "region".to_owned(),
+                    VerifiedClaimValue::direct_string(region(CALLER_REGION)).expect("region claim"),
+                ),
+                (
+                    "kind".to_owned(),
+                    VerifiedClaimValue::direct_string("kind-1".to_owned()).expect("kind claim"),
+                ),
+            ]),
         )
         .expect("verified request claims"),
     );
