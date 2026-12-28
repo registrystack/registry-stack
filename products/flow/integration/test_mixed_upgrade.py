@@ -1,7 +1,10 @@
-"""Fixture invariants for the hosted mixed-interpreter handover."""
+# SPDX-License-Identifier: Apache-2.0
+"""Run with FLOW_BIN_DIR and FLOW_PG_BIN set for the hosted mixed-interpreter handover."""
 
+import os
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from xml.dom.minidom import parse
 
@@ -28,3 +31,10 @@ class MixedUpgrade(unittest.TestCase):
                 mapping = read(root / "mappings/renewal" / (name + ".json"))
                 [operation] = mapping["operations"][kind]
                 self.assertEqual(operation["contract"]["recovery"]["settlement"], "by-key")
+
+
+class Hosted(unittest.TestCase):
+    def test_both_interpreters_retain_open_reviews_and_resume_once(self):
+        binaries = Path(os.environ["FLOW_BIN_DIR"]).resolve()
+        mixed_upgrade.main(Namespace(bin_dir=binaries, flow_bin_dir=binaries,
+                                     postgres_bin_dir=Path(os.environ["FLOW_PG_BIN"])))
