@@ -41,11 +41,11 @@ fn missing(at: &str) -> Diagnostic {
     )
 }
 
-fn valid_fields(fields: &Fields) -> bool {
+fn valid_fields(fields: &Fields, v2: bool, source: bool) -> bool {
     fields.len() <= 128
         && fields.iter().all(|(k, f)| {
             field_name(k)
-                && f.well_formed()
+                && f.contract_field(v2, source)
                 && f.on
                     .iter()
                     .all(|c| fields.get("status").is_some_and(|s| s.codes.contains(c)))
@@ -145,7 +145,7 @@ fn extended(f: &Field) -> bool {
 fn extended_origin(o: &Origin) -> bool {
     o.basis.is_some() || o.inputs.values().any(extended_origin)
 }
-pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
+pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
     if !selection(&provider.version)
         || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
     {
@@ -154,7 +154,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     for (name, t) in provider.events.iter().chain(provider.requests.iter()) {
         if !local(name)
             || !selection(&t.version)
-            || !valid_fields(&t.fields)
+            || !valid_fields(&t.fields, v2, true)
             || t.fields.values().any(|f| {
                 f.kind == Type::Collection && f.identity.is_none()
                     || extended(f) && provider.capability_version.is_none()
@@ -222,7 +222,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             if let Some((field, _)) = op
                 .outputs
                 .iter()
-                .find(|(k, f)| field_name(k) && !f.well_formed())
+                .find(|(k, f)| field_name(k) && !f.contract_field(v2, true))
             {
                 return Err(problem(
                     "provider.field",
@@ -256,8 +256,8 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     .chain(&op.requires)
                     .chain(&op.initiator)
                     .all(|o| valid_origin(o, 0))
-                || !valid_fields(&op.inputs)
-                || !valid_fields(&op.outputs)
+                || !valid_fields(&op.inputs, v2, false)
+                || !valid_fields(&op.outputs, v2, true)
                 || op.outputs.values().any(|f| f.basis == Basis::Unclassified)
                 || op.correlates.iter().any(|(out, input)| {
                     op.outputs

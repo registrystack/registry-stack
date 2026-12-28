@@ -391,7 +391,7 @@ pub fn verify_provider(
     let (decoded, v2) =
         decode_profiles::<FlowProvider>(&name, bytes, PROVIDER_FORMAT, PROVIDER_V2_FORMAT)?;
     let contract = validate_provider(&name, decoded.value, provider, v2)?;
-    check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
+    check_provider(&contract, v2).map_err(|d| vec![d.at(&name)])?;
     Ok(contract)
 }
 
@@ -612,7 +612,7 @@ pub(crate) fn load_analyzed(
         }
         let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
         let contract = provider_contract(&name, bytes, &provider, v2)?;
-        if let Err(d) = check_provider(&contract) {
+        if let Err(d) = check_provider(&contract, v2) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
                 // Refuse the malformed export. When the remaining XML is

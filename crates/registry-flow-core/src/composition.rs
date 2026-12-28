@@ -218,7 +218,7 @@ impl ProjectV2 {
                     || interface.inputs.len() > 128
                     || interface.inputs.iter().any(|(name, f)| {
                         !field_name(name)
-                            || !f.well_formed()
+                            || !f.contract_field(true, false)
                             || !f.on.is_empty()
                             || f.basis == Basis::Unclassified
                             || f.constant && f.basis == Basis::Confirmed
@@ -548,7 +548,7 @@ impl Plan {
                 || field.optional
                 || field.constant
                 || !field.on.is_empty()
-                || !field.well_formed()
+                || !field.contract_field(true, true)
                 || !field.accepts_type(original)
                 || field.publish && !original.publish
             {

@@ -211,7 +211,7 @@ pub fn analyze_sources(
                 } else {
                     partial =
                         match native::provider_contract(&name, bytes, provider, v2).and_then(|c| {
-                            check_provider(&c)
+                            check_provider(&c, v2)
                                 .map(|()| c)
                                 .map_err(|d| vec![d.at(&name)])
                         }) {

@@ -81,6 +81,18 @@ impl Field {
             .is_some_and(|row| row.values().any(|f| f.kind == Type::Collection))
     }
 
+    pub(crate) fn contract_field(&self, v2: bool, source: bool) -> bool {
+        if self.is_nested() && v2 {
+            if source {
+                crate::nested::shape(self, "item").is_ok()
+            } else {
+                crate::nested::recipient_shape(self, "item").is_ok()
+            }
+        } else {
+            self.well_formed()
+        }
+    }
+
     pub(crate) fn well_formed(&self) -> bool {
         if self.kind == Type::Collection {
             return !self.is_nested() && crate::nested::recipient_shape(self, "item").is_ok();
