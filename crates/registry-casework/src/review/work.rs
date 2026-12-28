@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Initial, independent pieces of work on the same filing and policy.
+//! Opaque work and verified corrected rounds on the same filing and policy.
 use super::*;
 
 pub(crate) fn supports_review_work(policy: &ReviewPolicyClosure) -> bool {
@@ -28,6 +28,25 @@ impl CaseworkService {
         if &digest != expected_digest {
             return Err(ReviewRuntimeError::SubmissionConflict);
         }
+        let previous = if submission
+            .request
+            .work
+            .as_ref()
+            .is_some_and(|w| w.round > 1)
+        {
+            let proof = ReviewReturnSnapshot::read(&submission.request)
+                .map_err(|_| ReviewRuntimeError::Invalid)?
+                .return_review
+                .previous
+                .ok_or(ReviewRuntimeError::Invalid)?;
+            Some(ReviewAnswerReference {
+                request_id: proof.request_id,
+                result_id: proof.result_id,
+                submission_digest: proof.submission_digest,
+            })
+        } else {
+            None
+        };
         let interval = submission.expires_after_seconds;
         let outcome = self
             .create_bound_review(
@@ -36,7 +55,7 @@ impl CaseworkService {
                 submission.request,
                 digest,
                 interval,
-                None,
+                previous.as_ref(),
                 Some(submission.work_id),
                 idempotency_key,
             )
@@ -69,6 +88,13 @@ pub(super) fn binding_digest(
     work_id: Option<Uuid>,
 ) -> String {
     match work_id {
+        Some(id) if stored_work(request).2 > 1 => {
+            let round = stored_work(request).2;
+            ContentDigest::for_bytes(
+                format!("{REVIEW_RETURN_CONTRACT}\0{producer}\0{id}\0{round}").as_bytes(),
+            )
+            .to_string()
+        }
         Some(id) => {
             ContentDigest::for_bytes(format!("{REVIEW_WORK_CONTRACT}\0{producer}\0{id}").as_bytes())
                 .to_string()

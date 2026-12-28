@@ -73,6 +73,10 @@ const PINS: &[(&str, &str)] = &[
         "0215_review_groups.sql",
         "107927d3d8e2a096b0897fb045521b1cf94709ddadaebe0137f08d1d025ff6cc",
     ),
+    (
+        "0216_review_returns.sql",
+        "f42b51150bd1abc0ae36ed066cd0dbbd95974cf201e536703756578b87607f2a",
+    ),
 ];
 
 #[test]

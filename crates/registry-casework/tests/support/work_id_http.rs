@@ -357,6 +357,8 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
     // request, then apply every pending migration as one upgrade.
     db.batch_execute(concat!(
         "BEGIN;
+         ALTER TABLE casework_review_submission_reservations DROP COLUMN formal_return;
+         ALTER TABLE casework_review_requests DROP COLUMN return_binding, DROP COLUMN return_inputs, DROP COLUMN return_replaces;
          DROP TABLE casework_review_group_work;
          ALTER TABLE casework_review_requests DROP COLUMN group_binding;
          DROP TABLE casework_review_submission_closures;
@@ -373,6 +375,7 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
         include_str!("../../migrations/0213_review_submission_closures.sql"),
         include_str!("../../migrations/0214_review_work_ids.sql"),
         include_str!("../../migrations/0215_review_groups.sql"),
+        include_str!("../../migrations/0216_review_returns.sql"),
         "COMMIT;"
     ))
     .await

@@ -6,6 +6,7 @@ mod expiry;
 use expiry::{expire_review, owner_time};
 pub(crate) mod files;
 mod followups;
+pub(crate) mod formal_return;
 pub(crate) mod group;
 mod inbox;
 mod maintenance;
@@ -380,6 +381,11 @@ struct ReviewRequestRecord {
     context: Option<registry_casework_core::ReviewContext>,
     answer_references: required_answers::References,
     group: Option<group::Stored>,
+    work_id: Uuid,
+    work_round: u32,
+    return_binding: Option<String>,
+    return_inputs: Option<String>,
+    return_replaces: Option<i64>,
 }
 
 static SUBMITTED_CONTEXT: ReviewContextPolicy = ReviewContextPolicy::Submitted;
@@ -698,9 +704,11 @@ impl CaseworkService {
         // A replay never depends on the reader being available. Keep any
         // fresh refusal until after the transaction's second receipt check.
         let group = group::prepare(self, producer, &request, work_id).await;
+        let formal = formal_return::prepare(self, producer, &request, work_id).await;
         self.store
             .create_review(
                 group,
+                formal,
                 producer,
                 actor,
                 request,
@@ -1930,7 +1938,11 @@ impl CaseworkService {
         let record = self
             .preflight_review_source(actor, task_id, false, source_profile_id, token)
             .await?;
-        let group = group::recheck(self, actor, &record, task_id, &request.decision).await;
+        let group = if record.return_binding.is_some() {
+            formal_return::recheck(self, actor, &record, task_id).await
+        } else {
+            group::recheck(self, actor, &record, task_id, &request.decision).await
+        };
         let file = self
             .check_named_file(actor, task_id, &request.decision)
             .await?;
@@ -3209,6 +3221,7 @@ impl PostgresStore {
     async fn create_review(
         &self,
         group: Result<Option<group::Admission>, ReviewRuntimeError>,
+        formal: Result<Option<formal_return::Admission>, ReviewRuntimeError>,
         producer: &registry_casework_core::ReviewProducerPolicy,
         actor: &ActorContext,
         request: ReviewCreateRequest,
@@ -3329,14 +3342,19 @@ impl PostgresStore {
         // Legacy proof selection and predecessor rules have no work ID.
         // Do not admit an initial opaque request through either contract.
         let group = group?;
-        if (!snapshot.answer_roles.is_empty() && group.is_none())
+        let formal = formal?;
+        if snapshot.formal_return().is_some() != formal.is_some()
+            || (work_id.is_some() && work_round > 1 && formal.is_none())
+            || (formal.is_some() && (group.is_some() || previous.is_some() != (work_round > 1)))
+            || (!snapshot.answer_roles.is_empty() && group.is_none())
             || (work_id.is_some() && !supports_review_work(&snapshot))
         {
             return Err(ReviewRuntimeError::Invalid);
         }
         if let Some(office) = snapshot.office_controls() {
             if request.work.as_ref().is_none_or(|w| {
-                w.procedure != office.procedure.as_str() || w.step != office.step.as_str()
+                w.procedure != office.procedure.as_str()
+                    || ((formal.is_none() || w.round == 1) && w.step != office.step.as_str())
             }) || request.first_submitted_at.is_none()
                 || request.policy != snapshot.binding().into()
             {
@@ -3394,15 +3412,17 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::SubmissionConflict);
         }
-        corrections::check_fresh(
-            &transaction,
-            producer,
-            &request,
-            &snapshot,
-            expires_after_seconds,
-            previous,
-        )
-        .await?;
+        if formal.is_none() {
+            corrections::check_fresh(
+                &transaction,
+                producer,
+                &request,
+                &snapshot,
+                expires_after_seconds,
+                previous,
+            )
+            .await?;
+        }
         let requires_initiator = snapshot.stages.iter().any(|stage| stage.exclude_initiator);
         // A producer with no trusted initiator issuer submits only policies that
         // exclude nobody, so an initiator it names is not recorded: storing it
@@ -3432,7 +3452,9 @@ impl PostgresStore {
                     snapshot: submitted,
                 },
             ) => {
-                let display = if let Some(admission) = &group {
+                let display = if let Some(admission) = &formal {
+                    &admission.snapshot.display
+                } else if let Some(admission) = &group {
                     &admission.sealed.snapshot.display
                 } else if snapshot.required_answers.is_empty() {
                     submitted
@@ -3646,6 +3668,20 @@ impl PostgresStore {
             }
             (returning, _) => returning,
         };
+        let returning = if let Some(admission) = &formal {
+            admission
+                .verify(
+                    &transaction,
+                    &self.current_configuration()?,
+                    producer,
+                    &request,
+                    &policy,
+                    expires_after_seconds,
+                )
+                .await?
+        } else {
+            returning
+        };
         let initial_stage = returning.as_ref().map_or(0, |(index, _, _)| *index);
         let initial_stage =
             u16::try_from(initial_stage).map_err(|_| ReviewRuntimeError::Corrupt)?;
@@ -3661,8 +3697,8 @@ impl PostgresStore {
                 "INSERT INTO casework_review_submission_reservations(
                     binding_digest,producer_id,source_namespace,subject_source,subject_type,subject_id,
                     subject_version,policy_id,submission_digest,request_id,recovery_deadline,
-                    retained_until,created_at,work_procedure,work_step,work_round,work_id)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15,$16)",
+                    retained_until,created_at,work_procedure,work_step,work_round,work_id,formal_return)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15,$16,$17)",
                 &[
                     &binding_digest,
                     &producer.id,
@@ -3680,6 +3716,7 @@ impl PostgresStore {
                     &work_step,
                     &work_round,
                     &work_id.unwrap_or(Uuid::nil()),
+                    &formal.is_some(),
                 ],
             )
             .await?;
@@ -3786,14 +3823,19 @@ impl PostgresStore {
         let expires_at =
             expires_after_seconds.map(|seconds| now + TimeDelta::seconds(i64::from(seconds)));
         let first_submitted_at = first_submission(request.first_submitted_at, now);
-        if group.is_some() && first_submitted_at != request.first_submitted_at {
+        if (group.is_some() || formal.is_some()) && first_submitted_at != request.first_submitted_at
+        {
             return Err(ReviewRuntimeError::Invalid);
         }
         let policy_json = serde_json::to_value(&policy)?;
         let (context_strategy, context) = match &request.context {
-            registry_casework_core::ReviewContext::Submitted { snapshot } => {
-                ("submitted", snapshot.clone())
-            }
+            registry_casework_core::ReviewContext::Submitted { snapshot } => (
+                "submitted",
+                formal
+                    .as_ref()
+                    .map_or(snapshot, |a| &a.snapshot.display)
+                    .clone(),
+            ),
             registry_casework_core::ReviewContext::CurrentSource { binding } => (
                 "current-source",
                 serde_json::to_value(binding).map_err(|_| ReviewRuntimeError::Invalid)?,
@@ -3820,10 +3862,10 @@ impl PostgresStore {
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title,first_submitted_at,
-                    work_procedure,work_step,work_round,expires_at,work_id,group_binding)
+                    work_procedure,work_step,work_round,expires_at,work_id,group_binding,return_binding,return_inputs,return_replaces)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
-                        $28,$29,$30,$31,$32,$33)",
+                        $28,$29,$30,$31,$32,$33,$34,$35,$36)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3858,16 +3900,23 @@ impl PostgresStore {
                     &expires_at,
                     &work_id.unwrap_or(Uuid::nil()),
                     &group.as_ref().map(|g| g.sealed.binding.as_str()),
+                    &formal.as_ref().map(|a| a.binding.as_str()),
+                    &formal.as_ref().map(|a| a.inputs.as_str()),
+                    &formal.as_ref().and_then(|a| a.replaces),
                 ],
             )
             .await?;
         if work_id.is_some() {
-            transaction
-                .execute(
-                    "INSERT INTO casework_review_work_keys(key_digest,work_digest) VALUES ($1,$2)",
-                    &[&key.as_str(), &binding_digest],
-                )
-                .await?;
+            let reserved=transaction.execute(
+                "INSERT INTO casework_review_work_keys(key_digest,work_digest,return_case,return_round)
+                 VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                &[&key.as_str(), &binding_digest,
+                    &formal.as_ref().map(|a| a.case.as_str()),
+                    &formal.as_ref().map(|_|work_round)],
+            ).await?;
+            if reserved != 1 {
+                return Err(ReviewRuntimeError::SubmissionConflict);
+            }
         }
         if let Some(predecessor) = previous {
             corrections::link(&transaction, request_id, predecessor).await?;
@@ -5836,13 +5885,23 @@ impl PostgresStore {
             file,
         )
         .await?;
-        let validity = if record.group.is_some()
+        let validity = if record.return_binding.is_some() {
+            formal_return::before_signature(
+                &transaction,
+                &configuration,
+                &record,
+                &decision.decision,
+                group,
+            )
+            .await
+        } else if record.group.is_some()
             && matches!(
                 decision.decision,
                 DecisionKind::Answer { .. }
                     | DecisionKind::Approve { .. }
                     | DecisionKind::ApproveForm { .. }
-            ) {
+            )
+        {
             group::before_signature(&transaction, configuration.project, &record, group).await
         } else if matches!(
             decision.decision,
@@ -5863,6 +5922,11 @@ impl PostgresStore {
         // A deadline wins even when the prerequisite evidence was lost.
         match validity {
             Ok(until) if until > now => {}
+            Err(ReviewRuntimeError::Invalid) if record.return_binding.is_some() => {
+                return Err(ReviewRuntimeError::Blocked(
+                    "the submitted filing can no longer be verified".into(),
+                ));
+            }
             Ok(_) | Err(ReviewRuntimeError::Invalid) => {
                 return Err(ReviewRuntimeError::Blocked(
                     "a required answer is no longer available for approval".into(),
@@ -6198,7 +6262,12 @@ async fn insert_stage_tasks(
             },
         )
         .map_err(|_| ReviewRuntimeError::SourceInvalid)?;
-        tx.execute("INSERT INTO casework_review_tasks(task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,created_at,updated_at,waiting_since) VALUES($1,$2,$3,$4,$5,$6,'open',1,$7,$7,$8)",&[&task_id,&request_id,&i32::from(stage_index),&stage.id,&i32::from(slot),&routing.queue,&now,&record.first_submitted_at.unwrap_or(record.created_at)]).await?;
+        let controls = policy.formal_return();
+        let queue = controls
+            .as_ref()
+            .and_then(|f| f.escalation_queue(record.work_round))
+            .unwrap_or(&routing.queue);
+        tx.execute("INSERT INTO casework_review_tasks(task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,created_at,updated_at,waiting_since) VALUES($1,$2,$3,$4,$5,$6,'open',1,$7,$7,$8)",&[&task_id,&request_id,&i32::from(stage_index),&stage.id,&i32::from(slot),&queue,&now,&record.first_submitted_at.unwrap_or(record.created_at)]).await?;
         tasks.push((task_id, stage.id.clone()));
     }
     Ok(tasks)
@@ -6864,7 +6933,7 @@ fn request_query(predicate: &str) -> String {
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
                 result_erased_at,producer_issuer,producer_subject,title,source_namespace,
-                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round,group_binding
+                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round,group_binding,work_id,return_binding,return_inputs,return_replaces
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6943,6 +7012,12 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
                 .map_err(|_| ReviewRuntimeError::Corrupt)?,
         },
         requester_reference: row.get(7),
+        work_id: row.get("work_id"),
+        work_round: u32::try_from(row.get::<_, i64>("work_round"))
+            .map_err(|_| ReviewRuntimeError::Corrupt)?,
+        return_binding: row.get("return_binding"),
+        return_inputs: row.get("return_inputs"),
+        return_replaces: row.get("return_replaces"),
         title: row.get("title"),
         policy,
         submission_digest: ContentDigest::parse(&row.get::<_, String>(9))

@@ -69,6 +69,11 @@ reviewPolicies:
       x-registry-office:
         procedure: service
         step: inspect
+        questions:
+          detail:
+            stage: decide
+            prompt: Confirm access.
+            input: {type: text, maximumLength: 80}
         formalReturn:
           recipient: initiator
           replacementField: replacesRevision

@@ -1031,7 +1031,17 @@ async fn review_policy_description(
             HeaderValue::from_static(REVIEW_GROUP_CONTRACT),
         );
     }
-    if crate::review::supports_review_work(&policy) && (policy.answer_roles.is_empty() || grouped) {
+    let formal = crate::review::formal_return::supports(&state.service, &policy);
+    if formal {
+        headers.insert(
+            REVIEW_RETURN_HEADER,
+            HeaderValue::from_static(REVIEW_RETURN_CONTRACT),
+        );
+    }
+    if crate::review::supports_review_work(&policy)
+        && (policy.answer_roles.is_empty() || grouped)
+        && (policy.formal_return().is_none() || formal)
+    {
         headers.insert(
             REVIEW_WORK_HEADER,
             HeaderValue::from_static(REVIEW_WORK_CONTRACT),

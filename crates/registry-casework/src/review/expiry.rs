@@ -20,6 +20,19 @@ impl ReviewRequestRecord {
         &self,
         result: &TimedReviewResult,
     ) -> Result<(), ReviewRuntimeError> {
+        if self.return_binding.is_some()
+            && result.status
+                == TimedReviewResultStatus::Review(ReviewResultStatus::ChangesRequested)
+        {
+            self.policy
+                .closure()?
+                .validate_return(
+                    result.outcome.as_deref(),
+                    result.public_reason.as_deref(),
+                    result.result.as_ref(),
+                )
+                .map_err(|_| ReviewRuntimeError::Corrupt)?;
+        }
         let form = if result.status == TimedReviewResultStatus::Review(ReviewResultStatus::Approved)
             && (result.result.is_some()
                 || self.policy.readable().is_some_and(|policy| {

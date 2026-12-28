@@ -1885,7 +1885,12 @@ impl RuntimeConfig {
         let grouped = project
             .review_policies
             .iter()
-            .filter(|policy| !policy.answer_roles.is_empty())
+            .filter(|policy| {
+                !policy.answer_roles.is_empty()
+                    || policy
+                        .office_controls()
+                        .is_some_and(|o| o.formal_return.is_some())
+            })
             .map(|policy| &policy.id)
             .collect::<BTreeSet<_>>();
         let configured = self.group_sources.keys().collect::<BTreeSet<_>>();
@@ -1893,9 +1898,40 @@ impl RuntimeConfig {
             findings.push(RuntimeConfigError::InvalidContextProvider {
                 path: format!("groupSources.{id}"),
                 pointer: pointer_to(&["groupSources", id]),
-                reason: "bind exactly one membership reader for each grouped decision policy"
+                reason: "bind exactly one Record reader for each grouped decision or formal return policy"
                     .to_owned(),
             });
+        }
+        for policy in &project.review_policies {
+            let Some(reader) = self.group_sources.get(&policy.id) else {
+                continue;
+            };
+            let Some(office) = policy.office_controls() else {
+                continue;
+            };
+            let Some(formal) = office.formal_return else {
+                continue;
+            };
+            let selected = |name: &str| {
+                reader
+                    .subject_fields
+                    .iter()
+                    .any(|field| field.as_str() == name)
+            };
+            if reader.procedure != office.procedure
+                || reader.step != office.step
+                || selected(formal.replacement_field.as_str())
+                || formal
+                    .codes
+                    .values()
+                    .any(|rule| !selected(rule.input.as_str()))
+            {
+                findings.push(RuntimeConfigError::InvalidContextProvider{
+                    path:format!("groupSources.{}",policy.id),
+                    pointer:pointer_to(&["groupSources",&policy.id]),
+                    reason:"pin the office procedure and initial step and read the correction inputs separately from the replacement field".to_owned()
+                });
+            }
         }
         let declared_providers = project
             .context_providers

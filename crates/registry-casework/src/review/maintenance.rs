@@ -647,6 +647,9 @@ impl PostgresStore {
                          subject_type=submission_digest,subject_id=submission_digest,
                          subject_version=submission_digest,subject_digest=submission_digest,
                          requester_reference=submission_digest,title=NULL,context='{}'::jsonb,
+                         return_replaces=NULL,
+                         return_binding=CASE WHEN return_binding IS NOT NULL THEN submission_digest END,
+                         return_inputs=CASE WHEN return_inputs IS NOT NULL THEN submission_digest END,
                          result_constraints=NULL,
                          completion_destination=NULL,completion_recipient_binding=NULL
                      WHERE request_id=ANY($2) AND result_available_until<=$1

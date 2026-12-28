@@ -350,7 +350,7 @@ async fn plan_against_an_empty_database_writes_nothing() {
     assert_eq!(plan.schema_version, None);
     assert_eq!(
         plan.pending_schema_versions,
-        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215]
+        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216]
     );
     assert!(plan.changes_pending, "{:?}", plan.refusals);
     assert!(!plan.applies_unattended);
@@ -508,7 +508,7 @@ async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a
     assert_eq!(applied.activation.role_mode, RoleMode::Single);
     assert_eq!(
         applied.schema_versions_applied,
-        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215]
+        vec![200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216]
     );
     fixture
         .apply(&candidate(&project, &second, &[]))
@@ -2754,4 +2754,26 @@ async fn group_storage_rejects_duplicate_passes_predecessors_and_decisions() {
         ),
         (4, 2, 1)
     );
+}
+
+#[tokio::test]
+async fn formal_return_rounds_reserve_a_single_case_slot_even_for_different_keys() {
+    let fixture = Fixture::single("return_slots").await;
+    fixture.migration.migrate().await.unwrap();
+    for (key, case, round, ok) in [
+        ('a', None, None, true),
+        ('b', Some('f'), None, false),
+        ('c', None, Some(1_i64), false),
+        ('d', Some('f'), Some(0), false),
+        ('e', Some('f'), Some(1), true),
+        ('1', Some('f'), Some(1), false),
+        ('2', Some('f'), Some(2), true),
+        ('3', Some('f'), Some(4294967296), false),
+    ] {
+        let result=fixture.client.execute(
+            "INSERT INTO casework_review_work_keys(key_digest,work_digest,return_case,return_round)
+             VALUES($1,$1,$2,$3)",&[&digest(key),&case.map(digest),&round]
+        ).await;
+        assert_eq!(result.is_ok(), ok, "slot {round:?}");
+    }
 }

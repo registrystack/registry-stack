@@ -168,6 +168,16 @@ impl CaseworkService {
             session_source: None,
         })
     }
+    /// Install the operator-owned Record readers for grouped and returned filings.
+    #[must_use]
+    pub fn with_group_sources(
+        mut self,
+        readers: BTreeMap<String, registry_casework_breg::GroupReader>,
+    ) -> Self {
+        self.group_sources = Arc::new(readers);
+        self
+    }
+
     /// Only destinations configured on the current worker can accept a redelivery.
     #[must_use]
     pub fn with_completion_destinations(
