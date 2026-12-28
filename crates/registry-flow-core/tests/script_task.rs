@@ -169,7 +169,7 @@ fn incompatible_mappings_inline_or_mutable_code_and_injected_claims_are_refused(
             "runtime: rhai",
             "runtime: rhai\n    ownerReceipt: true",
         ),
-        (XML, "<scriptTask", "<task"),
+        (XML, "scriptTask", "task"),
         (XML, "scriptFormat=\"rhai\"", "scriptFormat=\"javascript\""),
         (
             XML,
@@ -198,6 +198,30 @@ fn incompatible_mappings_inline_or_mutable_code_and_injected_claims_are_refused(
         replace(&mut files, file, old, new);
         assert!(load_sources(files).is_err(), "{file}: {old} -> {new}");
     }
+    let mut legacy = fixture.sources().clone();
+    legacy.remove(RH);
+    legacy.remove("examples/credit.json");
+    let manifest = std::str::from_utf8(&legacy[ROOT])
+        .unwrap()
+        .split_once("scripts:\n")
+        .unwrap()
+        .0;
+    legacy.insert(
+        ROOT.into(),
+        manifest
+            .replace("v1alpha2", "v1alpha1")
+            .replace(
+                "kind: FlowProject",
+                "kind: FlowProject\ncapabilityVersion: 2",
+            )
+            .into_bytes(),
+    );
+    replace(&mut legacy, CONTRACT, "v1alpha2", "v1alpha1");
+    assert!(load_sources(legacy)
+        .unwrap_err()
+        .iter()
+        .any(|d| d.code == "flow.xml.unsupported" && d.object_id == "credit"));
+
     let mut files = fixture.sources().clone();
     files.insert("scripts/unused.rhai".into(), files[RH].clone());
     assert!(load_sources(files.clone()).is_err());
@@ -279,7 +303,8 @@ fn callable_import_carries_only_the_reviewed_script_and_transitive_requirement()
         .split_once("scripts:\n")
         .unwrap()
         .0;
-    files.insert(ROOT.into(),format!("{manifest}imports:\n  review: {{file: {vendor}, process: account, digest: \"{digest}\"}}\n").into_bytes());
+    let manifest = format!("{manifest}imports:\n  review: {{file: {vendor}, process: account, digest: \"{digest}\"}}\n");
+    files.insert(ROOT.into(), manifest.into_bytes());
     let xml = std::str::from_utf8(&files[XML])
         .unwrap()
         .split_once("<task ")
