@@ -36,8 +36,14 @@ if Path(environment['project']).resolve()!=project: raise SystemExit(2)
 run_id=environment['run_id']
 container=environment["database"]["container"]
 if len(run_id)!=32 or len(container)!=64 or any(c not in '0123456789abcdefABCDEF' for c in container): raise SystemExit(2)
-database=f'rstack_{run_id}_breg'
-if environment["database"]["database"]!=database: raise SystemExit(2)
+sys.path.insert(0, str(root.parent / "support"))
+import loadenv
+report = loadenv._read_json_object(root / "dev-report.json")
+if report.get("run_id") != run_id or loadenv.database_container(run_id) != container:
+    raise SystemExit(2)
+database = loadenv.retained_database(root, report)
+if environment["database"]["database"] != database:
+    raise SystemExit(2)
 print(container, database)
 PY
 )

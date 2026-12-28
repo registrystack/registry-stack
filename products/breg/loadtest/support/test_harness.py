@@ -214,7 +214,10 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             report = {"credentials": [{"product": "breg", "profile": "business-operator", "header_file": str(header)}]}
             fake = root / "rstack"
             fake.write_text(
-                f"#!/bin/sh\nprintf '%s %s\\n' \"$RSTACK_DEV_STATE_DIR\" \"$*\" >>'{calls}'\n"
+                "#!/bin/sh\n"
+                f"[ \"$RSTACK_BREG_BIN\" = '{root}/breg' ] || exit 1\n"
+                f"[ \"$RSTACK_BREGCTL_BIN\" = '{root}/bregctl' ] || exit 1\n"
+                f"printf '%s %s\\n' \"$RSTACK_DEV_STATE_DIR\" \"$*\" >>'{calls}'\n"
                 f"printf '%s\\n' '{json.dumps(report)}'\n",
                 encoding="utf-8",
             )
@@ -240,7 +243,13 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             rstack = Path(directory) / "rstack"
             rstack.write_text("", encoding="utf-8")
             run_id = "b" * 32
+            project_key = "d" * 32
             report = {
+                "database": {
+                    "mode": "managed",
+                    "volume": f"rstack-development-project-{project_key}",
+                    "developmentState": str(root / "state" / f"development-project-{project_key}"),
+                },
                 "schema_version": "registry.rstack.dev.v1",
                 "run_id": run_id,
                 "products": {"breg": "http://127.0.0.1:4321"},
@@ -248,6 +257,9 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             }
             report_path = root / "dev-report.json"
             for stale in (
+                {**report, "database": {**report["database"], "mode": "external"}},
+                {**report, "database": {**report["database"], "volume": "unrelated"}},
+                {**report, "database": {**report["database"], "developmentState": str(root / "other")}},
                 {**report, "schema_version": "registry.rstack.error.v1"},
                 {key: value for key, value in report.items() if key != "run_id"},
                 {**report, "run_id": "not-a-run-id"},
@@ -265,7 +277,7 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             environment = json.loads((root / "env.json").read_text(encoding="utf-8"))
             self.assertEqual(environment["breg_url"], "http://127.0.0.1:4321")
             self.assertEqual(environment["run_id"], run_id)
-            self.assertEqual(environment["database"], {"container": "c" * 64, "database": f"rstack_{run_id}_breg"})
+            self.assertEqual(environment["database"], {"container": "c" * 64, "database": f"rstack_{project_key}_breg"})
 
     def test_describe_accepts_only_the_recorded_build_of_this_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

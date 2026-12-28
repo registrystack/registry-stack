@@ -196,6 +196,21 @@ def database_container(run_id: str, docker: str = "docker") -> str:
     return containers[0]
 
 
+def retained_database(root: Path, report: dict[str, Any]) -> str:
+    """The retained BReg database uses the project key, not the rehearsal run ID."""
+    database = report.get("database")
+    if not isinstance(database, dict) or database.get("mode") != "managed":
+        raise LoadtestError("the load-test run must own a managed database")
+    match = re.fullmatch(r"rstack-development-project-([0-9a-f]{32})", str(database.get("volume", "")))
+    if not match:
+        raise LoadtestError("the managed volume has no bounded project key")
+    key = match.group(1)
+    expected = root / STATE_DIRECTORY / f"development-project-{key}"
+    if database.get("developmentState") != str(expected):
+        raise LoadtestError("the managed volume does not match the retained project")
+    return f"rstack_{key}_breg"
+
+
 def write_environment(
     root: Path,
     dev_report: Path,
@@ -238,7 +253,7 @@ def write_environment(
         "runtime_library_path": runtime_library_path,
         "project": str((root / "project").resolve()),
         "pool_max": DEV_POOL_MAX,
-        "database": {"container": container, "database": f"rstack_{run_id}_breg"},
+        "database": {"container": container, "database": retained_database(root, report)},
     }
     _write_new(root / "env.json", json.dumps(environment, indent=2, sort_keys=True) + "\n")
 
@@ -276,12 +291,14 @@ def fresh_header(rstack: Path, run_id: str, state_dir: Path, client: str) -> Pat
         raise LoadtestError("the load-test client is not registered")
     if not RUN_ID.fullmatch(run_id):
         raise LoadtestError("run id must be 32 lowercase hexadecimal characters")
-    # `--install-root` names the directory that holds the sibling built tools.
+    # A source build has no managed installation. Token refresh must select
+    # the same sibling binaries that up.sh and down.sh use for this run.
+    build = rstack.resolve().parent
     result = subprocess.run(
         [
             str(rstack),
             "--install-root",
-            str(rstack.resolve().parent),
+            str(build),
             "--format",
             "json",
             "dev",
@@ -294,7 +311,12 @@ def fresh_header(rstack: Path, run_id: str, state_dir: Path, client: str) -> Pat
         capture_output=True,
         text=True,
         timeout=45,
-        env={**os.environ, "RSTACK_DEV_STATE_DIR": str(state_dir)},
+        env={
+            **os.environ,
+            "RSTACK_DEV_STATE_DIR": str(state_dir),
+            "RSTACK_BREG_BIN": str(build / "breg"),
+            "RSTACK_BREGCTL_BIN": str(build / "bregctl"),
+        },
     )
     credentials = json.loads(result.stdout).get("credentials")
     if not isinstance(credentials, list) or len(credentials) != 1:
