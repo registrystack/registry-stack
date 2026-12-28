@@ -5,6 +5,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock as mock
@@ -185,7 +186,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertIsNone(result["database"])
             self.assertEqual(result["product"], "evidence")
 
-    def test_summary_fails_a_run_that_evaluated_no_threshold(self) -> None:
+    def test_summary_cli_preserves_metrics_and_exits_with_the_evidence_verdict(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = root / "manifest.json"
@@ -197,34 +198,48 @@ class EvidenceTests(unittest.TestCase):
             samples.write_text("", encoding="utf-8")
             safety = root / "safety.json"
             safety.write_text(json.dumps({"safe": True}), encoding="utf-8")
-            for name, failed_requests, passed in (
-                ("evaluated", {"values": {"rate": 0}, "thresholds": {"rate==0": {"ok": True}}}, True),
-                ("--no-thresholds", {"values": {"rate": 0}}, False),
-                ("empty threshold set", {"values": {"rate": 0}, "thresholds": {}}, False),
+            evaluated = {"thresholds": {"rate==0": {"ok": True}}}
+            for name, metric, dropped, verdict, passed in (
+                ("evaluated", evaluated, 0, "passed", True),
+                ("dropped", evaluated, 1, "passed", False),
+                ("failed", {"thresholds": {"rate==0": {"ok": False}}}, 0, "failed", False),
+                ("--no-thresholds", {}, 0, None, False),
+                ("empty threshold set", {"thresholds": {}}, 0, None, False),
+                ("invalid set", {"thresholds": []}, 0, None, False),
+                ("invalid flag", {"thresholds": {"rate==0": {"ok": "false"}}}, 0, None, False),
             ):
                 with self.subTest(name):
                     k6_summary = root / "summary.json"
+                    metrics = {
+                        "http_req_failed": {"values": {"rate": 0}, **metric},
+                        "iterations": {"values": {"count": 4}},
+                        "dropped_iterations": {"values": {"count": dropped}},
+                    }
                     k6_summary.write_text(
-                        json.dumps(
-                            {"state": {"testRunDurationMs": 1000}, "metrics": {"http_req_failed": failed_requests}}
-                        ),
+                        json.dumps({"state": {"testRunDurationMs": 1000}, "metrics": metrics}),
                         encoding="utf-8",
                     )
-                    out = root / "result.json"
-                    evidence.summarize(
-                        argparse.Namespace(
-                            manifest=manifest,
-                            k6_summary=k6_summary,
-                            samples=samples,
-                            db_after=None,
-                            db_waits=None,
-                            db_sampler_exit_code=0,
-                            safety=safety,
-                            k6_exit_code=0,
-                            out=out,
-                        )
+                    out = root / f"{name}.json"
+                    run = subprocess.run(
+                        [
+                            sys.executable,
+                            MODULE_PATH,
+                            "summarize",
+                            "--manifest", manifest,
+                            "--k6-summary", k6_summary,
+                            "--samples", samples,
+                            "--safety", safety,
+                            "--k6-exit-code", "0",
+                            "--out", out,
+                        ],
+                        capture_output=True,
+                        text=True,
                     )
-                    self.assertIs(json.loads(out.read_text(encoding="utf-8"))["pass"], passed)
+                    result = json.loads(out.read_text(encoding="utf-8"))
+                    self.assertEqual(result["achieved"]["operationsPerSecond"], 4)
+                    self.assertIs(result["pass"], passed)
+                    self.assertEqual(run.returncode, 0 if passed else 1, run.stderr)
+                    self.assertEqual(result["thresholdVerdict"], verdict)
 
     def test_summary_fails_when_the_wait_sampler_stopped_early(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -421,6 +436,17 @@ class EvidenceTests(unittest.TestCase):
             self.assertTrue(result["pass"])
 
     def test_sweep_counts_a_held_rate_without_a_result_as_failed(self) -> None:
+        def aggregate(root: Path, expected_exit: int) -> dict:
+            out = root / "sweep-result.json"
+            run = subprocess.run(
+                [sys.executable, MODULE_PATH, "aggregate-sweep", "--root", root, "--out", out],
+                capture_output=True,
+                text=True,
+            )
+            sweep = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(run.returncode, expected_exit, run.stderr)
+            return sweep
+
         def held_rate(root: Path, rate: str, passed: bool | None) -> None:
             directory = root / f"rate-{rate}"
             directory.mkdir()
@@ -444,9 +470,7 @@ class EvidenceTests(unittest.TestCase):
             held_rate(root, "50", True)
             held_rate(root, "75", None)
             held_rate(root, "100", False)
-            out = root / "sweep-result.json"
-            evidence.aggregate_sweep(argparse.Namespace(root=root, out=out))
-            sweep = json.loads(out.read_text(encoding="utf-8"))
+            sweep = aggregate(root, 1)
             self.assertEqual([row["offeredOperationsPerSecond"] for row in sweep["rates"]], [50, 75, 100])
             self.assertEqual([row["pass"] for row in sweep["rates"]], [True, False, False])
             self.assertEqual([row["missing"] for row in sweep["rates"]], [False, True, False])
@@ -459,17 +483,13 @@ class EvidenceTests(unittest.TestCase):
             root = Path(directory)
             held_rate(root, "50", True)
             held_rate(root, "75", True)
-            out = root / "sweep-result.json"
-            evidence.aggregate_sweep(argparse.Namespace(root=root, out=out))
-            sweep = json.loads(out.read_text(encoding="utf-8"))
+            sweep = aggregate(root, 0)
             self.assertIsNone(sweep["firstFailingRate"])
             self.assertTrue(sweep["pass"])
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            out = root / "sweep-result.json"
-            evidence.aggregate_sweep(argparse.Namespace(root=root, out=out))
-            self.assertFalse(json.loads(out.read_text(encoding="utf-8"))["pass"])
+            self.assertFalse(aggregate(root, 1)["pass"])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is required to exercise the shared k6 modules")
