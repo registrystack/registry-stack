@@ -171,6 +171,7 @@ mod tests {
             bindings: Default::default(),
             providers: Default::default(),
             event_sources: Default::default(),
+            schedules: Default::default(),
         };
         InstalledPlan::verify(&package, &digest, deployment).unwrap()
     }
