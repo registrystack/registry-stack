@@ -20,6 +20,7 @@ import hosted
 import human_runs as office
 import issuance_runs
 import licensing
+import permit_loss
 import register_loss
 import register_runs as register
 import rich_reviews as reviews
@@ -113,7 +114,7 @@ def check_plan(plan, tested, config, pins):
     assert roles["file"]["policy"] == pins["check_file"] and roles["sites"]["policy"] == pins["visit"]
 
 
-def install(args, root, stack, channel, stamp):
+def install(args, root, stack, channel, stamp, loss=None):
     if stamp:
         address, origin, env = issuance_runs.host_environment(args, root, stack,
                                                              test_clock=(args.expiry_clock, stamp))
@@ -145,6 +146,10 @@ def install(args, root, stack, channel, stamp):
     if channel:
         endpoint, *_ = stack.enter_context(register_loss.interrupt(owners, None, loss=channel))
         config["providers"]["register"]["endpoint"] = endpoint
+    if loss:
+        endpoint, _, (_, loss.lookups) = stack.enter_context(
+            permit_loss.lose_replies(owners, review_ack=True, work_reply=loss))
+        config["providers"]["offices"]["endpoint"] = endpoint
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
     if stamp:
@@ -202,6 +207,34 @@ def claim(host, admission, owners, pins, subject, count, person, *, held_request
         assert h.accepted == accepted
         held.append(h)
     return held
+
+
+class LostVisit:
+    """Withhold only the second accepted A visit, until the file answer commits."""
+
+    def __init__(self):
+        self.armed = False
+        self.accepted = threading.Event()
+        self.release = threading.Event()
+        self.keys = []
+        self.lookups = []
+
+    def after(self, key, status, reply):
+        self.keys.append(key)
+        if not self.armed:
+            return False
+        self.armed = False
+        assert status == 201 and key
+        self.key = key
+        self.receipt = reply["accepted"]
+        self.accepted.set()
+        assert self.release.wait(15)
+        return True
+
+    def verified(self, accepted, lookups):
+        assert len(lookups) == 1 and self.receipt == accepted
+        assert self.keys.count(self.key) == 1
+        permit_loss.check_lookup([self.key], lookups, accepted)
 
 
 class Renewal:
@@ -437,7 +470,7 @@ def check_windows(acceptance, results, due):
         assert datetime.fromisoformat(result["availableUntil"]) > due
 
 
-def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart, *, exhaust):
+def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart, *, exhaust, loss):
     """Keep the original file open across a restart. No owner or process clock is shifted."""
     run = admission["run"]
     [site] = [s for s in filing.sites if s.name == "A"]
@@ -498,18 +531,38 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
                     if task["requestId"] != file.accepted["requestId"]]
         print("Restarted. Original file pending and no new visit one second before due.", flush=True)
         count = signals()
+        if loss:
+            loss.armed = True
         at(due)
         hint(host, admission, duplicate=True)
         assert signals() == count + 1
+        if loss:
+            try:
+                assert loss.accepted.wait(30)
+                answer(questions, "file", "clear", results)
+                assert previous.producer("/result") == results[-2][1]
+            finally:
+                loss.release.set()
+            # Advance the same database clock so the pending original-key
+            # lookup can run, without rewriting the reservation.
+            shift(stamp, int((due - datetime.now(timezone.utc)).total_seconds()) + 2)
+            hint(host, admission)
         [visit] = claim(host, admission, owners, pins, file.subject, 1, "staff",
                         held_request=file.accepted["requestId"])
         assert visit.accepted["policy"] == pins["visit"] and visit.snapshot == previous.snapshot
         assert visit.accepted["requestId"] != previous.accepted["requestId"]
         assert file.producer("/acceptance") == acceptance
-        assert previous.producer("/result") == results[-1][1]
         assert questions["B"].producer("/result") == results[0][1]
-        file.producer("/result", expected=(202,))
-        observed(host, admission, accepted=2, confirmed=number+2)
+        if loss:
+            observed(host, admission, accepted=1, confirmed=number+3)
+            loss.verified(visit.accepted, loss.lookups)
+            assert len(loss.keys) == 4 and len(set(loss.keys)) == 4
+            print("File committed during the second A send. One lost acceptance recovered by its original key.",
+                  flush=True)
+        else:
+            assert previous.producer("/result") == results[-1][1]
+            file.producer("/result", expected=(202,))
+            observed(host, admission, accepted=2, confirmed=number+2)
         assert ledger.execute(
             "SELECT reserved_at FROM registry_flow.flow_effects WHERE run_id=%s "
             "AND acceptance #>> '{binding,receipt,accepted,requestId}'=%s",
@@ -519,9 +572,10 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
         print("Duplicate wake at exactly two days. One new A visit, pass", number, flush=True)
 
     # Resume the same running database clock for human settlement and recovery.
-    shift(stamp, int((instant - datetime.now(timezone.utc)).total_seconds()) + 2)
-    answer(questions, "file", "clear", results)
-    observed(host, admission, accepted=1, confirmed=2+len(results))
+    if not loss:
+        shift(stamp, int((instant - datetime.now(timezone.utc)).total_seconds()) + 2)
+        answer(questions, "file", "clear", results)
+        observed(host, admission, accepted=1, confirmed=2+len(results))
     answer(questions, "A", "revisit" if exhaust else "clear", results)
     assert len(results) == (5 if exhaust else 4)
 
@@ -552,13 +606,14 @@ def recover_receipt(channel, ledger, host, admission, stop, start):
 
 def exercise(args):
     scenario = args.scenario
+    loss = LostVisit() if scenario == "revisit" else None
     changed = scenario == "changed"
     channel = None if scenario == "initial" else Renewal(lose=scenario == "revisit")
     number, category, proposed = register.CASES[0]
     with tempfile.TemporaryDirectory(prefix="flow-sites-") as private, ExitStack() as stack:
         root = Path(private)
         stamp = root / "flow-clock" if scenario in ("revisit", "exhausted") else None
-        host, owners, pins = install(args, root, stack, channel, stamp)
+        host, owners, pins = install(args, root, stack, channel, stamp, loss)
         ledger = stack.enter_context(psycopg.connect(
             host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
             autocommit=True, options="-c default_transaction_read_only=on"))
@@ -596,7 +651,7 @@ def exercise(args):
         ready = scenario in ("approve", "reverse", "changed", "decline", "revisit")
         if stamp:
             revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart,
-                    exhaust=scenario == "exhausted")
+                    exhaust=scenario == "exhausted", loss=loss)
         else:
             order = ["file", "A", "B"] if scenario == "approve" else ["B", "A", "file"]
             for i, name in enumerate(order):
