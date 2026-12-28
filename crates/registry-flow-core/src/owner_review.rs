@@ -602,17 +602,18 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
             )),
             Kind::Local => {
                 let describe = |(name, op): (&String, &Transform)| {
-                    let how =
-                        match op {
-                            Transform::Project(_) => "project",
-                            Transform::Filter(..) => "filter",
-                            Transform::Any(..) => "test",
-                            Transform::Count(..) => "count",
-                            Transform::Flatten(f) => return format!(
+                    let how = match op {
+                        Transform::Project(_) => "project",
+                        Transform::Filter(..) => "filter",
+                        Transform::Any(..) => "test",
+                        Transform::Count(..) => "count",
+                        Transform::Flatten(f) => {
+                            return format!(
                                 "produce {name} with one row per {} member of {}, up to {} rows",
                                 f.child, f.items, f.maximum_items
-                            ),
-                        };
+                            )
+                        }
+                    };
                     format!("{how} to produce {name}")
                 };
                 let operation = match s.local.as_ref().expect("checked calculation") {
