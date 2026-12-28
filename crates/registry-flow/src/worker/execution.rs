@@ -2,6 +2,7 @@
 //! The v2 business projection uses the same opaque Duroxide activity and
 //! receipt boundary as v1. A dispatch lease belongs to one effect alone.
 use super::*;
+mod returns;
 use registry_flow_core::{Execution, Intent, Stimulus};
 use std::collections::BTreeSet;
 
@@ -32,10 +33,21 @@ pub(crate) async fn admit(
     trigger: &str,
     input: &Value,
 ) -> Result<()> {
-    let admitted: DateTime<Utc> = tx
-        .query_one("SELECT admitted_at FROM flow_runs WHERE run_id=$1", &[&run])
-        .await?
-        .get(0);
+    let row = tx
+        .query_one(
+            "SELECT admitted_at,producer FROM flow_runs WHERE run_id=$1",
+            &[&run],
+        )
+        .await?;
+    let admitted: DateTime<Utc> = row.get("admitted_at");
+    returns::admit(
+        tx,
+        run,
+        plan,
+        trigger,
+        row.get::<_, Option<Value>>("producer").as_ref(),
+    )
+    .await?;
     let state = plan
         .begin(
             &run.to_string(),
@@ -168,6 +180,9 @@ async fn freeze(
     if op.activity.human() {
         protected["workId"] = json!(Uuid::new_v4());
         protected["round"] = json!(1);
+        if returns::selected(op) {
+            returns::prepare(tx, run, &key, op, &operation_key, &mut protected).await?;
+        }
     }
     if let Some(field) = &op.exclusive_key {
         let alias = step.reference.split_once('.').ok_or(Error::Invalid)?.0;
@@ -1065,6 +1080,11 @@ impl Flow {
         }
 
         if let Some((phase, disposition, evidence, output)) = terminal {
+            if a.request.protected.get("returnReview").is_some()
+                && output["status"] == "changes-requested"
+            {
+                returns::record(&tx, &a.request, &evidence).await?;
+            }
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,disposition=$4,evidence=$5,output=$6,
                 confirmed_at=clock_timestamp(),leased_until=NULL,next_check=NULL,reason=NULL
