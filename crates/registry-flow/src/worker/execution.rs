@@ -824,11 +824,23 @@ impl Flow {
             &[&run],
         )
         .await?;
+        // An interrupted plain read has no receipt to look up. Keep the
+        // reservation spent and let the normal retry policy schedule another
+        // dispatch, if any. Proposal polls and by-key observations stay live.
+        let interrupted_read = mode == Mode::Lookup
+            && binding.kind == Kind::Read
+            && matches!(
+                operation.activity,
+                registry_flow_core::Activity::ReadRecord
+                    | registry_flow_core::Activity::CallExternal
+                    | registry_flow_core::Activity::HttpRequest
+            );
         audit(
             &tx,
             run,
             match mode {
                 Mode::Dispatch => "owner-attempt",
+                Mode::Lookup if interrupted_read => "read-interrupted",
                 Mode::Lookup => "owner-lookup",
                 Mode::Close => "owner-close",
                 Mode::ResumeUpload => "owner-upload",
@@ -856,13 +868,17 @@ impl Flow {
         } else {
             &request
         };
-        let observation = tokio::time::timeout(
-            policy.attempt_timeout,
-            self.owner
-                .observe(observed_request, mode, accepted.as_ref()),
-        )
-        .await
-        .unwrap_or(Observation::Unknown);
+        let observation = if interrupted_read {
+            Observation::Unknown
+        } else {
+            tokio::time::timeout(
+                policy.attempt_timeout,
+                self.owner
+                    .observe(observed_request, mode, accepted.as_ref()),
+            )
+            .await
+            .unwrap_or(Observation::Unknown)
+        };
         let attempt = Attempt {
             request,
             binding,
