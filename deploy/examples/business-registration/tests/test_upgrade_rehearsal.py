@@ -42,7 +42,7 @@ class PageBlocks(unittest.TestCase):
                                       "renew-certificates", "issuer-dates", "sorting"])
         self.assertEqual(names, [name for name, _ in blocks()])
         for name, body in blocks():
-            result = subprocess.run([BASH, "-n"], input=textwrap.dedent(body), capture_output=True, text=True)
+            result = subprocess.run([BASH, "-n"], input=textwrap.dedent(body), capture_output=True, text=True, check=False)
             self.assertEqual((result.returncode, result.stderr), (0, ""), name)
 
     def test_a_missing_block_stops_the_run(self):

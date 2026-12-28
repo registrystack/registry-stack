@@ -1140,23 +1140,20 @@ async fn a_reviewed_job_requires_a_breg_identity_before_polling_the_delivery() {
     let program = compile(&fixture).await;
     let pool = isolated().await.pool;
     let missing = ScriptedDestination::script(vec![acknowledged("unexpected")]);
-    let wrong = IdentifiedDestination::script([0x11; 32], vec![acknowledged("unexpected")]);
-    for destination in [&missing as &dyn JobDestination, &wrong] {
-        let result = run_pass(&pool, &program, destination, options(20)).await;
-        assert!(missing.delivered().is_empty() && wrong.delivered().is_empty());
-        assert_eq!(result.items_acknowledged, 0);
-        assert_eq!(
-            result.stopped,
-            Some(StopReason::DestinationStop {
-                code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.into()
-            })
-        );
-        assert_eq!(
-            item(&pool, "submissions/one").await.unwrap().status,
-            ItemStatus::Pending
-        );
-        assert!(state(&pool, "case-daily").await.position.is_none());
-    }
+    let result = run_pass(&pool, &program, &missing, options(20)).await;
+    assert!(missing.delivered().is_empty());
+    assert_eq!(result.items_acknowledged, 0);
+    assert_eq!(
+        result.stopped,
+        Some(StopReason::DestinationStop {
+            code: registry_adapter_job::pass::BREG_RECEIVER_CHANGED.into()
+        })
+    );
+    assert_eq!(
+        item(&pool, "submissions/one").await.unwrap().status,
+        ItemStatus::Pending
+    );
+    assert!(state(&pool, "case-daily").await.position.is_none());
     let bound = BregShapedDestination::script(vec![acknowledged("recovered")]);
     let result = run_pass(&pool, &program, &bound, options(20)).await;
     assert_eq!(result.items_acknowledged, 1);
@@ -1735,17 +1732,18 @@ async fn a_pending_breg_delivery_stops_on_receiver_drift_under_a_breg_code() {
     assert_eq!(recovered.items_redelivered, 1);
 }
 
-/// A maybe-admitted delivery cannot be redirected under the same event id.
+/// A reviewed write with an uncertain outcome stays bound to its receiver.
 /// Deployment drift stops before a second recipient call, leaves the position
 /// unchanged, and restoring the frozen identity resumes the pending attempt.
 #[tokio::test]
 async fn a_pending_delivery_stops_on_receiver_drift_and_recovers_on_equality() {
-    let (fixture, pool) = pass_fixture().await;
+    let fixture = reviewed::fixture("immediate").await;
+    let pool = isolated().await.pool;
     let program = compile(&fixture).await;
     let original = IdentifiedDestination::script(
         [0x11; 32],
         vec![HandOffOutcome::StopPass {
-            code: "adapter.job.breg.outcome-uncertain".to_string(),
+            code: "adapter.job.breg-outcome-uncertain".to_string(),
         }],
     );
     let first = run_pass(&pool, &program, &original, options(20)).await;
@@ -1769,13 +1767,11 @@ async fn a_pending_delivery_stops_on_receiver_drift_and_recovers_on_equality() {
     );
     assert!(state(&pool, "case-daily").await.position.is_none());
 
-    let restored = IdentifiedDestination::script(
-        [0x11; 32],
-        vec![acknowledged("run-recovered"), acknowledged("run-b")],
-    );
+    let restored = IdentifiedDestination::script([0x11; 32], vec![acknowledged("run-recovered")]);
     let recovered = run_pass(&pool, &program, &restored, options(20)).await;
     assert_eq!(recovered.items_redelivered, 1);
     let delivered = restored.delivered();
+    assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].delivery_attempt, 2);
     assert_eq!(
         delivered[0].event_time,

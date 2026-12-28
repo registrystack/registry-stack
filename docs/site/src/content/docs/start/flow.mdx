@@ -23,7 +23,7 @@ Use invented data for this exercise.
 You need no database, service credentials or running products.
 The examples simulate the replies from each service, so even a successful run creates no permit.
 
-{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-flowctl/src/main.rs simulated */}
+{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-flowctl/tests/diagnostics.rs blank_starter_tests_the_request_through_receipt */}
 
 ## Install the checker from source
 
@@ -193,7 +193,8 @@ If you cannot reproduce the original permissions and connections for open runs, 
 
 If the register may have received a write, check the original receipt with its owner before trying again.
 Keep the run blocked while the outcome is uncertain.
-Cancelling a blocked run stops remaining work.
+After you request cancellation, check the run status for a terminal receipt.
+If the run stays blocked, reconcile outstanding requests with their owners.
 A confirmed register write or sent notice still stands.
 For `delivery-unknown`, keep the original binding and reconcile the receipt with the owner.
 For `delivered-access-inactive`, the notice arrived but access ended. Ask the document owner to check the original grant.

@@ -102,7 +102,9 @@ pub(crate) async fn page(
 
     def test_the_repository_passes(self) -> None:
         crates, found = gate.problems(gate.ROOT)
-        self.assertGreaterEqual(crates, 9)
+        bindings = list(gate.ROOT.glob("crates/registry-*-client-node/Cargo.toml"))
+        self.assertTrue(bindings)
+        self.assertEqual(len(bindings), crates)
         self.assertEqual([], found)
 
 

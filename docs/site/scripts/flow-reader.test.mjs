@@ -44,6 +44,13 @@ test('both upgrade entry points flag Coordinator dependencies before downtime', 
   assert.doesNotMatch(formats, /coordinatorctl|#replace-the-coordinator-database/);
 });
 
+test('operators can tell when a cancellation has taken effect', async () => {
+  const guide = await readFile(page, 'utf8');
+  const recovery = guide.split('## Recover a run')[1].split('\n## ')[0];
+  assert.match(recovery, /cancel.*terminal receipt/i);
+  assert.match(recovery, /blocked.*reconcile/i);
+});
+
 test('existing cases stay on the original installation', async () => {
   const pageText = await readFile(page, 'utf8');
   const guide = pageText.split('## Existing Coordinator cases')[1];
