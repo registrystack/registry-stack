@@ -448,7 +448,13 @@ async fn native_evidence() {
     owner.preflight().await.unwrap();
     owner.access(&request).await.unwrap();
     request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
-    for mode in [Mode::Lookup, Mode::Close, Mode::ResumeUpload] {
+    // An interrupted read leaves the worker in lookup mode with its original
+    // prepared digest. Only the worker may schedule another bounded send.
+    assert!(matches!(
+        owner.observe(&request, Mode::Lookup, None).await,
+        Observation::Unknown
+    ));
+    for mode in [Mode::Close, Mode::ResumeUpload] {
         assert!(matches!(
             owner.observe(&request, mode, None).await,
             Observation::Invalid
@@ -457,6 +463,10 @@ async fn native_evidence() {
     let mut changed = request.clone();
     changed.operation_key = digest(&json!("other")).unwrap();
     assert!(!owner.permits(&changed).await);
+    assert!(matches!(
+        owner.observe(&changed, Mode::Lookup, None).await,
+        Observation::Denied
+    ));
     changed = request.clone();
     changed.call["values"]["subject"] = json!("proposed");
     assert!(!owner.permits(&changed).await);
@@ -484,6 +494,20 @@ async fn native_evidence() {
     stronger["selection"]["statusPolicy"] = json!("required");
     assert!(build(&stronger, "token").is_err());
     let case = std::env::var("FLOW_EVIDENCE_CASE").unwrap();
+    let mut unprepared = request.clone();
+    unprepared
+        .protected
+        .as_object_mut()
+        .unwrap()
+        .remove("prepared");
+    assert!(matches!(
+        owner.observe(&unprepared, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+    assert_eq!(
+        owner.prepare(&request).await.unwrap().as_ref(),
+        Some(&request.protected["prepared"])
+    );
     let result = owner.observe(&request, Mode::Dispatch, None).await;
     if case == "outage" {
         assert!(matches!(result, Observation::Unknown));

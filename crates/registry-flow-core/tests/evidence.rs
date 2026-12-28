@@ -175,3 +175,44 @@ fn cutoff_settlement_requires_deadline_protection_on_the_original_request() {
         assert!(!valid(op, 2));
     }
 }
+
+#[cfg(feature = "schema")]
+#[test]
+fn the_evidence_schema_closes_the_question_without_inline_material() {
+    let schema = serde_json::to_value(schemars::schema_for!(
+        registry_flow_core::evidence::Evidence
+    ))
+    .unwrap();
+    assert_eq!(schema["additionalProperties"], false);
+    let required = schema["required"].as_array().unwrap();
+    for field in [
+        "profile",
+        "audience",
+        "issuer",
+        "purpose",
+        "maximumAgeSeconds",
+        "statusPolicy",
+        "source",
+        "applicant",
+        "filing",
+        "answerType",
+        "verifier",
+    ] {
+        assert!(required.iter().any(|name| name == field), "{field}");
+    }
+    for field in ["channel", "expirySeconds", "until", "credential"] {
+        assert!(schema["properties"].get(field).is_some());
+        assert!(!required.iter().any(|name| name == field));
+    }
+    for field in [
+        "token",
+        "url",
+        "credentialBytes",
+        "subject",
+        "proof",
+        "qrCode",
+        "walletPayload",
+    ] {
+        assert!(schema["properties"].get(field).is_none());
+    }
+}
