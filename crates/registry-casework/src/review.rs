@@ -1,8 +1,10 @@
 mod ask_clocks;
 mod asks;
+mod corrections;
 mod expiry;
 use expiry::{expire_review, owner_time};
 pub(crate) mod files;
+mod followups;
 mod inbox;
 mod maintenance;
 pub(crate) mod operator;
@@ -637,11 +639,13 @@ impl CaseworkService {
             request,
             digest,
             None,
+            None,
             idempotency_key,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_bound_review(
         &self,
         actor: &ActorContext,
@@ -649,6 +653,7 @@ impl CaseworkService {
         request: ReviewCreateRequest,
         digest: ContentDigest,
         expires_after_seconds: Option<u32>,
+        previous: Option<&ReviewAnswerReference>,
         idempotency_key: &str,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
         let audit = self
@@ -662,7 +667,15 @@ impl CaseworkService {
             .await?;
         let audit = match self
             .store
-            .recover_review(producer, actor, &request, &digest, idempotency_key, audit)
+            .recover_review(
+                producer,
+                actor,
+                &request,
+                &digest,
+                previous,
+                idempotency_key,
+                audit,
+            )
             .await?
         {
             ReviewRecovery::Recovered(recovered) => return Ok(*recovered),
@@ -676,6 +689,7 @@ impl CaseworkService {
                 &self.project,
                 digest,
                 expires_after_seconds,
+                previous,
                 idempotency_key,
                 audit,
             )
@@ -1505,7 +1519,18 @@ impl CaseworkService {
                 "Casework dropped unknown or inconsistent source answers"
             );
         }
+        let signed_form = if delegated.is_none()
+            && final_task.held_by_caller
+            && policy_closure
+                .as_ref()
+                .is_some_and(|p| p.format.supports_forms() && p.purpose == ReviewPurpose::Approval)
+        {
+            files::held_form(&self.store, actor, task_id).await?
+        } else {
+            None
+        };
         Ok(ReviewTaskContext {
+            signed_form,
             task_id,
             request_id: record.request_id,
             subject: record.subject,
@@ -3066,6 +3091,7 @@ impl PostgresStore {
         actor: &ActorContext,
         request: &ReviewCreateRequest,
         digest: &ContentDigest,
+        previous: Option<&ReviewAnswerReference>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewRecovery, ReviewRuntimeError> {
@@ -3082,7 +3108,8 @@ impl PostgresStore {
         )
         .await?
         {
-            let accepted = serde_json::from_value(response)?;
+            let accepted: ReviewRequestAccepted = serde_json::from_value(response)?;
+            corrections::check_recovery(&transaction, accepted.request_id, previous).await?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?.settle(client).await?;
             return Ok(ReviewRecovery::Recovered(Box::new(ReviewCreateOutcome {
@@ -3121,6 +3148,7 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::ResultExpired);
         }
+        corrections::check_recovery(&transaction, request_id, previous).await?;
         let accepted = accepted(&record);
         insert_review_idempotency(
             &transaction,
@@ -3151,6 +3179,7 @@ impl PostgresStore {
         project: &CaseworkProject,
         digest: ContentDigest,
         expires_after_seconds: Option<u32>,
+        previous: Option<&ReviewAnswerReference>,
         idempotency_key: &str,
         mut audit: crate::audit::AuditOperation,
     ) -> Result<ReviewCreateOutcome, ReviewRuntimeError> {
@@ -3162,14 +3191,7 @@ impl PostgresStore {
         // A resubmission can resume a retained round that was still available
         // when it arrived. The new review's deadline starts only at admission.
         let submitted_at = owner_time(&transaction).await?;
-        let subject_lock = format!(
-            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
-            producer.id,
-            request.subject.source,
-            request.subject.subject_type,
-            request.subject.id,
-            request.policy.id
-        );
+        let subject_lock = subject_lock_key(&producer.id, &request.subject, &request.policy.id);
         transaction
             .query_one(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -3189,7 +3211,8 @@ impl PostgresStore {
         )
         .await?
         {
-            let accepted = serde_json::from_value(response)?;
+            let accepted: ReviewRequestAccepted = serde_json::from_value(response)?;
+            corrections::check_recovery(&transaction, accepted.request_id, previous).await?;
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?.settle(client).await?;
             return Ok(ReviewCreateOutcome {
@@ -3223,6 +3246,7 @@ impl PostgresStore {
                 {
                     return Err(ReviewRuntimeError::ResultExpired);
                 }
+                corrections::check_recovery(&transaction, request_id, previous).await?;
                 let accepted = accepted(&record);
                 insert_review_idempotency(
                     &transaction,
@@ -3260,6 +3284,71 @@ impl PostgresStore {
         if !request.policy.matches(&policy_binding(&snapshot)) {
             return Err(ReviewRuntimeError::PolicyMismatch);
         }
+        if let Some(office) = snapshot.office_controls() {
+            if request.work.as_ref().is_none_or(|w| {
+                w.procedure != office.procedure.as_str() || w.step != office.step.as_str()
+            }) || request.first_submitted_at.is_none()
+                || request.policy != snapshot.binding().into()
+            {
+                return Err(ReviewRuntimeError::Invalid);
+            }
+        }
+        // Identical requests above always recover their original receipt.
+        // For fresh named work a later arrival is not evidence of succession.
+        // Under the same subject lock as supersession, compare every retained
+        // sibling, including settled work and out-of-order legacy histories.
+        // An unchanged filing permits only a higher round. Distinct versions
+        // must be canonical positive u64 revisions from this trusted producer.
+        // Use CASE to keep untrusted opaque text away from numeric casts.
+        if request.work.is_some()
+            && transaction
+                .query_opt(
+                    "SELECT 1 FROM casework_review_requests
+             WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
+               AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5
+               AND subject_id=$6 AND policy_id=$7
+               AND work_procedure=$8 AND work_step=$9
+               AND CASE
+                 WHEN $13 AND ($14 OR (policy_snapshot->>'format'='registry-casework-review-policy/v5'
+                    AND policy_snapshot#>>'{displaySchema,x-registry-office,corrections}'='true')) THEN TRUE
+                 WHEN subject_version=$10 THEN subject_digest<>$11 OR work_round >= $12
+                 WHEN subject_version ~ '^[1-9][0-9]{0,19}$' AND $10 ~ '^[1-9][0-9]{0,19}$'
+                 THEN subject_version::numeric >= $10::text::numeric
+                      OR $10::text::numeric > 18446744073709551615
+                 ELSE TRUE
+               END
+             LIMIT 1",
+                    &[
+                        &producer.id,
+                        &producer.issuer,
+                        &producer.subject,
+                        &request.subject.source,
+                        &request.subject.subject_type,
+                        &request.subject.id,
+                        &request.policy.id,
+                        &work_procedure,
+                        &work_step,
+                        &request.subject.version,
+                        &request.subject.digest.as_str(),
+                        &work_round,
+                        &previous.is_none(),
+                        &snapshot.office_controls().is_some_and(|office| office.corrections),
+                    ],
+                )
+                .await?
+                .is_some()
+        {
+            return Err(ReviewRuntimeError::SubmissionConflict);
+        }
+        corrections::check_fresh(
+            &transaction,
+            producer,
+            &request,
+            &snapshot,
+            expires_after_seconds,
+            previous,
+        )
+        .await?;
         let requires_initiator = snapshot.stages.iter().any(|stage| stage.exclude_initiator);
         // A producer with no trusted initiator issuer submits only policies that
         // exclude nobody, so an initiator it names is not recorded: storing it
@@ -3695,6 +3784,9 @@ impl PostgresStore {
                 ],
             )
             .await?;
+        if let Some(predecessor) = previous {
+            corrections::link(&transaction, request_id, predecessor).await?;
+        }
         transaction
             .execute(
                 "UPDATE casework_review_submission_reservations SET request_id=$1
@@ -5642,16 +5734,26 @@ impl PostgresStore {
             unread_messages: None,
         };
         check_task_holder(&task.state, &actor.principal).map_err(map_review_decision_error)?;
-        if matches!(&decision_kind, DecisionKind::Approve { .. })
-            && stage
-                .asks
-                .is_some_and(|asks| asks.require_answer_before_approval)
+        if matches!(
+            &decision_kind,
+            DecisionKind::Approve { .. } | DecisionKind::ApproveForm { .. }
+        ) && stage
+            .asks
+            .is_some_and(|asks| asks.require_answer_before_approval)
             && matches!(
                 task.marker,
                 Some(ReviewTaskMarker::Waiting | ReviewTaskMarker::Expired)
             )
         {
             return Err(ReviewRuntimeError::ReviewAskAnswerRequired);
+        }
+        if matches!(
+            decision_kind,
+            DecisionKind::Approve { .. }
+                | DecisionKind::ApproveForm { .. }
+                | DecisionKind::Answer { .. }
+        ) {
+            followups::ensure_answered(&transaction, policy, request_id).await?;
         }
         let mut progress = ReviewProgress::new(
             request_id,
@@ -5676,9 +5778,19 @@ impl PostgresStore {
             .map_err(map_review_decision_error)?;
         let (decision_name, outcome, result, reason, public_reason) =
             decision_columns(&decision.decision);
-        files::ensure_named_file(&transaction, &record, task_id, result.as_ref(), file).await?;
-        let validity = if matches!(decision.decision, DecisionKind::Approve { .. })
-            && !policy.required_answers.is_empty()
+        files::ensure_named_file(
+            &transaction,
+            &record,
+            task_id,
+            result.as_ref(),
+            matches!(decision.decision, DecisionKind::ApproveForm { .. }),
+            file,
+        )
+        .await?;
+        let validity = if matches!(
+            decision.decision,
+            DecisionKind::Approve { .. } | DecisionKind::ApproveForm { .. }
+        ) && !policy.required_answers.is_empty()
         {
             required_answers::before_approval(&transaction, configuration.project, &record, policy)
                 .await
@@ -5706,8 +5818,10 @@ impl PostgresStore {
             .execute(
                 "INSERT INTO casework_review_decisions(
                     decision_id,request_id,task_id,stage_index,actor_issuer,actor_subject,
-                    profile_id,decision,outcome,result,private_reason,public_reason,decided_at)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                    profile_id,decision,outcome,result,approval_form,private_reason,public_reason,decided_at)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,
+                    CASE WHEN $8='approve' THEN NULL ELSE $10::jsonb END,
+                    CASE WHEN $8='approve' THEN $10::jsonb END,$11,$12,$13)",
                 &[
                     &decision_id,
                     &request_id,
@@ -6375,8 +6489,10 @@ async fn settle_review(
     transaction
         .execute(
             "INSERT INTO casework_review_results(
-                result_id,request_id,status,outcome,public_reason,result,completed_at,available_until)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                result_id,request_id,status,outcome,public_reason,result,approval_form,completed_at,available_until)
+             VALUES($1,$2,$3,$4,$5,
+                CASE WHEN $3='approved' THEN NULL ELSE $6::jsonb END,
+                CASE WHEN $3='approved' THEN $6::jsonb END,$7,$8)",
             &[
                 &result_id,
                 &record.request_id,
@@ -6581,7 +6697,7 @@ fn request_query(predicate: &str) -> String {
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
                 result_erased_at,producer_issuer,producer_subject,title,source_namespace,
-                policy_id,policy_version,policy_digest,first_submitted_at,expires_at
+                policy_id,policy_version,policy_digest,first_submitted_at,expires_at,work_procedure,work_step,work_round
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6862,7 +6978,7 @@ async fn load_result(
 ) -> Result<TimedReviewResult, ReviewRuntimeError> {
     let row = transaction
         .query_opt(
-            "SELECT result_id,status,outcome,result,completed_at,available_until,public_reason
+            "SELECT result_id,status,outcome,COALESCE(result,approval_form),completed_at,available_until,public_reason
              FROM casework_review_results WHERE request_id=$1",
             &[&record.request_id],
         )
@@ -6899,7 +7015,7 @@ async fn load_decisions(
     transaction
         .query(
             "SELECT d.task_id,t.stage_id,d.actor_issuer,d.actor_subject,d.profile_id,d.decision,
-                    d.outcome,d.result,d.private_reason,d.public_reason
+                    d.outcome,COALESCE(d.result,d.approval_form),d.private_reason,d.public_reason
              FROM casework_review_decisions d
              JOIN casework_review_tasks t ON t.task_id=d.task_id
              WHERE d.request_id=$1 ORDER BY d.decided_at,d.decision_id",
@@ -6909,6 +7025,15 @@ async fn load_decisions(
         .into_iter()
         .map(|row| {
             let decision = match row.get::<_, String>(5).as_str() {
+                "approve" if row.get::<_, Option<Value>>(7).is_some() => {
+                    DecisionKind::ApproveForm {
+                        outcome: row
+                            .get::<_, Option<String>>(6)
+                            .ok_or(ReviewRuntimeError::Corrupt)?,
+                        public_reason: row.get(9),
+                        result: row.get(7),
+                    }
+                }
                 "approve" => DecisionKind::Approve {
                     outcome: row
                         .get::<_, Option<String>>(6)
@@ -7197,6 +7322,13 @@ fn policy_binding(policy: &ReviewPolicyClosure) -> PolicyBinding {
 // fresh reviews for settled proposals and the source's pinned correlation,
 // not this gate, refuses their results.
 
+fn subject_lock_key(producer: &str, subject: &SubjectBinding, policy: &str) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        producer, subject.source, subject.subject_type, subject.id, policy
+    )
+}
+
 /// The procedure, step and round a request is stored with. One that names no
 /// work has an empty procedure and step, which the protocol refuses in one
 /// that does, so the two never match.
@@ -7320,6 +7452,17 @@ type DecisionColumns = (
 
 fn decision_columns(decision: &DecisionKind) -> DecisionColumns {
     match decision {
+        DecisionKind::ApproveForm {
+            outcome,
+            public_reason,
+            result,
+        } => (
+            "approve",
+            Some(outcome.clone()),
+            Some(result.clone()),
+            None,
+            public_reason.clone(),
+        ),
         DecisionKind::Approve {
             outcome,
             public_reason,
@@ -7381,11 +7524,12 @@ fn settlement_columns(
         ReviewSettlement::Approved {
             outcome,
             public_reason,
+            result,
         } => (
             ReviewResultStatus::Approved,
             Some(outcome.clone()),
             public_reason.clone(),
-            None,
+            result.clone(),
         ),
         ReviewSettlement::Rejected {
             outcome,

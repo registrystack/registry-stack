@@ -120,3 +120,80 @@ mod tests {
         assert!(!check(&missing, &required));
     }
 }
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn exact_file_sets_exclude_aliases_missing_facts_and_embedded_bytes() {
+        let file = || {
+            json!({"documentId":Uuid::new_v4(),"versionId":Uuid::new_v4(),
+            "digest":registry_review_protocol::ContentDigest::for_bytes(b"file"),"mediaType":"application/pdf","byteSize":4})
+        };
+        let (a, b) = (file(), file());
+        let check = |value: &Value| valid_file_set(value, &mut BTreeSet::new());
+        assert!(check(&a));
+        assert!(check(&json!([a, b])));
+        for invalid in [
+            json!([a, a]),
+            json!([]),
+            json!(false),
+            json!({"raw":"bytes"}),
+        ] {
+            assert!(!check(&invalid));
+        }
+        for (name, wrong) in [
+            ("documentId", json!(Uuid::nil())),
+            ("versionId", json!(Uuid::nil())),
+            ("digest", json!("invalid")),
+            ("byteSize", json!(-1)),
+            ("content", json!("inline")),
+        ] {
+            let mut changed = a.clone();
+            changed[name] = wrong;
+            assert!(!check(&changed));
+        }
+    }
+}
+
+/// A file on an approved form names exact document bytes, never bytes
+/// supplied by the action caller. The complete value, including order and
+/// cardinality, is compared to the approval authority's authenticated result.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FileFact {
+    document_id: Uuid,
+    version_id: Uuid,
+    digest: registry_review_protocol::ContentDigest,
+    media_type: String,
+    byte_size: u64,
+}
+
+pub(super) fn valid_file_set(value: &Value, seen: &mut BTreeSet<(Uuid, Uuid)>) -> bool {
+    let items = match value {
+        Value::Array(values) => values.as_slice(),
+        Value::Object(_) => std::slice::from_ref(value),
+        _ => return false,
+    };
+    !items.is_empty()
+        && items.iter().all(|value| {
+            let Ok(file) = serde_json::from_value::<FileFact>(value.clone()) else {
+                return false;
+            };
+            !file.document_id.is_nil()
+                && !file.version_id.is_nil()
+                && seen.insert((file.document_id, file.version_id))
+                && value["documentId"] == file.document_id.to_string()
+                && value["versionId"] == file.version_id.to_string()
+                && value["digest"] == file.digest.as_str()
+                && (1..=64 * 1024 * 1024).contains(&file.byte_size)
+                && file.media_type.len() <= 127
+                && file.media_type.split_once('/').is_some_and(|(main, sub)| {
+                    !main.is_empty()
+                        && !sub.is_empty()
+                        && !sub.contains('/')
+                        && file.media_type.bytes().all(|b| b.is_ascii_graphic())
+                })
+        })
+}

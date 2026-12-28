@@ -91,7 +91,7 @@ macro_rules! projection {
 projection!(pub(super) proposal {
     "id", "actionId", "actionRevision", "submittedActionRevision", "input",
     "submissionVersion", "revision", "state" => string, "title", "blockedReason", "createdAt",
-    "firstSubmittedAt", "effectDigest",
+    "firstSubmittedAt", "effectDigest", "verifiedOwner",
     "links" => links(&["self", "reviewContext", "reviewStatus", "submit", "edit", "revise",
         "rebase", "retry", "cancel", "apply"]),
     "attachments" => map(attachment),

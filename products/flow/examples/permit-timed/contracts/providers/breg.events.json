@@ -2,7 +2,7 @@
   "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
   "kind": "FlowProvider",
   "provider": "breg.events",
-  "version": "1",
+  "version": "3",
   "events": {
     "application_submitted": {
       "version": "1",
@@ -41,7 +41,8 @@
             "type": "code",
             "codes": [
               "current",
-              "superseded"
+              "superseded",
+              "withdrawn"
             ],
             "basis": "confirmed"
           },
@@ -135,7 +136,8 @@
             "type": "code",
             "codes": [
               "committed",
-              "superseded"
+              "superseded",
+              "withdrawn"
             ],
             "basis": "confirmed"
           },

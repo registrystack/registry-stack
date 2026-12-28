@@ -1,7 +1,11 @@
+mod office;
+pub use office::*;
 mod required_answers;
 #[cfg(feature = "schema")]
 pub use required_answers::required_review_answers_schema;
-pub use required_answers::{RequiredReviewAnswer, ReviewAnswerReference, ReviewAnswerSubmission};
+pub use required_answers::{
+    AnswerSource, RequiredReviewAnswer, ReviewAnswerReference, ReviewAnswerSubmission,
+};
 use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 use chrono::{DateTime, Utc};
@@ -17,9 +21,10 @@ use uuid::Uuid;
 
 use crate::finding::{ConfigFinding, Findings, IDENTIFIER_ACTION, IDENTIFIER_MESSAGE};
 use crate::review_file::{
-    declared_result_file, first_file_marker, result_file_rule, FileMarkerRefusal,
+    declared_result_file, declared_result_files, first_file_marker, named_slots,
+    read_file_references, result_file_rules, FileMarkerRefusal,
 };
-use crate::{ClockPolicy, InvalidResultFile, IssuerPrincipal, ResultFileRule, RESULT_FILE_KEYWORD};
+use crate::{ClockPolicy, IssuerPrincipal, ResultFileRule, RESULT_FILE_KEYWORD};
 
 pub const MAXIMUM_REVIEW_POLICIES: usize = 64;
 pub const MAXIMUM_REVIEW_RETENTION_DAYS: u32 = 3_650;
@@ -585,7 +590,7 @@ pub struct ReviewPolicy {
     pub retention: ReviewRetentionPolicy,
     #[cfg_attr(
         feature = "schema",
-        schemars(extend("x-registry-foreign" = "json-schema-2020-12"))
+        schemars(schema_with = "office::office_display_schema")
     )]
     pub display_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -698,6 +703,7 @@ impl ReviewPolicy {
         }
         tag(ReviewPolicyError::Identity, identity);
         tag(ReviewPolicyError::Dependencies, self.requirement_findings());
+        tag(ReviewPolicyError::Dependencies, self.office_findings());
 
         let mut stages = Findings::default();
         if self.stages.is_empty() {
@@ -967,14 +973,12 @@ impl ReviewPolicy {
         );
         for outcome in &self.outcomes {
             let at = outcome_pointer(outcome);
-            if outcome.settlement == ReviewOutcomeSettlement::Approved
-                && (outcome.reason_required || outcome.result_required)
-            {
+            if outcome.settlement == ReviewOutcomeSettlement::Approved && outcome.reason_required {
                 outcomes.push(
                     "casework.review-policy.approval-payload",
                     at.clone(),
-                    "approval outcomes cannot require a reason or result payload",
-                    "Use a reason-free and payload-free approval outcome.",
+                    "approval outcomes cannot require a private reason",
+                    "Remove reasonRequired from the approval outcome.",
                 );
             }
             if !valid_identifier(&outcome.id) {
@@ -1041,10 +1045,22 @@ impl ReviewPolicy {
         declared_result_file(Some(&self.display_schema))
     }
 
+    /// Every file slot accepted on this policy.
+    pub fn result_files(&self) -> Vec<ResultFileRule> {
+        declared_result_files(self.result_schema.as_ref())
+    }
+
+    /// Every display file slot permitted for an authorized task holder.
+    pub fn shown_files(&self) -> Vec<ResultFileRule> {
+        declared_result_files(Some(&self.display_schema))
+    }
+
     /// Whether cases under this policy hold or show a file.
     #[must_use]
     pub fn uses_files(&self) -> bool {
-        self.result_file().is_some() || self.shown_file().is_some()
+        !self.result_files().is_empty()
+            || !self.shown_files().is_empty()
+            || office::uses_files(&self.display_schema)
     }
 
     /// A file marker Casework would not read is refused, so an author never
@@ -1052,19 +1068,27 @@ impl ReviewPolicy {
     fn file_findings(&self, findings: &mut Findings) {
         const CODE: &str = "casework.review-policy.invalid-file-property";
         if let Some(schema) = &self.result_schema {
-            match result_file_rule(schema) {
+            match result_file_rules(schema) {
                 Err(refusal) => findings.push(
                     CODE,
                     format!("/resultSchema{}", refusal.pointer),
                     refusal.message,
                     refusal.action,
                 ),
-                Ok(Some(rule)) if self.purpose != ReviewPurpose::Answer => findings.push(
-                    CODE,
-                    format!("/resultSchema{}", rule.pointer()),
-                    "only an answer review policy returns a file",
-                    "Make the review policy's purpose answer, or remove the file property.",
-                ),
+                Ok(rules)
+                    if !rules.is_empty()
+                        && self.purpose != ReviewPurpose::Answer
+                        && !self.outcomes.iter().any(|o| {
+                            o.settlement == ReviewOutcomeSettlement::Approved && o.result_required
+                        }) =>
+                {
+                    findings.push(
+                        CODE,
+                        format!("/resultSchema{}", rules[0].pointer()),
+                        "only answers and explicit approval forms return a file",
+                        "Use an answer policy or an approved outcome with resultRequired.",
+                    )
+                }
                 Ok(_) => {}
             }
         }
@@ -1079,7 +1103,7 @@ impl ReviewPolicy {
                     action: "Make context.mode submitted, or remove the marker from displaySchema.",
                 }
             }
-            Some(_) => match result_file_rule(&self.display_schema) {
+            Some(_) => match result_file_rules(&self.display_schema) {
                 Err(refusal) => refusal,
                 Ok(_) => return,
             },
@@ -1120,16 +1144,28 @@ impl ReviewPolicy {
         validate_display(&self.display_schema, display)
     }
 
+    fn requires_form_contract(&self) -> bool {
+        named_slots(&self.result_files())
+            || named_slots(&self.shown_files())
+            || self.required_answers.values().any(|r| r.from.is_some())
+            || self.outcomes.iter().any(|outcome| {
+                outcome.settlement == ReviewOutcomeSettlement::Approved && outcome.result_required
+            })
+    }
+
     fn closure_with(
         &self,
         dependencies: crate::ReviewPolicyDependencies,
     ) -> Result<ReviewPolicyClosure, ReviewPolicyError> {
-        // Leave every existing binding byte-for-byte stable. Only policies
-        // that require independent answers need the newer stored format.
-        let format = if self.required_answers.is_empty() {
+        // Preserve the digest of every policy expressible before forms.
+        let format = if self.office_controls().is_some() {
+            ReviewPolicyClosureFormat::CURRENT
+        } else if self.requires_form_contract() {
+            ReviewPolicyClosureFormat::V4
+        } else if self.required_answers.is_empty() {
             ReviewPolicyClosureFormat::V2
         } else {
-            ReviewPolicyClosureFormat::CURRENT
+            ReviewPolicyClosureFormat::V3
         };
         self.closure_in(format, dependencies)
     }
@@ -1200,11 +1236,20 @@ pub enum ReviewPolicyClosureFormat {
     /// Binds the approval to independently authenticated answer policies.
     #[serde(rename = "registry-casework-review-policy/v3")]
     V3,
+    /// Every approval form is bound to the exact approved fields and files.
+    #[serde(rename = "registry-casework-review-policy/v4")]
+    V4,
+    /// Opt-in follow-ups and exact material correction succession.
+    #[serde(rename = "registry-casework-review-policy/v5")]
+    V5,
 }
 
 impl ReviewPolicyClosureFormat {
     /// The form new closures are written in.
-    pub const CURRENT: Self = Self::V3;
+    pub const CURRENT: Self = Self::V5;
+    pub fn supports_forms(self) -> bool {
+        matches!(self, Self::V4 | Self::V5)
+    }
 
     fn is_unnamed(&self) -> bool {
         *self == Self::V1
@@ -1385,6 +1430,10 @@ pub struct ReviewPolicyClosure {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clocks: Vec<String>,
     pub retention: ReviewRetentionPolicy,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "office::office_display_schema")
+    )]
     pub display_schema: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_schema: Option<Value>,
@@ -1394,7 +1443,18 @@ pub struct ReviewPolicyClosure {
 
 impl ReviewPolicyClosure {
     fn has_compatible_requirements(&self) -> bool {
-        self.required_answers.is_empty() == (self.format != ReviewPolicyClosureFormat::V3)
+        if self.display_schema.get(OFFICE_CONTROLS).is_some() {
+            self.format == ReviewPolicyClosureFormat::V5 && self.as_policy().check().is_ok()
+        } else if self.as_policy().requires_form_contract() {
+            self.format == ReviewPolicyClosureFormat::V4
+        } else if self.required_answers.is_empty() {
+            matches!(
+                self.format,
+                ReviewPolicyClosureFormat::V1 | ReviewPolicyClosureFormat::V2
+            )
+        } else {
+            self.format == ReviewPolicyClosureFormat::V3
+        }
     }
 
     pub fn binding(&self) -> PolicyBinding {
@@ -1429,7 +1489,7 @@ impl ReviewPolicyClosure {
             .map_err(|error| StoredClosureError::Unreadable(error.to_string()))?;
         if !closure.has_compatible_requirements() {
             return Err(StoredClosureError::Unreadable(
-                "inconsistent answer requirements".into(),
+                "inconsistent form or answer requirements".into(),
             ));
         }
         match closure_digest(closure.format, document) {
@@ -1472,10 +1532,22 @@ impl ReviewPolicyClosure {
         declared_result_file(Some(&self.display_schema))
     }
 
+    /// Every file slot accepted on this policy.
+    pub fn result_files(&self) -> Vec<ResultFileRule> {
+        declared_result_files(self.result_schema.as_ref())
+    }
+
+    /// Every display file slot permitted for an authorized task holder.
+    pub fn shown_files(&self) -> Vec<ResultFileRule> {
+        declared_result_files(Some(&self.display_schema))
+    }
+
     /// Whether cases under this policy hold or show a file.
     #[must_use]
     pub fn uses_files(&self) -> bool {
-        self.result_file().is_some() || self.shown_file().is_some()
+        !self.result_files().is_empty()
+            || !self.shown_files().is_empty()
+            || office::uses_files(&self.display_schema)
     }
 
     /// Check the constraints of a review that a producer submits. A choice the
@@ -1487,6 +1559,31 @@ impl ReviewPolicyClosure {
     ) -> Result<(), ReviewDecisionValidationError> {
         validate_result_constraints(self.result_schema.as_ref(), constraints, true)?;
         Ok(())
+    }
+
+    /// Check the exact release against the frozen approval outcome. The
+    /// producer does not choose whether this outcome carries a result.
+    pub fn validate_approval(
+        &self,
+        outcome: &str,
+        public_reason: Option<&str>,
+        result: Option<&Value>,
+        constraints: Option<&Value>,
+    ) -> Result<(), ReviewDecisionValidationError> {
+        if self.purpose != ReviewPurpose::Approval
+            || !self.outcomes.iter().any(|choice| {
+                choice.id == outcome
+                    && choice.settlement == ReviewOutcomeSettlement::Approved
+                    && (!choice.result_required || self.format.supports_forms())
+            })
+        {
+            return Err(ReviewValidationError::new(
+                "$.outcome",
+                ReviewValidationReason::OutcomeNotDeclared,
+            )
+            .into());
+        }
+        self.validate_outcome(outcome, None, public_reason, result, constraints)
     }
 
     fn validate_outcome(
@@ -1567,6 +1664,16 @@ impl ReviewPolicyClosure {
                 .into());
             }
             _ => {}
+        }
+        if result.is_some()
+            && outcome_policy.settlement == ReviewOutcomeSettlement::Approved
+            && (!outcome_policy.result_required || !self.format.supports_forms())
+        {
+            return Err(ReviewValidationError::new(
+                RESULT_PATH,
+                ReviewValidationReason::ResultNotDeclared,
+            )
+            .into());
         }
         match (result, self.result_schema.as_ref()) {
             (Some(result), Some(schema)) => {
@@ -1950,7 +2057,39 @@ pub enum ReviewTaskContextData {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignedReviewForm {
+    pub outcome: String,
+    #[cfg_attr(feature="schema",schemars(with="serde_json::Map<String,Value>",extend("x-maximum-canonical-bytes"=MAXIMUM_REVIEW_RESULT_BYTES)))]
+    pub result: Value,
+}
+
+impl SignedReviewForm {
+    /// Verify a pending countersignature against the exact frozen form.
+    pub fn check(&self, policy: &ReviewPolicyClosure, constraints: Option<&Value>) -> bool {
+        policy.format.supports_forms()
+            && policy.purpose == ReviewPurpose::Approval
+            && policy.outcomes.iter().any(|o| {
+                o.id == self.outcome
+                    && o.settlement == ReviewOutcomeSettlement::Approved
+                    && o.result_required
+            })
+            && policy
+                .result_schema
+                .as_ref()
+                .is_some_and(|schema| validate_result(schema, &self.result).is_ok())
+            && constraints.is_none_or(|n| validate_result_narrowing(n, &self.result).is_ok())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewTaskContext {
+    /// Only the active task holder in this stage receives the exact form
+    /// already signed. Neither the prior reviewer's identity nor private
+    /// notes are part of this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_form: Option<SignedReviewForm>,
     pub task_id: Uuid,
     pub request_id: Uuid,
     pub subject: SubjectBinding,
@@ -2182,8 +2321,7 @@ pub struct ReviewClockOccurrence {
 #[cfg_attr(feature = "schema", schemars(transform = require_decision_outcome))]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum DecisionKind {
-    /// Approval names an approved outcome. It carries no private reason or
-    /// result, which approved outcomes cannot require.
+    /// A payload-free approval of a declared outcome.
     Approve {
         #[serde(default)]
         outcome: String,
@@ -2194,6 +2332,20 @@ pub enum DecisionKind {
         )]
         #[cfg_attr(feature="schema",schemars(length(min=1,max=MAXIMUM_PUBLIC_REASON_BYTES),extend("x-maximum-utf8-bytes"=MAXIMUM_PUBLIC_REASON_BYTES)))]
         public_reason: Option<String>,
+    },
+    /// An opt-in outcome requiring every approver to sign the same form.
+    ApproveForm {
+        #[serde(default)]
+        outcome: String,
+        #[serde(
+            default,
+            rename = "publicReason",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(feature="schema",schemars(length(min=1,max=MAXIMUM_PUBLIC_REASON_BYTES),extend("x-maximum-utf8-bytes"=MAXIMUM_PUBLIC_REASON_BYTES)))]
+        public_reason: Option<String>,
+        #[cfg_attr(feature="schema",schemars(with="serde_json::Map<String,Value>",extend("x-maximum-canonical-bytes"=MAXIMUM_REVIEW_RESULT_BYTES)))]
+        result: Value,
     },
     Reject {
         #[serde(default)]
@@ -2323,6 +2475,8 @@ pub enum ReviewSettlement {
             skip_serializing_if = "Option::is_none"
         )]
         public_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
     },
     Rejected {
         outcome: String,
@@ -2545,6 +2699,20 @@ pub fn record_review_decision(
             ),
             (
                 ReviewPurpose::Approval,
+                DecisionKind::ApproveForm {
+                    outcome,
+                    public_reason,
+                    result,
+                },
+            ) => (
+                ReviewOutcomeSettlement::Approved,
+                outcome,
+                None,
+                public_reason,
+                Some(result),
+            ),
+            (
+                ReviewPurpose::Approval,
                 DecisionKind::Reject {
                     outcome,
                     reason,
@@ -2598,23 +2766,35 @@ pub fn record_review_decision(
         result,
         progress.result_constraints.as_ref(),
     )?;
-    // Every approval in a stage names the same outcome, so the approval that
-    // meets the threshold cannot release an outcome another approver did not
-    // choose.
-    if let DecisionKind::Approve { outcome, .. } = &decision.decision {
-        let chosen = progress
+    // Agreement covers every field and the ordered, exact versioned file
+    // references. An unsuccessful signature cannot change the prior votes.
+    if expected == ReviewOutcomeSettlement::Approved {
+        for earlier in progress
             .decisions
             .iter()
-            .find_map(|earlier| match &earlier.decision {
-                DecisionKind::Approve { outcome, .. } if earlier.stage_id == stage.id => {
-                    Some(outcome)
-                }
-                _ => None,
-            });
-        if let Some(chosen) = chosen.filter(|chosen| *chosen != outcome) {
-            return Err(ReviewDecisionError::ApprovalOutcomeDiffers {
-                chosen: chosen.clone(),
-            });
+            .filter(|earlier| earlier.stage_id == stage.id)
+        {
+            let (chosen, signed) = match &earlier.decision {
+                DecisionKind::Approve { outcome, .. } => (outcome, None),
+                DecisionKind::ApproveForm {
+                    outcome, result, ..
+                } => (outcome, Some(result)),
+                _ => continue,
+            };
+            if chosen != outcome {
+                return Err(ReviewDecisionError::ApprovalOutcomeDiffers {
+                    chosen: chosen.clone(),
+                });
+            }
+            if signed != result {
+                return Err(ReviewDecisionError::Validation(
+                    ReviewValidationError::new(
+                        RESULT_PATH,
+                        ReviewValidationReason::ConstraintViolated,
+                    )
+                    .into(),
+                ));
+            }
         }
     }
 
@@ -2661,13 +2841,11 @@ pub fn record_review_decision(
         // The approval that meets the final stage's threshold settles the
         // request. Its stage's approvals agree on the outcome; its public
         // reason is the one released.
-        DecisionKind::Approve {
-            outcome,
-            public_reason,
-        } => (
+        DecisionKind::Approve { .. } | DecisionKind::ApproveForm { .. } => (
             ReviewSettlement::Approved {
                 outcome: outcome.clone(),
                 public_reason: public_reason.clone(),
+                result: result.cloned(),
             },
             false,
         ),
@@ -2685,7 +2863,10 @@ pub fn record_review_decision(
         .filter(|decision| {
             decision.stage_id == stage.id
                 && (stage.negative_decisions == ReviewNegativeDecisionMode::Advise
-                    || matches!(&decision.decision, DecisionKind::Approve { .. }))
+                    || matches!(
+                        &decision.decision,
+                        DecisionKind::Approve { .. } | DecisionKind::ApproveForm { .. }
+                    ))
         })
         .count();
     let completed_decisions =
@@ -2990,7 +3171,12 @@ impl DecisionKind {
             Self::Approve {
                 outcome,
                 public_reason,
-            } => (outcome, &None, public_reason, &None),
+            } => (outcome, &None, public_reason, None),
+            Self::ApproveForm {
+                outcome,
+                public_reason,
+                result,
+            } => (outcome, &None, public_reason, Some(result)),
             Self::Reject {
                 outcome,
                 reason,
@@ -3008,7 +3194,7 @@ impl DecisionKind {
                 reason,
                 public_reason,
                 result,
-            } => (outcome, reason, public_reason, result),
+            } => (outcome, reason, public_reason, result.as_ref()),
         };
         // A missing outcome reads as empty and is refused by the policy
         // check, which names the outcomes the policy declares.
@@ -3094,10 +3280,10 @@ fn validate_display(schema: &Value, display: &Value) -> Result<(), ReviewValidat
             ReviewValidationReason::SchemaMismatch,
         ));
     }
-    if let Ok(Some(rule)) = result_file_rule(schema) {
-        rule.read(display).map_err(|InvalidResultFile| {
+    if let Ok(rules) = result_file_rules(schema) {
+        read_file_references(&rules, display).map_err(|field| {
             ReviewValidationError::new(
-                result_field_path("$.display", &rule.field),
+                result_field_path("$.display", &field),
                 ReviewValidationReason::SchemaMismatch,
             )
         })?;
@@ -3134,10 +3320,10 @@ fn validate_result(schema: &Value, result: &Value) -> Result<(), ReviewValidatio
             ReviewValidationReason::SchemaMismatch,
         ));
     }
-    if let Ok(Some(rule)) = result_file_rule(schema) {
-        rule.read(result).map_err(|InvalidResultFile| {
+    if let Ok(rules) = result_file_rules(schema) {
+        read_file_references(&rules, result).map_err(|field| {
             ReviewValidationError::result_error(
-                result_field_path(RESULT_PATH, &rule.field),
+                result_field_path(RESULT_PATH, &field),
                 ReviewValidationReason::SchemaMismatch,
             )
         })?;
@@ -4058,6 +4244,7 @@ mod tests {
             .unwrap(),
             ReviewTransition::Settled {
                 settlement: ReviewSettlement::Approved {
+                    result: None,
                     outcome: "approved".to_owned(),
                     public_reason: None,
                 }
@@ -4992,13 +5179,11 @@ mod tests {
         let mut twice = answer_policy();
         twice.display_schema["properties"]["report"] = file_property();
         twice.display_schema["properties"]["second"] = file_property();
-        assert_eq!(
-            codes(&twice),
-            vec![(
-                "casework.review-policy.invalid-file-property",
-                "/displaySchema/properties/second".to_owned()
-            )]
-        );
+        assert_eq!(codes(&twice), vec![]);
+        assert!(twice.result_file().is_none());
+        assert_eq!(twice.shown_files().len(), 2);
+        assert!(twice.shown_file().is_none());
+        assert!(twice.requires_form_contract());
 
         let mut approval = file_answer_policy();
         approval.purpose = ReviewPurpose::Approval;
@@ -6338,6 +6523,59 @@ mod tests {
     }
 
     #[test]
+    fn a_structured_approval_is_an_explicit_policy_contract() {
+        let mut policy = approval_policy(vec![stage("review", 2)]);
+        let mut snapshot = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let request_id = Uuid::new_v4();
+        let first = task(request_id, 0, "review", 1, "a");
+        let second = task(request_id, 0, "review", 2, "b");
+        let sign = |task: &ReviewTask, reviewer: &str, number| {
+            let mut decision = approve(task, person(reviewer));
+            decision.decision = serde_json::from_value(
+                json!({"type":"approve-form","outcome":"approved","result":{"number":number}}),
+            )
+            .unwrap();
+            decision
+        };
+        let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+        assert!(
+            record_review_decision(&snapshot, &mut progress, &first, sign(&first, "a", 7)).is_err()
+        );
+        policy.result_schema = Some(json!({"type":"object","additionalProperties":false,
+          "required":["number"],"properties":{"number":{"type":"integer","minimum":1,"maximum":99}}}));
+        policy.outcomes[0].result_required = true;
+        snapshot = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(snapshot.format).unwrap(),
+            "registry-casework-review-policy/v4"
+        );
+        assert!(record_review_decision(
+            &snapshot,
+            &mut progress,
+            &first,
+            approve(&first, person("a"))
+        )
+        .is_err());
+        record_review_decision(&snapshot, &mut progress, &first, sign(&first, "a", 7)).unwrap();
+        assert!(
+            record_review_decision(&snapshot, &mut progress, &second, sign(&second, "b", 8))
+                .is_err()
+        );
+        assert_eq!(progress.decisions.len(), 1);
+        let done = record_review_decision(&snapshot, &mut progress, &second, sign(&second, "b", 7))
+            .unwrap();
+        assert!(matches!(done, ReviewTransition::Settled { .. }));
+        assert_eq!(
+            serde_json::to_value(progress.settlement).unwrap()["result"],
+            json!({"number":7})
+        );
+    }
+
+    #[test]
     fn approvals_in_one_stage_that_agree_settle_with_their_outcome() {
         let snapshot = two_approval_policy_with_conditions();
         let request_id = Uuid::from_u128(100);
@@ -6360,6 +6598,7 @@ mod tests {
             ),
             Ok(ReviewTransition::Settled {
                 settlement: ReviewSettlement::Approved {
+                    result: None,
                     outcome: "approved-with-conditions".to_owned(),
                     public_reason: Some("Approved; renew the permit within a year.".to_owned()),
                 }

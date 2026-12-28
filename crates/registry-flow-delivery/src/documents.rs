@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
 use registry_documents_client::{
-    ActorKind, CustodianRef, DocumentGrantView, DocumentStatus, DocumentView, DocumentsClient,
-    DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest, PolicyBinding,
-    ReservationView, ReserveDocumentRequest,
+    ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
+    DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
+    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
@@ -62,7 +62,7 @@ pub struct DocumentTemplate {
     version: u32,
     package: Digest,
     locale: ExternalId,
-    fields: BTreeSet<LocalId>,
+    fields: BTreeSet<ExternalId>,
 }
 
 impl DocumentTemplate {
@@ -75,7 +75,12 @@ impl DocumentTemplate {
     ) -> Result<Self, Failure> {
         let mut projection = BTreeSet::new();
         for field in fields {
-            if !projection.insert(local(field)?) {
+            if field.len() > 64
+                || !field
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                || !projection.insert(identifier(field)?)
+            {
                 return Err(Failure::Binding);
             }
         }
@@ -91,6 +96,31 @@ impl DocumentTemplate {
         })
     }
 
+    pub async fn preflight(
+        &self,
+        client: &RenderClient,
+        token: &BearerToken,
+    ) -> Result<(), Failure> {
+        let found = client
+            .check_document_type(
+                token,
+                self.name.as_str(),
+                self.version,
+                self.locale.as_str(),
+                self.package.as_str(),
+            )
+            .await
+            .map_err(|e| match e.status {
+                Some(401 | 403) => Failure::Denied,
+                _ if e.kind == "protocol" => Failure::InvalidEvidence,
+                _ => Failure::Unavailable,
+            })?;
+        if !found {
+            return Err(Failure::Binding);
+        }
+        Ok(())
+    }
+
     pub fn prepare<'a>(
         &'a self,
         effect: Effect<'_>,
@@ -102,21 +132,45 @@ impl DocumentTemplate {
             let value = approval
                 .application
                 .facts
-                .get(field)
+                .get(&local(field.as_str())?)
                 .ok_or(Failure::Binding)?;
             data.insert(field.as_str().into(), value.clone());
         }
-        let request = json!({"locale":self.locale,"issuedAt":approval.completed_at,"data":data});
+        self.project(
+            effect,
+            &approval.identity,
+            approval.completed_at,
+            &Value::Object(data),
+        )
+    }
+
+    /// The authority for this exact input set comes from the checked,
+    /// protected producer. It has no dependency on a human task or contact.
+    pub fn project<'a>(
+        &'a self,
+        effect: Effect<'_>,
+        subject: &str,
+        issued_at: DateTime<Utc>,
+        data: &Value,
+    ) -> Result<Render<'a>, Failure> {
+        Digest::new(subject).map_err(|_| Failure::Binding)?;
+        let object = data.as_object().ok_or(Failure::Binding)?;
+        if object.len() != self.fields.len()
+            || !self.fields.iter().all(|k| object.contains_key(k.as_str()))
+        {
+            return Err(Failure::Binding);
+        }
+        let request = json!({"locale":self.locale,"issuedAt":issued_at,"data":data});
         RenderClient::validate_request(self.name.as_str(), &request)
             .map_err(|_| Failure::Binding)?;
         let key = effect.key("render")?;
-        let binding = digest(&(&key, self, &request, &approval.identity))?;
+        let binding = digest(&(&key, self, &request, subject))?;
         Ok(Render {
             key,
             binding,
             template: self,
             request,
-            subject: approval.identity.clone(),
+            subject: subject.to_owned(),
         })
     }
 }
@@ -172,6 +226,7 @@ impl Render<'_> {
             render: self.binding.clone(),
             digest: Digest::new(document.pdf_digest).map_err(|_| Failure::InvalidEvidence)?,
             length: bytes.len() as u64,
+            media_type: None,
         };
         Ok(Content { reference, bytes })
     }
@@ -180,6 +235,7 @@ impl Render<'_> {
         if reference.subject != self.subject
             || reference.render != self.binding
             || reference.length == 0
+            || reference.media_type.is_some()
         {
             return Err(Failure::Binding);
         }
@@ -189,20 +245,13 @@ impl Render<'_> {
     /// Rehydrate the protected bytes against the original invocation. Never
     /// derive a replacement digest from a later render.
     pub fn restore(&self, reference: ContentRef, bytes: Vec<u8>) -> Result<Content, Failure> {
-        let bytes = Zeroizing::new(bytes);
         self.validate_reference(&reference)?;
-        if reference.length != bytes.len() as u64
-            || !bytes.starts_with(b"%PDF-")
-            || registry_platform_config::sha256_uri(&bytes) != reference.digest.as_str()
-        {
-            return Err(Failure::Binding);
-        }
-        Ok(Content { reference, bytes })
+        reference.restore(bytes)
     }
 }
 
-/// Persist only in protected Flow storage. This never contains a locator
-/// which a recipient could follow, and never carries the document bytes.
+/// Persist only in protected Flow storage. The optional media type is
+/// present for an authenticated file, absent for the original Render wire.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentRef {
@@ -210,6 +259,49 @@ pub struct ContentRef {
     render: String,
     digest: Digest,
     length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_type: Option<String>,
+}
+
+impl ContentRef {
+    pub fn file(
+        subject: &str,
+        source: &str,
+        digest: &str,
+        length: u64,
+        media_type: &str,
+    ) -> Result<Self, Failure> {
+        Digest::new(subject).map_err(|_| Failure::Binding)?;
+        Digest::new(source).map_err(|_| Failure::Binding)?;
+        registry_documents_client::ContentType::new(media_type).map_err(|_| Failure::Binding)?;
+        if !(1..=64 * 1024 * 1024).contains(&length) {
+            return Err(Failure::Binding);
+        }
+        Ok(Self {
+            subject: subject.into(),
+            render: source.into(),
+            digest: Digest::new(digest).map_err(|_| Failure::Binding)?,
+            length,
+            media_type: Some(media_type.into()),
+        })
+    }
+    pub fn source_digest(&self) -> &str {
+        &self.render
+    }
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+    pub(crate) fn restore(self, bytes: Vec<u8>) -> Result<Content, Failure> {
+        let reference = self;
+        let bytes = Zeroizing::new(bytes);
+        if reference.length != bytes.len() as u64
+            || (reference.media_type.is_none() && !bytes.starts_with(b"%PDF-"))
+            || registry_platform_config::sha256_uri(&bytes) != reference.digest.as_str()
+        {
+            return Err(Failure::Binding);
+        }
+        Ok(Content { reference, bytes })
+    }
 }
 
 impl ContentRef {
@@ -219,8 +311,8 @@ impl ContentRef {
     pub fn length(&self) -> u64 {
         self.length
     }
-    pub fn media_type(&self) -> &'static str {
-        PDF
+    pub fn media_type(&self) -> &str {
+        self.media_type.as_deref().unwrap_or(PDF)
     }
 }
 
@@ -245,6 +337,7 @@ pub struct Store {
     custodian: ExternalId,
     policy: PolicyBinding,
     expiry_hours: u32,
+    pub(crate) independent: bool,
     client: DocumentsClient,
 }
 
@@ -308,12 +401,17 @@ pub struct Ready {
     version: String,
     digest: Digest,
     length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 impl Ready {
     pub fn holds(&self, content: &ContentRef) -> bool {
         self.subject == content.subject
             && self.digest == content.digest
             && self.length == content.length
+            && self.media_type == content.media_type
     }
     pub fn document(&self) -> &str {
         &self.document
@@ -352,6 +450,16 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn valid_binding(&self) -> bool {
+        self.covers(&self.ready)
+            && self.receipt.grantee.kind == ActorKind::Human
+            && self.receipt.state == GrantState::Active
+            && self.receipt.revoked_at.is_none()
+    }
+    pub fn recipient(&self) -> &str {
+        self.receipt.grantee.subject.as_str()
+    }
+
     pub fn covers(&self, ready: &Ready) -> bool {
         self.ready == *ready
             && self.receipt.document_id == ready.document
@@ -429,10 +537,54 @@ impl Store {
             custodian: identifier(custodian)?,
             policy,
             expiry_hours,
+            independent: false,
         })
     }
 
+    /// A v2 custody identity excludes grant terms. Each access request
+    /// independently commits to its reader and expiry. V1 retains its
+    /// original serialized identity to recover in-flight work.
+    pub fn independent(
+        client: DocumentsClient,
+        destination: &str,
+        custodian: &str,
+        policy: PolicyBinding,
+        hours: Option<u32>,
+    ) -> Result<Self, Failure> {
+        if hours == Some(0) || policy.version.is_empty() {
+            return Err(Failure::Binding);
+        }
+        Ok(Self {
+            client,
+            destination: identifier(destination)?,
+            custodian: identifier(custodian)?,
+            policy,
+            expiry_hours: hours.unwrap_or_default(),
+            independent: true,
+        })
+    }
+
+    pub async fn check_policy(&self, token: &BearerToken) -> Result<(), Failure> {
+        let policies = self.client.policies(token).await.map_err(failure)?.value;
+        if !policies
+            .items
+            .iter()
+            .any(|p| p.id == self.policy.id && p.version == self.policy.version)
+        {
+            return Err(Failure::Denied);
+        }
+        Ok(())
+    }
+
     fn binding(&self) -> Result<String, Failure> {
+        if self.independent {
+            return digest(&(
+                "custody-v2",
+                &self.destination,
+                &self.policy,
+                &self.custodian,
+            ));
+        }
         digest(&(
             &self.destination,
             &self.policy,
@@ -451,6 +603,21 @@ impl Store {
         if effect.destination != self.destination.as_str() || content.subject != approval.identity {
             return Err(Failure::Binding);
         }
+        self.prepare_document(effect, content, None)
+    }
+
+    pub fn prepare_document(
+        &self,
+        effect: Effect<'_>,
+        content: &ContentRef,
+        label: Option<&str>,
+    ) -> Result<Reservation, Failure> {
+        if effect.destination != self.destination.as_str()
+            || content.length == 0
+            || (self.independent && self.expiry_hours != 0)
+        {
+            return Err(Failure::Binding);
+        }
         let request = ReserveDocumentRequest {
             policy_id: self.policy.id.as_str().to_owned(),
             custodian: Some(CustodianRef {
@@ -458,9 +625,12 @@ impl Store {
             }),
             expected_digest: content.digest.clone(),
             length: content.length,
-            media_type: PDF.to_owned(),
+            media_type: content.media_type().to_owned(),
             issuing_institution: None,
-            label: None,
+            label: label
+                .map(DocumentLabel::new)
+                .transpose()
+                .map_err(|_| Failure::Binding)?,
             party: None,
         };
         let key = effect.key("reserve")?;
@@ -475,8 +645,8 @@ impl Store {
         })
     }
 
-    /// A lost reservation is recovered with the same body and key. A
-    /// separate receipt lookup is not part of this owner's contract.
+    /// Issue only during an authorized dispatch. An uncertain reply
+    /// must first be reconciled with the read-only receipt operation.
     pub async fn reserve(
         &self,
         request: &Reservation,
@@ -501,6 +671,47 @@ impl Store {
             .await
             .map_err(failure)?
             .value;
+        self.reservation(request, receipt)
+    }
+
+    pub(crate) async fn reservation_receipt(
+        &self,
+        request: &Reservation,
+        token: &BearerToken,
+    ) -> Result<Option<Reserved>, Failure> {
+        if request.binding
+            != digest(&(
+                &request.key,
+                &request.upload_key,
+                &request.content,
+                &request.request,
+                self.binding()?,
+            ))?
+        {
+            return Err(Failure::Binding);
+        }
+        match self
+            .client
+            .reservation_receipt(token, request.key(), &request.request)
+            .await
+            .map_err(failure)?
+            .value
+        {
+            Receipt::Absent => Ok(None),
+            Receipt::Found(receipt) => self.reservation(request, receipt).map(Some),
+        }
+    }
+
+    fn reservation(
+        &self,
+        request: &Reservation,
+        receipt: ReservationView,
+    ) -> Result<Reserved, Failure> {
+        if request.request.label.as_ref().map(DocumentLabel::as_str)
+            != receipt.document.label.as_deref()
+        {
+            return Err(Failure::InvalidEvidence);
+        }
         let result = Reserved {
             content: request.content.clone(),
             receipt,
@@ -515,8 +726,12 @@ impl Store {
             return Err(Failure::Binding);
         }
         let doc = &reserved.receipt.document;
-        if !self.matches(doc, &reserved.content.digest, reserved.content.length)
-            || !valid_id(&doc.id)
+        if !self.matches(
+            doc,
+            &reserved.content.digest,
+            reserved.content.length,
+            reserved.content.media_type(),
+        ) || !valid_id(&doc.id)
             || !valid_id(&doc.version.id)
             || reserved.upload_expiry()? <= instant(&doc.version.reserved_at)?
         {
@@ -525,12 +740,12 @@ impl Store {
         Ok(())
     }
 
-    fn matches(&self, doc: &DocumentView, digest: &Digest, length: u64) -> bool {
+    fn matches(&self, doc: &DocumentView, digest: &Digest, length: u64, media_type: &str) -> bool {
         doc.policy == self.policy
             && doc.custodian.subject == self.custodian
             && doc.party.is_none()
-            && doc.label.is_none()
-            && doc.version.media_type == PDF
+            && (self.independent || doc.label.is_none())
+            && doc.version.media_type == media_type
             && &doc.version.expected_digest == digest
             && doc.version.length == length
     }
@@ -577,7 +792,13 @@ impl Store {
     fn status(&self, reserved: &Reserved, doc: &DocumentView) -> Result<Status, Failure> {
         if doc.id != reserved.document()
             || doc.version.id != reserved.version()
-            || !self.matches(doc, &reserved.content.digest, reserved.content.length)
+            || doc.label != reserved.receipt.document.label
+            || !self.matches(
+                doc,
+                &reserved.content.digest,
+                reserved.content.length,
+                reserved.content.media_type(),
+            )
         {
             return Err(Failure::InvalidEvidence);
         }
@@ -596,6 +817,8 @@ impl Store {
                     version: doc.version.id.clone(),
                     digest: doc.version.expected_digest.clone(),
                     length: doc.version.length,
+                    media_type: reserved.content.media_type.clone(),
+                    label: doc.label.clone(),
                 }))
             }
             _ => Err(Failure::Unavailable),
@@ -615,10 +838,88 @@ impl Store {
         {
             return Err(Failure::Binding);
         }
+        self.prepare_release(
+            effect,
+            approval.application.target.selected()?.grantee.clone(),
+            ready,
+        )
+    }
+
+    /// Re-read the exact live ready version. A caller-supplied document
+    /// reference must have been authorized by a protected entitlement first.
+    pub async fn ready(
+        &self,
+        token: &BearerToken,
+        document: &str,
+        version: &str,
+        subject: &str,
+        existing: Option<&Ready>,
+    ) -> Result<Ready, Failure> {
+        if !self.independent || !valid_id(document) || !valid_id(version) || self.expiry_hours == 0
+        {
+            return Err(Failure::Binding);
+        }
+        Digest::new(subject).map_err(|_| Failure::Binding)?;
+        let doc = self
+            .client
+            .document(token, document)
+            .await
+            .map_err(failure)?
+            .value;
+        if doc.id != document
+            || doc.version.id != version
+            || doc.policy != self.policy
+            || doc.custodian.subject != self.custodian
+            || doc.party.is_some()
+            || doc.version.length == 0
+            || doc.version.status != DocumentStatus::Ready
+            || doc.version.finalized_at.is_none()
+        {
+            return Err(Failure::Denied);
+        }
+        let ready = Ready {
+            subject: subject.into(),
+            store: self.binding()?,
+            document: doc.id,
+            version: doc.version.id,
+            digest: doc.version.expected_digest,
+            length: doc.version.length,
+            media_type: Some(doc.version.media_type),
+            label: doc.label,
+        };
+        if let Some(prior) = existing {
+            if prior.store != ready.store
+                || prior.document != ready.document
+                || prior.version != ready.version
+                || prior.digest != ready.digest
+                || prior.length != ready.length
+                || prior.media_type.as_deref().unwrap_or(PDF)
+                    != ready.media_type.as_deref().ok_or(Failure::Binding)?
+                || prior.label != ready.label
+            {
+                return Err(Failure::Binding);
+            }
+            return Ok(prior.clone());
+        }
+        Ok(ready)
+    }
+
+    pub fn prepare_release(
+        &self,
+        effect: Effect<'_>,
+        recipient: ExternalId,
+        ready: &Ready,
+    ) -> Result<AccessRequest, Failure> {
+        if effect.destination != self.destination.as_str()
+            || ready.store != self.binding()?
+            || self.expiry_hours == 0
+        {
+            return Err(Failure::Binding);
+        }
         let request = IssueGrantRequest {
             version_id: ready.version.clone(),
             grantee: GranteeRef {
-                subject: approval.application.target.selected()?.grantee.clone(),
+                subject: recipient,
                 kind: ActorKind::Human,
             },
             expiry_hours: Some(self.expiry_hours),
@@ -654,6 +955,41 @@ impl Store {
             .await
             .map_err(failure)?
             .value;
+        self.issued(request, receipt)
+    }
+
+    pub(crate) async fn grant_receipt(
+        &self,
+        request: &AccessRequest,
+        token: &BearerToken,
+    ) -> Result<Option<Grant>, Failure> {
+        if request.ready.store != self.binding()?
+            || request.request.expiry_hours != Some(self.expiry_hours)
+        {
+            return Err(Failure::Binding);
+        }
+        match self
+            .client
+            .grant_receipt(
+                token,
+                request.key(),
+                request.ready.document(),
+                &request.request,
+            )
+            .await
+            .map_err(failure)?
+            .value
+        {
+            Receipt::Absent => Ok(None),
+            Receipt::Found(receipt) => self.issued(request, receipt).map(Some),
+        }
+    }
+
+    fn issued(
+        &self,
+        request: &AccessRequest,
+        receipt: DocumentGrantView,
+    ) -> Result<Grant, Failure> {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
@@ -685,7 +1021,15 @@ impl Store {
             .value;
         if doc.id != grant.document()
             || doc.version.id != grant.version()
-            || !self.matches(&doc, &grant.ready.digest, grant.ready.length)
+            || doc.label != grant.ready.label
+            || instant(&grant.receipt.expires_at)? - instant(&grant.receipt.issued_at)?
+                != TimeDelta::hours(i64::from(self.expiry_hours))
+            || !self.matches(
+                &doc,
+                &grant.ready.digest,
+                grant.ready.length,
+                grant.ready.media_type.as_deref().unwrap_or(PDF),
+            )
         {
             return Err(Failure::InvalidEvidence);
         }

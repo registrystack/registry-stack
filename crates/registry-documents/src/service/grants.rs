@@ -15,7 +15,7 @@
 use chrono::{DateTime, Utc};
 use registry_documents_core::{
     grant_expiry_hours, ActorKind, Caller, DocumentGrantPage, DocumentGrantView, GrantState,
-    GranteeRef, IssueGrantRequest, ProblemCode,
+    GranteeRef, IssueGrantRequest, ProblemCode, Receipt,
 };
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_yaml::ExternalId;
@@ -172,6 +172,34 @@ impl DocumentService {
         document_id: Uuid,
         request: &IssueGrantRequest,
     ) -> Result<DocumentGrantView, ServiceError> {
+        match self
+            .issuance(caller, key, document_id, request, false)
+            .await?
+        {
+            Receipt::Found(view) => Ok(view),
+            Receipt::Absent => Err(unavailable("grant", &"missing creation result")),
+        }
+    }
+
+    /// Observe an exact grant creation without issuing or extending it.
+    pub async fn grant_receipt(
+        &self,
+        caller: &Caller,
+        key: &str,
+        document_id: Uuid,
+        request: &IssueGrantRequest,
+    ) -> Result<Receipt<DocumentGrantView>, ServiceError> {
+        self.issuance(caller, key, document_id, request, true).await
+    }
+
+    async fn issuance(
+        &self,
+        caller: &Caller,
+        key: &str,
+        document_id: Uuid,
+        request: &IssueGrantRequest,
+        lookup_only: bool,
+    ) -> Result<Receipt<DocumentGrantView>, ServiceError> {
         let reference = self.actor_reference(caller)?;
         let version_id = Uuid::parse_str(&request.version_id).ok();
         let audit = self
@@ -179,6 +207,7 @@ impl DocumentService {
                 GRANT_ISSUE_EVENT,
                 json!({
                     "event": GRANT_ISSUE_EVENT,
+                    "lookupOnly": lookup_only,
                     "actor": reference,
                     "profile": caller.profile_id,
                     "documentId": document_id.to_string(),
@@ -187,12 +216,13 @@ impl DocumentService {
             )
             .await?;
         let result = self
-            .issue_inner(caller, key, document_id, version_id, request)
+            .issue_inner(caller, key, document_id, version_id, request, lookup_only)
             .await;
         let success = match &result {
-            Ok(view) => json!({
+            Ok(Receipt::Absent) => json!({"event":GRANT_ISSUE_EVENT,"outcome":"receipt-absent"}),
+            Ok(Receipt::Found(view)) => json!({
                 "event": GRANT_ISSUE_EVENT,
-                "outcome": "issued",
+                "outcome": if lookup_only { "receipt-found" } else { "issued" },
                 "grantId": view.id,
                 "expiresAt": view.expires_at,
             }),
@@ -209,7 +239,8 @@ impl DocumentService {
         document_id: Uuid,
         version_id: Option<Uuid>,
         request: &IssueGrantRequest,
-    ) -> Result<DocumentGrantView, ServiceError> {
+        lookup_only: bool,
+    ) -> Result<Receipt<DocumentGrantView>, ServiceError> {
         let mut client = self.client().await?;
         let record = self
             .grantable_in(&**client, caller, document_id, true)
@@ -242,6 +273,7 @@ impl DocumentService {
             .map_err(|error| unavailable("grant package admission", &error))?;
         let grant_id = match replay(&transaction, &key, &digest).await? {
             Replay::Repeat(grant_id) => grant_id,
+            Replay::Fresh if lookup_only => return Ok(Receipt::Absent),
             Replay::Fresh => {
                 Self::refuse_erasing(&transaction, version_id).await?;
                 let grant_id = Uuid::new_v4();
@@ -291,6 +323,7 @@ impl DocumentService {
             .map_err(|error| unavailable("grant commit", &error))?;
         Grant::from_row(&row)
             .and_then(|grant| grant.view())
+            .map(Receipt::Found)
             .map_err(|error| unavailable("grant decode", &error))
     }
 

@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise the installed host using a fresh loopback Flow ledger.
+
+use super::*;
+use registry_flow::{Action, Api, Command, Permission, Principal, Standalone};
+use serde_json::json;
+use std::{fs, time::Duration};
+use tokio::time::{sleep, timeout};
+
+fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
+    let flow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow");
+    let project = registry_flow_core::load(flow.join("examples/notify")).unwrap();
+    let mut files = project.sources().clone();
+    let mut manifest = String::from_utf8(files.remove("flow.yaml").unwrap())
+        .unwrap()
+        .replace("version: \"1\"", &format!("version: \"{version}\""));
+    if extra {
+        let addition =
+            registry_flow_core::load(flow.join("installed/conditional-submission")).unwrap();
+        for (name, bytes) in addition.sources() {
+            if name != "flow.yaml" {
+                files.insert(
+                    name.clone(),
+                    String::from_utf8(bytes.clone())
+                        .unwrap()
+                        .replace("source.submitted", "intake.submitted")
+                        .into_bytes(),
+                );
+            }
+        }
+        manifest = manifest.replace(
+            "connections:",
+            "  conditional_submit:\n    file: processes/submit.bpmn\nconnections:\n  intake: breg.conditional-documents",
+        );
+    }
+    files.insert("flow.yaml".into(), manifest.into_bytes());
+    let project = registry_flow_core::load_sources(files).unwrap();
+    let package = root.join(format!("package-{version}"));
+    let digest = project.build(&package).unwrap();
+
+    let mut providers = json!({});
+    for (alias, contract) in &project.plan.contracts {
+        let name = format!("{}.json", contract.provider);
+        fs::write(
+            root.join(&name),
+            &project.sources()[&format!("contracts/providers/{name}")],
+        )
+        .unwrap();
+        providers[alias] = json!({"provider":contract.provider, "contractRef":format!("secret:file/{name}"),
+            "expectedDigest":project.plan.provider_digests[alias]});
+    }
+    providers["receiver"]["audience"] = json!("urn:office");
+    providers["receiver"]["endpoint"] = json!("http://127.0.0.1:8809");
+    providers["receiver"]["operations"] = json!({"notify":{"role":"address-notifier",
+        "profile":"notify","tokenRef":"secret:file/unused","attemptTimeoutMilliseconds":2000}});
+    let mut hooks = json!({"notify":{"provider":"source", "source":"residents",
+        "eventType":"address_changed","schema":"urn:change","replaySeconds":3600,
+        "objectType":"resident","hmacSha256KeyRef":"secret:file/hook",
+        "projection":{"recordRef":"reference","eventId":"id"}}});
+    if extra {
+        hooks["conditional_submit"] = json!({"provider":"intake", "source":"applications",
+            "eventType":"submitted","schema":"urn:submission","replaySeconds":3600,
+            "objectType":"application","hmacSha256KeyRef":"secret:file/hook",
+            "projection":{"proposalId":"reference","revision":"revision","submissionVersion":"data.version"}});
+    }
+    let installation = root.join(format!("installation-{version}.yaml"));
+    fs::write(
+        &installation,
+        json!({"apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,
+        "secretProviders":{"file":{"root":root}},"providers":providers,"hooks":hooks})
+        .to_string(),
+    )
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let runtime = root.join(format!("runtime-{version}.yaml"));
+    fs::write(&runtime, json!({
+        "apiVersion":registry_flow::runtime::ENVELOPE.api_version,"kind":"FlowRuntimeConfig",
+        "secretProviders":{"environment":{},"file":{"root":root}},
+        "database":{"runtimeUrlRef":"secret:env/FLOW_TEST_DATABASE_URL","migrationUrlRef":"secret:env/FLOW_TEST_DATABASE_URL","transport":"loopback-plaintext"},
+        "databaseId":"address","institution":"town","package":{"root":package,"expectedDigest":digest},
+        "service":root.join("service.yaml"),"listener":{"bind":listener.local_addr().unwrap().to_string(),"tlsTermination":"development-loopback"},
+        "authentication":{"issuer":"https://issuer.example/flow","audience":"flow","jwksSource":{"type":"static","documentRef":"secret:file/jwks.json"}},
+        "clients":{"counter":{"role":"counter","scopes":{"inspect":"read-all"}}},
+        "audit":{"hashKeyRef":"secret:file/audit"},"auditFile":root.join(format!("journal-{version}")),
+        "sweepSeconds":1,"maximumDelaySeconds":10,
+        "retention":{"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400}
+    }).to_string()).unwrap();
+    (runtime, installation)
+}
+
+async fn host(paths: &(PathBuf, PathBuf), command: Operation) -> Result<Value> {
+    run(
+        Cli {
+            posture: Some("development".into()),
+            runtime: paths.0.clone(),
+            command,
+        },
+        &paths.1,
+    )
+    .await
+}
+
+fn plan(prior: &[PathBuf]) -> Operation {
+    Operation::Plan {
+        prior: prior.to_vec(),
+    }
+}
+
+fn apply(plan: &Value, prior: &[PathBuf]) -> Operation {
+    Operation::Apply {
+        prior: prior.to_vec(),
+        approved_plan: plan["planDigest"].as_str().unwrap().into(),
+        operator: "operator".into(),
+    }
+}
+
+fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
+    let site = Site::load(installation, declared(Some("development")).unwrap())?;
+    let runtime = Runtime::load(
+        runtime,
+        Some("development"),
+        site.providers(Arc::new(Standalone))?,
+    )?;
+    site.bind(&runtime, None)?;
+    Ok(runtime)
+}
+
+fn fixture() -> PathBuf {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("audit"), [b'a'; 32]).unwrap();
+    fs::write(root.join("hook"), [b'b'; 32]).unwrap();
+    fs::write(
+        root.join("jwks.json"),
+        include_bytes!(
+            "../../../../products/platform/examples/identity/keys/case-portal.jwks.json"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter: {actorKind: service, accessProfiles: {flow: [inspect]}}
+  address-notifier: {actorKind: service, accessProfiles: {partner: [notify]}}
+",
+    )
+    .unwrap();
+    root
+}
+
+fn change(input: &Path, pointer: &str, value: &str) -> PathBuf {
+    let mut doc: Value = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
+    *doc.pointer_mut(pointer).unwrap() = json!(value);
+    let path = input.with_file_name("changed.yaml");
+    fs::write(&path, doc.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn rebuilding_a_prior_plan_requires_current_grants_and_pins_the_route() {
+    let root = fixture();
+    let (runtime, installation) = deployment(&root, "1", false);
+    let original = load(&runtime, &installation).unwrap();
+    let revision = original.plan.package().binding_revision().unwrap();
+    for (field, value) in [
+        ("/providers/receiver/endpoint", "http://127.0.0.1:8810"),
+        ("/hooks/notify/projection/recordRef", "data.another"),
+    ] {
+        let changed = load(&runtime, &change(&installation, field, value)).unwrap();
+        assert_ne!(revision, changed.plan.package().binding_revision().unwrap());
+    }
+    let service = root.join("service.yaml");
+    let roles = fs::read_to_string(&service)
+        .unwrap()
+        .replace("[notify]", "[inspect]");
+    fs::write(service, roles).unwrap();
+    assert!(matches!(load(&runtime, &installation), Err(Error::Denied)));
+    fs::remove_dir_all(root).unwrap();
+}
+
+async fn activate_original(original: &(PathBuf, PathBuf)) -> (Database, Arc<Api>, Principal) {
+    host(original, Operation::Migrate).await.unwrap();
+    let first = host(original, plan(&[])).await.unwrap();
+    host(original, apply(&first, &[])).await.unwrap();
+    let runtime = load(&original.0, &original.1).unwrap();
+    let db = runtime.database(false).await.unwrap();
+    let api = runtime.api(db.clone(), vec![]).await.unwrap();
+    let user = Principal {
+        subject: "source".into(),
+        role: "source:residents".into(),
+        permissions: vec![Permission::Start, Permission::ReadOwn, Permission::Withdraw],
+    };
+    (db, api, user)
+}
+
+async fn admit(api: &Api, user: &Principal) -> uuid::Uuid {
+    api.flow
+        .admit(
+            user,
+            "notify",
+            "one",
+            json!({"eventId":"test:event","recordRef":"test:record"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run
+}
+
+async fn request_withdrawal(api: &Api, user: &Principal, run: uuid::Uuid) {
+    // Keep a pending withdrawal open until a worker can finish it.
+    let waiting = api
+        .flow
+        .command(
+            user,
+            run,
+            &Command {
+                action: Action::Withdraw,
+                command_id: uuid::Uuid::new_v4(),
+                expected_revision: api.flow.status(user, run).await.unwrap().revision,
+                reason_code: "requested".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting.state, "waiting");
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn open_runs_require_the_original_installation() {
+    let root = fixture();
+    let original = deployment(&root, "1", false);
+    let same = deployment(&root, "2", false);
+    let added = deployment(&root, "3", true);
+    let (db, api, user) = activate_original(&original).await;
+
+    // Stop admission after its package share lock but before it commits.
+    // Apply must wait for that admission, then recheck the newly visible run.
+    let raced = (
+        same.0.clone(),
+        change(
+            &same.1,
+            "/providers/receiver/endpoint",
+            "http://127.0.0.1:8810",
+        ),
+    );
+    let prior = std::slice::from_ref(&original.0);
+    let empty = host(&raced, plan(prior)).await.unwrap();
+    assert_eq!(empty["inventory"]["open"], json!([]));
+    // With no open runs the only difference is the approved set of prior revisions.
+    assert!(matches!(
+        host(&raced, apply(&empty, &[])).await,
+        Err(Error::Conflict)
+    ));
+    let mut session = db.protected_session().await.unwrap();
+    let gate = session.transaction().await.unwrap();
+    gate.batch_execute("LOCK TABLE flow_outbox IN SHARE MODE")
+        .await
+        .unwrap();
+    let race = async {
+        let admission = admit(&api, &user);
+        let activate = async {
+            let blocked = "SELECT EXISTS (SELECT 1 FROM pg_locks
+                WHERE relation='flow_outbox'::regclass AND NOT granted
+                AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))";
+            while !gate
+                .query_one(blocked, &[])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let release = async {
+                let fenced = "SELECT EXISTS (SELECT 1 FROM pg_locks a JOIN pg_locks r
+                    ON r.pid=ANY(pg_blocking_pids(a.pid))
+                    WHERE a.relation='flow_activations'::regclass AND a.mode='ExclusiveLock'
+                    AND a.granted AND r.relation='flow_outbox'::regclass AND NOT r.granted)";
+                while !gate.query_one(fenced, &[]).await.unwrap().get::<_, bool>(0) {
+                    sleep(Duration::from_millis(10)).await;
+                }
+                gate.commit().await.unwrap();
+            };
+            tokio::join!(host(&raced, apply(&empty, prior)), release).0
+        };
+        tokio::join!(admission, activate)
+    };
+    let (run, result) = timeout(Duration::from_secs(15), race).await.unwrap();
+    assert!(matches!(result, Err(Error::Incompatible)));
+    assert_eq!(
+        json!(db.inspect().await.unwrap().active),
+        empty["inventory"]["active"]
+    );
+
+    request_withdrawal(&api, &user, run).await;
+    assert_eq!(
+        host(&original, plan(&[])).await.unwrap()["inventory"]["incompatible"],
+        json!([])
+    );
+    let blocked = host(&added, plan(&[])).await.unwrap();
+    assert_eq!(blocked["inventory"]["open"], json!([run]));
+    assert_eq!(blocked["inventory"]["incompatible"], json!([run]));
+    assert_eq!(blocked["openRunConflict"], "prior-installation-mismatch");
+    assert!(matches!(
+        host(&added, apply(&blocked, &[])).await,
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        host(&added, plan(prior)).await,
+        Err(Error::Incompatible)
+    ));
+
+    for (field, value) in [
+        ("/providers/receiver/audience", "urn:another-office"),
+        ("/hooks/notify/source", "other-residents"),
+    ] {
+        let changed = (same.0.clone(), change(&same.1, field, value));
+        let report = host(&changed, plan(prior)).await.unwrap();
+        assert_eq!(report["inventory"]["incompatible"], json!([run]));
+        assert!(matches!(
+            host(&changed, apply(&report, prior)).await,
+            Err(Error::Conflict)
+        ));
+    }
+
+    // A version-only replacement can still recover the exact prior bytes.
+    let missing = host(&same, plan(&[])).await.unwrap();
+    assert_eq!(missing["inventory"]["incompatible"], json!([run]));
+    let compatible = host(&same, plan(prior)).await.unwrap();
+    assert_eq!(compatible["inventory"]["incompatible"], json!([]));
+    assert_eq!(
+        compatible["priorBindingRevisions"],
+        json!([api.flow.package().binding_revision().unwrap()])
+    );
+    assert!(matches!(
+        host(&same, apply(&compatible, &[])).await,
+        Err(Error::Conflict)
+    ));
+    // A grant removed from the candidate's service cannot be borrowed from v1.
+    let service = root.join("restricted.yaml");
+    let roles = fs::read_to_string(root.join("service.yaml")).unwrap();
+    fs::write(&service, roles.replace("[notify]", "[inspect]")).unwrap();
+    let restricted = (
+        change(&same.0, "/service", service.to_str().unwrap()),
+        same.1.clone(),
+    );
+    assert!(matches!(
+        host(&restricted, apply(&compatible, prior)).await,
+        Err(Error::Denied)
+    ));
+    host(&same, apply(&compatible, prior)).await.unwrap();
+    assert_eq!(
+        load(&original.0, &same.1).unwrap().plan.package().bytes,
+        api.flow.package().bytes
+    );
+    let redirect = change(
+        &same.1,
+        "/providers/receiver/endpoint",
+        "http://127.0.0.1:8810",
+    );
+    let redirected = load(&original.0, &redirect).unwrap();
+    assert!(matches!(
+        load(&same.0, &same.1)
+            .unwrap()
+            .api(db.clone(), vec![redirected.plan])
+            .await,
+        Err(Error::Incompatible)
+    ));
+    assert_eq!(
+        host(&added, plan(&[])).await.unwrap()["inventory"]["incompatible"],
+        json!([run])
+    );
+
+    let finish = async {
+        loop {
+            let status = api.flow.status(&user, run).await.unwrap();
+            if status.receipt.is_some() {
+                assert_eq!(status.version, "1");
+                assert_eq!(status.outcome.as_deref(), Some("withdrawn"));
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        result = host(&same, Operation::Serve { prior: vec![original.0] }) => panic!("prior worker exited: {result:?}"),
+        result = timeout(Duration::from_secs(30), finish) => result.unwrap(),
+    }
+    let closed = host(&added, plan(&[])).await.unwrap();
+    assert_eq!(closed["inventory"]["open"], json!([]));
+    host(&added, apply(&closed, &[])).await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+// A new version may change runtime inputs while keeping the installation.
+// Compare it with the same upgrade after changing just one installation field.
+async fn check_prior_reconstruction(field: &str, value: &str) {
+    let root = fixture();
+    let original = deployment(&root, "1", false);
+    let next = deployment(&root, "2", false);
+    let (db, api, user) = activate_original(&original).await;
+    let run = admit(&api, &user).await;
+    request_withdrawal(&api, &user, run).await;
+    let prior = api.flow.package();
+    let inputs = std::slice::from_ref(&original.0);
+    let control = host(&next, plan(inputs)).await.unwrap();
+    assert_eq!(control["inventory"]["incompatible"], json!([]));
+    let rebuild = |installation: &Path| load(&original.0, installation).unwrap().plan;
+    assert!(rebuild(&next.1).package() == prior);
+
+    let changed = (next.0, change(&next.1, field, value));
+    let rebuilt = rebuild(&changed.1);
+    assert!(rebuilt.package().bindings == prior.bindings);
+    assert_ne!(
+        rebuilt.package().binding_revision().unwrap(),
+        prior.binding_revision().unwrap()
+    );
+    let report = host(&changed, plan(inputs)).await.unwrap();
+    assert_eq!(report["inventory"]["open"], json!([run]));
+    assert_ne!(report["planDigest"], control["planDigest"]);
+    assert_eq!(report["inventory"]["incompatible"], json!([run]));
+    assert_eq!(report["openRunConflict"], "prior-installation-mismatch");
+    assert!(report["openRunRecovery"]
+        .as_str()
+        .unwrap()
+        .contains("--prior"));
+    assert!(matches!(
+        host(&changed, apply(&report, inputs)).await,
+        Err(Error::Conflict)
+    ));
+    assert_eq!(
+        json!(db.inspect().await.unwrap().active),
+        control["inventory"]["active"]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "run alone with a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn changed_endpoint_must_not_strand_a_prior_run() {
+    check_prior_reconstruction("/providers/receiver/endpoint", "http://127.0.0.1:8810").await;
+}
+
+#[tokio::test]
+#[ignore = "run alone with a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn changed_projection_must_not_strand_a_prior_run() {
+    check_prior_reconstruction("/hooks/notify/projection/recordRef", "data.another").await;
+}

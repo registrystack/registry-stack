@@ -56,9 +56,11 @@ A [service function](../../reference/glossary/#service-function) can compose pro
     products/evidence/README.md; products/render/README.md; products/documents/README.md;
     products/casework/README.md; products/messaging/README.md; products/scheduling/README.md. */}
 
-## Action plan limits and external logic
+<a id="action-plan-limits-and-external-logic"></a>
 
-- [Action Plans](../../configure/breg-actions/) run when invoked. They cannot read stored Records. Rhai Plans can use `today()` for the registry date when you set `project.timezone`. Immediate Actions can also use `evidence::resolve` for declared facts.
+## Limits on Action logic and external calls
+
+- [Action logic](../../configure/breg-actions/#action-logic) cannot read stored Records. Rhai scripts can use `today()` for the registry date when you set `project.timezone`. Immediate Actions can also use `evidence::resolve` for declared facts.
 - **External logic**: Registry Stack has no plugin mechanism for rules in external systems. Expose external systems via Adapter pack routes (facade writes appear as unserved in the effective contract) or call them from Coordinator via `external.get/v1` / `external.command/v1` (providers must deduplicate on `Idempotency-Key` because Coordinator never verifies external effects).
 - **Trusted context**: authority comes only from verified tokens, reviewed configuration, and product state, never caller-supplied field names ([Who can act](../../security/#who-can-act)).
 

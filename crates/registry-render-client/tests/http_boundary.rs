@@ -431,3 +431,35 @@ async fn pinned_render_binds_the_exact_package_version_and_sent_body() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn read_the_exact_activated_type_locale_and_package_without_rendering() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/owner/", listener.local_addr().unwrap());
+    let app = Router::new().route("/owner/v1/document-types", axum::routing::get(|headers: HeaderMap| async move {
+        assert_eq!(headers["authorization"], "Bearer canary-render-token");
+        ([("traceparent", format!("00-{TRACE}-1234567890abcdef-01"))],
+            axum::Json(json!({"documentTypes":[{"id":"letter","version":3,"labels":["fr","es"]}],"bundleHash":"a".repeat(64)})))
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = RenderClient::new_without_peer_policy(RenderClientConfig::new(base)).unwrap();
+    let token = BearerToken::new("canary-render-token").unwrap();
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let wrong = format!("sha256:{}", "b".repeat(64));
+    assert!(client
+        .check_document_type(&token, "letter", 3, "fr", &digest)
+        .await
+        .unwrap());
+    for (name, version, locale, pin) in [
+        ("notice", 3, "fr", &digest),
+        ("letter", 4, "fr", &digest),
+        ("letter", 3, "en", &digest),
+        ("letter", 3, "fr", &wrong),
+    ] {
+        assert!(!client
+            .check_document_type(&token, name, version, locale, pin)
+            .await
+            .unwrap());
+    }
+    task.abort();
+}

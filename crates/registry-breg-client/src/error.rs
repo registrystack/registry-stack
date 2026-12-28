@@ -168,6 +168,7 @@ pub enum BRegProblemCode {
     ActionEvidenceFailed,
     ActionGuardFailed,
     ActionHandlerFailed,
+    ActionReceiptAbsent,
     ActionRefused,
     AttachmentContentType,
     AttachmentDigestMismatch,
@@ -238,7 +239,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -246,6 +247,7 @@ impl BRegProblemCode {
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
         Self::ActionHandlerFailed,
+        Self::ActionReceiptAbsent,
         Self::ActionRefused,
         Self::AttachmentContentType,
         Self::AttachmentDigestMismatch,
@@ -325,6 +327,7 @@ impl BRegProblemCode {
             Self::ActionEvidenceFailed => "action.evidence-failed",
             Self::ActionGuardFailed => "action.guard-failed",
             Self::ActionHandlerFailed => "action.handler-failed",
+            Self::ActionReceiptAbsent => "action.receipt-absent",
             Self::ActionRefused => "action.refused",
             Self::AttachmentContentType => "attachment.content-type",
             Self::AttachmentDigestMismatch => "attachment.digest-mismatch",
@@ -436,6 +439,7 @@ impl BRegProblemCode {
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
             | Self::MembershipValidityOverlap
+            | Self::ActionReceiptAbsent
             | Self::MutationConflict
             | Self::MutationProposalRequired
             | Self::ProposalFormLimitReached
@@ -526,6 +530,7 @@ impl BRegProblemCode {
             Self::ActionHandlerFailed => "The action handler could not produce an accepted result.",
             // The published sentence for the code. A refusal carries its
             // package-declared label on the wire instead.
+            Self::ActionReceiptAbsent => "No receipt is currently held for the specified action request.",
             Self::ActionRefused => "The action was refused by a declared business rule.",
             Self::AttachmentContentType => {
                 "The file media type is not one the attachment slot accepts."

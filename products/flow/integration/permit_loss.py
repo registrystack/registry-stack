@@ -13,7 +13,7 @@ import psycopg
 
 from delivery import digest
 from permit_runs import check_issued, inspection, pending, review
-from permits import DAY, VENUE, counter_action
+from permits import DAY, VENUE, counter_action, read_application
 from receiver import wait_for
 from reviews import staff_queue
 from services import exchange, loopback
@@ -33,7 +33,7 @@ def assert_recovery(observations, permit):
 
 
 @contextmanager
-def lose_replies(service, *, review_ack=False):
+def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=None):
     """Change only delivery of responses to the worker. Keep owner reads direct."""
     owner = loopback(service.origins["casework" if review_ack else "breg"])
     creates = ("/v1/review-requests", "/v1/review-requests/timed")
@@ -58,6 +58,9 @@ def lose_replies(service, *, review_ack=False):
             raw = self.rfile.read(size)
             ignore = {"host", "connection", "content-length", "transfer-encoding"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
+            version = None
+            if review_delay and self.command == "POST" and path.path in creates:
+                version = review_delay.before(raw)
             connection = http.client.HTTPConnection(owner.hostname, owner.port, timeout=15)
             try:
                 connection.request(self.command, self.path, raw or None, headers)
@@ -65,12 +68,21 @@ def lose_replies(service, *, review_ack=False):
                 data = response.read()
             finally:
                 connection.close()
+            if version is not None:
+                review_delay.after(version, response.status)
+            if (cancellations is not None and self.command == "POST"
+                    and path.path.endswith("/cancel") and response.status == 200):
+                cancellations.append((path.path, self.headers.get("Idempotency-Key"),
+                                      json.loads(raw), json.loads(data)))
+                if len(cancellations) == 1:
+                    self.close_connection = True
+                    return
             if review_ack and path.path == "/v1/review-submissions/acceptance":
                 reply = json.loads(data) if response.status == 200 else {}
                 lookups.append((self.command, response.status, self.headers.get("Idempotency-Key"),
                                 self.headers.get("Registry-Review-Submission-Digest"), bool(raw),
                                 reply.get("accepted")))
-            if review_ack and self.command == "POST" and path.path in creates:
+            if review_ack and not review_delay and self.command == "POST" and path.path in creates:
                 # A create replay would hide an unsafe recovery path, even if
                 # the provider returned the first receipt for a duplicate.
                 value = json.loads(data) if response.status == 201 else {}
@@ -81,10 +93,12 @@ def lose_replies(service, *, review_ack=False):
             if self.command == "POST" and path.path == "/v1/actions/issue_permit" and response.status == 200:
                 seen.append(observed(self.headers.get("Idempotency-Key"), json.loads(raw), json.loads(data)))
                 if len(seen) <= 2:
-                    # Drop the invocation reply. Let the initial receipt read
-                    # time out at the worker while the owner's result is final.
-                    if len(seen) == 2:
-                        release.wait(timeout=30)
+                    # Lose the invocation and the first genuine receipt read.
+                    self.close_connection = True
+                    return
+                # Hold the subsequent lookup so the withdrawal sees an
+                # unresolved effect, even when the owner replies immediately.
+                if not release.wait(timeout=60):
                     self.close_connection = True
                     return
             self.send_response(response.status)
@@ -106,6 +120,8 @@ def lose_replies(service, *, review_ack=False):
             yield f"http://127.0.0.1:{server.server_port}", seen, (keys, lookups) if review_ack else release
         finally:
             release.set()
+            if review_delay:
+                review_delay.release.set()
             server.shutdown()
             thread.join(timeout=5)
 
@@ -113,12 +129,22 @@ def lose_replies(service, *, review_ack=False):
 def withdraw(host, admission):
     path = admission["statusLink"] + "/commands"
     headers = {"Authorization": "Bearer " + host.env["WITHDRAWER"]}
-    command = dict(action="withdraw", commandId=str(uuid.uuid4()), reasonCode="requested",
-                   expectedRevision=host.status(admission)["revision"])
-    exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
-    result = exchange(host.origin, path, headers, method="POST", body=command)[1]
-    assert result == exchange(host.origin, path, headers, method="POST", body=command)[1]
-    return result
+    # A pending owner lookup can advance the revision between status and
+    # withdrawal. Retry only a provably stale command, never an unknown reply.
+    for _ in range(10):
+        revision = host.status(admission)["revision"]
+        command = dict(action="withdraw", commandId=str(uuid.uuid4()), reasonCode="requested",
+                       expectedRevision=revision)
+        exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
+        code, result, _ = exchange(host.origin, path, headers, method="POST", body=command,
+                                   expected=(200, 409))
+        if code == 409:
+            assert result["code"] == "flow.request.conflict"
+            assert host.status(admission)["revision"] > revision
+            continue
+        assert result == exchange(host.origin, path, headers, method="POST", body=command)[1]
+        return result
+    raise AssertionError("withdrawal never acquired the current revision")
 
 
 def submit(service, host, committed_record, index):
@@ -146,7 +172,7 @@ def check_review_recovery(observations, result):
         assert accepted[field] == result[field]
 
 
-def exercise_review_loss(host, service, loss, committed_record, policy, *, timed):
+def exercise_review_loss(host, service, loss, committed_record, policy, *, timed, cancellations):
     staff_queue(service, "permits", "permit-office", ["staff"])
     _, seen, (keys, lookups) = loss
     record, reference, admission = submit(service, host, committed_record, 0)
@@ -163,6 +189,32 @@ def exercise_review_loss(host, service, loss, committed_record, policy, *, timed
     check_issued(rows, record, "higher", result, host.output(status)["permit"])
     print("One Casework creation, one recovered original approval and one matching permit")
 
+    # Withdraw only at the register after Casework has accepted the next review.
+    record, reference, admission = submit(service, host, committed_record, 1)
+    [task] = wait_for(lambda: pending(service), 90)
+    assert task["subject"]["id"] == record and task["subject"]["version"] == "2"
+    base = "/v1/review-requests/" + task["requestId"]
+    before = service.request("casework", base + "/acceptance", "permit-worker")[1]
+    wait_for(lambda: host.status(admission)["reason"] == "checking-review-outcome", 90)
+    receipt = counter_action(service, "withdraw_application", dict(applicationId=record), "withdraw")
+    assert receipt["revision"] == 3 and read_application(service, record)["status"] == "withdrawn"
+    final = host.completed(admission, "withdrawn", reference)
+    assert host.output(final) == {} and host.status(admission)["receipt"] == final["receipt"]
+    after = service.request("casework", base + "/acceptance", "permit-worker")[1]
+    for field in ("accepted", "createdAt", "dueAt", "recoveryDeadline"):
+        assert before.get(field) == after.get(field)
+    assert bool(after.get("dueAt")) == timed
+    result = service.request("casework", base + "/result", "permit-worker")[1]
+    check_review_recovery(seen[1:], result)
+    assert result["status"] == "cancelled" and not result.get("outcome")
+    assert len(cancellations) == 2 and cancellations[0] == cancellations[1]
+    path, key, command, response = cancellations[0]
+    assert path == base + "/cancel" and key and key.endswith(".withdrawn")
+    assert command == dict(subject=result["subject"], reason="withdrawn")
+    assert response == dict(outcome="cancelled", result=result)
+    assert not pending(service) and inspection(service) == rows
+    print("Register withdrawal closed the original review once after a lost cancellation reply")
+
 
 def exercise_loss(host, service, db, loss, committed_record, policy):
     staff_queue(service, "permits", "permit-office", ["staff"])
@@ -172,15 +224,26 @@ def exercise_loss(host, service, db, loss, committed_record, policy):
     [task] = wait_for(lambda: pending(service), 90)
     assert task["subject"]["id"] == record
     assert withdraw(host, first)["reason"] == "withdrawal-pending"
-    host.completed(first, "withdrawn", reference)
+    host.completed(first, "withdrawn", reference, terminal="cancelled")
     path = "/v1/review-requests/" + task["requestId"] + "/result"
     assert service.request("casework", path, "permit-worker")[1]["status"] == "cancelled"
     assert not inspection(service) and not pending(service) and not seen
     print("Withdrawal closed the active owner review before registration", flush=True)
 
     record, reference, second = submit(service, host, committed_record, 1)
+    endpoint = "/v1/actions/withdraw_application"
+    application = dict(applicationId=record)
+    conditions = service.request("breg", endpoint + "/target-conditions", "counter",
+                                 method="POST", body=dict(input=application))[1]
     result = review(service, host, second, record, "higher", None, policy)
-    wait_for(lambda: len(seen) == 2, 90)
+    wait_for(lambda: len(seen) >= 3, 90)
+    assert seen[0][0] is False and all(row[0] for row in seen[1:])
+    # The register has committed issuance, but Flow has neither reply yet.
+    command = dict(input=application, preconditions=conditions["preconditions"])
+    for _ in range(2):
+        service.request("breg", endpoint, "counter", method="POST", key="late-withdraw",
+                        body=command, expected=(412,))
+    assert read_application(service, record)["status"] == "issued"
     # The status API exposes uncertainty but not the internal retry phase.
     # Observe that exact race window on this fresh database, read-only.
     with psycopg.connect(db["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
@@ -190,7 +253,9 @@ def exercise_loss(host, service, db, loss, committed_record, policy):
             return connection.execute("SELECT phase FROM registry_flow.flow_effects WHERE run_id=%s AND kind='exclusive'",
                                       (second["run"],)).fetchone()
 
-        wait_for(lambda: phase() == ("retryable",), 20)
+        # A failed lookup grants no right to repeat the write. Only a
+        # verified negative receipt could make the phase retryable.
+        assert phase() == ("unknown",)
         response = withdraw(host, second)
         assert response["state"] != "cancelled" and response["reason"] != "withdrawal-pending"
         release.set()

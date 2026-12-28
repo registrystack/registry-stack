@@ -433,8 +433,10 @@ impl ReviewContext {
 
 /// The piece of a producer's work a request is for: one step of one procedure,
 /// asked in one round. Procedures that share a policy ask about the same
-/// subject without replacing each other's requests. A provider compares the
-/// parts and gives them no other meaning.
+/// subject without replacing each other's requests. On an unchanged version
+/// and digest, only a higher round can replace a request. To replace work on
+/// a different version, use an increasing, positive u64 revision in canonical
+/// decimal. Arrival time does not establish order. Recovery is unaffected.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -726,6 +728,16 @@ pub struct ReviewResult<S = ReviewResultStatus> {
 
 impl<S: Copy + Into<TimedReviewResultStatus>> ReviewResult<S> {
     pub fn check(&self) -> Result<(), ProtocolError> {
+        self.check_with_approval_form(None)
+    }
+
+    /// Structured approval is opt-in. The pin must be the configured form
+    /// policy, independently known to the consumer before reading a response.
+    /// The caller still checks the policy-specific schema and field grants.
+    pub fn check_with_approval_form(
+        &self,
+        form: Option<&PolicyBinding>,
+    ) -> Result<(), ProtocolError> {
         // A nil result identifier cannot anchor the unique stored result a
         // later reconciliation or duplicate feed entry correlates against.
         if self.result_id.is_nil() {
@@ -761,7 +773,9 @@ impl<S: Copy + Into<TimedReviewResultStatus>> ReviewResult<S> {
             {
                 Err(ProtocolError::TerminalPayload)
             }
-            Review(ReviewResultStatus::Approved) if self.result.is_some() => {
+            Review(ReviewResultStatus::Approved)
+                if self.result.is_some() && form != Some(&self.policy) =>
+            {
                 Err(ProtocolError::TerminalPayload)
             }
             Review(
@@ -1716,6 +1730,25 @@ mod tests {
         assert!(result.check().is_ok());
         result.result = Some(json!({"approved": true}));
         assert_eq!(result.check(), Err(ProtocolError::TerminalPayload));
+    }
+
+    #[test]
+    fn only_a_pinned_approval_form_accepts_a_structured_result() {
+        let mut result = decided_result(ReviewResultStatus::Approved, Some("granted"));
+        result.result = Some(json!({"amount":1500,"expires":"2028-07-14"}));
+        let pin = result.policy.clone();
+        let mut other = pin.clone();
+        other.digest = ContentDigest::for_bytes(b"other form");
+        assert!(result.check().is_err());
+        assert!(result.check_with_approval_form(Some(&other)).is_err());
+        result.check_with_approval_form(Some(&pin)).unwrap();
+        result.result = Some(json!(["wrong"]));
+        assert!(result.check_with_approval_form(Some(&pin)).is_err());
+        result.result = Some(json!({"secret":"x".repeat(MAXIMUM_RESULT_BYTES)}));
+        assert!(result.check_with_approval_form(Some(&pin)).is_err());
+        result.result = Some(json!({"amount":1500}));
+        result.status = ReviewResultStatus::Cancelled;
+        assert!(result.check_with_approval_form(Some(&pin)).is_err());
     }
 
     #[test]

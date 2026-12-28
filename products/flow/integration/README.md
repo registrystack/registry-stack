@@ -13,6 +13,7 @@ python3 smoke.py move
 python3 smoke.py submission
 python3 smoke.py certificate
 python3 smoke.py permits
+python3 smoke.py offices
 python3 smoke.py documents
 python3 smoke.py documents --reviews --delivery
 ```
@@ -55,6 +56,8 @@ python3 hosted.py submission
 python3 hosted.py move --replay
 python3 hosted.py submission --replay
 python3 hosted.py permits
+python3 hosted.py offices
+python3 hosted.py offices --review-recovery
 ```
 
 The default path configures the native URL hook to call Flow directly.
@@ -75,6 +78,19 @@ and public refusal reasons at 129 ASCII characters and 500 four-byte scalars.
 It reads each decision back as the producer and compares the register with
 the original approval IDs and the authorised Flow output. The status-only
 credential must not see the output.
+
+The offices exercise uses one register read and one Casework connection.
+It asks Public Places once and Fire twice with identical Fire policies,
+deadlines and answers. It checks the venue and date disclosure, the officer's
+combined display and the exact selected request, result and submission
+references. The worker must commit one permit for 240 people and stop before
+issuance for 500 when the approved capacity is 240.
+With `--review-recovery`, every Casework creation reply is lost. Each
+lookup must recover its own acceptance using the original key and digest.
+
+The harness separately sends the committed creation fields to Render and
+verifies the PDF text and the authorised download through Documents. These
+are direct owner probes. Neither product is a connection in this Flow package.
 
 ## Certificates
 
@@ -97,6 +113,12 @@ The checks require the exact 48-hour grant, authorised download, denial
 for another reader, revocation and exact text in the local SMS gateway.
 The refusal must leave the store unchanged. Rejection by the verifier must
 create neither a grant nor a message.
+
+Run `python3 hosted.py documents --review-recovery` to drop each successful
+Casework creation reply. Delivery, refusal and verifier rejection must each
+finish with one original task. The test compares the result, the bodyless
+lookup using the original key and digest, and the saved Flow receipt with
+the original Casework acceptance. Use the standard run above as the control.
 
 ## Permit recovery
 
@@ -155,6 +177,19 @@ key and digest, match that exact subject, policy and submission digest and
 issue one permit against the original result. Another creation attempt
 fails the check even if the owner deduplicates it. A host that remains
 uncertain cannot pass this exercise.
+
+The next submission is withdrawn through the register while the original
+review is pending. The exercise loses the first Casework cancellation reply.
+Recovery must confirm the same cancellation, preserve the original deadline
+and finish at the process end `withdrawn` without issuing a permit. This
+path uses the existing register read and producer grant. It does not submit
+a Flow operator command.
+
+Use the reviewed permit exports and process together. A withdrawal must be
+the next revision of the same submitted application, with unchanged facts
+and matching signed predecessor evidence. A gap or a mismatch needs
+investigation. The `--recovery` exercise also retries a stale register
+withdrawal while a committed permit receipt is in flight.
 
 Add `--delayed-wake` to the expiry command to check the other outcome.
 The officer releases the original task while Flow is stopped. A relief

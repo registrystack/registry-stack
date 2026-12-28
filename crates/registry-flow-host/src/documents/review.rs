@@ -61,6 +61,30 @@ impl Office {
         submission_digest(&self.producer_id, &self.source, request).map_err(|_| Error::Invalid)
     }
 
+    /// A lost create response may already correspond to an assigned task.
+    /// Only the original producer, key and submission can identify it.
+    pub(super) async fn lookup(
+        &self,
+        client: &CaseworkClient,
+        bearer: &BearerToken,
+        key: &str,
+        submission: &ReviewCreateRequest,
+    ) -> Result<Option<ReviewAcceptance>> {
+        let auth = CaseworkAuth::new(bearer, &self.profile);
+        let receipt = match client
+            .lookup_review_acceptance(auth, key, submission, &self.digest(submission)?)
+            .await
+        {
+            Ok(response) => response.value,
+            Err(CaseworkClientError::Problem {
+                status: 404 | 410, ..
+            }) => return Ok(None),
+            Err(error) => return Err(office_error(error)),
+        };
+        self.check(submission, &receipt)?;
+        Ok(Some(receipt))
+    }
+
     fn check_id(&self, submission: &ReviewCreateRequest, id: &ReviewRequestAccepted) -> Result<()> {
         require(
             !id.request_id.is_nil()
@@ -237,8 +261,8 @@ impl DocumentOwner {
         Ok(())
     }
 
-    /// The create route is a mutation. A lookup can use a locally journalled
-    /// owner ID, but must never use that route to guess a missing identity.
+    /// Only dispatch can create work. Lookup uses a journalled ID when
+    /// available, or recovers the original acceptance by submission.
     async fn admit(
         &self,
         mode: Mode,
@@ -276,6 +300,21 @@ impl DocumentOwner {
                 self.office.check_id(submission, &id)?;
                 journal.record(key, &binding, &id).await.map_err(failure)?;
                 id
+            }
+            None if mode == Mode::Lookup => {
+                let bearer = token(&self.office_token).await?;
+                let Some(receipt) = self
+                    .office
+                    .lookup(&self.casework, &bearer, key, submission)
+                    .await?
+                else {
+                    return Ok(Observation::Pending);
+                };
+                journal
+                    .record(key, &binding, &receipt.accepted)
+                    .await
+                    .map_err(failure)?;
+                return Ok(Observation::Accepted(acceptance(trace, &receipt)));
             }
             None => return Ok(Observation::Unknown),
         };

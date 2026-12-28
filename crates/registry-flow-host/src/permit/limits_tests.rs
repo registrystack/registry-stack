@@ -1,34 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
+#[path = "supersession_tests.rs"]
+mod supersession;
+
 fn office_owner() -> PermitOwner {
     let mut c = installation();
     c.policy.version = "2".into();
     c.read_profile = "permit_review_attendance".into();
     let mut owner = PermitOwner::install(c).unwrap();
     owner
-        .install_answers(
-            [
-                ("places", "public_places", vec!["site"]),
-                (
-                    "fire",
-                    "fire_safety",
-                    vec!["access", "capacity", "conditions"],
-                ),
-            ]
-            .into_iter()
-            .map(|(office, id, fields)| AnswerPin {
-                office: office.into(),
-                fields: fields.into_iter().map(String::from).collect(),
-                policy: PolicyBinding {
-                    id: id.into(),
-                    version: "1".into(),
-                    digest: ContentDigest::for_bytes(id.as_bytes()),
-                },
-                token: Arc::new(NoAuthority),
-            })
-            .collect(),
-        )
+        .install_answers(vec![answer_pin("public_places"), answer_pin("fire_safety")])
         .unwrap();
     owner
 }
@@ -169,12 +151,20 @@ fn both_declared_projections_bind_attendance_into_the_original_subject() {
     .is_err());
 }
 
-fn answered(owner: &PermitOwner, r: &mut Invocation, office: &str, policy: &str, values: Value) {
+fn answered(
+    owner: &PermitOwner,
+    r: &mut Invocation,
+    office: &str,
+    policy: &str,
+    step: &str,
+    days: i64,
+    values: Value,
+) {
     let mut q = r.clone();
-    q.step = format!("question_{office}");
+    q.step = step.into();
     q.operation = "offices.ask".into();
     q.operation_key = Uuid::new_v4().to_string();
-    q.deadline_seconds = Some(259200);
+    q.deadline_seconds = Some(days * 86400);
     let fields = &r.call["values"];
     q.call = json!({"step":q.step,"operation":q.operation,"office":office,"version":"1",
           "policy":policy,"values":{"subject":fields["subject"],"venue":fields["venue"],"day":fields["day"]}});
@@ -193,7 +183,7 @@ fn answered(owner: &PermitOwner, r: &mut Invocation, office: &str, policy: &str,
             submission_digest: body.digest(&owner.config).unwrap(),
         },
         created_at,
-        due_at: Some(created_at + chrono::TimeDelta::days(3)),
+        due_at: Some(created_at + chrono::TimeDelta::days(days)),
         recovery_deadline: "2027-02-28T10:16:00Z".parse().unwrap(),
         available_until: None,
     };
@@ -202,20 +192,26 @@ fn answered(owner: &PermitOwner, r: &mut Invocation, office: &str, policy: &str,
     result.status = ReviewResultStatus::Answered;
     result.outcome = Some("found".into());
     result.result = Some(values);
-    let Observation::Confirmed {
-        output, evidence, ..
-    } = round
-        .terminal_for(result, None, Some(owner.answer(&q).unwrap()))
-        .unwrap()
-    else {
-        panic!()
-    };
+    let (output, evidence) = confirm_answer(&round, owner.answer(&q).unwrap(), &result);
     r.protected["steps"][&q.step] = json!({"operation":q.operation,"evidence":evidence,
         "output":output,"acceptance":round.acceptance().unwrap()});
 }
 
-fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
+fn confirm_answer(round: &round::Round, pin: &AnswerPin, result: &ReviewResult) -> (Value, Value) {
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = round.terminal_for(result.clone(), None, Some(pin)).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(evidence["result"], json!(result));
+    (output, evidence)
+}
+
+fn review_request(owner: &PermitOwner, attendance: i64, read: &str, review: &str) -> Invocation {
     let mut r = admitted();
+    r.step = read.into();
+    r.call["step"] = json!(read);
     r.call["projection"] = json!("permit_review_current");
     let Observation::Confirmed {
         output, evidence, ..
@@ -223,19 +219,26 @@ fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
     else {
         panic!()
     };
-    r.protected = json!({"producer":r.protected["producer"],"steps":{"load":{"operation":"register.read","evidence":evidence,"output":output}},
+    r.protected = json!({"producer":r.protected["producer"],"steps":{(read):{"operation":"register.read","evidence":evidence,"output":output}},
         "initiator":output["initiator"]});
-    r.step = "assess".into();
+    r.step = review.into();
     r.operation = "offices.review".into();
     r.operation_key = Uuid::new_v4().to_string();
     r.call = json!({"step":r.step,"operation":r.operation,"version":"2","policy":"street_event","values":{
         "subject":output["application"],"day":output["day"],"venue":output["venue"],"band":"higher",
         "attendance":attendance,"site":"free","access":"clear","capacity":240,"conditions":"Keep the east exit open"}});
+    r
+}
+
+fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
+    let mut r = review_request(owner, attendance, "load", "assess");
     answered(
         owner,
         &mut r,
         "places",
         "public_places",
+        "question_places",
+        3,
         json!({"site":"free"}),
     );
     answered(
@@ -243,9 +246,71 @@ fn decision(owner: &PermitOwner, attendance: i64) -> Invocation {
         &mut r,
         "fire",
         "fire_safety",
+        "question_fire",
+        3,
         json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
     );
     r
+}
+
+#[tokio::test]
+async fn only_the_mapped_office_round_reaches_the_review_submission() {
+    let owner = office_owner();
+    let plan = plan::tests::hosted_offices();
+    let mut r = review_request(&owner, 240, "read", "review");
+    r.protected["process"] = json!("request");
+    r.protected["repeated"] = json!(["second"]);
+    answered(
+        &owner,
+        &mut r,
+        "places",
+        "public_places",
+        "places",
+        2,
+        json!({"site":"free"}),
+    );
+    for step in ["fire", "second"] {
+        answered(
+            &owner,
+            &mut r,
+            "fire",
+            "fire_safety",
+            step,
+            3,
+            json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
+        );
+    }
+    let select = |r: &Invocation| crate::selection::select(&plan, r);
+    let selected = select(&r).unwrap();
+    assert!(selected.protected["steps"].get("second").is_none());
+    owner.prepare(&selected).await.unwrap();
+    let body = json!(round(&owner, &selected).submission);
+    let fire = &body["context"]["snapshot"]["answers"]["fire_safety"];
+    for key in ["requestId", "resultId", "submissionDigest"] {
+        assert_eq!(
+            fire[key],
+            r.protected["steps"]["fire"]["evidence"]["result"][key]
+        );
+        assert_ne!(
+            fire[key],
+            r.protected["steps"]["second"]["evidence"]["result"][key]
+        );
+    }
+    r.protected["steps"]["fire"] = r.protected["steps"]["second"].clone();
+    // Even an identical answer with the right deadline belongs to its own step.
+    assert!(owner.prepare(&select(&r).unwrap()).await.is_err());
+    // A receipt with the wrong deadline fails before reaching the owner.
+    answered(
+        &owner,
+        &mut r,
+        "fire",
+        "fire_safety",
+        "second",
+        4,
+        json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
+    );
+    r.protected["steps"]["fire"] = r.protected["steps"]["second"].clone();
+    assert!(select(&r).is_err());
 }
 
 fn action(owner: &PermitOwner, attendance: i64) -> Invocation {
@@ -266,6 +331,79 @@ fn action(owner: &PermitOwner, attendance: i64) -> Invocation {
        "application":r.call["values"]["subject"],"approval":output["receipt"],"band":"higher",
        "site":"free","access":"clear","capacity":240,"conditions":"Keep the east exit open"}});
     r
+}
+
+#[tokio::test]
+async fn unable_keeps_optional_facts_in_evidence_only() {
+    let owner = office_owner();
+    let mut r = decision(&owner, 240);
+    let prior = &r.protected["steps"]["question_fire"];
+    let mut answer: action::Decision = serde_json::from_value(prior["evidence"].clone()).unwrap();
+    let pin = &owner.answers[&answer.result.policy.id];
+    answer.result.outcome = Some("unable".into());
+    let first = confirm_answer(&answer.round, pin, &answer.result);
+    assert_eq!(confirm_answer(&answer.round, pin, &answer.result), first);
+    let (output, evidence) = first;
+    assert_eq!(
+        output,
+        json!({"status":"unable","subject":prior["output"]["subject"]})
+    );
+    // Neither a stale positive projection nor the real output can satisfy the review.
+    r.protected["steps"]["question_fire"]["evidence"] = evidence;
+    assert!(owner.prepare(&r).await.is_err());
+    r.protected["steps"]["question_fire"]["output"] = output;
+    assert!(owner.prepare(&r).await.is_err());
+    answer.result.subject.id = Uuid::new_v4().to_string();
+    assert!(answer
+        .round
+        .terminal_for(answer.result, None, Some(pin))
+        .is_err());
+}
+
+#[tokio::test]
+async fn an_optional_public_reason_does_not_change_the_reviewed_facts() {
+    let owner = office_owner();
+    let mut r = decision(&owner, 240);
+    let original = json!(round(&owner, &r).submission);
+    let prior = &mut r.protected["steps"]["question_fire"];
+    let mut answer: action::Decision = serde_json::from_value(prior["evidence"].clone()).unwrap();
+    let pin = &owner.answers[&answer.result.policy.id];
+    answer.result.public_reason = Some("Checked on site".into());
+    let (output, evidence) = confirm_answer(&answer.round, pin, &answer.result);
+    assert_eq!(output, prior["output"]);
+    prior["evidence"] = evidence;
+    owner.prepare(&r).await.unwrap();
+    assert_eq!(json!(round(&owner, &r).submission), original);
+    answer.result.result = None;
+    assert!(answer
+        .round
+        .terminal_for(answer.result, None, Some(pin))
+        .is_err());
+    r.protected["steps"]["question_fire"]["evidence"]["result"]["publicReason"] = json!(" ");
+    assert!(owner.prepare(&r).await.is_err());
+}
+
+#[tokio::test]
+async fn the_answer_must_match_the_replayed_work_identity() {
+    let owner = office_owner();
+    let mut r = decision(&owner, 240);
+    r.protected["process"] = json!("request");
+    r.protected["repeated"] = json!(["question_fire"]);
+    assert!(owner.prepare(&r).await.is_err());
+    answered(
+        &owner,
+        &mut r,
+        "fire",
+        "fire_safety",
+        "question_fire",
+        3,
+        json!({"access":"clear","capacity":240,"conditions":"Keep the east exit open"}),
+    );
+    owner.prepare(&r).await.unwrap();
+    r.protected["process"] = json!("another");
+    assert!(owner.prepare(&r).await.is_err());
+    r.protected["repeated"] = json!([]);
+    assert!(owner.prepare(&r).await.is_err());
 }
 
 #[tokio::test]
@@ -325,6 +463,13 @@ fn the_exact_reviewed_limits_reach_registration_and_excess_attendance_never_issu
     for name in ["site", "access", "capacity", "conditions"] {
         assert_eq!(command.inputs[name], r.call["values"][name]);
     }
+    let mut explained = r.clone();
+    let answer = &mut explained.protected["steps"]["question_fire"]["evidence"]["result"];
+    answer["publicReason"] = json!("Checked on site");
+    let answer_id = answer["resultId"].clone();
+    assert_eq!(check(&explained).unwrap().inputs, command.inputs);
+    explained.call["values"]["approval"] = answer_id;
+    assert!(check(&explained).is_err());
     assert!(check(&action(&owner, 500)).is_err());
     let mut wrong = r.clone();
     wrong.call["values"]["conditions"] = json!("new");

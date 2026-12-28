@@ -20,6 +20,23 @@ proves a deadline ended the work. `ReviewResultResponse::Expired` means the
 evidence is gone. For a withdrawal use `cancel_timed_review_request` and
 check whether it won.
 
+For a signed approval policy, scope the producer client with
+`with_approval_form(binding)` using the independently installed ID, version
+and digest. Keep a plain client for ordinary approvals. A person holding a
+task can inspect a prior signature at this stage in `signed_form` on the
+verified task context. Sign the identical outcome, fields and ordered file
+references via `DecisionKind::ApproveForm`. Ordinary approvals still use
+`DecisionKind::Approve`.
+
+Use `attach_review_task_file_at`, `review_task_file_at` and
+`remove_review_task_file_at` with `Some(&ReviewFileSlot { field, index })`
+for a named upload. Indices start at zero. Legacy single files retain the
+same methods without the `_at` suffix. Wait for readiness and preserve the
+complete returned reference, including its content digest and version.
+The opening methods address that exact version. Result and task reads
+still require the caller's current authority. See the [signed form
+guide](../../products/casework/signed-forms.md) for multi-signer examples.
+
 Reviewer discovery accepts the optional `ReviewTaskOwnership::AssignedToMe`
 or `Unclaimed` filter. `supervisory_review_tasks` is a separate bounded view
 for current supervisors of served queues; its rows contain only task and
@@ -182,3 +199,15 @@ unknown capability must fail closed; package versions, function arity and
 silently ignored extra arguments do not prove support. Source-free release,
 revocation, accountability, requester history and delegated routes cannot use
 this credential.
+
+For an opted-in [office exchange](../../products/casework/office-exchanges.md),
+the current holder uses `request_followup`, `task_followups` and
+`open_supplement`. The original filing initiator uses `applicant_followups`,
+`attach_supplement` and `reply_followup`. Retain the original prompt when
+recovering a reply. An upload alone keeps the attachment private.
+
+The original producer calls `create_or_recover_successor` with the exact
+predecessor ID and result proof, an idempotency key and the expected new
+submission digest. Preserve the two linked bindings. For a timed successor
+read the deadline with `review_acceptance`. The original decision remains
+a historical fact. Its presence does not establish current authority.

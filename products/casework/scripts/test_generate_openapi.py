@@ -32,6 +32,17 @@ class PackageVersionTests(unittest.TestCase):
 
 
 class PublishedReleaseContractTests(unittest.TestCase):
+    def test_file_slot_and_read_version_are_explicit(self):
+        paths=json.loads(GEN.OUTPUT.read_text())["paths"]
+        file=paths["/v1/review-tasks/{taskId}/file"]
+        for verb in ["put", "get", "delete"]:
+            headers={item["name"] for item in file[verb]["parameters"]}
+            self.assertTrue({"Registry-Review-File-Field", "Registry-Review-File-Index"} <= headers)
+        for path in ["/v1/review-tasks/{taskId}/file/content", "/v1/review-tasks/{taskId}/context/file",
+                     "/v1/review-requests/{requestId}/result/file"]:
+            headers={item["name"] for item in paths[path]["get"]["parameters"]}
+            self.assertIn("Registry-Review-File-Version", headers)
+
     def test_timed_review_uses_owner_evidence_and_distinguishes_retention_loss(self):
         doc = json.loads(GEN.OUTPUT.read_text())
         paths = doc["paths"]
@@ -148,7 +159,7 @@ class PublishedReleaseContractTests(unittest.TestCase):
     def test_public_path_names_match_required_parameters(self):
         document = json.loads(GEN.OUTPUT.read_text())
         expected_names = {
-            "policyId", "requestId", "askId", "taskId", "grantId", "eventId",
+            "policyId", "requestId", "askId", "followupId", "taskId", "grantId", "eventId",
             "teamId", "absenceId", "holidayId", "holidayRevision",
         }
         actual_names = set()
@@ -227,7 +238,7 @@ class GeneratedContractTests(unittest.TestCase):
         context=self.schemas["InputReviewContext"]
         self.assertEqual({variant["properties"]["mode"]["const"] for variant in context["oneOf"]},{"submitted","current-source"})
         decisions=self.schemas["InputDecisionKind"]
-        self.assertEqual({variant["properties"]["type"]["const"] for variant in decisions["oneOf"]},{"approve","reject","changes-requested","answer"})
+        self.assertEqual({variant["properties"]["type"]["const"] for variant in decisions["oneOf"]},{"approve","approve-form","reject","changes-requested","answer"})
         for variant in decisions["oneOf"]:self.assertFalse(variant["additionalProperties"])
 
     def test_output_presence_and_input_omission_are_separate_contracts(self):
@@ -357,6 +368,27 @@ class GeneratedContractTests(unittest.TestCase):
             self.assertEqual(answer["headers"]["Content-Disposition"]["schema"],{"const":"attachment"})
         producer={item["name"] for item in self.document["paths"]["/v1/review-requests/{request_id}/result/file"]["get"]["parameters"]}
         self.assertNotIn(GEN.SOURCE_PROFILE,producer)
+
+    def test_supplement_and_successor_headers_and_envelopes(self):
+        base="/v1/review-requests/{request_id}"
+        upload=self.operation(base+"/follow-ups/{followup_id}/file", "put")
+        headers={item["name"]:item["required"] for item in upload["parameters"] if item["in"]=="header"}
+        self.assertTrue(headers["Registry-Content-Digest"])
+        self.assertNotIn("Registry-Review-File-Field", headers)
+        read=self.operation("/v1/review-tasks/{task_id}/follow-ups/{followup_id}/file", "get")
+        headers={item["name"]:item["required"] for item in read["parameters"] if item["in"]=="header"}
+        self.assertTrue(headers["Registry-Review-File-Version"])
+        correct=json.loads(GEN.OUTPUT.read_text())["paths"]["/v1/review-requests/{requestId}/successors"]["post"]
+        self.assertEqual(correct["requestBody"]["content"]["application/json"]["schema"], GEN.ref("ReviewCorrection"))
+        for status in ("200","201"):
+            response=correct["responses"][status]
+            self.assertTrue(response["headers"]["Registry-Review-Producer"]["required"])
+            self.assertEqual(response["content"]["application/json"]["schema"],GEN.ref("ReviewSuccessor"))
+        self.assertEqual(set(self.schemas["ReviewCorrection"]["required"]),{"previous","request"})
+        self.assertIn("x-registry-office",self.schemas["ReviewPolicyClosure"]["properties"]["displaySchema"].get("properties",{}))
+        # The closure stores a raw authored schema, including its omissions.
+        self.assertEqual(set(self.schemas["OfficeControls"]["required"]),{"procedure","step"})
+        self.assertNotIn("optional",self.schemas["FollowUpRule"]["required"])
 
     def test_all_routes_preserve_casework_native_problem_uris(self):
         for endpoint in GEN.ENDPOINTS:

@@ -82,6 +82,10 @@ pub const HEALTH_PATH: &str = "/health";
 pub const READY_PATH: &str = "/ready";
 /// The route that reserves and lists documents.
 pub const DOCUMENTS_PATH: &str = "/v1/documents";
+/// Read the result of a reservation under the original caller's key and body.
+pub const RESERVATION_RECEIPTS_PATH: &str = "/v1/document-reservation-receipts";
+/// Read an issuance under the original caller, document, key and body.
+pub const GRANT_RECEIPTS_PATH: &str = "/v1/documents/{documentId}/grant-receipts";
 /// The route that reads one document.
 pub const DOCUMENT_PATH: &str = "/v1/documents/{documentId}";
 /// The route that releases the content of one document version.

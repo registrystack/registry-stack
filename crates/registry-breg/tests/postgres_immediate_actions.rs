@@ -531,6 +531,10 @@ async fn receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure() {
     let missing = post(&lookup).await;
     assert_eq!(missing.status, StatusCode::CONFLICT, "{}", missing.body);
     assert_eq!(missing.body["code"], "mutation.conflict");
+    let explicit = json!({"observeReceipt": command});
+    let unseen = post(&explicit).await;
+    assert_eq!(unseen.status, StatusCode::CONFLICT);
+    assert_eq!(unseen.body["code"], "action.receipt-absent");
     assert_eq!(entity_count(&database, &registry, "person").await, 0);
     assert_eq!(immediate_action_receipt_count(&database).await, 0);
     let applied = post(&command).await;
@@ -538,6 +542,13 @@ async fn receipt_lookup_never_creates_a_first_write_and_rechecks_disclosure() {
     let held = post(&lookup).await;
     assert_eq!(held.status, StatusCode::OK, "{}", held.body);
     assert_eq!(held.body, applied.body);
+    assert_eq!(post(&explicit).await.body, applied.body);
+    let mut different = explicit.clone();
+    different["observeReceipt"]["input"]["legalName"] = json!("Other");
+    assert_eq!(
+        post(&different).await.body["code"],
+        "idempotency.key-reused"
+    );
     let mut changed = lookup.clone();
     changed["lookupReceipt"]["input"]["legalName"] = json!("Changed");
     let mismatch = post(&changed).await;

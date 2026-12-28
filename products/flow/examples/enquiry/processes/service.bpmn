@@ -1,0 +1,49 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:enquiry"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="enquiry" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <userTask id="inspect">
+      <extensionElements>
+        <flow:call ref="offices.ask" office="licensing" policy="premises_inspection" version="1">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="inspect_route" gatewayDirection="Diverging"/>
+    <endEvent id="inspect_unable"/>
+    <endEvent id="inspect_superseded"/>
+    <endEvent id="inspect_cancelled"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="path1" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="path2" sourceRef="read" targetRef="inspect"/>
+    <sequenceFlow id="path3" sourceRef="inspect" targetRef="inspect_route"/>
+    <sequenceFlow id="path4" sourceRef="inspect_route" targetRef="inspect_unable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path5" sourceRef="inspect_route" targetRef="inspect_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path6" sourceRef="inspect_route" targetRef="inspect_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path7" sourceRef="inspect_route" targetRef="done">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "answered"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

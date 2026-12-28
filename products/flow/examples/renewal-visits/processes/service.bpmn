@@ -1,0 +1,170 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:renewal_visits"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Filing"/>
+  <process id="renewal_visits" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.renewal_filed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read">
+      <extensionElements>
+        <flow:call ref="register.read" projection="renewal">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <userTask id="clearance">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="technical_clearance" version="1" office="licensing">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+          <flow:input name="currentExpiry" from="read.currentExpiry"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="clearance_route" gatewayDirection="Diverging"/>
+    <userTask id="verify">
+      <extensionElements>
+        <flow:call ref="offices.ask" office="licensing" policy="site_visit" version="1">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="verify_route" gatewayDirection="Diverging"/>
+    <boundaryEvent id="verify_timer" attachedToRef="verify"><timerEventDefinition><timeDuration>PT172800S</timeDuration></timerEventDefinition></boundaryEvent>
+    <userTask id="inspect">
+      <extensionElements>
+        <flow:call ref="offices.ask" office="licensing" policy="site_visit" version="1">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="inspect_route" gatewayDirection="Diverging"/>
+    <boundaryEvent id="inspect_timer" attachedToRef="inspect"><timerEventDefinition><timeDuration>PT259200S</timeDuration></timerEventDefinition></boundaryEvent>
+    <businessRuleTask id="eligibility">
+      <extensionElements>
+        <flow:decision ref="eligibility">
+          <flow:input name="firstFinding" from="verify.finding"/>
+          <flow:input name="finding" from="inspect.finding"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <exclusiveGateway id="eligible" gatewayDirection="Diverging"/>
+    <userTask id="decide">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="licence_renewal" version="1" office="licensing">
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="registrationNumber" from="read.registrationNumber"/>
+          <flow:input name="currentExpiry" from="read.currentExpiry"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+          <flow:input name="firstFinding" from="verify.finding"/>
+          <flow:input name="inspectedOn" from="inspect.inspectedOn"/>
+          <flow:input name="finding" from="inspect.finding"/>
+          <flow:input name="route" from="eligibility.route"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="review_route" gatewayDirection="Diverging"/>
+    <serviceTask id="renew">
+      <extensionElements>
+        <flow:call ref="register.action" action="renew_licence">
+          <flow:input name="licence" from="read.licence"/>
+          <flow:input name="subject" from="read.subject"/>
+          <flow:input name="approval" from="decide.receipt"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>
+          <flow:input name="firstFinding" from="verify.finding"/>
+          <flow:input name="inspectedOn" from="inspect.inspectedOn"/>
+          <flow:input name="finding" from="inspect.finding"/>
+          <flow:input name="route" from="eligibility.route"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="verify_unable"/>
+    <endEvent id="verify_superseded"/>
+    <endEvent id="verify_cancelled"/>
+    <endEvent id="verify_expired"/>
+    <endEvent id="inspect_unable"/>
+    <endEvent id="inspect_superseded"/>
+    <endEvent id="inspect_cancelled"/>
+    <endEvent id="inspect_expired"/>
+    <endEvent id="paused"/>
+    <endEvent id="review_rejected"/>
+    <endEvent id="review_superseded"/>
+    <endEvent id="review_cancelled"/>
+    <endEvent id="done"/>
+    <sequenceFlow id="path1" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="path2" sourceRef="read" targetRef="clearance"/>
+    <sequenceFlow id="check_preliminary" sourceRef="clearance" targetRef="clearance_route"/>
+    <sequenceFlow id="path3" sourceRef="verify" targetRef="verify_route"/>
+    <sequenceFlow id="path4" sourceRef="verify_route" targetRef="verify_unable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">verify.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path5" sourceRef="verify_route" targetRef="verify_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">verify.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path6" sourceRef="verify_route" targetRef="verify_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">verify.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path7" sourceRef="verify_timer" targetRef="verify_expired"/>
+    <sequenceFlow id="path8" sourceRef="verify_route" targetRef="inspect">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">verify.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path9" sourceRef="inspect" targetRef="inspect_route"/>
+    <sequenceFlow id="path10" sourceRef="inspect_route" targetRef="inspect_unable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path11" sourceRef="inspect_route" targetRef="inspect_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path12" sourceRef="inspect_route" targetRef="inspect_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path13" sourceRef="inspect_timer" targetRef="inspect_expired"/>
+    <sequenceFlow id="path14" sourceRef="inspect_route" targetRef="eligibility">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path15" sourceRef="eligibility" targetRef="eligible"/>
+    <sequenceFlow id="path16" sourceRef="eligible" targetRef="paused">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">eligibility.route = "hold"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path17" sourceRef="eligible" targetRef="decide">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">eligibility.route = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path18" sourceRef="decide" targetRef="review_route"/>
+    <sequenceFlow id="path19" sourceRef="review_route" targetRef="review_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path20" sourceRef="review_route" targetRef="review_superseded">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path21" sourceRef="review_route" targetRef="review_cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path22" sourceRef="review_route" targetRef="renew">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path23" sourceRef="renew" targetRef="done"/>
+    <sequenceFlow id="preliminary_approved" sourceRef="clearance_route" targetRef="verify">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">clearance.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="declined"/>
+    <sequenceFlow id="preliminary_rejected" sourceRef="clearance_route" targetRef="declined">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">clearance.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="aborted"/>
+    <sequenceFlow id="preliminary_cancelled" sourceRef="clearance_route" targetRef="aborted">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">clearance.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="outdated"/>
+    <sequenceFlow id="preliminary_superseded" sourceRef="clearance_route" targetRef="outdated">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">clearance.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

@@ -672,6 +672,17 @@ pub struct BRegProposalTarget {
     pub title: Option<String>,
 }
 
+/// Positive match against the original owner. The digest identifies a
+/// public declaration. No owner identifiers or private hashes are exposed.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VerifiedOwner {
+    version: u8,
+    digest: String,
+    target_revision: u64,
+}
+
 /// A Proposal is independently versioned and never decoded as a Record subtype.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
@@ -699,6 +710,8 @@ pub struct BRegProposal {
     created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_submitted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified_owner: Option<VerifiedOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effect_digest: Option<String>,
     links: BTreeMap<String, BRegProposalLink>,
@@ -808,6 +821,10 @@ impl BRegProposal {
                 .is_some_and(|party| !canonical_proposal_id(party))
             || self.submission_version == 0
             || self.revision == 0
+            || self.verified_owner.as_ref().is_some_and(|p| p.version!=1 || !digest(&p.digest)
+                || p.target_revision==0 || self.state!=BRegProposalState::Submitted ||
+                self.submitted_action_revision.is_some() || self.acting_for.is_some() || self.party_role.is_some()
+                || self.first_submitted_at.is_none())
             || self.state == BRegProposalState::Submitted && self.effect_digest.is_none()
             || self.state == BRegProposalState::Draft && self.effect_digest.is_some()
             || self.state == BRegProposalState::Applied
@@ -1086,6 +1103,13 @@ impl BRegProposal {
     /// Rebase keep it. A Proposal never submitted carries none.
     pub fn first_submitted_at(&self) -> Option<&str> {
         self.first_submitted_at.as_deref()
+    }
+    /// Owner verification rule digest and frozen target revision. Available
+    /// only for a matching, direct human filing under an opted-in Get grant.
+    pub fn verified_owner(&self) -> Option<(&str, u64)> {
+        self.verified_owner
+            .as_ref()
+            .map(|proof| (proof.digest.as_str(), proof.target_revision))
     }
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
@@ -2284,10 +2308,64 @@ impl BaseRegistryClient {
             return Err(refusal());
         }
         let current = proposal.links.get("self").ok_or_else(refusal)?;
+        let result = self
+            .retained_submission(
+                &current.access_profile,
+                &proposal.action_id,
+                &proposal.id,
+                version,
+            )
+            .await?;
+        let submission = &result.value;
+        if submission.acting_for != proposal.acting_for
+            || version == proposal.submission_version
+                && proposal
+                    .effect_digest
+                    .as_ref()
+                    .is_some_and(|digest| digest != &submission.effect_digest)
+        {
+            return Err(refusal());
+        }
+        Ok(result)
+    }
+
+    /// Read exactly one retained submission using this client's advertised
+    /// Get permission, without fetching the current Proposal, a collection
+    /// or a related Record. This entry point cannot act for another party.
+    pub async fn read_proposal_submission_by_id(
+        &self,
+        binding: &BRegProposalGetBinding,
+        action: &str,
+        id: &str,
+        version: u32,
+    ) -> Result<BRegComplete<BRegProposalSubmission>, BaseRegistryClientError> {
+        if binding.source != self.source_binding()
+            || !canonical_proposal_id(id)
+            || !identifier(action)
+            || version == 0
+        {
+            return Err(refusal());
+        }
+        let result = self
+            .retained_submission(&binding.profile, action, id, version)
+            .await?;
+        if result.value.acting_for.is_some() {
+            return Err(refusal());
+        }
+        Ok(result)
+    }
+
+    async fn retained_submission(
+        &self,
+        profile: &str,
+        action: &str,
+        id: &str,
+        version: u32,
+    ) -> Result<BRegComplete<BRegProposalSubmission>, BaseRegistryClientError> {
         let link = BRegProposalLink {
             method: "GET".to_owned(),
-            path: format!("/v1/proposals/{}/submissions/{version}", proposal.id),
-            access_profile: current.access_profile.clone(),
+            path: format!("/v1/proposals/{id}/submissions/{version}"),
+            access_profile: profile.to_owned(),
             operation: "get".to_owned(),
             if_match: None,
             availability: None,
@@ -2296,18 +2374,10 @@ impl BaseRegistryClient {
         let submission: BRegProposalSubmission =
             response::decode(response.value.as_bytes(), response::retained_submission)
                 .map_err(|_| refusal())?;
-        if submission.id != proposal.id
-            || submission.action_id != proposal.action_id
-            || submission.acting_for != proposal.acting_for
+        if submission.id != id
+            || submission.action_id != action
             || submission.submission_version != version
             || !digest(&submission.effect_digest)
-            // A submission's frozen effects never change, so the current one
-            // must name the digest the Proposal discloses.
-            || version == proposal.submission_version
-                && proposal
-                    .effect_digest
-                    .as_ref()
-                    .is_some_and(|digest| digest != &submission.effect_digest)
             || submission
                 .review
                 .as_ref()
@@ -3072,6 +3142,32 @@ mod tests {
     const ID: &str = "00000000-0000-4000-8000-000000000001";
 
     #[test]
+    fn owner_binding_requires_a_submitted_direct_proposal_and_a_positive_target_revision() {
+        let raw = json!({"id":ID,"actionId":"enquire","actionRevision":REVISION,
+            "submissionVersion":1,"revision":2,"state":"submitted","turn":"official",
+            "effectDigest":REVISION,"links":{},"firstSubmittedAt":"2026-04-04T00:00:00Z",
+            "verifiedOwner":{"version":1,"digest":REVISION,"targetRevision":3}});
+        let parse =
+            |value: &Value| BRegProposal::from_response(&serde_json::to_vec(value).unwrap());
+        let parsed = parse(&raw).unwrap();
+        assert_eq!(parsed.verified_owner(), Some((REVISION, 3)));
+        for (path, bad) in [
+            ("/verifiedOwner/version", json!(2)),
+            ("/verifiedOwner/targetRevision", json!(0)),
+            ("/verifiedOwner/digest", json!("invalid")),
+            ("/state", json!("cancelled")),
+            ("/firstSubmittedAt", Value::Null),
+        ] {
+            let mut value = raw.clone();
+            *value.pointer_mut(path).unwrap() = bad;
+            assert!(parse(&value).is_err());
+        }
+        let mut value = raw;
+        value["actingFor"] = json!(ID);
+        assert!(parse(&value).is_err());
+    }
+
+    #[test]
     fn http_projections_keep_the_party_a_proposal_recorded() {
         let party = "00000000-0000-4000-8000-0000000000a1";
         let digest = format!("sha256:{}", "b".repeat(64));
@@ -3258,6 +3354,53 @@ mod tests {
                 }
             ));
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn retained_submission_by_id_needs_no_current_get_and_checks_version() {
+        let reply = json!({"id":ID,"actionId":"renew","submissionVersion":1,"current":false,
+            "effectDigest":REVISION,"review":null,"application":null});
+        let (client, returned, server) = proposal_response_client(reply).await;
+        let mut grant = BRegProposalGetBinding {
+            source: client.source_binding(),
+            profile: "reader".into(),
+            path: "/v1/proposals/{proposal_id}".into(),
+        };
+        let result = client
+            .read_proposal_submission_by_id(&grant, "renew", ID, 1)
+            .await
+            .unwrap();
+        assert_eq!(result.value.submission_version, 1);
+        assert!(result.metadata.response_bytes().unwrap() > 0);
+        assert!(client
+            .read_proposal_submission_by_id(&grant, "renew", ID, 0)
+            .await
+            .is_err());
+        assert!(client
+            .read_proposal_submission_by_id(&grant, "renew", ID, 2)
+            .await
+            .is_err());
+        assert!(client
+            .read_proposal_submission_by_id(&grant, "other", ID, 1)
+            .await
+            .is_err());
+        returned.lock().unwrap()["actingFor"] = json!(ID);
+        assert!(client
+            .read_proposal_submission_by_id(&grant, "renew", ID, 1)
+            .await
+            .is_err());
+        returned
+            .lock()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("actingFor");
+        grant.source = "elsewhere".to_owned();
+        assert!(client
+            .read_proposal_submission_by_id(&grant, "renew", ID, 1)
+            .await
+            .is_err());
         server.abort();
     }
 

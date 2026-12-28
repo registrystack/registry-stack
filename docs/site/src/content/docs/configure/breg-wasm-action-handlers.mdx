@@ -1,6 +1,6 @@
 ---
 title: Replace WASM handlers before upgrading Base Registry Engine
-description: Replace WebAssembly Action Plans and hooks, settle pending deliveries and activate a package the new Base Registry Engine tools can read.
+description: Replace WebAssembly Action logic and hooks, settle pending deliveries and activate a package the new Base Registry Engine tools can read.
 status: current
 owner: registry-docs
 source_repos:
@@ -29,9 +29,9 @@ Leaving the block in place causes `config.removed-key` at `/wasmExecution`.
 
 Change the authored project and any affected modules. Keep the original sealed package intact.
 
-- **Immediate Actions.** Use a [fixed Plan or a scripted Rhai Plan](../breg-actions/#plans-rhai-limits-and-evidence).
-  For a scripted Plan, set `runtime: rhai` in `actionPlans`, point `source` at a `.rhai` file and implement `fn plan(ctx)` with `entrypoint: plan` and `abi: registry.action-plan/v1`.
-  [Test the Plan](../breg-journeys/#test-a-scripted-action-plan) against the same inputs and compare both effects and refusals.
+- **Immediate Actions.** Use [fixed changes or a Rhai script](../breg-actions/#action-logic).
+  For a script, set `runtime: rhai` in `actionPlans`, point `source` at a `.rhai` file and implement `fn plan(ctx)` with `entrypoint: plan` and `abi: registry.action-plan/v1`.
+  [Test Action logic](../breg-journeys/#test-a-scripted-action-plan) against the same inputs and compare both effects and refusals.
 - **Record and Proposal hooks.** Check `recordTypes`, `extendRecordTypes` and each Action's `execution.proposal.hooks`.
   For a local handler, change `type` to `rhai`, replace `module` with `script` pointing to the new file and implement `fn handle(ctx)` with `abi: registry.hook-handler/v1`.
   To send events outside BReg, review what the receiver may see and [bind a URL destination](../../operate/breg-webhooks/).

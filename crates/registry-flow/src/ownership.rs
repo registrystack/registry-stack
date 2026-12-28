@@ -13,7 +13,32 @@ pub(crate) async fn reserve(
     plan: &InstalledPlan,
     closed: bool,
 ) -> Result<()> {
+    claims(tx, id, plan, closed, true).await
+}
+
+async fn claims(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    plan: &InstalledPlan,
+    closed: bool,
+    events: bool,
+) -> Result<()> {
     let mut scopes = BTreeMap::<&str, BTreeSet<String>>::new();
+    if events {
+        let mut unique = BTreeSet::new();
+        for (trigger, source, event) in plan.subscriptions()? {
+            if !unique.insert((source, event)) {
+                return Err(Error::Conflict);
+            }
+            let known = scopes.entry(trigger).or_default();
+            for row in tx.query("SELECT DISTINCT admission_scope FROM flow_event_scopes WHERE source=$1 AND event_name=$2",&[&source,&event]).await? {
+                known.insert(row.get(0));
+            }
+            if known.len() > 1 {
+                return Err(Error::Conflict);
+            }
+        }
+    }
     for claim in plan.exclusive_targets() {
         let known = scopes.entry(&claim.trigger).or_default();
         for row in tx
@@ -30,6 +55,16 @@ pub(crate) async fn reserve(
         // explicit reconciliation of their receipts before activation.
         if known.len() > 1 {
             return Err(Error::Conflict);
+        }
+    }
+    if events {
+        for (trigger, source, event) in plan.subscriptions()? {
+            let scope = scopes[trigger].first().map_or(trigger, String::as_str);
+            tx.execute(
+                "INSERT INTO flow_event_scopes VALUES ($1,$2,$3,$4,$5)",
+                &[&id, &trigger, &source, &event, &scope],
+            )
+            .await?;
         }
     }
     for claim in plan.exclusive_targets() {
@@ -50,6 +85,14 @@ pub(crate) async fn reserve(
 }
 
 pub(crate) async fn backfill(tx: &Transaction<'_>) -> Result<()> {
+    backfill_scopes(tx, false).await
+}
+
+pub(crate) async fn backfill_events(tx: &Transaction<'_>) -> Result<()> {
+    backfill_scopes(tx, true).await
+}
+
+async fn backfill_scopes(tx: &Transaction<'_>, events: bool) -> Result<()> {
     // Upgrade from the one-subscriber ledger without discarding prior
     // admission keys. Refuse missing or inconsistent deployment bytes.
     for row in tx
@@ -71,13 +114,23 @@ pub(crate) async fn backfill(tx: &Transaction<'_>) -> Result<()> {
         if package.binding_revision()? != row.get::<_, String>("binding_revision") {
             return Err(Error::Incompatible);
         }
-        reserve(
-            tx,
-            row.get("activation_id"),
-            &InstalledPlan::restore(&package)?,
-            row.get("closed"),
-        )
-        .await?;
+        let plan = InstalledPlan::restore(&package)?;
+        let id: Uuid = row.get("activation_id");
+        if events {
+            // Preserve each previous subscriber exactly, even when two
+            // historic subscribers would make a future rename ambiguous.
+            for (trigger, source, event) in plan.subscriptions()? {
+                tx.execute(
+                    "INSERT INTO flow_event_scopes VALUES ($1,$2,$3,$4,
+                   COALESCE((SELECT DISTINCT admission_scope FROM flow_exclusive_targets
+                     WHERE activation_id=$1 AND trigger_id=$2),$2))",
+                    &[&id, &trigger, &source, &event],
+                )
+                .await?;
+            }
+        } else {
+            claims(tx, id, &plan, row.get("closed"), false).await?;
+        }
     }
     Ok(())
 }
@@ -117,6 +170,30 @@ pub(crate) async fn read(
             || scopes
                 .insert(claim.trigger, scope.clone())
                 .is_some_and(|old| old != scope)
+        {
+            return Err(Error::Incompatible);
+        }
+    }
+    let subscriptions = plan.subscriptions()?;
+    let events = db
+        .client()
+        .await?
+        .query(
+            "SELECT * FROM flow_event_scopes WHERE activation_id=$1",
+            &[&id],
+        )
+        .await?;
+    if events.len() != subscriptions.len() {
+        return Err(Error::Incompatible);
+    }
+    for event in events {
+        let trigger: &str = event.get("trigger_id");
+        let scope: String = event.get("admission_scope");
+        if !subscriptions.contains(&(trigger, event.get("source"), event.get("event_name")))
+            || scope.is_empty()
+            || scopes
+                .insert(trigger.to_owned(), scope.clone())
+                .is_some_and(|s| s != scope)
         {
             return Err(Error::Incompatible);
         }

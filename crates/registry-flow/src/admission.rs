@@ -90,9 +90,10 @@ impl Producer {
         match self {
             Self::Machine { caller } => {
                 target["caller"] = serde_json::to_value(caller)?;
-                if ["application", "name", "recipient", "contact"]
-                    .iter()
-                    .all(|k| input.get(k).is_some())
+                if target.get("roles").is_none()
+                    && ["application", "name", "recipient", "contact"]
+                        .iter()
+                        .all(|k| input.get(k).is_some())
                 {
                     let start: DocumentStart = serde_json::from_value(input.clone())?;
                     target["start"] = serde_json::to_value(start)?;

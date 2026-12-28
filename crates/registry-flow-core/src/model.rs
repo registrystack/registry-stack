@@ -33,6 +33,9 @@ pub(crate) const CALL_SETTINGS: &[&str] = &[
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowProject {
+    /// Omit for the original scalar capability set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_version: Option<BoundedU32<2, 2>>,
     pub project: ProjectIdentity,
     pub processes: BTreeMap<LocalId, ProcessFile>,
     #[serde(default)]
@@ -86,6 +89,9 @@ pub struct Service {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowProvider {
+    /// Omit for the original scalar capability set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_version: Option<BoundedU32<2, 2>>,
     pub provider: String,
     pub version: String,
     #[serde(default)]
@@ -128,6 +134,8 @@ impl Activity {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Operation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::export::Native>,
     pub activity: Activity,
     pub recipient: LocalId,
     pub purpose: LocalId,
@@ -164,6 +172,9 @@ pub struct Operation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
+    /// Only a data input can opt in to a proposed value. Never authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
     pub group: LocalId,
     pub field: String,
     /// The named provider output must be confirmed as this exact code on every route.
@@ -248,6 +259,16 @@ pub enum Type {
     Date,
     Instant,
     Reference,
+    Collection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Resource {
+    pub source: String,
+    pub kind: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -267,6 +288,16 @@ pub enum Basis {
 pub struct Field {
     #[serde(rename = "type")]
     pub kind: Type,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<Resource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Fields>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_items: Option<BoundedU32<1, 10000>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_bytes: Option<BoundedU32<2, 1048576>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -378,6 +409,9 @@ pub struct Call {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    /// Omit for the original scalar capability set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability_version: Option<BoundedU32<2, 2>>,
     pub profile: &'static str,
     pub project: ProjectIdentity,
     pub processes: Index<Process>,
@@ -392,6 +426,8 @@ pub struct Plan {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Process {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<crate::Work>,
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub definition: ProcessFile,
@@ -412,6 +448,15 @@ pub struct Step {
     pub reference: String,
     pub settings: Settings,
     pub inputs: Index<Mapping>,
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    pub sources: Index<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<crate::local::Local>,
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    pub local_outputs: Fields,
+    /// Producer occurrences computed by the checker, never provided as call data.
+    #[serde(skip)]
+    pub roles: Index<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     pub outgoing: Vec<String>,
@@ -429,11 +474,59 @@ pub struct Step {
 }
 
 impl Step {
+    pub(crate) fn sources(&self) -> impl Iterator<Item = &str> {
+        self.inputs
+            .values()
+            .filter_map(Mapping::source)
+            .chain(self.initiator.as_deref())
+            .chain(self.evidence_sources.iter().map(String::as_str))
+    }
+
     /// Qualified fields satisfying the selected operation's prerequisites,
     /// in declaration order. The host must verify the corresponding owner
     /// receipts in protected state. These names never enter the call payload.
     pub fn evidence_sources(&self) -> &[String] {
         &self.evidence_sources
+    }
+}
+
+impl Process {
+    /// Return the original field after zero or more one-to-one projections.
+    /// Filters, aggregates, decisions and iterations remain distinct producers.
+    pub fn direct_source<'a>(&'a self, mut path: &'a str) -> Option<&'a str> {
+        for _ in 0..=self.steps.len() {
+            let (id, key) = path.split_once('.')?;
+            let step = self.steps.get(id)?;
+            let Some(crate::local::Local::Prepare(ops)) = &step.local else {
+                return Some(path);
+            };
+            let Some(crate::local::Transform::Project(input)) = ops.get(key) else {
+                return Some(path);
+            };
+            path = step.inputs.get(input)?.source()?;
+        }
+        None
+    }
+
+    /// External producers selected by this checked call, including the inputs
+    /// of its prerequisites and decisions. Control flow alone conveys no data.
+    pub fn receipt_sources(&self, id: &str) -> Option<BTreeMap<&str, &Step>> {
+        let mut pending = vec![self.steps.get(id)?];
+        let mut seen = std::collections::BTreeSet::new();
+        let mut sources = BTreeMap::new();
+        while let Some(step) = pending.pop() {
+            for source in step.sources() {
+                let (name, _) = source.split_once('.')?;
+                if seen.insert(name) {
+                    let producer = self.steps.get(name)?;
+                    if matches!(producer.kind, Kind::Service | Kind::User) {
+                        sources.insert(name, producer);
+                    }
+                    pending.push(producer);
+                }
+            }
+        }
+        Some(sources)
     }
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Copy)]
@@ -445,6 +538,7 @@ pub enum Kind {
     User,
     Service,
     Decide,
+    Local,
     Split,
     Merge,
     End,

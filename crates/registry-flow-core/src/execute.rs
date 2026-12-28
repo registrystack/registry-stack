@@ -148,6 +148,15 @@ impl Plan {
             let fields =
                 match step.kind {
                     Kind::Request | Kind::Event => Some(input),
+                    Kind::Local => {
+                        let values = crate::local::execute(self, step, &observed, &mut result)?;
+                        for (key, value) in values {
+                            let name = format!("{current}.{key}");
+                            result.values.insert(name.clone(), value.clone());
+                            observed.insert(name, value);
+                        }
+                        None
+                    }
                     Kind::Decide => {
                         let decision = &self.decisions[&step.reference];
                         let inputs = project(step, &observed, None)?;

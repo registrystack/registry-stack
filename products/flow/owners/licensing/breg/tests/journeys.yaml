@@ -1,0 +1,20 @@
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+- id: empty-licences
+  steps:
+  - id: list
+    actor: inspector
+    recordType: licence
+    accessProfile: licensing_inspector
+    claims:
+      principal: licensing-inspector
+      actorKind: human
+      scopes:
+      - registry:licensing:inspect
+    request:
+      type: list
+    expect:
+      outcome: success
+      status: 200
+      count: 0

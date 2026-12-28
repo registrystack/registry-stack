@@ -72,6 +72,7 @@ For example, the Document Store uses `v1alpha2` for [projects](../../operate/doc
 
 - **Products and services**: Registry Scheduling, Registry Messaging, Registry Render (client packages held out of releases), Registry Document Store (Beta from `v0.57.0`), `registry-session` (binary from `v0.51.0`, image from `v0.52.0`, including its `PlatformSessionRuntimeConfig` runtime file, `PlatformSessionRouteInventory` route inventory, and check routes), `breg-mcp`, `breg-review`, and `evidence-oid4vci`.
   - Registry Adapter: the `adapter` facade, `adapterctl` CLI, `adapter-job` ingestion-job host, optional payment host, their HTTP contracts, and the Adapter configuration and contract formats (project, profile, pack, mapping, preview expectations, fixture, runtime, effective contract, ingestion job and job runtime, and payment connection, provider pack, and provider fixture files).
+  - Registry Flow installation, runtime, project, provider, example and command report formats.
   - `registry-mcp`, the source-built configurable MCP gateway over explicit product and Adapter bindings, including its `PlatformMcpRuntimeConfig` runtime file and routes.
   - `evidence-oid4vp`, the wallet-facing OpenID4VP verifier beside Registry Evidence, including its configuration, routes, problem codes, and command-line flags.
 - **SDK and authoring**: `scheduling`, `messaging`, `render`, `record`, and `auth` SDK namespaces, plus `service.yaml`, `dev.yaml`, and `dev-journeys.yaml`, together with the hosted function formats: `access-report.json` (`RStackAccessReport`), `function-caller.yaml` (`RStackFunctionCaller`), and deployment function `connections.yaml` (`PlatformConnectionsConfig`) with its `PlatformConnectionsCheckReport` check report.
@@ -97,6 +98,7 @@ Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#
     platform/connections-check-report, platform/mcp-runtime, platform/session-runtime,
     platform/session-route-inventory, evidence/oid4vp-runtime, breg/odrl-coverage,
     coordinator/dependencies, coordinator/pack, coordinator/service,
+    flow/installation, flow/runtime, flow/project, flow/provider, flow/example, flow/report,
     adapter/project, adapter/payments and adapter/job-runtime;
     crates/registry-mcp/README.md, PlatformMcpRuntimeConfig;
     products/evidence/generated/registry-evidence-oid4vp.openapi.json;

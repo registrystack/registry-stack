@@ -64,6 +64,20 @@ This page states Document Store's trust boundaries, operator obligations (1 to 1
     crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer;
     crates/registry-platform-hooks/src/delivery/store.rs after_finished. */}
 
+### Recover a lost reservation or grant
+
+Send the original body and `Idempotency-Key` to `POST /v1/document-reservation-receipts`
+or `POST /v1/documents/{documentId}/grant-receipts`. The Store checks current
+authority for the original operation and audits the lookup. It returns the
+current resource state if the caller, operation, key and request digest match.
+A revoked grant stays revoked. An `absent` response means no receipt had
+committed when the Store checked. An earlier request can still arrive, so
+keep the same body and key if you need to repeat the operation.
+
+{/* Evidence: crates/registry-documents/src/service.rs, reservation_receipt and reserve_inner;
+    crates/registry-documents/src/service/grants.rs, grant_receipt and issue_inner;
+    crates/registry-documents/tests/postgres_documents.rs, receipt_reads_never_reserve_or_grant_and_recheck_authority_and_body. */}
+
 ### Operator routes (`/v1/operator`)
 
 Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-72` for dead-lettered verification jobs, erasure jobs, and hook deliveries:

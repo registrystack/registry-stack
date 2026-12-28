@@ -320,7 +320,7 @@ fn layout(diagram: Node<'_, '_>, p: &Process) -> Checked<()> {
     Ok(())
 }
 
-fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
+pub(crate) fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     shape(n, &["name", "from", "value"], &[])?;
     let name = attr(n, "name")?;
     let map = match (n.attribute("from"), n.attribute("value")) {
@@ -342,6 +342,9 @@ fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
 
 fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     let ext = one(n, "extensionElements")?;
+    if step.kind == Kind::Local {
+        return crate::local::parse(ext, step);
+    }
     if step.kind == Kind::End {
         shape(ext, &[], &["output"])?;
         for child in children(ext) {
@@ -368,7 +371,7 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
             shape(
                 op,
                 &[&["ref"][..], crate::model::CALL_SETTINGS].concat(),
-                &["input"],
+                &["input", "source"],
             )?;
         }
     }
@@ -388,7 +391,19 @@ fn extension(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
         step.settings.insert(a.name().into(), a.value().into());
     }
     for input in children(op) {
-        mapping(input, step)?;
+        if input.tag_name().name() == "source" {
+            shape(input, &["role", "step"], &[])?;
+            let role = attr(input, "role")?;
+            let producer = attr(input, "step")?;
+            if !local(role)
+                || !local(producer)
+                || step.sources.insert(role.into(), producer.into()).is_some()
+            {
+                return Err(reject(input));
+            }
+        } else {
+            mapping(input, step)?;
+        }
     }
     Ok(())
 }
@@ -464,6 +479,7 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
         &[
             "startEvent",
             "serviceTask",
+            "task",
             "businessRuleTask",
             "userTask",
             "exclusiveGateway",
@@ -476,6 +492,7 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
         return Err(reject(body));
     }
     let mut p = Process {
+        work: None,
         id: id(body)?,
         definition: decl.clone(),
         start: String::new(),
@@ -557,6 +574,7 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
                     &["extensionElements", "incoming", "outgoing"],
                 )?;
                 match name {
+                    "task" => Kind::Local,
                     "serviceTask" => Kind::Service,
                     "businessRuleTask" => Kind::Decide,
                     "userTask" => Kind::User,
@@ -578,6 +596,10 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
             initiator: None,
             eligible_inputs: Index::new(),
             evidence_sources: Vec::new(),
+            sources: Index::new(),
+            roles: Index::new(),
+            local: None,
+            local_outputs: Index::new(),
             exit_codes: Index::new(),
         };
         if !matches!(kind, Kind::Merge | Kind::Split | Kind::Timer)

@@ -60,6 +60,8 @@ fn valid_settings(settings: &crate::Settings) -> bool {
 
 fn valid_origin(o: &Origin, depth: usize) -> bool {
     if depth > 16
+        || o.basis
+            .is_some_and(|b| b != Basis::Proposed || o.provider.is_none() || o.code.is_some())
         || !field_name(&o.field)
         || o.code.is_some() && o.provider.is_none()
         || !valid_settings(&o.settings)
@@ -97,7 +99,21 @@ fn valid_origin(o: &Origin, depth: usize) -> bool {
     }
 }
 
-fn valid_answer(op: &Operation) -> bool {
+fn valid_answer(op: &Operation, versioned: bool) -> bool {
+    if versioned {
+        // The owner projection binds the exact result codes and disclosure.
+        return op.correlates.iter().any(|(out, input)| {
+            op.origins.contains_key(input)
+                && op
+                    .inputs
+                    .get(input)
+                    .is_some_and(|f| f.kind == Type::Reference && f.basis == Basis::Confirmed)
+                && op
+                    .outputs
+                    .get(out)
+                    .is_some_and(|f| f.kind == Type::Reference && !f.optional)
+        }) && op.outputs.values().all(|f| f.basis == Basis::Confirmed);
+    }
     let reference =
         |field: &Field| field.kind == Type::Reference && !field.optional && field.on.is_empty();
     op.inputs.get("subject").is_some_and(reference)
@@ -114,13 +130,21 @@ fn valid_answer(op: &Operation) -> bool {
         })
         && op.outputs.get("status").is_some_and(|status| {
             status.codes.iter().any(|v| v.as_str() == "answered")
-                && status
-                    .codes
-                    .iter()
-                    .all(|v| matches!(v.as_str(), "answered" | "unable" | "superseded"))
+                && status.codes.iter().all(|v| {
+                    matches!(
+                        v.as_str(),
+                        "answered" | "unable" | "superseded" | "withdrawn"
+                    )
+                })
         })
 }
 
+fn extended(f: &Field) -> bool {
+    f.kind == Type::Collection || f.resource.is_some()
+}
+fn extended_origin(o: &Origin) -> bool {
+    o.basis.is_some() || o.inputs.values().any(extended_origin)
+}
 pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     if !selection(&provider.version)
         || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
@@ -131,6 +155,10 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         if !local(name)
             || !selection(&t.version)
             || !valid_fields(&t.fields)
+            || t.fields.values().any(|f| {
+                f.kind == Type::Collection && f.identity.is_none()
+                    || extended(f) && provider.capability_version.is_none()
+            })
             || t.fields
                 .values()
                 .any(|f| !f.on.is_empty() || f.basis == Basis::Unclassified)
@@ -146,6 +174,22 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         for op in ops {
             let r = &op.recovery;
             let read = op.activity == Activity::ReadRecord;
+            if provider.capability_version.is_some()
+                && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
+                    || op.exclusive_key.as_ref().is_some_and(|k| {
+                        op.inputs.get(k).is_none_or(|f| {
+                            f.optional
+                                || f.constant
+                                || matches!(f.basis, Basis::Proposed | Basis::Derived)
+                                || matches!(f.kind, Type::Collection | Type::Boolean)
+                        }) || op
+                            .origins
+                            .get(k)
+                            .is_none_or(|o| o.decision.is_some() || o.basis.is_some())
+                    }))
+            {
+                return Err(origin_error(name));
+            }
             if (read != (r.method == Method::Read))
                 || (!read && r.protection == Protection::None && r.maximum_attempts.get() > 1)
                 || r.window_seconds > r.evidence_seconds
@@ -170,7 +214,25 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     "Refresh the provider export and check the consuming mappings.",
                 ));
             }
-            if !valid_settings(&op.settings)
+            if provider.capability_version.is_none()
+                && (op.native.is_some()
+                    || op.inputs.values().chain(op.outputs.values()).any(extended)
+                    || op
+                        .origins
+                        .values()
+                        .chain(&op.requires)
+                        .chain(&op.initiator)
+                        .any(extended_origin))
+                || op
+                    .requires
+                    .iter()
+                    .chain(&op.initiator)
+                    .any(|o| o.basis.is_some())
+                || op
+                    .outputs
+                    .values()
+                    .any(|f| f.kind == Type::Collection && f.identity.is_none())
+                || !valid_settings(&op.settings)
                 || !op
                     .origins
                     .values()
@@ -184,7 +246,9 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     op.outputs
                         .get(out)
                         .zip(op.inputs.get(input))
-                        .is_none_or(|(a, b)| a.kind != b.kind || a.optional || b.optional)
+                        .is_none_or(|(a, b)| {
+                            a.kind != b.kind || a.resource != b.resource || a.optional || b.optional
+                        })
                 })
                 || op.requires.len() > 16
                 || !selections.insert(&op.settings)
@@ -208,7 +272,8 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     !op.enforces_expiry || times.is_empty() || times.len() > 128
                 })
                 || op.initiator.is_some() && !op.activity.human()
-                || op.activity == Activity::AskAnOffice && !valid_answer(op)
+                || op.activity == Activity::AskAnOffice
+                    && !valid_answer(op, provider.capability_version.is_some())
                 || op.inputs.values().any(|f| !f.on.is_empty())
                 || op.origins.keys().any(|key| !op.inputs.contains_key(key))
                 || op.outputs.get("status").is_none_or(|f| {
@@ -236,6 +301,7 @@ struct CheckedCall<'a> {
     fields: &'a Fields,
     initiator: Option<String>,
     evidence: Vec<String>,
+    roles: Index<String>,
 }
 
 impl Plan {
@@ -394,6 +460,7 @@ impl Plan {
         at: &str,
     ) -> Checked<()> {
         let error = || origin_error(at);
+        let actual = p.direct_source(actual).ok_or_else(error)?;
         let (id, field) = actual.split_once('.').ok_or_else(error)?;
         let producer = p.steps.get(id).ok_or_else(error)?;
         let matches = match (
@@ -437,9 +504,10 @@ impl Plan {
                                 .get(alias)
                                 .is_some_and(|c| &c.provider == provider)
                             && self.operation(producer).is_some_and(|o| {
-                                o.outputs
-                                    .get(field)
-                                    .is_some_and(|f| f.basis != Basis::Proposed)
+                                o.outputs.get(field).is_some_and(|f| {
+                                    (f.basis == Basis::Proposed)
+                                        == (required.basis == Some(Basis::Proposed))
+                                })
                             })
                     })
             }
@@ -528,6 +596,16 @@ impl Plan {
             ));
         }
         let mut groups = Index::new();
+        if !step.sources.is_empty()
+            && (self.capability_version.is_none()
+                || self.contracts[alias].capability_version.is_none()
+                || step
+                    .sources
+                    .keys()
+                    .any(|r| !op.requires.iter().any(|o| o.group.as_str() == r)))
+        {
+            return Err(origin_error(id));
+        }
         for (k, f) in &op.inputs {
             let at = format!("{id}.{k}");
             let constraint = op.origins.get(k);
@@ -538,6 +616,26 @@ impl Plan {
                         self.origin(p, fields, &mut groups, required, source, &at)?
                     }
                     let from = available(fields, source).ok_or_else(|| invalid(&at))?;
+                    if self.capability_version.is_some()
+                        && op.exclusive_key.as_ref() == Some(k)
+                        && (from.basis != Basis::Confirmed || from.optional)
+                    {
+                        return Err(origin_error(&at));
+                    }
+                    if from.basis == Basis::Proposed
+                        && self.contracts[alias].capability_version.is_some()
+                        && (f.basis != Basis::Proposed
+                            || !constraint.is_some_and(|o| {
+                                o.basis == Some(Basis::Proposed)
+                                    && op.requires.iter().any(|proof| {
+                                        proof.group == o.group
+                                            && proof.provider == o.provider
+                                            && proof.operation == o.operation
+                                    })
+                            }))
+                    {
+                        return Err(origin_error(&at));
+                    }
                     if !f.accepts_type(from) {
                         return Err(invalid(&at));
                     }
@@ -551,10 +649,18 @@ impl Plan {
         }
         // Prerequisites constrain order and provenance without adding a field
         // to the recipient disclosure (for example an active document grant).
+        let mut answer_roles = Index::new();
         for required in &op.requires {
             let at = format!("{id}.{}", required.group);
             let mut candidates = fields.keys().filter_map(|source| {
-                if source.split_once('.')?.1 != required.field {
+                let (producer, field) = source.split_once('.')?;
+                if step
+                    .sources
+                    .get(required.group.as_str())
+                    .is_some_and(|id| id != producer)
+                    || p.steps.get(producer)?.kind == Kind::Local
+                    || field != required.field
+                {
                     return None;
                 }
                 let field = available(fields, source)?;
@@ -568,6 +674,19 @@ impl Plan {
             });
             let chosen = candidates.next().ok_or_else(|| origin_error(&at))?;
             if candidates.next().is_some() {
+                return Err(origin_error(&at));
+            }
+            // Several fields of a finding can share a role. A separate
+            // required finding needs its own completed question, regardless
+            // of identical policy names, returned fields or status codes.
+            let producer = &chosen[required.group.as_str()];
+            if self
+                .operation(&p.steps[producer])
+                .is_some_and(|source| source.activity == Activity::AskAnOffice)
+                && answer_roles
+                    .insert(producer.clone(), &required.group)
+                    .is_some_and(|role| role != &required.group)
+            {
                 return Err(origin_error(&at));
             }
             groups = chosen;
@@ -593,7 +712,21 @@ impl Plan {
             .iter()
             .map(|o| format!("{}.{}", groups[o.group.as_str()], o.field))
             .collect();
+        let mut roles = Index::new();
+        for o in op
+            .requires
+            .iter()
+            .chain(op.origins.values())
+            .chain(&op.initiator)
+        {
+            if let Some(step) = groups.get(o.group.as_str()) {
+                roles
+                    .entry(o.group.to_string())
+                    .or_insert_with(|| format!("{step}.{}", o.field));
+            }
+        }
         Ok(CheckedCall {
+            roles,
             fields: &op.outputs,
             initiator,
             evidence,
@@ -601,10 +734,14 @@ impl Plan {
     }
 
     fn check_decision(&self, step: &Step, fields: &Fields) -> Checked<Fields> {
-        let d = self
-            .decisions
-            .get(&step.reference)
-            .ok_or_else(|| missing(&step.id))?;
+        let d = self.decisions.get(&step.reference).ok_or_else(|| {
+            problem(
+                "decision.unknown",
+                &step.id,
+                &format!("No declared decision named {}.", step.reference),
+                "Check the decision ID in the process and the decisions list in flow.yaml.",
+            )
+        })?;
         let mut inputs = Fields::new();
         for (name, ty) in &d.inputs {
             let fail = || invalid(&format!("{}.{name}", step.id));
@@ -720,6 +857,8 @@ impl Plan {
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
         let mut eligibility_budget = 16_384;
+        let mut costs = Index::<crate::Work>::new();
+        let mut peak = crate::Work::default();
         while let Some((id, mut state)) = queue.pop_front() {
             let step = &p.steps[&id];
             if !seen.insert(id.clone()) {
@@ -739,13 +878,17 @@ impl Plan {
             }
             let mut hidden = None;
             let mut evidence = Vec::new();
+            let mut roles = Index::new();
             let outputs = match step.kind {
                 Kind::Event | Kind::Request => p.input.clone(),
+                Kind::Local if self.capability_version.is_none() => return Err(missing(&id)),
+                Kind::Local => crate::local::check(self, p, step, &state)?,
                 Kind::Decide => self.check_decision(step, &state)?,
                 Kind::Service | Kind::User => {
                     let checked = self.check_call(p, step, &state)?;
                     hidden = checked.initiator;
                     evidence = checked.evidence;
+                    roles = checked.roles;
                     let fields = checked.fields;
                     if let Some(timer) = p.timers.get(&id) {
                         queue.push_back((timer.id.clone(), state.clone()));
@@ -779,7 +922,26 @@ impl Plan {
                 }
                 _ => Fields::new(),
             };
+            if self.capability_version.is_some() {
+                let mut cost = costs.remove(&id).unwrap_or_default();
+                cost.charge(step, &state, &outputs)?;
+                peak.merge(cost);
+                if let Some(timer) = p.timers.get(&id) {
+                    costs.entry(timer.id.clone()).or_default().merge(cost);
+                }
+                for edge in &step.outgoing {
+                    costs
+                        .entry(p.routes[edge].target.clone())
+                        .or_default()
+                        .merge(cost);
+                }
+            }
             let eligible_inputs = self.eligible(p, step, &state, &mut eligibility_budget)?;
+            let local_outputs = if step.kind == Kind::Local {
+                outputs.clone()
+            } else {
+                Fields::new()
+            };
             for (name, f) in outputs {
                 state.insert(format!("{id}.{name}"), f);
             }
@@ -808,6 +970,8 @@ impl Plan {
                 queue.push_back((route.target.clone(), next));
             }
             let step = p.steps.get_mut(&id).unwrap();
+            step.roles = roles;
+            step.local_outputs = local_outputs;
             step.initiator = hidden;
             step.eligible_inputs = eligible_inputs;
             step.evidence_sources = evidence;
@@ -816,6 +980,9 @@ impl Plan {
                 .map(|(edge, (_, codes))| (edge, codes))
                 .collect();
         }
+        if peak != crate::Work::default() {
+            p.work = Some(peak);
+        }
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));
         }
@@ -823,7 +990,7 @@ impl Plan {
     }
 }
 
-fn available<'f>(state: &'f Fields, key: &str) -> Option<&'f Field> {
+pub(crate) fn available<'f>(state: &'f Fields, key: &str) -> Option<&'f Field> {
     let field = state.get(key)?;
     if !field.on.is_empty() {
         let status = state.get(&format!("{}.status", key.split_once('.')?.0))?;

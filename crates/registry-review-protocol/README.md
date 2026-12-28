@@ -38,6 +38,22 @@ the principal claim name, and that claim's value. A provider uses the claim
 name only to verify its configured identity agreement. It never reads another
 claim from the producer's token.
 
+An ordinary approval has no result data. Only a policy that defines a
+signed approval form may return an approved object. Check such a result with
+`check_with_approval_form(Some(&pin))` or, for elapsed intervals,
+`check_for_with_approval_form(&accepted, Some(&pin))`. The pin is a trusted
+`PolicyBinding` installed independently of the response. A different ID,
+version or digest never enables that object. The receiver must still check
+every selected property against the installed policy and proposed effect.
+The payload-free approval checks remain the default.
+
+For named work, keep `work.procedure` and `work.step` stable across filings.
+Use a higher `work.round` for another request on the same unchanged filing.
+Casework orders different revisions as canonical positive integer strings
+in the unsigned 64-bit range. It rejects ambiguous replacements. Keep the
+original submission and key to recover identical work after a lost reply.
+Omitting `work` keeps the legacy contract.
+
 On a resubmission, the optional `changedInputs` names the inputs whose values
 differ from the version the provider received before: at most 256 distinct
 names, never values. An empty list says no input changed. A producer that

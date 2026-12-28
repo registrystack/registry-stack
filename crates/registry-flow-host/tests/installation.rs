@@ -233,3 +233,33 @@ fn permit_publication_has_only_operator_bound_selectors_and_requires_revision_re
     let valid = report("permit_review_attendance, permit_readback").unwrap();
     assert!(valid.get("publication").is_none());
 }
+
+#[test]
+fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
+    let mut document = install();
+    document["capabilityVersion"] = json!(2);
+    let mut export: Value = serde_json::from_slice(PARTNER).unwrap();
+    export["capabilityVersion"] = json!(2);
+    let variant = json!({"settings":{}, "notification":{}});
+    let parse = |export: &Value, choices: Value| {
+        let mut document = document.clone();
+        let data = serde_json::to_vec(export).unwrap();
+        document["providers"]["receiver"]["expectedDigest"] = json!(sha256_uri(&data));
+        document["providers"]["receiver"]["operations"]["notify"]["variants"] = choices;
+        let config: Installation = serde_json::from_value(document).unwrap();
+        config.binding("receiver.notify", &data)
+    };
+    assert!(parse(&export, json!([variant])).is_err());
+    export["operations"]["notify"][0]["outputs"]["status"]["codes"] = json!(["acknowledged"]);
+    assert!(parse(&export, json!([variant])).is_ok());
+    for variants in [
+        json!([]),
+        json!([variant, variant]),
+        json!([{"settings":{}}]),
+        json!([{"settings":{"version":"2"},"notification":{}}]),
+    ] {
+        assert!(parse(&export, variants).is_err());
+    }
+    export["operations"]["notify"][0]["inputs"]["extra"] = json!({"type":"reference"});
+    assert!(parse(&export, json!([variant])).is_err());
+}

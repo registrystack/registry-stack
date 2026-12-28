@@ -547,6 +547,15 @@ fn immediate_action_metadata_and_operation_filter_selected_profile() {
             "operation": "patch"
         }])
     );
+    // The auditor cannot verify the other committed effects.
+    assert!(metadata.get("immediateBinding").is_none());
+    let registrar=super::public_action_metadata_entry(action,registry.entities(),Some("contact-registrar"));
+    assert_eq!(
+        registrar["immediateBinding"],
+        json!({
+            "version":1,"receiptLookup":true,"targets":{"household":"householdId"},"approvalDigest":null
+        })
+    );
     assert_eq!(metadata["inputMode"], "fixed");
     assert!(metadata["maximumInputStringBytes"].is_null());
     assert!(metadata["inputs"]
@@ -2917,32 +2926,38 @@ const WITH_ACTING_FOR_403: &[crate::problem::ProblemCode] = &[
     crate::problem::ProblemCode::ProfileNotAuthorized,
 ];
 const BASE_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionReceiptAbsent,
     crate::problem::ProblemCode::IdempotencyConflict,
     crate::problem::ProblemCode::MutationConflict,
 ];
 const WITH_ACTING_FOR_CREATE_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionReceiptAbsent,
     crate::problem::ProblemCode::ActingForTargetOutsideParty,
     crate::problem::ProblemCode::IdempotencyConflict,
     crate::problem::ProblemCode::MutationConflict,
 ];
 const WITH_ACTING_FOR_PATCH_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionReceiptAbsent,
     crate::problem::ProblemCode::ActingForTargetOutsideParty,
     crate::problem::ProblemCode::ActingForTransferRefused,
     crate::problem::ProblemCode::IdempotencyConflict,
     crate::problem::ProblemCode::MutationConflict,
 ];
 const WITH_VALIDITY_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionReceiptAbsent,
     crate::problem::ProblemCode::IdempotencyConflict,
     crate::problem::ProblemCode::MembershipValidityOverlap,
     crate::problem::ProblemCode::MutationConflict,
 ];
 const WITH_ACTING_FOR_CREATE_VALIDITY_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionReceiptAbsent,
     crate::problem::ProblemCode::ActingForTargetOutsideParty,
     crate::problem::ProblemCode::IdempotencyConflict,
     crate::problem::ProblemCode::MembershipValidityOverlap,
     crate::problem::ProblemCode::MutationConflict,
 ];
 const WITH_ACTING_FOR_PATCH_VALIDITY_409: &[crate::problem::ProblemCode] = &[
+    crate::problem::ProblemCode::ActionReceiptAbsent,
     crate::problem::ProblemCode::ActingForTargetOutsideParty,
     crate::problem::ProblemCode::ActingForTransferRefused,
     crate::problem::ProblemCode::IdempotencyConflict,

@@ -1,3 +1,4 @@
+mod office;
 use crate::error::ProblemSource;
 use crate::PeerPolicy;
 use crate::TimedReviewResultResponse;
@@ -112,7 +113,37 @@ impl<R> From<ProducerReviewResultResponse<R>> for ReviewResultResponse<R> {
     }
 }
 
+fn select_file(
+    request: RequestBuilder,
+    slot: Option<&crate::ReviewFileSlot>,
+) -> Result<RequestBuilder, CaseworkClientError> {
+    let Some(slot) = slot else {
+        return Ok(request);
+    };
+    if !registry_casework_core::valid_slot_name(slot.field.as_str()) {
+        return Err(CaseworkClientError::invalid_request(
+            "the file selector is invalid",
+        ));
+    }
+    Ok(request
+        .header(
+            registry_casework_core::FILE_FIELD_HEADER,
+            slot.field.as_str(),
+        )
+        .header(
+            registry_casework_core::FILE_INDEX_HEADER,
+            slot.index.get().to_string(),
+        ))
+}
+
 impl CaseworkClient {
+    /// Permit approval results only under an independently installed form pin.
+    #[must_use]
+    pub fn with_approval_form(mut self, policy: crate::PolicyBinding) -> Self {
+        self.review = self.review.with_approval_form(policy);
+        self
+    }
+
     pub fn new(config: CaseworkClientConfig) -> Result<Self, CaseworkClientError> {
         let mut review_config =
             ProducerReviewClientConfig::new(config.base_url.clone(), config.peer_policy)
@@ -1189,6 +1220,32 @@ impl CaseworkClient {
         media_type: &str,
         content: Vec<u8>,
     ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
+        self.attach_review_task_file_at(auth, task_id, None, media_type, content)
+            .await
+    }
+
+    /// Address a specific file slot in a multi-file form.
+    pub async fn attach_review_task_file_at(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+        slot: Option<&crate::ReviewFileSlot>,
+        media_type: &str,
+        content: Vec<u8>,
+    ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
+        let url = self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?;
+        self.upload_review_file(auth, url, slot, media_type, content)
+            .await
+    }
+
+    async fn upload_review_file(
+        &self,
+        auth: CaseworkAuth<'_>,
+        url: Url,
+        slot: Option<&crate::ReviewFileSlot>,
+        media_type: &str,
+        content: Vec<u8>,
+    ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
         let length = content.len() as u64;
         if !(1..=MAXIMUM_RESULT_FILE_BYTES).contains(&length) {
             return Err(CaseworkClientError::invalid_request(
@@ -1203,17 +1260,14 @@ impl CaseworkClient {
             })?;
         let digest = ContentDigest::for_bytes(&content);
         let request = self
-            .authorized(
-                self.http
-                    .put(self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?),
-                &auth,
-            )?
+            .authorized(self.http.put(url), &auth)?
             .timeout(self.file_timeout(length))
             .header(CONTENT_TYPE, content_type)
             .header(CONTENT_DIGEST_HEADER, digest.as_str())
             .body(content);
-        let complete: CaseworkComplete<ReviewTaskFile> =
-            self.send_json(request, StatusCode::OK).await?;
+        let complete: CaseworkComplete<ReviewTaskFile> = self
+            .send_json(select_file(request, slot)?, StatusCode::OK)
+            .await?;
         let file = &complete.value.file;
         if file.digest != digest || file.byte_size != length || file.media_type != media_type {
             return Err(protocol(
@@ -1232,12 +1286,23 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         task_id: Uuid,
     ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
+        self.review_task_file_at(auth, task_id, None).await
+    }
+
+    /// Address a specific file slot in a multi-file form.
+    pub async fn review_task_file_at(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+        slot: Option<&crate::ReviewFileSlot>,
+    ) -> Result<CaseworkComplete<ReviewTaskFile>, CaseworkClientError> {
         let request = self.authorized(
             self.http
                 .get(self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?),
             &auth,
         )?;
-        self.send_json(request, StatusCode::OK).await
+        self.send_json(select_file(request, slot)?, StatusCode::OK)
+            .await
     }
 
     /// Take the file off a review task the caller holds. It is removed from
@@ -1247,12 +1312,22 @@ impl CaseworkClient {
         auth: CaseworkAuth<'_>,
         task_id: Uuid,
     ) -> Result<CaseworkComplete<()>, CaseworkClientError> {
+        self.remove_review_task_file_at(auth, task_id, None).await
+    }
+
+    /// Address a specific file slot in a multi-file form.
+    pub async fn remove_review_task_file_at(
+        &self,
+        auth: CaseworkAuth<'_>,
+        task_id: Uuid,
+        slot: Option<&crate::ReviewFileSlot>,
+    ) -> Result<CaseworkComplete<()>, CaseworkClientError> {
         let request = self.authorized(
             self.http
                 .delete(self.url(&["v1", "review-tasks", &task_id.to_string(), "file"])?),
             &auth,
         )?;
-        let response = self.send(request).await?;
+        let response = self.send(select_file(request, slot)?).await?;
         self.empty_answer(response, StatusCode::NO_CONTENT).await
     }
 
@@ -1326,6 +1401,10 @@ impl CaseworkClient {
         }
         let request = self
             .authorized(self.http.get(url), &auth)?
+            .header(
+                registry_casework_core::FILE_VERSION_HEADER,
+                file.version_id.to_string(),
+            )
             .timeout(self.file_timeout(file.byte_size));
         let response = self.send(request).await?;
         let status = response.status();
@@ -2559,6 +2638,15 @@ fn require_review_task_context(
             .is_some_and(|closure| {
                 closure.verify().is_err() || closure.binding() != complete.value.policy
             })
+        || complete.value.signed_form.as_ref().is_some_and(|signed| {
+            complete
+                .value
+                .policy_closure
+                .as_ref()
+                .is_none_or(|closure| {
+                    !signed.check(closure, complete.value.result_constraints.as_ref())
+                })
+        })
         || !review_task_context_matches_policy(&complete.value)
         || complete.value.asks.iter().any(|ask| {
             ask.answer.as_ref().is_some_and(|answer| {

@@ -533,19 +533,89 @@ impl RenderClient {
             .base_url
             .join(&format!("v1/{}/{document_type}", route.segment()))
             .map_err(|_| error("invalid-request"))?;
-        let mut builder = self
+        let request = self
             .http
             .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body);
+        self.send_json(token, route, request).await
+    }
+
+    /// Check the exact active document type without sending any user data.
+    /// The render response still has to match the pins on each invocation.
+    pub async fn check_document_type(
+        &self,
+        token: &BearerToken,
+        document_type: &str,
+        version: u32,
+        locale: &str,
+        package_digest: &str,
+    ) -> Result<bool, RenderClientError> {
+        let hash = digest_hex(package_digest).ok_or_else(|| error("invalid-request"))?;
+        if document_type.is_empty()
+            || document_type.len() > 64
+            || !document_type
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || version == 0
+            || locale.is_empty()
+        {
+            return Err(error("invalid-request"));
+        }
+        let url = self
+            .base_url
+            .join("v1/document-types")
+            .map_err(|_| error("invalid-request"))?;
+        let value = self
+            .send_json(token, Route::Render, self.http.get(url))
+            .await?;
+        let docs = value["documentTypes"]
+            .as_array()
+            .ok_or_else(|| error("protocol"))?;
+        let bundle = value["bundleHash"]
+            .as_str()
+            .ok_or_else(|| error("protocol"))?;
+        if bundle.len() != 64
+            || !bundle
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+        {
+            return Err(error("protocol"));
+        }
+        let mut found = false;
+        let mut names = std::collections::BTreeSet::new();
+        for doc in docs {
+            let id = doc["id"].as_str().ok_or_else(|| error("protocol"))?;
+            let active = doc["version"].as_u64().ok_or_else(|| error("protocol"))?;
+            let labels = doc["labels"].as_array().ok_or_else(|| error("protocol"))?;
+            if !names.insert(id) || active == 0 || !labels.iter().all(Value::is_string) {
+                return Err(error("protocol"));
+            }
+            if id == document_type
+                && active == u64::from(version)
+                && labels.iter().any(|label| label == locale)
+            {
+                found = true;
+            }
+        }
+        Ok(found && hash == bundle)
+    }
+
+    async fn send_json(
+        &self,
+        token: &BearerToken,
+        route: Route,
+        request: reqwest::RequestBuilder,
+    ) -> Result<Value, RenderClientError> {
+        let mut builder = request
             .header(AUTHORIZATION, token.authorization_header_value())
-            .header(ACCEPT, "application/json")
-            .header(CONTENT_TYPE, "application/json");
+            .header(ACCEPT, "application/json");
         if let Some(trace) = &self.trace {
             let mut headers = reqwest::header::HeaderMap::new();
             trace.apply(&mut headers);
             builder = builder.headers(headers);
         }
         let response = builder
-            .body(body)
             .send()
             .await
             .map_err(|error| transport_error(send_failure_kind(&error)))?;

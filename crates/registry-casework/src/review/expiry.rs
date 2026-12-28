@@ -20,12 +20,35 @@ impl ReviewRequestRecord {
         &self,
         result: &TimedReviewResult,
     ) -> Result<(), ReviewRuntimeError> {
+        let form = if result.status == TimedReviewResultStatus::Review(ReviewResultStatus::Approved)
+            && (result.result.is_some()
+                || self.policy.readable().is_some_and(|policy| {
+                    policy.outcomes.iter().any(|outcome| {
+                        outcome.result_required && Some(&outcome.id) == result.outcome.as_ref()
+                    })
+                })) {
+            self.policy
+                .closure()?
+                .validate_approval(
+                    result
+                        .outcome
+                        .as_deref()
+                        .ok_or(ReviewRuntimeError::Corrupt)?,
+                    result.public_reason.as_deref(),
+                    result.result.as_ref(),
+                    self.result_constraints.as_ref(),
+                )
+                .map_err(|_| ReviewRuntimeError::Corrupt)?;
+            Some(&self.policy.binding)
+        } else {
+            None
+        };
         match self.timed_binding() {
-            Some(expected) => result.check_for(&expected),
+            Some(expected) => result.check_for_with_approval_form(&expected, form),
             None if result.status == TimedReviewResultStatus::Expired => {
                 return Err(ReviewRuntimeError::Corrupt)
             }
-            None => result.check(),
+            None => result.check_with_approval_form(form),
         }
         .map_err(|_| ReviewRuntimeError::Corrupt)
     }
@@ -84,6 +107,7 @@ impl CaseworkService {
                 timed.request,
                 digest,
                 Some(seconds),
+                None,
                 idempotency_key,
             )
             .await?;

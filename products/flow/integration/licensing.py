@@ -1,0 +1,443 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Installed, operator-approved licensing service and independent owner checks."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import business_runs as business
+import human_runs as office
+import register_runs as register
+import signed_runs
+from projects import read, write
+from receiver import wait_for
+
+SUPPORTED = ("renewal-business", "decision")
+PROJECTS = (*SUPPORTED, "renewal-files", "renewal", "renewal-class", "enquiry", "renewal-findings", "renewal-visits")
+
+
+def report(binary, *args):
+    result = subprocess.run([binary, *args, "--format", "json"], capture_output=True, timeout=60)
+    if result.returncode:
+        raise RuntimeError(f"{Path(binary).name} failed its native checks")
+    value = json.loads(result.stdout)
+    assert value["ok"]
+    return value
+
+
+def stage_definitions(owners, destination):
+    """Use only the native projects. The operator owns all runtime files."""
+    names = ("breg/registry.yaml", "breg/tests/journeys.yaml", "casework/casework.yaml")
+    for name in names:
+        source = owners / name
+        if not source.is_file() or source.is_symlink() or source.stat().st_size > 1024 * 1024:
+            raise ValueError(f"Expected a bounded owner definition at {name}")
+        source.resolve().relative_to(owners.resolve())
+    for name in names:
+        shutil.copyfile(owners / name, destination / name)
+
+
+def authored(root, source, service, flow, candidate=None):
+    """Build from fresh owner explanations. The example exports are not input."""
+    destination = root / "authored"
+    if candidate:
+        source = candidate / "project"
+        # The native reader rejects extraneous files and symlinks before the copy.
+        report(flow, "check", source)
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns("providers"))
+    exports = destination / "contracts/providers"
+    exports.mkdir(parents=True)
+    for name, args in (("breg", ["explain", "model"]), ("casework", ["explain"])):
+        explanation = report(service.bin_dir / (name+"ctl"), *args, service.source / name)
+        native = root / (name + "-report.json")
+        native.write_text(json.dumps(explanation))
+        mappings = candidate / "mappings" if candidate else source.parents[1] / "mappings" / source.name
+        mapping = mappings / (name + ".json")
+        provider = exports / (name + ".licensing.json")
+        first = report(flow, "export", mapping, "--owner-report", native, "--output", provider)
+        duplicate = root / (name + "-duplicate.json")
+        again = report(flow, "export", mapping, "--owner-report", native, "--output", duplicate,
+                       "--against", provider)
+        assert not again["export"]["changed"] and first["digest"] == again["digest"]
+        assert provider.read_bytes() == duplicate.read_bytes()
+        if candidate and provider.read_bytes() != (source / "contracts/providers" / provider.name).read_bytes():
+            raise ValueError("The reviewed provider does not match the operator's owner export")
+        print("Owner export", name, first["digest"], flush=True)
+    report(flow, "check", destination)
+    return destination
+
+
+def policies(root, bin_dir):
+    checks = report(bin_dir / "caseworkctl", "check", root / "casework")
+    return {p["id"]: p for p in checks["policyBindings"]}
+
+
+FINDINGS = {"filing": "verify", "visit": "inspect"}
+DEADLINES = {"filing": 172800, "visit": 259200}
+FACTS = ("check", "inspectedOn", "finding", "route")
+
+
+def visits(pin):
+    """Two distinct roles with the same policy and independently pinned deadlines."""
+    roles = {}
+    for role, step in FINDINGS.items():
+        fields = ({"finding": "firstFinding"} if role == "filing"
+                  else {"finding": "finding", "inspectedOn": "inspectedOn"})
+        source = dict(policy=pin["id"], procedure="renewal_visits", step=step,
+                      question=dict(registrationNumber="registrationNumber"), result=fields)
+        roles[role] = {"from": source, "version": pin["version"], "digest": pin["digest"],
+                       "outcome": "inspected", "expiresAfterSeconds": [DEADLINES[role]]}
+    return roles
+
+
+def check_recovery(observations, requests):
+    from permit_loss import check_lookup
+    _, receipts, (keys, lookups) = observations
+    assert len(keys) == len(set(keys)) == len(requests) == len(receipts)
+    assert {receipt["requestId"] for receipt in receipts} == requests
+    assert {row[2] for row in lookups} == set(keys)
+    for key, receipt in zip(keys, receipts, strict=True):
+        check_lookup([key], [row for row in lookups if row[2] == key], receipt)
+
+
+def findings_office(root, bin_dir, repeated):
+    office.licensing_office(root, signers=2)
+    pins = policies(root, bin_dir)
+    required = office.renewal_findings(pins["filing_check"], pins["site_visit"],
+                                       procedure="renewal_findings", seconds=DEADLINES["filing"])
+    required["visit"]["expiresAfterSeconds"] = [DEADLINES["visit"]]
+    result = office.licensing_office(root, signers=2, findings=required)
+    location = root / "casework/casework.yaml"
+    model = read(location)
+    review = model["reviewPolicies"]["licence_renewal"]
+    display = review["displaySchema"]
+    if repeated:
+        model["reviewPolicies"]["technical_clearance"] = office.policies(1, False)["licence_renewal"]
+        model["reviewPolicies"]["technical_clearance"]["label"] = "Preliminary clearance"
+        model["trustedProducers"]["flow"]["reviewPolicies"].append("technical_clearance")
+        review["requiredAnswers"] = visits(pins["site_visit"])
+        display["properties"].pop("check")
+        display["required"].remove("check")
+        display["properties"]["firstFinding"] = office.VISIT["finding"]
+        display["required"].append("firstFinding")
+    display["properties"]["route"] = dict(type="string", enum=["ready", "hold"])
+    display["required"].append("route")
+    write(location, model)
+    return result
+
+
+def require_findings(root, repeated):
+    location = root / "breg/registry.yaml"
+    model = read(location)
+    action = model["actions"]["renew_licence"]
+    vocabularies = {"check": ["complete", "incomplete"], "finding": ["clear", "blocked"],
+                    "route": ["ready", "hold"]}
+    if repeated:
+        vocabularies.pop("check")
+        model["vocabularies"]["first-finding"] = dict(values=["clear", "blocked"])
+        action["inputs"].append(register._field("first-finding", "vocabulary-code",
+                                               api="firstFinding", vocabulary="first-finding"))
+        action["commitGuards"]["approval"]["contextInputs"].append("first-finding")
+    for name, codes in vocabularies.items():
+        model["vocabularies"][name] = dict(values=codes)
+        action["inputs"].append(register._field(name, "vocabulary-code", vocabulary=name))
+    action["inputs"].append(register._field("inspected-on", "date", api="inspectedOn"))
+    action["commitGuards"]["approval"]["contextInputs"].extend([*vocabularies, "inspected-on"])
+    write(location, model)
+
+
+def project(root, variant, origin, bin_dir):
+    classified = variant == "renewal-class"
+    repeated = variant == "renewal-visits"
+    findings = repeated or variant == "renewal-findings"
+    signed = variant == "renewal-files"
+    service, dev, probe = (findings_office(root, bin_dir, repeated) if findings else
+                           office.licensing_office(root, with_class=classified,
+                                                   signers=2 if signed else 1, signed=signed))
+    if signed:
+        dev["issuer"] = signed_runs.ISSUER
+        location = root / "casework/casework.yaml"
+        model = read(location)
+        model["trustedProducers"]["flow"].update(issuer=dev["issuer"], trustedInitiatorIssuer=dev["issuer"])
+        write(location, model)
+    if variant in SUPPORTED:
+        business.extend_office(root)
+    policy = policies(root, bin_dir)["licence_renewal"]
+    register.licensing(root, origin, service, dev, policy["digest"], with_class=classified,
+                       trigger=variant.replace("-", "_"), answers=FINDINGS if findings else ())
+    if signed:
+        signed_runs.terms(root)
+        probe = ("breg", "inspector", "/v1/records/licences?accessProfile=licensing_inspector")
+    if variant in SUPPORTED:
+        business.extend_register(root, service, dev, decision_only=variant == "decision")
+    if findings:
+        require_findings(root, repeated)
+    return service, dev, probe
+
+
+def hook_binding(variant, service):
+    events = report(service.bin_dir / "bregctl", "explain", "events", service.source / "breg")
+    [event] = events["explanation"]["deliveries"]
+    assert event["destinationId"] == "submissions" and event["eventId"] == "renewal_filed"
+    return variant.replace("-", "_"), dict(
+        provider="register", source=f"urn:registrystack:registry:licensing:instance:dev-{service.run}-breg",
+        eventType=event["eventId"], schema=event["dataSchema"], objectType="licence",
+        projection={"recordId": "data.recordId", "revision": "revision"},
+        hmacSha256KeyRef="secret:env/EVENT_KEY", replaySeconds=86400)
+
+
+def configure(variant, service, env, provider, grant, role):
+    approval = variant != "enquiry"
+    classified = variant == "renewal-class"
+    bindings = policies(service.source, service.bin_dir)
+    dev = read(service.source / "dev.yaml")
+    registry = report(service.bin_dir / "bregctl", "check", service.source / "breg")
+    meta = dict(id="licensing", revision=registry["registryRevision"])
+    # The author may inspect native definitions. The host still needs live authority.
+    actions = report(service.bin_dir / "bregctl", "explain", "actions", service.source / "breg")
+    meta["actions"] = actions["explanation"]["actions"]
+    lookup, apply = register.variants(meta, dev["issuer"], bindings["licence_renewal"]["digest"],
+                                      with_class=classified)
+
+    repeated = variant == "renewal-visits"
+    facts = ("firstFinding", *FACTS[1:]) if repeated else FACTS
+    if repeated or variant == "renewal-findings":
+        action = apply["register"]["action"]
+        action["inputs"].update({field: field for field in facts})
+        action["approval"].update(answers=FINDINGS)
+        action["approval"]["contextInputs"].extend(facts)
+
+    def pin(profile, person, ref, selection):
+        env[ref] = service.token(person)["Authorization"].split(" ", 1)[1]
+        return dict(grant(profile, office.WORKER, ref), variants=[selection])
+
+    signed = variant == "renewal-files"
+    if signed:
+        apply["register"]["action"]["approval"].update(resultFields=["newExpiry"], resultFiles=["report"])
+    breg = dict(read=pin("licensing_read", "read-worker", "READ_TOKEN", lookup))
+    if variant in SUPPORTED:
+        breg["read"]["variants"].append(business.read_bindings(lookup, apply))
+    if approval and variant != "decision":
+        breg["action"] = pin("licensing_write", "write-worker", "WRITE_TOKEN", apply)
+    provider("register", "breg.licensing", endpoint=service.origins["breg"],
+             audience=dev["audiences"]["breg"], operations=breg)
+    name = "licence_renewal" if approval else "premises_inspection"
+    human = office.human_variant(bindings[name], with_class=classified, signed=signed)
+    if signed:
+        human["human"]["initiatorIssuer"] = dev["issuer"]
+    if variant in SUPPORTED:
+        human["human"]["display"].update(businessName="businessName")
+    ops = {"review" if approval else "ask": pin("licensing_producer", office.WORKER, "OFFICE_TOKEN", human)}
+    if repeated or variant == "renewal-findings":
+        human["human"].update(answers=FINDINGS)
+        human["human"]["display"].update({field: field for field in facts})
+        names = ["site_visit"] if repeated else ["filing_check", "site_visit"]
+        questions = [office.human_variant(bindings[policy]) for policy in names]
+        if repeated:
+            preliminary = office.human_variant(bindings["licence_renewal"])
+            preliminary["settings"]["policy"] = "technical_clearance"
+            preliminary["human"]["policy"] = bindings["technical_clearance"]
+            ops["review"]["variants"].append(preliminary)
+        ops["ask"] = dict(ops["review"], variants=questions)
+    provider("offices", "casework.licensing", endpoint=service.origins["casework"],
+             audience=signed_runs.AUDIENCE if signed else dev["audiences"]["casework"], operations=ops)
+    return role(breg=[operation["profile"] for operation in breg.values()], casework=["licensing_producer"])
+
+
+def review_findings(service, bindings, display, subject, pending, requests, index, repeated, restart):
+    replies = (("filing", "filing_check", dict(check="complete")),
+               ("visit", "site_visit", dict(inspectedOn="2027-01-10", finding="clear")))
+    if repeated:
+        replies = (("filing", "site_visit", dict(inspectedOn="2027-01-08", finding="clear")), replies[1])
+    for role, policy, facts in replies:
+        decision = dict(type="answer", outcome="inspected", result=facts)
+        if index == 2 and role == "visit":
+            decision = dict(type="answer", outcome="no-visit")
+        result = office.decide(service, bindings[policy], display, decision,
+                               seconds=DEADLINES[role])
+        assert result["subject"] == subject
+        if index == 2 and role == "visit":
+            return None
+        if role == "filing" and restart:
+            restart()
+        tasks = wait_for(pending, 75)
+        # One pending task per signer, all for the same request.
+        assert len(tasks) == (2 if role == "visit" else 1)
+        assert len({t["requestId"] for t in tasks}) == 1
+        assert all(t["subject"] == subject for t in tasks)
+        task = tasks[0]
+        assert task["subject"] == subject and task["requestId"] not in requests
+        requests.add(task["requestId"])
+    if repeated:
+        display["firstFinding"] = "clear"
+    else:
+        display["check"] = "complete"
+    display.update(inspectedOn="2027-01-10", finding="clear", route="ready")
+    return task
+
+
+def exercise(variant, host, service, committed_record, recovery=None, restart=None, *, different=False):
+    approval = variant != "enquiry"
+    bindings = policies(service.source, service.bin_dir)
+    office.staff_office(service)
+    policy = bindings["licence_renewal" if approval else "premises_inspection"]
+    cases = list(register.CASES)
+    if approval or different:
+        cases.append(("D-410", "professional", "2029-01-31"))
+    requests = set()
+    for index, (number, category, proposed) in enumerate(cases):
+        name = "North Workshop " + number
+        company = business.company(service, number, name) if variant in SUPPORTED else None
+        record = register.file_renewal(service, number, category, proposed, business=company)
+        _, reference, revision = committed_record(service, host.hook["eventType"], index)
+        assert revision == 2
+        admission = host.admitted(reference)
+
+        def pending():
+            tasks = service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
+            status = host.status(admission)
+            assert status["state"] not in ("blocked", "failed", "completed"), status["reason"]
+            return tasks
+
+        tasks = wait_for(pending, 75)
+        assert len(tasks) == (2 if variant == "renewal-files" else 1)
+        assert len({task["requestId"] for task in tasks}) == 1
+        task = tasks[0]
+        assert all(t["subject"] == task["subject"] for t in tasks)
+        assert task["subject"]["id"] == record and task["subject"]["version"] == "2"
+        assert task["requestId"] not in requests
+        requests.add(task["requestId"])
+        service.request("casework", "/v1/review-requests/" + task["requestId"] + "/result",
+                        office.WORKER, expected=(202,))
+        display = dict(registrationNumber=number)
+        if company:
+            display["businessName"] = name
+            if index == 0:
+                business.company(service, number, "Updated Workshop", company)
+        expected = "done"
+        signers = ("staff",)
+        repeated = variant == "renewal-visits"
+        findings = repeated or variant == "renewal-findings"
+        if repeated:
+            preliminary = dict(display, currentExpiry=register.CURRENT, newExpiry=proposed)
+            first = office.decide(service, bindings["technical_clearance"], preliminary,
+                                  dict(type="approve", outcome="renew"))
+            assert first["requestId"] == task["requestId"]
+            [task] = wait_for(pending, 75)
+            assert task["subject"] == first["subject"] and task["requestId"] not in requests
+            requests.add(task["requestId"])
+        if findings:
+            task = review_findings(service, bindings, display, task["subject"], pending, requests, index,
+                                   repeated, restart)
+            if task is None:
+                host.completed(admission, "inspect_unable", reference)
+                row = service.request("breg", "/v1/records/licences/" + record +
+                                      "?accessProfile=licensing_inspector", "inspector")[1]["data"]
+                assert int(row["revisionId"]) == 2 and row["domainData"]["status"] == "filed"
+                assert not service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
+                print("Owner proof missing finding", "requests=3" if repeated else "requests=2",
+                      "writes=0", flush=True)
+                continue
+            if index == 0:
+                signers = ("staff", "relief")
+        if approval:
+            display.update(currentExpiry=register.CURRENT, newExpiry=proposed)
+            if variant == "renewal-class":
+                display["class"] = "ordinary" if category == "retail" else "special"
+            if index < (1 if findings else 2):
+                decision = dict(type="approve", outcome="renew")
+            else:
+                expected = "review_rejected"
+                decision = dict(type="reject", outcome="decline",
+                                reason="Staff note stays private", publicReason="Eligibility declined")
+        elif different:
+            import enquiry_variation
+            decision = enquiry_variation.answer(index)
+            if "result" not in decision:
+                expected = "inspect_unable"
+        elif index == 0:
+            decision = dict(type="answer", outcome="inspected",
+                            result=dict(inspectedOn="2027-01-10", finding="clear"))
+        else:
+            expected = "inspect_unable"
+            decision = dict(type="answer", outcome="no-visit")
+        reports = ()
+        if variant == "renewal-files" and decision["type"] == "approve":
+            signers = ("staff", "relief")
+            decision = dict(type="approve-form", outcome="renew", result={"newExpiry": proposed})
+            reports = tuple(f"%PDF-1.7\n{number} schedule {i}\n".encode() for i in (1, 2))
+        result = office.decide(service, policy, display, decision, people=signers, reports=reports)
+        if reports:
+            assert len({file["versionId"] for file in result["result"]["report"]}) == 2
+            print("Two settled PDF versions reopened by producer", flush=True)
+        assert task["requestId"] == result["requestId"]
+        final = host.completed(admission, expected, reference)
+        if different:
+            assert ("result" in result) == (expected == "done")
+            assert "Private site note" not in json.dumps(final)
+            print("Optional result present", "comment" in result.get("result", {}), "outcome", result["outcome"])
+        record_url = "/v1/records/licences/" + record + "?accessProfile=licensing_inspector"
+        row = service.request("breg", record_url, "inspector")[1]
+        assert row["data"]["recordId"] == record
+        data = row["data"]["domainData"]
+        if company:
+            assert data["businessId"] == company
+        updated = approval and variant != "decision" and expected == "done"
+        assert int(row["data"]["revisionId"]) == (3 if updated else 2)
+        assert data["registrationNumber"] == number and data["category"] == category
+        assert data["currentExpiry"] == (proposed if updated else register.CURRENT)
+        assert data["status"] == ("renewed" if updated else "filed")
+        if updated:
+            assert data["approvalRequestId"] == result["requestId"]
+            assert data["approvalResultId"] == result["resultId"]
+        assert not service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
+        if repeated:
+            assert first["requestId"] != result["requestId"] and first["resultId"] != result["resultId"]
+        count = 4 if repeated else 3 if findings else 1
+        print("Owner proof", variant, result["outcome"], f"requests={count}",
+              f"signatures={len(signers)}", f"writes={int(updated)}", flush=True)
+    if recovery:
+        check_recovery(recovery, requests)
+        print("Recovered", len(requests), "distinct owner receipts by original key", flush=True)
+
+
+def invalid_installations(root, command, env, original):
+    """Check that the operator cannot choose an unsafe review or write binding."""
+    from copy import deepcopy
+
+    def reject(config, label, test_env=None):
+        path = root / "invalid.yaml"
+        write(path, config)
+        result = subprocess.run(command[:-1] + [path, "plan"], capture_output=True, timeout=60,
+                                env=env if test_env is None else test_env)
+        assert result.returncode == 1, label
+        error = json.loads(result.stderr)
+        assert list(error) == ["code"]
+        assert error["code"] in ("flow.request.invalid", "flow.deployment.incompatible",
+                                 "flow.access.denied"), (label, error["code"])
+        print("Rejected", label, error["code"], flush=True)
+
+    def grants(config, product):
+        return config["providers"][product]["operations"]
+
+    for field in ("newExpiry", "businessName"):
+        config = deepcopy(original)
+        apply = grants(config, "register")["action"]["variants"][0]["register"]["action"]
+        assert field in apply["inputs"]
+        apply["approval"]["contextInputs"].remove(field)
+        reject(config, "unguarded-" + field)
+    config = deepcopy(original)
+    del grants(config, "register")["action"]
+    reject(config, "absent-write-grant")
+    config = deepcopy(original)
+    review = grants(config, "offices")["review"]["variants"][0]["human"]
+    review["policy"]["digest"] = "sha256:" + "4" * 64
+    reject(config, "different-review")
+    config = deepcopy(original)
+    del grants(config, "register")["read"]["variants"][0]["register"]["read"]["filing"]["subjectField"]
+    reject(config, "untrusted-initiator")
+    config = deepcopy(original)
+    grants(config, "offices")["review"]["variants"][0]["human"]["display"].pop("businessName")
+    reject(config, "missing-display")
+    reject(original, "register-token-at-office", {**env, "OFFICE_TOKEN": env["READ_TOKEN"]})

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::call::{digest, proof, require, Issue, ACTION, REVIEW};
-use super::register::{breg_error, Submission};
+use super::register::{breg_error, Change, Submission};
 use super::round::Round;
 use super::*;
 use registry_breg_client::{
@@ -34,6 +34,10 @@ enum Preparation {
         action: String,
     },
     Superseded {
+        scope: ContentDigest,
+        evidence: Value,
+    },
+    Withdrawn {
         scope: ContentDigest,
         evidence: Value,
     },
@@ -168,10 +172,10 @@ impl PermitOwner {
         // The condition is opaque. Read *after* obtaining it. A monotonic
         // revision still equal to the one reviewed proves no replacement won
         // before the condition was frozen. A later change fails BReg's CAS.
-        if let Some(evidence) = self.replacement(request, &command.original).await? {
-            return Ok(serde_json::to_value(Preparation::Superseded {
-                scope,
-                evidence,
+        if let Some(change) = self.change(request, &command.original).await? {
+            return Ok(serde_json::to_value(match change {
+                Change::Superseded(evidence) => Preparation::Superseded { scope, evidence },
+                Change::Withdrawn(evidence) => Preparation::Withdrawn { scope, evidence },
             })?);
         }
         let conditions = conditions.map_err(breg_error)?.value;
@@ -200,19 +204,25 @@ impl PermitOwner {
         let reservation: Preparation =
             serde_json::from_value(request.protected["prepared"].clone())?;
         let expected = self.reservation_scope(request)?;
+        let withdrawn = matches!(&reservation, Preparation::Withdrawn { .. });
         let prepared = match reservation {
-            Preparation::Superseded { scope, evidence } => {
+            Preparation::Superseded { scope, evidence }
+            | Preparation::Withdrawn { scope, evidence } => {
                 require(
                     scope == expected
                         && evidence["recordId"] == command.original.subject.id
                         && evidence["reviewedRevision"] == command.original.input()?.revision,
                 )?;
                 self.action_binding().await?;
-                let replacement = self
-                    .replacement(request, &command.original)
+                let change = self
+                    .change(request, &command.original)
                     .await?
                     .ok_or(Error::Invalid)?;
-                return Ok(superseded(replacement));
+                require(match &change {
+                    Change::Superseded(_) => !withdrawn,
+                    Change::Withdrawn(current) => withdrawn && *current == evidence,
+                })?;
+                return Ok(change.confirmed());
             }
             Preparation::Action { scope, action } => {
                 require(scope == expected)?;
@@ -262,8 +272,8 @@ impl PermitOwner {
                 // Receipt absence or a failed condition alone is insufficient.
                 // A verified, newer submission rules out an earlier commit
                 // under the owner's atomic state transition.
-                if let Some(evidence) = self.replacement(request, &command.original).await? {
-                    return Ok(superseded(evidence));
+                if let Some(change) = self.change(request, &command.original).await? {
+                    return Ok(change.confirmed());
                 }
                 Ok(failure(&error, mode))
             }
@@ -296,14 +306,6 @@ fn confirmed(
         evidence: serde_json::to_value(receipt)?,
         completed_at: None,
     })
-}
-
-fn superseded(evidence: Value) -> Observation {
-    Observation::Confirmed {
-        output: json!({"status":"superseded"}),
-        evidence,
-        completed_at: None,
-    }
 }
 
 pub(super) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observation {

@@ -36,14 +36,14 @@ Start with [Base Registry Engine](../breg-quickstart/), run [Try a local registe
 ## Add a small extension
 
 Choose this path when configuration almost fits and a small piece of logic closes the gap.
-A BReg Action Plan can run a bounded Rhai script.
+Use a Rhai script for [Action logic](../../configure/breg-actions/#action-logic) when fixed changes are not enough.
 
-The rule computes outputs or refuses the Action from the inputs passed to it.
+The script uses the inputs to calculate changes or refuse the Action.
 An immediate Action can use Registry Evidence for declared facts.
-A Plan cannot read stored Records. Use Action commit guards to check the current data.
+The script cannot read stored Records. Use Action commit guards to check the current data.
 
 You own the extension code and its decisions, and it gets [no special rights](#your-code-gets-no-special-rights).
-See [Where each rule lives](../../explanation/where-each-rule-lives/) for hooks and other extension points, and [Declare Actions and plan code](../../configure/breg/#declare-actions-and-plan-code) to start.
+See [Where each rule lives](../../explanation/where-each-rule-lives/) for hooks and other extension points, and [Define Actions](../../configure/breg/#define-actions) to start.
 
 {/* Evidence: crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs,
     a_plan_cannot_read_the_clock; crates/registry-breg/src/immediate_actions.rs. */}

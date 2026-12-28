@@ -18,6 +18,8 @@ FLOW="$(pwd)/target/debug/flow"
 "$FLOW" build permits --output reviewed
 ```
 
+Choose a new package directory outside the project for each build. For example, from inside `quote`, run `flow build --output ../quote-package`. Keep notes and spare files outside the project too. The checker rejects unreferenced files.
+
 Record the returned `sha256:` digest with the independent approval. Use `flow verify reviewed --digest "$APPROVED_DIGEST"` to check the file inventory, recompile the native sources, compare the canonical plan and rerun the examples. The package includes its example inputs and provider exports. Use synthetic data only. Saving or building a draft has no live effect.
 
 The bundled projects in `products/flow/examples` include `blank`, `quote`, `notify`, `documents`, `permit`, `office` and `shared`. The separate `permit-timed` fixture uses a deadline-capable export. Substituting the untimed export fails with `flow.timer.capability`. At installation verify the exact provider bytes and the active policy’s expiry support. Only a matching terminal result from the owner proves expiry.

@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Compile a reviewed mapping against the owner's public explanation.
+//! No CLI invocation, live service, secret provider or owner crate is needed.
+use crate::{
+    native::{decode, MAPPING_FORMAT},
+    problem, verify_provider, Activity, Basis, Errors, Field, FlowProvider, Index, Operation,
+    Trigger, Type,
+};
+use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
+use registry_platform_config::sha256_uri;
+use registry_platform_yaml::{
+    BoundedU32, Digest, ExternalId, LocalId, UniqueList, MAXIMUM_DOCUMENT_BYTES,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlowMapping {
+    pub capability_version: BoundedU32<2, 2>,
+    pub provider: ExternalId,
+    pub version: ExternalId,
+    pub owner: Owner,
+    #[serde(default)]
+    pub events: Index<Trigger>,
+    #[serde(default)]
+    pub requests: Index<Trigger>,
+    pub operations: Index<Vec<Selection>>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Owner {
+    pub product: Product,
+    pub project: LocalId,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Product {
+    Breg,
+    Casework,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Selection {
+    pub contract: Operation,
+    pub record_type: Option<LocalId>,
+    pub inputs: Index<String>,
+    pub outputs: Index<String>,
+    #[serde(default)]
+    pub effects: UniqueList<LocalId>,
+    #[serde(default)]
+    pub proposed: UniqueList<ExternalId>,
+    /// Confirmed read fields required on every successful result of this projection.
+    #[serde(default)]
+    pub required_outputs: UniqueList<ExternalId>,
+    #[serde(default)]
+    pub result_on: UniqueList<LocalId>,
+}
+
+/// Native API names and digests, never root paths or credentials.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Native {
+    pub project: LocalId,
+    pub revision: Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_revision: Option<Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_type: Option<LocalId>,
+    pub inputs: Index<String>,
+    pub outputs: Index<String>,
+    pub effects: UniqueList<LocalId>,
+}
+
+fn invalid(at: &str) -> Errors {
+    vec![problem(
+        "export.incompatible",
+        at,
+        "The mapping does not match an exact native owner definition.",
+        "Check the owner project, selected inputs, result fields, effects and pinned version.",
+    )]
+}
+
+fn load(path: &Path, limit: usize) -> Result<Vec<u8>, Errors> {
+    let mut bytes = Vec::new();
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= limit as u64)
+        || File::open(path)
+            .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+            .is_err()
+        || bytes.len() > limit
+    {
+        return Err(invalid("file"));
+    }
+    Ok(bytes)
+}
+
+fn find<'a>(list: &'a Value, path: &str, id: &str) -> Option<&'a Value> {
+    let mut entries = list
+        .as_array()?
+        .iter()
+        .filter(|v| v.pointer(path).and_then(Value::as_str) == Some(id));
+    let entry = entries.next()?;
+    entries.next().is_none().then_some(entry)
+}
+
+fn field(schema: &Value, basis: Basis) -> Option<Field> {
+    let mut f = Field {
+        basis,
+        ..Default::default()
+    };
+    match schema["type"].as_str()? {
+        "integer" => {
+            f.kind = Type::Integer;
+            f.minimum = Some(schema["minimum"].as_i64()?);
+            f.maximum = Some(schema["maximum"].as_i64()?);
+        }
+        "boolean" => f.kind = Type::Boolean,
+        "string" if schema["enum"].is_array() => {
+            f.kind = Type::Code;
+            f.codes = serde_json::from_value(schema["enum"].clone()).ok()?;
+        }
+        "string" => match schema.get("format").map(Value::as_str) {
+            Some(Some("date")) => f.kind = Type::Date,
+            Some(Some("date-time")) => f.kind = Type::Instant,
+            Some(Some("uuid")) => f.kind = Type::Reference,
+            None => {
+                f.maximum_length = Some(serde_json::from_value(schema["maxLength"].clone()).ok()?);
+                f.allow_empty = schema["minLength"].as_u64().unwrap_or_default() == 0;
+            }
+            _ => return None,
+        },
+        _ => return None,
+    }
+    f.well_formed().then_some(f)
+}
+
+fn names(fields: &Index<String>) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    fields
+        .iter()
+        .all(|(k, v)| crate::fields::field_name(k) && ExternalId::new(v).is_ok() && ids.insert(v))
+}
+
+fn bind(mut s: Selection, owner: &Owner, report: &Value) -> Option<Operation> {
+    let op = &mut s.contract;
+    if op.native.is_some() || !names(&s.inputs) || !names(&s.outputs) {
+        return None;
+    }
+    if !s.required_outputs.is_empty()
+        && (!matches!(
+            (owner.product, op.activity),
+            (Product::Breg, Activity::ReadRecord)
+        ) || s.required_outputs.iter().any(|key| {
+            !s.outputs.contains_key(key.as_str()) || s.proposed.iter().any(|k| k == key)
+        }))
+    {
+        return None;
+    }
+    let mut action_revision = None;
+    let revision = match owner.product {
+        Product::Breg => {
+            let model = &report["explanation"];
+            if report["kind"] != "BRegCtlReport"
+                || model["kind"] != "BRegModelExplanation"
+                || model["registryId"] != owner.project.as_str()
+            {
+                return None;
+            }
+            match op.activity {
+                Activity::ReadRecord => {
+                    if !s.inputs.is_empty()
+                        || !s.effects.is_empty()
+                        || !s.result_on.is_empty()
+                        || s.proposed
+                            .iter()
+                            .any(|k| !s.outputs.contains_key(k.as_str()))
+                    {
+                        return None;
+                    }
+                    let record = find(
+                        &model["recordTypes"],
+                        "/id",
+                        s.record_type.as_ref()?.as_str(),
+                    )?;
+                    for (dst, name) in &s.outputs {
+                        let source = find(&record["fields"], "/apiName", name)?;
+                        let proposed = s.proposed.iter().any(|k| k.as_str() == dst);
+                        // Optional BReg fields use an explicit value-or-null union.
+                        // A selected proposed field must be present in the filing.
+                        let schema = &source["schema"];
+                        let schema = match schema.get("anyOf") {
+                            Some(choices)
+                                if source["required"] == false
+                                    && choices.as_array()?.len() == 2
+                                    && choices[1] == json!({"type":"null"}) =>
+                            {
+                                &choices[0]
+                            }
+                            Some(_) => return None,
+                            None => schema,
+                        };
+                        let mut f = field(
+                            schema,
+                            if proposed {
+                                Basis::Proposed
+                            } else {
+                                Basis::Confirmed
+                            },
+                        )?;
+                        // Turning a missing field into a successful read would
+                        // let later consumers rely on a condition that never held.
+                        f.optional = source["required"] != true
+                            && !proposed
+                            && !s.required_outputs.iter().any(|k| k.as_str() == dst);
+                        if op.outputs.insert(dst.clone(), f).is_some() {
+                            return None;
+                        }
+                    }
+                }
+                Activity::RunRegistryAction => {
+                    if s.record_type.is_some()
+                        || !s.outputs.is_empty()
+                        || !s.proposed.is_empty()
+                        || !s.result_on.is_empty()
+                    {
+                        return None;
+                    }
+                    let action = find(&model["actions"], "/id", op.settings.get("action")?)?;
+                    let effects = action["plan"]["effects"].as_array()?;
+                    if action["execution"]["mode"] != "immediate"
+                        || effects.is_empty()
+                        || effects.len() != s.effects.len()
+                        || s.effects.iter().any(|name| {
+                            find(&action["plan"]["effects"], "/id", name.as_str()).is_none()
+                        })
+                    {
+                        return None;
+                    }
+                    action_revision =
+                        Some(serde_json::from_value(action["revision"].clone()).ok()?);
+                    for (dst, name) in &s.inputs {
+                        let source = find(&action["inputs"], "/apiName", name)?;
+                        let mut f = field(
+                            &source["schema"],
+                            op.origins.get(dst)?.basis.unwrap_or_default(),
+                        )?;
+                        f.optional = source["required"] != true;
+                        if op.inputs.insert(dst.clone(), f).is_some() {
+                            return None;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            &model["revision"]
+        }
+        Product::Casework => {
+            if report["kind"] != "CaseworkReport"
+                || report["project"]["id"] != owner.project.as_str()
+                || !op.activity.human()
+                || s.record_type.is_some()
+                || !s.effects.is_empty()
+                || !s.proposed.is_empty()
+            {
+                return None;
+            }
+            let policy = find(
+                &report["reviewPolicies"],
+                "/binding/id",
+                op.settings.get("policy")?,
+            )?;
+            let display = &policy["displaySchema"];
+            if policy["binding"]["version"] != op.settings.get("version")?.as_str()
+                || policy["purpose"]
+                    != if op.activity == Activity::AskAnOffice {
+                        "answer"
+                    } else {
+                        "approval"
+                    }
+                || display["properties"].as_object()?.len() != s.inputs.len()
+                || s.outputs.is_empty() != s.result_on.is_empty()
+            {
+                return None;
+            }
+            for (dst, name) in &s.inputs {
+                let mut f = field(
+                    &display["properties"][name],
+                    op.origins.get(dst)?.basis.unwrap_or_default(),
+                )?;
+                f.optional = !display["required"].as_array()?.iter().any(|n| n == name);
+                if op.inputs.insert(dst.clone(), f).is_some() {
+                    return None;
+                }
+            }
+            let result = &policy["resultSchema"];
+            for (dst, name) in &s.outputs {
+                let mut f = field(&result["properties"][name], Basis::Confirmed)?;
+                f.on = s.result_on.clone();
+                f.optional = !result["required"].as_array()?.iter().any(|n| n == name);
+                if op.outputs.insert(dst.clone(), f).is_some() {
+                    return None;
+                }
+            }
+            &policy["binding"]["digest"]
+        }
+    };
+    op.native = Some(Native {
+        project: owner.project.clone(),
+        revision: serde_json::from_value(revision.clone()).ok()?,
+        action_revision,
+        record_type: s.record_type,
+        inputs: s.inputs,
+        outputs: s.outputs,
+        effects: s.effects,
+    });
+    Some(s.contract)
+}
+
+/// A comparison lists the operation names that need another review.
+/// The provider document itself is the complete, inspectable contract.
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Comparison {
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_digest: Option<String>,
+    pub changed_operations: Vec<String>,
+}
+
+pub fn export(
+    mapping: &Path,
+    report: &Path,
+    output: &Path,
+    against: Option<&Path>,
+) -> Result<(String, Comparison), Errors> {
+    let spec = decode::<FlowMapping>(
+        "mapping.json",
+        &load(mapping, MAXIMUM_DOCUMENT_BYTES)?,
+        &MAPPING_FORMAT,
+    )?
+    .value;
+    let report = parse_json_strict_within(
+        &load(report, 8 * MAXIMUM_DOCUMENT_BYTES)?,
+        ParseLimits {
+            memory: 64 * MAXIMUM_DOCUMENT_BYTES,
+            depth: 128,
+        },
+    )
+    .map_err(|_| invalid("report"))?;
+    let api = match spec.owner.product {
+        Product::Breg => "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+        Product::Casework => "id.registrystack.org/formats/casework/report/v1",
+    };
+    if report["command"] != "explain"
+        || report["ok"] != true
+        || report["apiVersion"] != api
+        || spec.operations.is_empty()
+    {
+        return Err(invalid("report"));
+    }
+    let mut operations = Index::new();
+    for (name, choices) in spec.operations {
+        let selections = choices
+            .into_iter()
+            .map(|s| bind(s, &spec.owner, &report).ok_or_else(|| invalid(&name)))
+            .collect::<Result<Vec<_>, _>>()?;
+        operations.insert(name, selections);
+    }
+    let provider = spec.provider.as_str();
+    let mut contract = json!(FlowProvider {
+        capability_version: Some(spec.capability_version),
+        provider: provider.to_owned(),
+        version: spec.version.as_str().to_owned(),
+        events: spec.events,
+        requests: spec.requests,
+        operations
+    });
+    contract["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha1");
+    contract["kind"] = json!("FlowProvider");
+    let mut bytes = serde_json::to_vec_pretty(&contract).map_err(|_| invalid("output"))?;
+    bytes.push(b'\n');
+    let digest = sha256_uri(&bytes);
+    let next = verify_provider(&bytes, provider, &digest)?;
+    let mut comparison = Comparison {
+        provider: provider.to_owned(),
+        changed: None,
+        previous_digest: None,
+        changed_operations: Vec::new(),
+    };
+    if let Some(path) = against {
+        let previous = load(path, MAXIMUM_DOCUMENT_BYTES)?;
+        let prior_digest = sha256_uri(&previous);
+        let prior = verify_provider(&previous, provider, &prior_digest)?;
+        comparison.changed = Some(digest != prior_digest);
+        comparison.previous_digest = Some(prior_digest);
+        comparison.changed_operations = prior
+            .operations
+            .keys()
+            .chain(next.operations.keys())
+            .filter(|key| json!(prior.operations.get(*key)) != json!(next.operations.get(*key)))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+    File::create_new(output)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|_| {
+            vec![problem(
+                "export.destination",
+                "",
+                "Cannot create the export file.",
+                "Choose a new file in a writable directory.",
+            )]
+        })?;
+    Ok((digest, comparison))
+}

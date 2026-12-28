@@ -1,5 +1,49 @@
 {
   "$defs": {
+    "AnswerSource": {
+      "additionalProperties": false,
+      "description": "With a source, the key is an independent role rather than the policy\nname. Only named source fields are disclosed, under their display names.",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "question": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "untimed": {
+          "default": false,
+          "description": "Explicitly require an untimed answer, instead of an elapsed interval.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "policy",
+        "procedure",
+        "step"
+      ],
+      "type": "object"
+    },
     "CaseworkActsAs": {
       "enum": [
         "operator",
@@ -159,6 +203,80 @@
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
     },
+    "FollowUpInput": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "maximumLength": {
+              "format": "uint32",
+              "maximum": 2000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "maximumLength"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "maximumBytes": {
+              "format": "uint32",
+              "maximum": 67108864,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mediaTypes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "mediaTypes",
+            "maximumBytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FollowUpRule": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/FollowUpInput"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "prompt": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "stage": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "stage",
+        "prompt",
+        "input"
+      ],
+      "type": "object"
+    },
     "InboxPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -204,6 +322,35 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
+    },
+    "OfficeControls": {
+      "additionalProperties": false,
+      "properties": {
+        "corrections": {
+          "type": "boolean"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "questions": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FollowUpRule"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "procedure",
+        "step"
+      ],
+      "type": "object"
     },
     "ProducerRetention": {
       "additionalProperties": false,
@@ -251,7 +398,7 @@
     },
     "RequiredReviewAnswer": {
       "additionalProperties": false,
-      "description": "The map key is the answer policy ID. The version and digest pin its\ncomplete closure, including the trusted producer and deciding team.",
+      "description": "Legacy keys name the answer policy. An explicit source allows multiple\nordered steps under the same policy. Both pin the complete closure.",
       "properties": {
         "digest": {
           "$ref": "#/$defs/Digest"
@@ -269,6 +416,9 @@
           "type": "array",
           "uniqueItems": true
         },
+        "from": {
+          "$ref": "#/$defs/AnswerSource"
+        },
         "outcome": {
           "$ref": "#/$defs/LocalId"
         },
@@ -279,8 +429,7 @@
       "required": [
         "version",
         "digest",
-        "outcome",
-        "expiresAfterSeconds"
+        "outcome"
       ],
       "type": "object"
     },
@@ -1132,6 +1281,11 @@
             "uniqueItems": true
           },
           "displaySchema": {
+            "properties": {
+              "x-registry-office": {
+                "$ref": "#/$defs/OfficeControls"
+              }
+            },
             "x-registry-foreign": "json-schema-2020-12"
           },
           "label": {

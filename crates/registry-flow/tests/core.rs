@@ -163,3 +163,77 @@ fn two_subscribers_for_the_same_installed_target_are_rejected() {
         Err(Error::Incompatible)
     ));
 }
+
+#[test]
+fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
+    use registry_flow::{Binding, Kind};
+    let project = registry_flow_core::load("../../products/flow/examples/inventory").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("package");
+    let digest = project.build(&package).unwrap();
+    let mut site = installation();
+    site.roles=serde_json::from_value(json!({
+        "counter-intake":{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
+        "inventory-worker":{"actorKind":"service","accessProfiles":{"breg":["inventory_read","inventory_write"]}}
+    })).unwrap();
+    site.providers = project
+        .plan
+        .contracts
+        .iter()
+        .map(|(alias, provider)| {
+            (
+                provider.provider.clone(),
+                project.plan.provider_digests[alias].clone(),
+            )
+        })
+        .collect();
+    for (name, kind) in [("read", Kind::Read), ("action", Kind::Exclusive)] {
+        site.bindings.insert(
+            format!("register.{name}"),
+            Binding {
+                destination: "breg.inventory".into(),
+                audience: "inventory".into(),
+                role: "inventory-worker".into(),
+                kind,
+                owner_expiry: false,
+                maximum_attempts: 4,
+                retry_delay_seconds: 3,
+                attempt_timeout_milliseconds: 3000,
+                recovery_seconds: 3600,
+                receipt_seconds: 86400,
+                business_uniqueness: kind == Kind::Exclusive,
+            },
+        );
+    }
+    let installed = InstalledPlan::verify(&package, &digest, site).unwrap();
+    assert_eq!(
+        installed
+            .exclusive_targets()
+            .iter()
+            .filter(|target| target.action == "create_slot")
+            .count(),
+        1
+    );
+    let sample: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../products/flow/examples/inventory/examples/transfer.json"
+    ))
+    .unwrap();
+    let mut replies = BTreeMap::new();
+    let mut keys = std::collections::BTreeSet::new();
+    for step in ["origin", "destination"] {
+        let Advance::Call(call) = installed
+            .advance("transfer", &sample["input"], &replies)
+            .unwrap()
+        else {
+            panic!("missing dispatch")
+        };
+        assert_eq!(call.step, step);
+        assert!(keys.insert(
+            call.protected["business"]["key"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        ));
+        replies.insert(step.into(), sample["responses"][step].clone());
+    }
+}

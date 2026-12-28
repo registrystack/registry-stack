@@ -735,7 +735,7 @@ enum ProjectCommand {
     },
     /// Compute and write module source digests in registry.yaml.
     Lock(ProjectLockArgs),
-    /// Test a named Action Plan with bounded synthetic JSON.
+    /// Test an action's Rhai script with synthetic JSON input.
     ActionTest(ProjectActionTestArgs),
 }
 
@@ -756,7 +756,7 @@ struct ProjectActionTestArgs {
     #[arg(value_name = "PROJECT")]
     project: PathBuf,
 
-    /// Compiled Action whose named Action Plan will run; pair with --input.
+    /// ID of the scripted action to test with --input.
     #[arg(long, value_name = "ACTION", requires = "input", required = true)]
     action: Option<String>,
 
@@ -14814,43 +14814,20 @@ fn write_action_test_success(
             .and_then(|bytes| stdout.write_all(&bytes))
             .and_then(|()| writeln!(stdout))
     } else {
-        let script = report
+        report
             .handler
             .as_ref()
-            .map(|identity| {
-                (
-                    "handler kind",
-                    "handler ABI",
-                    "handler script SHA-256",
-                    identity,
-                )
-            })
-            .or_else(|| {
-                report.planner.as_ref().map(|identity| {
-                    (
-                        "planner kind",
-                        "planner ABI",
-                        "planner script SHA-256",
-                        identity,
-                    )
-                })
-            });
-        script
+            .or(report.planner.as_ref())
             .ok_or_else(|| io::Error::other("missing compiled script identity"))
-            .and_then(|(kind_label, abi_label, digest_label, identity)| {
+            .and_then(|identity| {
                 let mut lines = report::Lines::new();
-                if report.planner.is_some() {
-                    lines.lead(&format!(
-                        "Ran the planner. Produced {}.",
-                        report::counted(report.effects.len(), "effect")
-                    ));
-                } else if report.failure.is_some() {
-                    lines.lead("Ran the handler. Matched the expected handler failure.");
+                if report.failure.is_some() {
+                    lines.lead("The script failed as expected.");
                 } else if report.refusal.is_some() {
-                    lines.lead("Ran the handler. Returned a declared refusal.");
+                    lines.lead("The script returned a declared refusal.");
                 } else {
                     lines.lead(&format!(
-                        "Ran the handler. Returned {}.",
+                        "The script returned {}.",
                         report::counted(report.effects.len(), "effect")
                     ));
                 }
@@ -14860,16 +14837,16 @@ fn write_action_test_success(
                     None => pairs.push(("action", report.action_id.clone())),
                 }
                 pairs.extend([
-                    (kind_label, identity.kind.to_owned()),
-                    (abi_label, identity.abi.clone()),
-                    (digest_label, identity.script_sha256.clone()),
+                    ("script language", identity.kind.to_owned()),
+                    ("script ABI", identity.abi.clone()),
+                    ("script SHA-256", identity.script_sha256.clone()),
                 ]);
                 if report.assertions_passed == Some(true) {
                     pairs.push(("exact assertions", "passed".to_owned()));
                 }
                 if let Some(failure) = &report.failure {
                     pairs.push((
-                        "handler failure",
+                        "script failure",
                         failure["code"].as_str().unwrap_or("").to_owned(),
                     ));
                 }

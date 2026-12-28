@@ -1,0 +1,485 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "capabilityVersion": 2,
+  "events": {
+    "renewal_filed": {
+      "fields": {
+        "recordId": {
+          "allowEmpty": false,
+          "basis": "confirmed",
+          "codes": [],
+          "constant": false,
+          "on": [],
+          "optional": false,
+          "publish": false,
+          "type": "reference"
+        },
+        "revision": {
+          "allowEmpty": false,
+          "basis": "confirmed",
+          "codes": [],
+          "constant": false,
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "on": [],
+          "optional": false,
+          "publish": false,
+          "type": "integer"
+        }
+      },
+      "version": "1"
+    }
+  },
+  "kind": "FlowProvider",
+  "operations": {
+    "action": [
+      {
+        "activity": "run-registry-action",
+        "correlates": {},
+        "enforcesExpiry": false,
+        "exclusiveKey": "subject",
+        "inputs": {
+          "approval": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "class": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [
+              "ordinary",
+              "special"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "licence": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "newExpiry": {
+            "allowEmpty": false,
+            "basis": "proposed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "date"
+          },
+          "subject": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          }
+        },
+        "native": {
+          "actionRevision": "sha256:8ac53fd71469c2a32b796f9e043ad3b74f4f81a406bfedc897b2531be302c0c2",
+          "effects": [
+            "licence"
+          ],
+          "inputs": {
+            "class": "class",
+            "licence": "licenceId",
+            "newExpiry": "newExpiry"
+          },
+          "outputs": {},
+          "project": "licensing",
+          "revision": "sha256:884ffc695d7dd40bc648b759f1ee563e1e0fc3086c731bfe059024c3f7a1e437"
+        },
+        "origins": {
+          "approval": {
+            "field": "receipt",
+            "group": "approval",
+            "inputs": {
+              "class": {
+                "decision": "renewal_class",
+                "field": "class",
+                "group": "classification",
+                "inputs": {
+                  "category": {
+                    "field": "category",
+                    "group": "filing",
+                    "inputs": {},
+                    "operation": "read",
+                    "provider": "breg.licensing",
+                    "settings": {
+                      "projection": "renewal"
+                    },
+                    "start": false
+                  }
+                },
+                "settings": {},
+                "start": false
+              },
+              "currentExpiry": {
+                "field": "currentExpiry",
+                "group": "filing",
+                "inputs": {},
+                "operation": "read",
+                "provider": "breg.licensing",
+                "settings": {
+                  "projection": "renewal"
+                },
+                "start": false
+              },
+              "newExpiry": {
+                "basis": "proposed",
+                "field": "proposedExpiry",
+                "group": "filing",
+                "inputs": {},
+                "operation": "read",
+                "provider": "breg.licensing",
+                "settings": {
+                  "projection": "renewal"
+                },
+                "start": false
+              },
+              "registrationNumber": {
+                "field": "registrationNumber",
+                "group": "filing",
+                "inputs": {},
+                "operation": "read",
+                "provider": "breg.licensing",
+                "settings": {
+                  "projection": "renewal"
+                },
+                "start": false
+              },
+              "subject": {
+                "field": "subject",
+                "group": "filing",
+                "inputs": {},
+                "operation": "read",
+                "provider": "breg.licensing",
+                "settings": {
+                  "projection": "renewal"
+                },
+                "start": false
+              }
+            },
+            "operation": "review",
+            "provider": "casework.licensing",
+            "settings": {
+              "office": "licensing",
+              "policy": "licence_renewal",
+              "version": "1"
+            },
+            "start": false
+          },
+          "class": {
+            "decision": "renewal_class",
+            "field": "class",
+            "group": "classification",
+            "inputs": {
+              "category": {
+                "field": "category",
+                "group": "filing",
+                "inputs": {},
+                "operation": "read",
+                "provider": "breg.licensing",
+                "settings": {
+                  "projection": "renewal"
+                },
+                "start": false
+              }
+            },
+            "settings": {},
+            "start": false
+          },
+          "licence": {
+            "field": "licence",
+            "group": "filing",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "renewal"
+            },
+            "start": false
+          },
+          "newExpiry": {
+            "basis": "proposed",
+            "field": "proposedExpiry",
+            "group": "filing",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "renewal"
+            },
+            "start": false
+          },
+          "subject": {
+            "field": "subject",
+            "group": "filing",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "renewal"
+            },
+            "start": false
+          }
+        },
+        "outputs": {
+          "licence": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "revision": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "integer"
+          },
+          "status": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "committed"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          }
+        },
+        "purpose": "renewal",
+        "recipient": "licensing",
+        "recovery": {
+          "evidenceSeconds": 86400,
+          "maximumAttempts": 3,
+          "method": "lookup",
+          "protection": "business-key",
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600
+        },
+        "requires": [
+          {
+            "field": "subject",
+            "group": "filing",
+            "inputs": {},
+            "operation": "read",
+            "provider": "breg.licensing",
+            "settings": {
+              "projection": "renewal"
+            },
+            "start": false
+          }
+        ],
+        "settings": {
+          "action": "renew_licence"
+        }
+      }
+    ],
+    "read": [
+      {
+        "activity": "read-record",
+        "correlates": {},
+        "enforcesExpiry": false,
+        "inputs": {
+          "recordId": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "revision": {
+            "allowEmpty": false,
+            "basis": "unclassified",
+            "codes": [],
+            "constant": false,
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "integer"
+          }
+        },
+        "native": {
+          "effects": [],
+          "inputs": {},
+          "outputs": {
+            "category": "category",
+            "currentExpiry": "currentExpiry",
+            "proposedExpiry": "proposedExpiry",
+            "registrationNumber": "registrationNumber"
+          },
+          "project": "licensing",
+          "recordType": "licence",
+          "revision": "sha256:884ffc695d7dd40bc648b759f1ee563e1e0fc3086c731bfe059024c3f7a1e437"
+        },
+        "origins": {
+          "recordId": {
+            "field": "recordId",
+            "group": "event",
+            "inputs": {},
+            "settings": {},
+            "start": true,
+            "trigger": {
+              "event": "renewal_filed",
+              "provider": "breg.licensing",
+              "version": "1"
+            }
+          },
+          "revision": {
+            "field": "revision",
+            "group": "event",
+            "inputs": {},
+            "settings": {},
+            "start": true,
+            "trigger": {
+              "event": "renewal_filed",
+              "provider": "breg.licensing",
+              "version": "1"
+            }
+          }
+        },
+        "outputs": {
+          "category": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "retail",
+              "professional"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "currentExpiry": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "date"
+          },
+          "initiator": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "licence": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          },
+          "proposedExpiry": {
+            "allowEmpty": false,
+            "basis": "proposed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "date"
+          },
+          "registrationNumber": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "maximumLength": 64,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "string"
+          },
+          "status": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [
+              "current"
+            ],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "code"
+          },
+          "subject": {
+            "allowEmpty": false,
+            "basis": "confirmed",
+            "codes": [],
+            "constant": false,
+            "on": [],
+            "optional": false,
+            "publish": false,
+            "type": "reference"
+          }
+        },
+        "purpose": "submitted-record",
+        "recipient": "licensing",
+        "recovery": {
+          "evidenceSeconds": 86400,
+          "maximumAttempts": 3,
+          "method": "read",
+          "protection": "none",
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600
+        },
+        "requires": [],
+        "settings": {
+          "projection": "renewal"
+        }
+      }
+    ]
+  },
+  "provider": "breg.licensing",
+  "requests": {},
+  "version": "1"
+}

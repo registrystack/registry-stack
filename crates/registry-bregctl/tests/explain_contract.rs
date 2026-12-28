@@ -1469,15 +1469,17 @@ fn format_registry(root: &Path) -> Value {
 }
 
 #[test]
-fn human_actions_explanation_names_the_action_plan_and_write_ceiling() {
+fn human_actions_explanation_distinguishes_fixed_changes_from_scripts() {
     let project = fixture_path("products/breg/examples/facility");
     let output = bregctl(&["explain", "actions", project.to_str().unwrap()]);
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).expect("bregctl writes UTF-8");
+    assert!(stdout.contains("Action logic  fixed changes"), "{stdout}");
     assert!(
-        stdout.contains("Action Plan  plans/correct-address.rhai"),
+        stdout.contains("Action logic  Rhai script (plans/correct-address.rhai)"),
         "{stdout}"
     );
+    assert!(!stdout.contains("Action Plan"), "{stdout}");
     assert!(stdout.contains("write ceiling: patch facility"), "{stdout}");
 }
 

@@ -2,7 +2,7 @@
   "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
-  "version": "3",
+  "version": "9",
   "operations": {
     "review": [
       {
@@ -34,7 +34,8 @@
             "codes": [
               "approved",
               "rejected",
-              "superseded"
+              "superseded",
+              "withdrawn"
             ],
             "basis": "confirmed"
           },

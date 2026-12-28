@@ -109,6 +109,32 @@
       ],
       "type": "object"
     },
+    "Comparison": {
+      "additionalProperties": false,
+      "description": "A comparison lists the operation names that need another review.\nThe provider document itself is the complete, inspectable contract.",
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "changedOperations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "previousDigest": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "changedOperations"
+      ],
+      "type": "object"
+    },
     "Condition": {
       "additionalProperties": false,
       "properties": {
@@ -311,10 +337,34 @@
           "default": false,
           "type": "boolean"
         },
+        "identity": {
+          "type": "string"
+        },
+        "items": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "maximum": {
           "format": "int64",
           "maximum": 9007199254740991,
           "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
           "type": "integer"
         },
         "maximumLength": {
@@ -362,6 +412,9 @@
           "default": false,
           "type": "boolean"
         },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
         "scale": {
           "format": "uint32",
           "maximum": 18,
@@ -380,6 +433,13 @@
     "FlowProvider": {
       "additionalProperties": false,
       "properties": {
+        "capabilityVersion": {
+          "description": "Omit for the original scalar capability set.",
+          "format": "uint32",
+          "maximum": 2,
+          "minimum": 2,
+          "type": "integer"
+        },
         "events": {
           "additionalProperties": {
             "$ref": "#/$defs/Trigger"
@@ -433,12 +493,94 @@
         "user",
         "service",
         "decide",
+        "local",
         "split",
         "merge",
         "end",
         "timer"
       ],
       "type": "string"
+    },
+    "Local": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "prepare": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Transform"
+              },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "prepare"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "each": {
+              "additionalProperties": false,
+              "properties": {
+                "columns": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "propertyNames": {
+                    "$ref": "#/$defs/ExternalId"
+                  },
+                  "type": "object"
+                },
+                "item": {
+                  "type": "string"
+                },
+                "maximum_bytes": {
+                  "format": "uint32",
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "maximum_items": {
+                  "format": "uint32",
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "output": {
+                  "type": "string"
+                },
+                "projections": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "propertyNames": {
+                    "$ref": "#/$defs/ExternalId"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "item",
+                "output",
+                "maximum_items",
+                "maximum_bytes",
+                "columns",
+                "projections"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "each"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
@@ -497,6 +639,57 @@
       ],
       "type": "string"
     },
+    "Native": {
+      "additionalProperties": false,
+      "description": "Native API names and digests, never root paths or credentials.",
+      "properties": {
+        "actionRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "inputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "project": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "project",
+        "revision",
+        "inputs",
+        "outputs",
+        "effects"
+      ],
+      "type": "object"
+    },
     "Operation": {
       "additionalProperties": false,
       "properties": {
@@ -536,6 +729,9 @@
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
+        },
+        "native": {
+          "$ref": "#/$defs/Native"
         },
         "origins": {
           "additionalProperties": {
@@ -627,6 +823,10 @@
           "type": "array",
           "uniqueItems": true
         },
+        "basis": {
+          "$ref": "#/$defs/Basis",
+          "description": "Only a data input can opt in to a proposed value. Never authority."
+        },
         "code": {
           "$ref": "#/$defs/LocalId",
           "description": "The named provider output must be confirmed as this exact code on every route."
@@ -690,6 +890,13 @@
     "Plan": {
       "additionalProperties": false,
       "properties": {
+        "capabilityVersion": {
+          "description": "Omit for the original scalar capability set.",
+          "format": "uint32",
+          "maximum": 2,
+          "minimum": 2,
+          "type": "integer"
+        },
         "contracts": {
           "additionalProperties": {
             "$ref": "#/$defs/FlowProvider"
@@ -769,6 +976,22 @@
       ],
       "type": "object"
     },
+    "Predicate": {
+      "additionalProperties": false,
+      "properties": {
+        "equals": {
+          "$ref": "#/$defs/Mapping"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "equals"
+      ],
+      "type": "object"
+    },
     "Process": {
       "additionalProperties": false,
       "properties": {
@@ -816,6 +1039,9 @@
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
+        },
+        "work": {
+          "$ref": "#/$defs/Work"
         }
       },
       "required": [
@@ -1027,6 +1253,26 @@
         "file",
         "path",
         "message"
+      ],
+      "type": "object"
+    },
+    "Resource": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "kind",
+        "name"
       ],
       "type": "object"
     },
@@ -1246,6 +1492,18 @@
         "label": {
           "type": "string"
         },
+        "local": {
+          "$ref": "#/$defs/Local"
+        },
+        "localOutputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "outgoing": {
           "items": {
             "type": "string"
@@ -1263,6 +1521,15 @@
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
+        },
+        "sources": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -1272,6 +1539,8 @@
         "reference",
         "settings",
         "inputs",
+        "sources",
+        "localOutputs",
         "outgoing",
         "incoming"
       ],
@@ -1295,6 +1564,94 @@
         "seconds"
       ],
       "type": "object"
+    },
+    "Transform": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "project": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Predicate"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "any": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Predicate"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "any"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "filter": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/Predicate"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "filter"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Trigger": {
       "additionalProperties": false,
@@ -1350,9 +1707,46 @@
         "code",
         "date",
         "instant",
-        "reference"
+        "reference",
+        "collection"
       ],
       "type": "string"
+    },
+    "Work": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "predicates": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "tables": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "predicates",
+        "tables",
+        "bytes"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://id.registrystack.org/schemas/flow/report/report.v1alpha1.schema.json",
@@ -1383,6 +1777,9 @@
         "$ref": "#/$defs/ExternalId"
       },
       "type": "object"
+    },
+    "export": {
+      "$ref": "#/$defs/Comparison"
     },
     "kind": {
       "const": "FlowReport",

@@ -817,7 +817,7 @@ impl CaseworkProject {
             })
             .filter(|team| !team.serves.is_empty())
             .collect();
-        let used_profiles: BTreeSet<&str> = policy
+        let mut used_profiles: BTreeSet<&str> = policy
             .stages
             .iter()
             .flat_map(|stage| stage.deciding_profiles.iter().map(String::as_str))
@@ -827,6 +827,16 @@ impl CaseworkProject {
                     .map(|producer| producer.profile.as_str()),
             )
             .collect();
+        if policy
+            .office_controls()
+            .is_some_and(|c| !c.questions.is_empty())
+        {
+            used_profiles.extend(
+                trusted_producers
+                    .iter()
+                    .filter_map(|p| p.initiator_profile.as_deref()),
+            );
+        }
         let access_profiles = self
             .access_profiles
             .iter()
@@ -1453,6 +1463,7 @@ impl CaseworkProject {
             let at = keyed("reviewPolicies", &policy.id);
             findings.extend_under(&at, policy.findings());
             policy.check_required_answers(self, &at, findings);
+            policy.check_office_grants(self, &at, findings);
             for (clock_index, clock_id) in policy.clocks.iter().enumerate() {
                 if !self.clocks.iter().any(|clock| clock.id() == clock_id) {
                     findings.push(

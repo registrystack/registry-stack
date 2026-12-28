@@ -20,6 +20,7 @@ import jwt
 import psycopg
 from cryptography.hazmat.primitives.asymmetric import ec
 
+import licensing
 import move
 import submission
 from admission import check_admission, check_single_run
@@ -27,19 +28,25 @@ from projects import read, write
 from receiver import receiver, wait_for
 from services import database, exchange, launch, STACK
 
-PERMIT = "sha256:60443564b5ab9333ca8c3df8cd6dbf4c98faa8acd8f82757154df81daa8bf5bc"
-TIMED = "sha256:86147826c80e58628e273c7f16cc6b51737d628e1319a1f4b715733f59efcd48"
-TIMED_OFFICES = "sha256:40feb1d77cee5f5342cbff5bf2efee9c364178a39487c0027e17cda66aed2b82"
+PERMIT = "sha256:002003abb3a3382bbc8c8e9f96e0eba5f3260b90da1eec6f69c60220967a680f"
+TIMED = "sha256:dca4e580195ad0a5d774626e1f52fdb5f6b93ab0bc130d27006f1b8727535ad4"
+TIMED_OFFICES = "sha256:45a4e9fb5186b739a286246c16b987e7c76e2102e19a0c2cf28fa385fae8bca4"
 PINS = {
-    "breg.events": "sha256:c35ff15e288ec7bd396fd4e6f6b6e897bdc4c2199f204c389ce6739df78a5aa0",
-    "casework.municipal": "sha256:7811388f4ba0663bfd9c05d2c26d261e11fd16cf892004beb01690d10978a52b",
+    "breg.events": "sha256:e66b3a25253d84c4ab6dfe379966b45eaa3b670b991382310e3fa1fc76ef79fe",
+    "casework.municipal": "sha256:ed8c6338e920ebe63bebc6ca297d27f8ead61894c6870d68f75f4d19565c754a",
 }
 POLICY = dict(id="street_event", version="1",
               digest="sha256:3067e92c531d802f720cc874a8e503bb8db7f2ec2f2f14ea6f135a7c2979cfd8")
 PROJECTS = {
+    **{name: "examples/" + name for name in licensing.PROJECTS},
     "submission": "installed/conditional-submission",
     "move": "examples/notify",
+    "move-pair": "examples/notify-pair",
+    "inventory": "examples/inventory",
+    "stocktaking": "examples/stocktaking",
+    "proposal-enquiry": "examples/proposal-enquiry",
     "permits": "examples/permit",
+    "offices": "examples/permit-resources",
     "documents": "examples/documents",
 }
 ISSUER = "https://issuer.example/flow"
@@ -56,6 +63,8 @@ def permit_digest(value, *, timed=False):
 
 def hook_binding(variant, run):
     # Bind the exact native contract before any requests from the register.
+    if variant == "offices":
+        return "request", hook_binding("permits", run)[1]
     trigger, project, kind, event_type, schema, projection = {
         "move": ("notify", "residents", "resident", "address_changed",
                  "urn:breg:event-schema:residents:resident:address_changed:sha256:"
@@ -126,8 +135,9 @@ def run(command, env, *, denied=False, timeout=90):
 
 
 @contextmanager
-def serving(command, env, origin, probe="/v1/capabilities"):
-    process = subprocess.Popen(command + ["serve"], env=env, stdout=subprocess.DEVNULL,
+def serving(command, env, origin, probe="/v1/capabilities", *, prior=None):
+    serve = ["serve"] if prior is None else ["serve", "--prior", prior]
+    process = subprocess.Popen(command + serve, env=env, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     try:
         def ready():
@@ -168,9 +178,10 @@ def installation(variant, service, project, env, recipient_port, *, timed=False)
                   kind="FlowInstallation", secretProviders=dict(environment={}),
                   providers=providers, hooks={})
     if variant != "documents":
-        trigger, hook = hook_binding(variant, service.run)
+        trigger, hook = (licensing.hook_binding(variant, service) if variant in licensing.PROJECTS
+                         else hook_binding("move" if variant == "move-pair" else variant, service.run))
         config["hooks"][trigger] = hook
-        name = "change-notices" if variant == "move" else "submissions"
+        name = "change-notices" if variant in ("move", "move-pair") else "submissions"
         env["EVENT_KEY"] = (service.source / "fixture" / (name + "-key")).read_text()
 
     def provider(alias, identity, **options):
@@ -182,35 +193,60 @@ def installation(variant, service, project, env, recipient_port, *, timed=False)
                 raise ValueError("unexpected certificate provider export")
         if variant == "permits" and permit_export(identity, timed) != digest:
             raise ValueError("unexpected permit provider export")
+        if variant == "offices":
+            from catalogue import PINS as resources
+            if digest != "sha256:" + resources[identity]:
+                raise ValueError("unexpected office provider export")
         ref = alias.upper() + "_EXPORT"
         env[ref] = raw.decode()
         providers[alias] = dict(provider=identity, contractRef="secret:env/" + ref,
                                 expectedDigest=digest, **options)
 
-    if variant == "submission":
+    if variant in licensing.PROJECTS:
+        config["capabilityVersion"] = 2
+        config["workLimits"] = dict(rows=100, predicates=1000, tables=4, bytes=1048576)
+        roles[licensing.office.WORKER] = licensing.configure(variant, service, env, provider, grant, role)
+    elif variant == "submission":
         provider("source", "breg.conditional-documents")
+    elif variant == "move-pair":
+        config["capabilityVersion"] = 2
+        provider("source", "breg.residents")
+        for destination, operation in (("library", "advise"), ("transit", "forward")):
+            pin = grant(operation, "address-notifier", destination.upper()+"_TOKEN")
+            pin["variants"] = [dict(settings={}, notification={})]
+            provider(destination, "partner."+destination,
+                     endpoint=env[destination.upper()+"_ORIGIN"], audience="urn:example:"+destination,
+                     operations={operation: pin})
+        roles["address-notifier"] = role(partner=["advise", "forward"])
     elif variant == "move":
         provider("source", "breg.residents")
         provider("receiver", "partner.local_office", endpoint=f"http://127.0.0.1:{recipient_port}",
                  audience="urn:example:office",
                  operations={"notify": grant("notify", "address-notifier", "NOTIFY_TOKEN")})
         roles["address-notifier"] = role(partner=["notify"])
-    elif variant == "permits":
+    elif variant in ("permits", "offices"):
+        cross = variant == "offices"
         dev = read(service.source / "dev.yaml")
         for person, ref in [("read-worker", "READ_TOKEN"), ("issue-worker", "ISSUE_TOKEN"),
                             ("permit-worker", "OFFICE_TOKEN")]:
             env[ref] = service.token(person)["Authorization"].split(" ", 1)[1]
+        profile = "permit_review_attendance" if cross else "permit_review"
         provider("register", "breg.events", endpoint=service.origins["breg"],
                  audience=dev["audiences"]["breg"], operations={
-                    "read": grant("permit_review", "permit-worker", "READ_TOKEN"),
+                    "read": grant(profile, "permit-worker", "READ_TOKEN"),
                     "action": grant("permit_issuer", "permit-worker", "ISSUE_TOKEN")})
+        operations = ("review", "ask") if cross else ("review",)
         provider("offices", "casework.municipal", endpoint=service.origins["casework"],
                  audience=dev["audiences"]["casework"],
-                 operations={"review": grant("producer", "permit-worker", "OFFICE_TOKEN")})
-        roles["permit-worker"] = role(breg=["permit_review", "permit_issuer"], casework=["producer"])
+                 operations={op: grant("producer", "permit-worker", "OFFICE_TOKEN") for op in operations})
+        roles["permit-worker"] = role(breg=[profile, "permit_issuer"], casework=["producer"])
         config["permit"] = dict(producerId="registry", source="events", recordType="application",
                                 recordRoute="applications", policy=POLICY, initiatorIssuer=dev["issuer"],
                                 initiatorClaim="sub")
+        if cross:
+            from office_runs import ANSWERS, REVIEW
+            roles["permit-worker"]["accessProfiles"]["breg"].append("permit_readback")
+            config["permit"].update(policy=REVIEW, answers=ANSWERS)
     elif variant == "documents":
         from certificate_runs import configure
         config["documents"] = configure(service, env, provider, roles, ISSUER)
@@ -276,8 +312,7 @@ class Host:
     def status(self, admission):
         return exchange(self.origin, admission["statusLink"], self.headers)[1]
 
-    def completed(self, admission, outcome, reference):
-        terminal = "cancelled" if outcome == "withdrawn" else "completed"
+    def completed(self, admission, outcome, reference, *, terminal="completed"):
         previous = None
 
         def poll():
@@ -347,10 +382,51 @@ def notify_or_submit(variant, host, service, box, replay):
         print("One exact recipient row and a confirmed receipt after lost response")
 
 
+def notify_pair(host, service, box):
+    for name in ("library", "transit"):
+        (box / name / "lose-next-response").touch()
+    record, revision, _, _ = move.change(service)
+    event, reference, committed_revision = committed_record(service, host.hook["eventType"], 0)
+    assert revision == committed_revision
+    admission = host.admitted(reference)
+    host.completed(admission, "acknowledged", reference)
+    keys = set()
+    for name in ("library", "transit"):
+        root = box / name
+        assert not (root / "lose-next-response").exists()
+        with closing(sqlite3.connect(root / "inbox.db")) as db:
+            rows = db.execute("SELECT event, record, operation, acknowledgement FROM notifications").fetchall()
+            check_recipient(rows, event, record)
+            key, ack = rows[0][2:]
+            attempts = db.execute("SELECT method, operation FROM attempts").fetchall()
+            assert attempts.count(("POST", key)) == 1
+            assert ("GET", key) in attempts and all(k == key for _, k in attempts)
+        assert uuid.UUID(ack).int > 0 and key not in keys
+        keys.add(key)
+        address = host.env[name.upper()+"_ORIGIN"]
+        headers = {"Authorization": "Bearer " + host.env[name.upper()+"_TOKEN"]}
+        response = exchange(address, "/v1/notifications/"+key, headers)[1]
+        assert response == dict(eventRef=event, record=record, acknowledgement=ack)
+        if name == "transit":
+            # A different operation key cannot create a second notification for this event.
+            exchange(address, "/v1/notifications", dict(headers, **{"Idempotency-Key": "changed"}),
+                     method="POST", body=dict(eventRef=event, record=record), expected=(409,))
+        print("Recovered", name, "one send, one acknowledged event", flush=True)
+
+
 def exercise(args):
     if not __debug__:
         raise RuntimeError("tests require assertions")
     variant = args.variant
+    if variant == "proposal-enquiry":
+        from proposal_runs import exercise as ask
+        return ask(args)
+    if variant == "stocktaking":
+        from register_runs import exercise_stocktaking
+        return exercise_stocktaking(args)
+    if variant == "inventory":
+        from register_runs import exercise_inventory
+        return exercise_inventory(args)
     with tempfile.TemporaryDirectory(prefix="flow-host-") as base, ExitStack() as stack:
         root = Path(base)
         with socket.socket() as sock:
@@ -362,8 +438,13 @@ def exercise(args):
         box.mkdir(mode=0o700)
         db = stack.enter_context(database(pg, args.postgres_bin_dir))
         clock = (args.expiry_clock, root / "owner-clock") if args.expiry_clock else None
-        service = stack.enter_context(launch(variant, args.bin_dir, args.postgres_bin_dir, test_clock=clock,
-                                             hook_origin=None if args.replay else origin))
+        fixture = "move" if variant == "move-pair" else variant
+        if args.newer_filing:
+            fixture = "amended-renewal"
+        if args.different_enquiry:
+            fixture = "different-enquiry"
+        service = stack.enter_context(launch(fixture, args.bin_dir, args.postgres_bin_dir, test_clock=clock,
+                                             hook_origin=None if args.replay else origin, candidate=args.candidate))
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
                if name in os.environ}
         env.update(operator(documents=variant == "documents", recovery=args.recovery,
@@ -371,11 +452,26 @@ def exercise(args):
                    DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
         port = None
+        if variant == "move-pair":
+            for name in ("library", "transit"):
+                (box / name).mkdir(mode=0o700)
+                token = secrets.token_hex(32)
+                env[name.upper()+"_TOKEN"] = token
+                port = stack.enter_context(receiver(box / name, token, 86400))
+                env[name.upper()+"_ORIGIN"] = f"http://127.0.0.1:{port}"
         if variant == "move":
             env["NOTIFY_TOKEN"] = secrets.token_hex(32)
             port = stack.enter_context(receiver(box, env["NOTIFY_TOKEN"], 86400))
             env["RECIPIENT_ORIGIN"] = f"http://127.0.0.1:{port}"
         project = STACK / "products/flow" / ("examples/permit-timed" if args.timed else PROJECTS[variant])
+        if args.different_enquiry:
+            import enquiry_variation
+            project = enquiry_variation.sources(root, project)
+        if variant in licensing.PROJECTS:
+            project = licensing.authored(root, project, service, args.flow_bin_dir / "flow", args.candidate)
+        if variant == "offices":
+            from office_runs import office_project
+            project = office_project(root, project)
         report = run([args.flow_bin_dir / "flow", "build", project, "--output", root / "package",
                       "--format", "json"], env)
         assert report["ok"]
@@ -384,6 +480,10 @@ def exercise(args):
             raise ValueError("expected package digest did not match")
         if variant == "permits":
             permit_digest(digest, timed=args.timed)
+        elif variant == "offices":
+            from office_runs import PACKAGE
+            if digest != PACKAGE:
+                raise ValueError("unexpected office package")
         elif variant == "documents":
             from certificate_runs import PACKAGE
             if digest != PACKAGE:
@@ -394,9 +494,20 @@ def exercise(args):
             verdicts = stack.enter_context(verified_store(service, root))
         config, roles, hook = installation(variant, service, project, env, port, timed=args.timed)
         settings = runtime(root, digest, address)
-        if args.review_recovery:
+        if args.different_enquiry:
+            enquiry_variation.configure(config)
+            report = run([args.flow_bin_dir / "flow", "test", project, "--format", "json"], env)
+            assert report["ok"]
+        if args.newer_filing:
+            import filing_order
             from permit_loss import lose_replies
-            loss = stack.enter_context(lose_replies(service, review_ack=True))
+            delay = filing_order.Delay()
+            proxy = stack.enter_context(lose_replies(service, review_ack=True, review_delay=delay))
+            config["providers"]["offices"]["endpoint"] = proxy[0]
+        elif args.review_recovery:
+            from permit_loss import lose_replies
+            cancellations = [] if variant == "permits" else None
+            loss = stack.enter_context(lose_replies(service, review_ack=True, cancellations=cancellations))
             config["providers"]["offices"]["endpoint"] = loss[0]
         elif args.recovery:
             from permit_loss import lose_replies
@@ -419,31 +530,64 @@ def exercise(args):
         ref = (hook["provider"].upper() if hook else "INTAKE") + "_EXPORT"
         host.cli("capabilities")
         run(command + ["capabilities"], {**env, ref: env[ref] + " "}, denied=True)
+        if variant == "offices":
+            pins = config["permit"]["answers"]
+            for wrong in (dict(places=pins["places"]),
+                          dict(places=pins["fire"], fire=pins["places"])):
+                invalid = root / "invalid.yaml"
+                write(invalid, dict(config, permit=dict(config["permit"], answers=wrong)))
+                run(command[:-1] + [invalid, "capabilities"], env, denied=True)
         host.cli("migrate")
+        if variant == "renewal-business":
+            licensing.invalid_installations(root, command, env, config)
         plan = host.cli("plan")
-        print("Bindings", json.dumps(config, sort_keys=True), flush=True)
+        print("Operations", json.dumps(plan["operations"]), flush=True)
         print("Plan", plan["planDigest"], flush=True)
         host.cli("apply", "--approved-plan", "different", "--operator", "supervisor", denied=True)
         host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
         if not clock:
-            stack.enter_context(serving(command, env, origin))
+            workers = stack.enter_context(ExitStack())
+
+            def restart():
+                workers.close()
+                workers.enter_context(serving(command, env, origin))
+
+            restart()
         if clock:
             from permit_expiry import exercise_expiry
             exercise_expiry(host, service, committed_record, POLICY,
                             lambda: serving(command, env, origin), clock[1], delayed_wake=args.delayed_wake,
                             margin=settings["maximumDelaySeconds"] if args.recover_overdue else None)
-        elif args.review_recovery:
+        elif args.review_recovery and variant == "permits":
             from permit_loss import exercise_review_loss
-            exercise_review_loss(host, service, loss, committed_record, POLICY, timed=args.timed)
+            exercise_review_loss(host, service, loss, committed_record, POLICY,
+                                 timed=args.timed, cancellations=cancellations)
         elif args.recovery:
             from permit_loss import exercise_loss
             exercise_loss(host, service, db, loss, committed_record, POLICY)
+        elif variant == "enquiry" and args.replay:
+            import enquiry_replay
+            enquiry_replay.exercise(root, project, args.flow_bin_dir, host, service, workers, serving, run)
+        elif args.newer_filing:
+            policy = licensing.policies(service.source, service.bin_dir)["licence_renewal"]
+            filing_order.exercise(host, service, committed_record, delay, policy)
+        elif variant in licensing.PROJECTS:
+            licensing.exercise(variant, host, service, committed_record, different=args.different_enquiry,
+                               recovery=loss if args.review_recovery else None,
+                               restart=restart if args.review_recovery else None)
         elif variant == "permits":
             from permit_runs import exercise_permits
             exercise_permits(host, service, committed_record, POLICY, timed=args.timed)
+        elif variant == "offices":
+            from office_runs import exercise_offices
+            exercise_offices(host, service, db, committed_record,
+                             recovery=loss if args.review_recovery else None)
         elif variant == "documents":
             from certificate_runs import exercise_documents
-            exercise_documents(host, service, ISSUER, verdicts)
+            exercise_documents(host, service, ISSUER, verdicts,
+                               recovery=(loss, db) if args.review_recovery else None)
+        elif variant == "move-pair":
+            notify_pair(host, service, box)
         elif variant in ("submission", "move"):
             notify_or_submit(variant, host, service, box, args.replay)
     print("Flow, owners and database teardown passed")
@@ -454,6 +598,8 @@ if __name__ == "__main__":
     parser.add_argument("variant", choices=sorted(PROJECTS))
     parser.add_argument("--bin-dir", type=Path, default=STACK / "target/debug")
     parser.add_argument("--flow-bin-dir", type=Path)
+    parser.add_argument("--candidate", type=Path,
+                        help="Use the supplied owners, mappings and project for the local licensing check")
     parser.add_argument("--expected-digest", help="Require the checked package digest before activation")
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
@@ -467,20 +613,30 @@ if __name__ == "__main__":
                         help="Record a timely decision during an outage and resume after the owner deadline")
     parser.add_argument("--recover-overdue", action="store_true",
                         help="Keep Flow offline past the monitoring margin and require operator recovery")
+    parser.add_argument("--newer-filing", action="store_true", help="Hold an older filing after its read")
+    parser.add_argument("--different-enquiry", action="store_true", help="Change alias, operation, field and office results")
     arguments = parser.parse_args()
+    if arguments.different_enquiry and (arguments.variant != "enquiry" or arguments.review_recovery or arguments.candidate):
+        parser.error("different-enquiry requires the regular enquiry starting project")
+    if arguments.newer_filing and (arguments.variant != "renewal" or arguments.review_recovery or arguments.candidate):
+        parser.error("newer-filing requires the regular renewal service")
+    if arguments.candidate and (arguments.variant not in licensing.PROJECTS or not arguments.expected_digest):
+        parser.error("candidate requires a licensing journey and its independently reviewed --expected-digest")
     if arguments.recover_overdue and not arguments.expiry_clock:
         parser.error("recover-overdue requires expiry-clock")
     if arguments.delayed_wake and not arguments.expiry_clock:
         parser.error("delayed-wake requires expiry-clock")
-    if arguments.review_recovery and (arguments.variant != "permits" or arguments.recovery or arguments.expiry_clock):
-        parser.error("review-recovery requires permits without other faults")
+    if arguments.review_recovery and (arguments.variant not in ("permits", "offices", "documents", *licensing.PROJECTS)
+                                      or arguments.recovery or arguments.expiry_clock):
+        parser.error("review-recovery requires permits, offices, documents or a licensing service without other faults")
     if arguments.expiry_clock and not arguments.timed:
         parser.error("expiry-clock requires timed")
     if arguments.timed and (arguments.variant != "permits" or arguments.recovery):
         parser.error("timed requires permits without recovery")
-    if arguments.recovery and arguments.variant != "permits":
-        parser.error("recovery requires permits")
-    if arguments.replay and arguments.variant not in ("move", "submission"):
-        parser.error("replay requires move or submission")
+    if arguments.recovery and arguments.variant not in ("permits","inventory"):
+        parser.error("recovery requires permits or inventory")
+    if arguments.replay and (arguments.variant not in ("move", "submission", "enquiry")
+                             or arguments.review_recovery or arguments.different_enquiry or arguments.candidate):
+        parser.error("replay requires move, submission or the ordinary enquiry")
     arguments.flow_bin_dir = arguments.flow_bin_dir or arguments.bin_dir
     exercise(arguments)

@@ -1,0 +1,256 @@
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: licensing
+  version: '1'
+accessProfiles:
+  supervisor:
+    principalClaim: sub
+    requiredScopes:
+    - casework:supervisor
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes:
+    - casework:admin
+    actsAs: administrator
+  licensing_reviewer:
+    principalClaim: sub
+    requiredScopes:
+    - casework:staff
+    actsAs: staff
+  licensing_producer:
+    principalClaim: sub
+    requiredScopes:
+    - casework:request
+    actsAs: requester
+queues:
+  licensing:
+    label: Licensing
+teams:
+  licensing-office:
+    label: Licensing staff
+    serves:
+    - licensing
+    memberProfiles:
+    - licensing_reviewer
+    supervisorProfiles:
+    - supervisor
+reviewPolicies:
+  licence_renewal:
+    version: '1'
+    label: Renew a licence
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+    - id: review
+      queue: licensing
+      decidingProfiles:
+      - licensing_reviewer
+      excludeInitiator: true
+      requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      required:
+      - registrationNumber
+      - currentExpiry
+      - newExpiry
+      additionalProperties: false
+      properties:
+        registrationNumber:
+          type: string
+          minLength: 1
+          maxLength: 64
+        currentExpiry:
+          type: string
+          format: date
+        newExpiry:
+          type: string
+          format: date
+    outcomes:
+      renew:
+        label: Renew
+        settlement: approved
+        reasonRequired: false
+        publicReason: none
+      decline:
+        label: Decline
+        settlement: rejected
+        reasonRequired: true
+        publicReason: required
+        maximumPublicReasonLength: 128
+  premises_inspection:
+    version: '1'
+    label: Inspect premises
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+    - id: review
+      queue: licensing
+      decidingProfiles:
+      - licensing_reviewer
+      excludeInitiator: true
+      requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      required:
+      - registrationNumber
+      additionalProperties: false
+      properties:
+        registrationNumber:
+          type: string
+          minLength: 1
+          maxLength: 64
+    resultSchema:
+      type: object
+      required:
+      - inspectedOn
+      - finding
+      additionalProperties: false
+      properties:
+        inspectedOn:
+          type: string
+          format: date
+        finding:
+          type: string
+          enum:
+          - clear
+          - blocked
+    outcomes:
+      inspected:
+        label: Send findings
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+        resultRequired: true
+      no-visit:
+        label: Unable to inspect
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+  filing_check:
+    version: '1'
+    label: Check the filing
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+    - id: review
+      queue: licensing
+      decidingProfiles:
+      - licensing_reviewer
+      excludeInitiator: true
+      requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      required:
+      - registrationNumber
+      additionalProperties: false
+      properties:
+        registrationNumber:
+          type: string
+          minLength: 1
+          maxLength: 64
+    resultSchema:
+      type: object
+      required:
+      - check
+      additionalProperties: false
+      properties:
+        check:
+          type: string
+          enum:
+          - complete
+          - incomplete
+    outcomes:
+      inspected:
+        label: Send findings
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+        resultRequired: true
+      no-visit:
+        label: Unable to inspect
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+  site_visit:
+    version: '1'
+    label: Record a visit
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+    - id: review
+      queue: licensing
+      decidingProfiles:
+      - licensing_reviewer
+      excludeInitiator: true
+      requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      required:
+      - registrationNumber
+      additionalProperties: false
+      properties:
+        registrationNumber:
+          type: string
+          minLength: 1
+          maxLength: 64
+    resultSchema:
+      type: object
+      required:
+      - inspectedOn
+      - finding
+      additionalProperties: false
+      properties:
+        inspectedOn:
+          type: string
+          format: date
+        finding:
+          type: string
+          enum:
+          - clear
+          - blocked
+    outcomes:
+      inspected:
+        label: Send findings
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+        resultRequired: true
+      no-visit:
+        label: Unable to inspect
+        settlement: answered
+        reasonRequired: false
+        publicReason: none
+trustedProducers:
+  flow:
+    profile: licensing_producer
+    issuer: https://identity.licensing.example.test
+    subject: licensing-worker
+    trustedInitiatorIssuer: https://identity.licensing.example.test
+    trustedInitiatorPrincipalClaim: sub
+    sourceNamespaces:
+    - licensing
+    reviewPolicies:
+    - licence_renewal
+    - premises_inspection
+    - filing_check
+    - site_visit
+    retention:
+      receiptRetentionDays: 90

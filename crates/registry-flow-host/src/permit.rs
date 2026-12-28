@@ -16,6 +16,8 @@ pub(crate) use answers::AnswerPin;
 mod call;
 mod creation;
 mod limits;
+mod plan;
+pub(crate) use plan::check_plan;
 mod register;
 mod review;
 mod round;

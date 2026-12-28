@@ -986,3 +986,19 @@ mod tests {
         assert!(serde_json::from_value::<ProblemDocument>(value).is_err());
     }
 }
+
+/// An authorized lookup of an exact creation request. Absence means no
+/// committed receipt at the instant of the read. An earlier submission can
+/// still arrive later. The original key must be retained for that reason.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(
+    tag = "status",
+    content = "value",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
+pub enum Receipt<T> {
+    Absent,
+    Found(T),
+}

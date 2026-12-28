@@ -1,0 +1,89 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:enquiry"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submitted" name="Renewal submitted"/>
+  <process id="proposal_enquiry" isExecutable="true">
+    <startEvent id="start" name="Proposed renewal submitted">
+      <extensionElements><flow:event ref="register.submitted" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submitted"/>
+    </startEvent>
+    <serviceTask id="filing" name="Verify the Proposal and the original filer">
+      <extensionElements>
+        <flow:call ref="register.detail" projection="current">
+          <flow:input name="proposalId" from="start.proposalId"/>
+          <flow:input name="observed" from="start.revision"/>
+          <flow:input name="expected" from="start.submissionVersion"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="retained" name="Read the retained submission">
+      <extensionElements>
+        <flow:call ref="register.detail" projection="retained">
+          <flow:input name="proposalId" from="filing.proposal"/>
+          <flow:input name="expected" from="filing.submissionVersion"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="licence" name="Confirm the precise target revision">
+      <extensionElements>
+        <flow:call ref="register.read" projection="licence">
+          <flow:input name="recordId" from="filing.target"/>
+          <flow:input name="observed" from="filing.targetRevision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="business" name="Follow the registered business link">
+      <extensionElements>
+        <flow:call ref="register.read" projection="business">
+          <flow:input name="recordId" from="licence.business"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="visits" name="Read at most three linked inspections">
+      <extensionElements>
+        <flow:call ref="register.read" projection="linked">
+          <flow:input name="licence" from="licence.licence"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <userTask id="inspect" name="Ask the licensing office">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="premises_inspection" office="licensing" version="1">
+          <flow:input name="subject" from="filing.subject"/>
+          <flow:input name="businessName" from="business.businessName"/>
+          <flow:input name="registrationNumber" from="licence.registrationNumber"/>
+          <flow:input name="currentExpiry" from="licence.currentExpiry"/>
+          <flow:input name="newExpiry" from="filing.newExpiry"/>
+          <flow:input name="submissionVersion" from="filing.submissionVersion"/>
+          <flow:input name="proposalRevision" from="filing.proposalRevision"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="answer" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="review" gatewayDirection="Diverging"/>
+    <endEvent id="clear" name="Access clear"/>
+    <endEvent id="blocked" name="Access blocked"/>
+    <endEvent id="unable" name="Unable to inspect"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="filing"/>
+    <sequenceFlow id="s1" sourceRef="filing" targetRef="retained"/>
+    <sequenceFlow id="s2" sourceRef="retained" targetRef="licence"/>
+    <sequenceFlow id="s3" sourceRef="licence" targetRef="business"/>
+    <sequenceFlow id="s4" sourceRef="business" targetRef="visits"/>
+    <sequenceFlow id="s5" sourceRef="visits" targetRef="inspect"/>
+    <sequenceFlow id="s6" sourceRef="inspect" targetRef="answer"/>
+    <sequenceFlow id="to_review" sourceRef="answer" targetRef="review">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_unable" sourceRef="answer" targetRef="unable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_clear" sourceRef="review" targetRef="clear">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.finding = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="to_blocked" sourceRef="review" targetRef="blocked">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">inspect.finding = "blocked"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

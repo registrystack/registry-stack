@@ -34,13 +34,14 @@ use serde_json::{json, Map, Value};
 use crate::config::RuntimeConfig;
 use crate::http::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
-    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
+    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, GRANT_RECEIPTS_PATH, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
     OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH,
     OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
     OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
     OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
     OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
-    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, UPLOAD_CONTENT_PATH,
+    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, RESERVATION_RECEIPTS_PATH,
+    UPLOAD_CONTENT_PATH,
 };
 use crate::service::MAXIMUM_CURSOR_BYTES;
 use registry_documents_core::{WorkState, DEFAULT_PAGE_SIZE, MAXIMUM_PAGE_SIZE};
@@ -261,6 +262,36 @@ const OPERATOR_SCOPE: &str = "Answers only a caller whose access profile a docum
 /// Every operation the public listener serves. Every other route answers
 /// `request.not-found`.
 pub const OPERATIONS: &[Operation] = &[
+    Operation {
+        method: "post",
+        path: RESERVATION_RECEIPTS_PATH,
+        operation_id: "readDocumentReservationReceipt",
+        summary: "Look up a reservation without creating a document.",
+        description: Some("Submit the original caller's key and body. A found receipt includes the current document view. Absence only describes this instant. Keep the original key on any later attempt."),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("ReserveDocumentRequest"),
+        success: 200,
+        response: Payload::Json("ReservationReceipt"),
+        problems: &RESERVE_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: GRANT_RECEIPTS_PATH,
+        operation_id: "readDocumentGrantReceipt",
+        summary: "Look up a grant without issuing or extending access.",
+        description: Some("Submit the original caller's key and body. A found receipt includes the current grant state. Absence only describes this instant. Keep the original key on any later attempt."),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("IssueGrantRequest"),
+        success: 200,
+        response: Payload::Json("GrantReceipt"),
+        problems: &ISSUE_GRANT_PROBLEMS,
+    },
     Operation {
         method: "get",
         path: HEALTH_PATH,
@@ -666,6 +697,14 @@ fn component_schemas() -> Result<Map<String, Value>, serde_json::Error> {
             schemars::schema_for!(ReserveDocumentRequest),
         ),
         ("ReservationView", schemars::schema_for!(ReservationView)),
+        (
+            "ReservationReceipt",
+            schemars::schema_for!(registry_documents_core::Receipt<ReservationView>),
+        ),
+        (
+            "GrantReceipt",
+            schemars::schema_for!(registry_documents_core::Receipt<DocumentGrantView>),
+        ),
         ("DocumentView", schemars::schema_for!(DocumentView)),
         ("DocumentPage", schemars::schema_for!(DocumentPage)),
         (
@@ -1758,7 +1797,7 @@ mod tests {
                 }
                 assert_eq!(codes(operation, "400"), invalid, "{id}");
                 let mut forbidden = vec!["acting-for.unsupported", "profile.not-authorized"];
-                if id == "reserveDocument" {
+                if matches!(id, "reserveDocument" | "readDocumentReservationReceipt") {
                     forbidden.insert(1, "custody.not-permitted");
                 }
                 assert_eq!(codes(operation, "403"), forbidden, "{id}");
@@ -1877,6 +1916,8 @@ mod tests {
                 HEALTH_PATH => "HEALTH_PATH",
                 READY_PATH => "READY_PATH",
                 DOCUMENTS_PATH => "DOCUMENTS_PATH",
+                RESERVATION_RECEIPTS_PATH => "RESERVATION_RECEIPTS_PATH",
+                GRANT_RECEIPTS_PATH => "GRANT_RECEIPTS_PATH",
                 DOCUMENT_PATH => "DOCUMENT_PATH",
                 DOCUMENT_CONTENT_PATH => "DOCUMENT_CONTENT_PATH",
                 DOCUMENT_GRANTS_PATH => "DOCUMENT_GRANTS_PATH",

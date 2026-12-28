@@ -27,6 +27,18 @@ pub struct Invocation {
     pub deadline_seconds: Option<i64>,
 }
 
+impl Invocation {
+    // Both worker dispatch and late lookup derive these from the checked route.
+    // Keep them out of the stored request and its digest.
+    pub(crate) fn for_owner(mut self, trigger: &str, repeated: Option<Value>) -> Self {
+        self.protected["process"] = trigger.into();
+        if let Some(steps) = repeated {
+            self.protected["repeated"] = steps;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Dispatch,
@@ -74,6 +86,9 @@ pub enum Observation {
     Pending,
     /// Definitive proof that no send happened or can still succeed.
     NotDispatched,
+    /// An authenticated lookup for the exact saved request and key found
+    /// no receipt. A delayed original may still be in flight.
+    NoReceipt,
     Unknown,
     Denied,
     Invalid,
@@ -94,6 +109,20 @@ pub trait Owner: Send + Sync {
     /// or from runtime configuration.
     fn migrations(&self) -> &'static [crate::Migration] {
         &[]
+    }
+
+    /// Live checks of the approved owner contracts before activation.
+    async fn preflight(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Keep a temporary outage distinct from a revoked service grant.
+    async fn access(&self, request: &Invocation) -> crate::Result<()> {
+        if self.permits(request).await {
+            Ok(())
+        } else {
+            Err(crate::Error::Denied)
+        }
     }
 
     /// Compare the pinned binding against the live permissions. Fail closed

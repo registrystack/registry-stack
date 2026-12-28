@@ -33,10 +33,10 @@ Product names stay in English, including on future translated pages.
   <dd>Casework's protected record of who made a <a href="#decision">Decision</a> and their private reason, retained for `accountabilityRetentionDays` and never sent to the producer (<a href="../../operate/casework-retention/">Retention in Casework</a>).</dd>
 
   <dt id="action">Action</dt>
-  <dd>A BReg typed operation with one bounded <a href="#action-plan">Action Plan</a>. An `immediate` Action commits atomically and returns an <a href="#action-receipt">ActionReceipt</a>. A `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
+  <dd>A named task in a BReg register, such as Register business. Its inputs have declared types. Its <a href="#action-plan">Action logic</a> determines what changes. An `immediate` Action commits atomically and returns an <a href="#action-receipt">ActionReceipt</a>. A `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
 
-  <dt id="action-plan"><a id="planner"></a><a id="function"></a>Action Plan</dt>
-  <dd>The effects an <a href="#action">Action</a> computes under `plan`, either a `type: fixed` list or a `type: scripted` plan under `actionPlans` bounded by the Action's declared `writes`. BReg authorises and commits the effects.</dd>
+  <dt id="action-plan"><a id="planner"></a><a id="function"></a>Action logic (Action Plan)</dt>
+  <dd>The `plan` of an <a href="#action">Action</a> describes the intended changes. With `type: fixed`, you list the effects. With `type: scripted`, `actionPlan` selects a Rhai script from `actionPlans`. It returns effects within the declared `writes` or a refusal. Returning effects does not commit them. BReg checks authority before it writes.</dd>
 
   <dt id="action-receipt">ActionReceipt</dt>
   <dd>The response to an immediate <a href="#action">Action</a>: `applicationId` and visible `results` (Record type, `recordId`, new revision). Refused invocations leave no partial change.</dd>
@@ -159,7 +159,7 @@ Product names stay in English, including on future translated pages.
   <dd>The rule that an Evidence response carries only the smallest sufficient answer to one <a href="#requirement">requirement</a> and never the source record, enforced by closed <a href="#assertion">assertion</a> payloads and an output gate.</dd>
 
   <dt id="module">module</dt>
-  <dd>A reusable `modules/<id>/module.yaml` file contributing Record types, value types, <a href="#action-plan">Action Plans</a>, Actions, and additive extensions to a BReg <a href="#registry-project">registry project</a>.</dd>
+  <dd>A reusable `modules/<id>/module.yaml` file contributing Record types, value types, Actions, <a href="#action-plan">Action scripts</a>, and additive extensions to a BReg <a href="#registry-project">registry project</a>.</dd>
 
   <dt id="offering">offering</dt>
   <dd>One bookable Registry Scheduling service at one location (exact-time or arrival-window), backed by a <a href="#resource-pool">resource pool</a> or published windows.</dd>
@@ -264,7 +264,7 @@ Product names stay in English, including on future translated pages.
   <dd>One human review step created when a <a href="#stage">stage</a> activates, holding queue, revision, holder, and <a href="#decision">Decision</a>.</dd>
 
   <dt id="rhai">Rhai</dt>
-  <dd>The bounded embedded scripting language used by Evidence <a href="#derivation">Derivations</a>, BReg scripted <a href="#action-plan">Action Plans</a>, and Coordinator <a href="#transform">Transforms</a>.</dd>
+  <dd>The bounded embedded scripting language used by Evidence <a href="#derivation">Derivations</a>, BReg <a href="#action-plan">Action logic</a>, and Coordinator <a href="#transform">Transforms</a>.</dd>
 
   <dt id="role">role</dt>
   <dd>An authored job identifier under `roles` in `service.yaml` linking an actor kind, holder claim names, and product <a href="#access-profile">access profiles</a> while products own permissions.</dd>

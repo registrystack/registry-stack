@@ -5,17 +5,20 @@
 use super::call::{require, ASK};
 use super::register::Submission;
 use super::*;
+use registry_casework_client::ReviewPolicyClosure;
+use registry_flow_core::{Field, Fields, Type};
 use registry_platform_httputil::client::TokenProvider;
-use registry_review_protocol::{PolicyBinding, ReviewContext, ReviewCreateRequest};
+use registry_review_protocol::{PolicyBinding, ReviewContext, ReviewCreateRequest, ReviewWork};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) struct AnswerPin {
     pub policy: PolicyBinding,
     pub office: String,
-    pub fields: BTreeSet<String>,
+    status: Field,
+    pub fields: Fields,
     pub token: Arc<dyn TokenProvider>,
 }
 
@@ -27,17 +30,125 @@ pub(super) struct Question {
     day: String,
 }
 
+// Check every finite choice with Flow's own wire rules, including decimal
+// strings. Otherwise rely only on bounds guaranteed by the declared type.
+fn fits(field: &Field, source: &Value) -> bool {
+    if let Some(value) = source.get("const") {
+        return field.accepts(value);
+    }
+    if let Some(values) = source.get("enum") {
+        return values
+            .as_array()
+            .is_some_and(|values| !values.is_empty() && values.iter().all(|v| field.accepts(v)));
+    }
+    match (source["type"].as_str(), field.kind) {
+        (Some("integer"), Type::Integer) => {
+            field.accepts(&source["minimum"]) && field.accepts(&source["maximum"])
+        }
+        (Some("boolean"), Type::Boolean) => true,
+        (Some("string"), Type::Date) => source["format"] == "date",
+        (Some("string"), Type::String) => {
+            let Some(max) = source["maxLength"].as_u64() else {
+                return false;
+            };
+            // Casework counts characters. Each may take four UTF-8 bytes.
+            !field.nonblank_without_controls
+                && (field.allow_empty || source["minLength"].as_u64().is_some_and(|n| n > 0))
+                && field
+                    .maximum_length
+                    .is_some_and(|n| max <= u64::from(n.get()))
+                && field
+                    .maximum_utf8_bytes
+                    .is_none_or(|n| max <= u64::from(n.get()) / 4)
+        }
+        _ => false,
+    }
+}
+
 impl AnswerPin {
+    pub(crate) fn new(
+        policy: PolicyBinding,
+        office: String,
+        outputs: &Fields,
+        token: Arc<dyn TokenProvider>,
+    ) -> Result<Self> {
+        let status = outputs.get("status").ok_or(Error::Incompatible)?.clone();
+        let fields = outputs
+            .iter()
+            .filter(|(_, field)| field.on.iter().any(|k| k.as_str() == "answered"))
+            .map(|(name, field)| (name.clone(), field.clone()))
+            .collect();
+        Ok(Self {
+            policy,
+            office,
+            status,
+            fields,
+            token,
+        })
+    }
+
+    pub(super) fn check_result(&self, policy: &ReviewPolicyClosure) -> Result<()> {
+        let schema = policy.result_schema.as_ref().ok_or(Error::Denied)?;
+        let properties = schema["properties"].as_object().ok_or(Error::Denied)?;
+        let required = schema["required"].as_array().ok_or(Error::Denied)?;
+        // Casework verifies a closed object. Pattern properties can still
+        // admit extra names. The native projection requires every selected
+        // field even when a Flow consumer would accept its absence.
+        // Every offered outcome must have a projection below. A field check
+        // alone cannot catch an extra outcome or an incompatible result rule.
+        let [stage] = policy.stages.as_slice() else {
+            return Err(Error::Denied);
+        };
+        // Supersession follows a separate terminal path outside the policy outcomes.
+        let mut found = false;
+        for outcome in &policy.outcomes {
+            if !stage.offers_outcome(&outcome.id) {
+                continue;
+            }
+            // An answer has no declared destination for a mandatory public reason.
+            if !matches!(
+                serde_json::to_value(outcome.public_reason)?.as_str(),
+                Some("none" | "optional")
+            ) {
+                return Err(Error::Denied);
+            }
+            match (outcome.id.as_str(), outcome.result_required) {
+                ("found", true) if self.status.accepts(&json!("answered")) => found = true,
+                ("unable", false) if self.status.accepts(&json!("unable")) => {}
+                _ => return Err(Error::Denied),
+            }
+        }
+        if !found
+            || schema.get("patternProperties").is_some()
+            || properties.len() != self.fields.len()
+            || required.len() != self.fields.len()
+        {
+            return Err(Error::Denied);
+        }
+        for (name, field) in &self.fields {
+            let source = properties.get(name).ok_or(Error::Denied)?;
+            if !required.iter().any(|key| key == name) || !fits(field, source) {
+                return Err(Error::Denied);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn project(&self, outcome: Option<&str>, result: Option<&Value>) -> Result<Value> {
+        // Casework checks every supplied result against the same schema.
+        // Check the selected fields even when they stay in protected evidence.
+        if let Some(result) = result {
+            let fields = result.as_object().ok_or(Error::Invalid)?;
+            require(
+                fields.len() == self.fields.len()
+                    && self.fields.iter().all(|(name, field)| {
+                        fields.get(name).is_some_and(|value| field.accepts(value))
+                    }),
+            )?;
+        }
         match (outcome, result) {
-            (Some("unable"), None) => Ok(json!({"status":"unable"})),
+            (Some("unable"), _) => Ok(json!({"status":"unable"})),
             (Some("found"), Some(Value::Object(fields))) => {
-                // Check the exact selected names before handing the result to
-                // the checked plan for its normal field and type checks.
-                require(
-                    fields.len() == self.fields.len()
-                        && fields.keys().all(|name| self.fields.contains(name)),
-                )?;
                 let mut out = json!({"status":"answered"});
                 for (name, value) in fields {
                     out[name] = value.clone();
@@ -78,7 +189,7 @@ impl PermitOwner {
                 || pin.fields.is_empty()
                 || ["receipt", "status", "completedAt"]
                     .iter()
-                    .any(|key| pin.fields.contains(*key))
+                    .any(|key| pin.fields.contains_key(*key))
                 || answers.insert(id, pin).is_some()
             {
                 return Err(Error::Incompatible);
@@ -121,16 +232,33 @@ impl PermitOwner {
                 && original.venue == q.venue
                 && original.day == q.day,
         )?;
-        let request = self.question_body(&original, &pin.policy, &r.operation_key)?;
+        let request = self.question_body(r, &r.step, &original, &pin.policy, &r.operation_key)?;
         Ok((original, request))
     }
 
     pub(super) fn question_body(
         &self,
+        r: &Invocation,
+        step: &str,
         original: &Submission,
         policy: &PolicyBinding,
         key: &str,
     ) -> Result<ReviewCreateRequest> {
+        // A second question under the same policy needs independent work.
+        // Reconstruct it from the checked route even when checking old evidence.
+        let work = match r.protected.get("repeated") {
+            None => None,
+            Some(Value::Array(steps)) if steps.iter().any(|id| id == step) => Some(ReviewWork {
+                procedure: r.protected["process"]
+                    .as_str()
+                    .ok_or(Error::Invalid)?
+                    .to_owned(),
+                step: step.to_owned(),
+                round: 1,
+            }),
+            Some(Value::Array(_)) => None,
+            _ => return Err(Error::Invalid),
+        };
         let request = ReviewCreateRequest {
             policy: policy.clone().into(),
             subject: original.subject.clone(),
@@ -143,7 +271,7 @@ impl PermitOwner {
             },
             changed_inputs: None,
             compared_submission_digest: None,
-            work: None,
+            work,
             result_constraints: None,
         };
         request.check().map_err(|_| Error::Invalid)?;

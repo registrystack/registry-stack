@@ -69,7 +69,37 @@ impl Field {
             || self.minimum_text.is_some()
             || self.maximum_text.is_some();
         let k = self.kind;
-        (k == Type::Integer) == numeric
+        let collection = k == Type::Collection;
+        (collection == self.items.is_some())
+            && (collection == self.maximum_items.is_some())
+            && (collection == self.maximum_bytes.is_some())
+            && (self.identity.is_none() || collection)
+            && self.resource.as_ref().is_none_or(|r| {
+                k == Type::Reference && qualified(&r.source) && local(&r.name) && local(&r.kind)
+            })
+            && self.items.as_ref().is_none_or(|row| {
+                !self.publish
+                    && !self.constant
+                    && !row.is_empty()
+                    && row.len() <= 128
+                    && row.iter().all(|(name, item)| {
+                        field_name(name)
+                            && item.kind != Type::Collection
+                            && item.on.is_empty()
+                            && !item.publish
+                            && !item.constant
+                            && item.well_formed()
+                            && (item.basis != Basis::Proposed || self.basis == Basis::Proposed)
+                    })
+                    && self.identity.as_ref().is_none_or(|key| {
+                        row.get(key).is_some_and(|id| {
+                            id.kind == Type::Reference
+                                && !id.optional
+                                && id.basis == Basis::Confirmed
+                        })
+                    })
+            })
+            && (k == Type::Integer) == numeric
             && (!numeric || self.bounds().is_some())
             && (k == Type::String) == self.maximum_length.is_some()
             && (k == Type::String
@@ -101,6 +131,31 @@ impl Field {
     pub fn accepts(&self, v: &Value) -> bool {
         let string = v.as_str().unwrap_or_default();
         match self.kind {
+            Type::Collection => {
+                let (Some(row), Some(max), Some(bytes), Some(items)) = (
+                    &self.items,
+                    self.maximum_items,
+                    self.maximum_bytes,
+                    v.as_array(),
+                ) else {
+                    return false;
+                };
+                if items.len() > max.get() as usize
+                    || !registry_platform_canonical_json::canonicalize_json(v)
+                        .is_ok_and(|b| b.len() <= bytes.get() as usize)
+                {
+                    return false;
+                }
+                let mut ids = std::collections::BTreeSet::new();
+                items.iter().all(|item| {
+                    validate(row, item, "item").is_ok()
+                        && self.identity.as_ref().is_none_or(|id| {
+                            item.get(id)
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| ids.insert(s))
+                        })
+                })
+            }
             Type::Integer => self
                 .bounds()
                 .zip(self.number(v))
@@ -134,6 +189,19 @@ impl Field {
 
     pub(crate) fn accepts_type(&self, source: &Field) -> bool {
         self.kind == source.kind
+            && self.resource == source.resource
+            && (self.kind != Type::Collection
+                || self
+                    .items
+                    .as_ref()
+                    .zip(source.items.as_ref())
+                    .is_some_and(|(to, from)| {
+                        self.maximum_items >= source.maximum_items
+                            && self.maximum_bytes >= source.maximum_bytes
+                            && self.identity == source.identity
+                            && to.keys().eq(from.keys())
+                            && to.iter().all(|(key, f)| f.accepts_type(&from[key]))
+                    }))
             && (self.optional || !source.optional)
             && match self.basis {
                 Basis::Confirmed => source.basis == Basis::Confirmed,
@@ -254,6 +322,9 @@ impl RequestSchema {
         }
         let mut fields = Fields::new();
         for (k, v) in self.properties {
+            if !field_name(&k) {
+                return Err(invalid());
+            }
             let kind = match (v.kind.as_str(), v.format.as_deref(), v.codes.is_empty()) {
                 ("string", None, true) => Type::String,
                 ("string", None, false) => Type::Code,
@@ -263,6 +334,18 @@ impl RequestSchema {
                 ("string", Some("date-time"), true) => Type::Instant,
                 _ => return Err(invalid()),
             };
+            if kind == Type::Integer {
+                for (bound, value) in [("minimum", v.minimum), ("maximum", v.maximum)] {
+                    if value.is_none() {
+                        return Err(problem(
+                            "request.schema",
+                            &format!("properties.{k}.{bound}"),
+                            &format!("The integer property {k} is missing its {bound}."),
+                            &format!("Supply an integer {bound} in the request schema."),
+                        ));
+                    }
+                }
+            }
             let field = Field {
                 kind,
                 minimum: v.minimum,
@@ -273,10 +356,7 @@ impl RequestSchema {
                 codes: v.codes,
                 ..Default::default()
             };
-            if !field_name(&k)
-                || !field.well_formed()
-                || kind != Type::String && v.min_length.is_some()
-            {
+            if !field.well_formed() || kind != Type::String && v.min_length.is_some() {
                 return Err(invalid());
             }
             fields.insert(k, field);

@@ -141,6 +141,13 @@ export const PRODUCTS = [
     ],
   },
   {
+    id: 'flow',
+    title: 'Registry Flow',
+    docsetProduct: null,
+    checkPage: null,
+    references: [],
+  },
+  {
     id: 'platform',
     title: 'Registry Platform',
     docsetProduct: null,

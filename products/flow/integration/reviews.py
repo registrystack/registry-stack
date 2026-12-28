@@ -8,13 +8,13 @@ from delivery import NAME, PHONE, PRIVATE, PUBLIC, digest, reject_leaks
 from projects import read
 
 
-def staff_queue(service, queue, team, people):
+def staff_queue(service, queue, team, people, *, revision=0):
     issuer = read(service.source / "dev.yaml")["issuer"]
-    service.request("casework", "/v1/directory/bootstrap", "administrator",
-                    method="POST", key="staff-queue", revision=0, body={
-                        "teamId": team, "queueId": queue, "supervisors": [],
-                        "staff": [dict(issuer=issuer, subject=person) for person in people],
-                    })
+    return service.request("casework", "/v1/directory/bootstrap", "administrator",
+                           method="POST", key="staff-" + queue, revision=revision, body={
+                               "teamId": team, "queueId": queue, "supervisors": [],
+                               "staff": [dict(issuer=issuer, subject=person) for person in people],
+                           })[1]["revision"]
 
 
 def review(service, outcome):

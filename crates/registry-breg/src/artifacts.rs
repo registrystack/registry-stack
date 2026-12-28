@@ -2137,6 +2137,12 @@ pub(crate) fn openapi_action_operation(
             "additionalProperties": false,
             "required": ["lookupReceipt"],
             "properties": {"lookupReceipt": command}
+        }, {
+            "type": "object",
+            "description": "Observe the same keyed receipt. action.receipt-absent means none was held during this check. An in-flight operation may yet commit.",
+            "additionalProperties": false,
+            "required": ["observeReceipt"],
+            "properties": {"observeReceipt": command}
         }]})
     } else {
         command
@@ -2323,6 +2329,87 @@ pub(crate) fn public_action_metadata_entry(
     )
 }
 
+/// Only the digest of the *declaration* travels on the wire. This value
+/// contains neither a Record value nor an assertion derived from an owner ID.
+#[cfg(feature = "runtime")]
+pub(crate) fn owner_binding_digest(
+    registry: &crate::model::CompiledRegistry,
+    action: &CompiledAction,
+    grant: &crate::model::CompiledProposalPermission,
+) -> Option<String> {
+    let binding = grant.verify_owner.as_ref()?;
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return None;
+    };
+    let subject = proposal.subject.as_ref()?;
+    let input = action.inputs.iter().find(|i| i.id == subject.input)?;
+    let crate::contract::FieldTypeSource::Reference { target, .. } = &input.field_type else {
+        return None;
+    };
+    let field = registry
+        .entities()
+        .get(target)?
+        .api_field_name(subject.field.as_ref()?)?;
+    Some(binding_digest(
+        &json!({"version":1,"issuer":binding.issuer,"principalClaim":binding.principal_claim,
+        "input":input.api_name,"recordType":target,"field":field}),
+    ))
+}
+
+pub(crate) fn binding_digest(document: &Value) -> String {
+    let bytes = canonicalize_json(document).expect("only valid bounded metadata");
+    let digest = Sha256::digest(&bytes);
+    format!("sha256:{}", hex_prefix(&digest, digest.len()))
+}
+
+/// A consumer can compare an independently approved declaration without the
+/// metadata disclosing hidden fields, a policy identifier or any guard value.
+fn immediate_binding(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    selected: &BTreeSet<String>,
+) -> Value {
+    use crate::model::CompiledPlanTargetBinding::Existing;
+    let input = |id: &str| {
+        action
+            .inputs
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.api_name.as_str())
+            .expect("compiled action input")
+    };
+    let mut targets = BTreeMap::new();
+    for effect in &action.effects {
+        if let Existing { input: id } = &effect.target.binding {
+            if selected.contains(&effect.id) {
+                targets.insert(&effect.id, input(id));
+            }
+        }
+    }
+    let approval=action.approval.as_ref().map(|guard|{
+        let effect=action.effects.iter().find(|effect|matches!(
+            &effect.target.binding,Existing{input} if input == &guard.target))
+            .expect("compiled approval target");
+        let entity=&entities[&effect.target.entity_id];
+        let field=|name:&String|entity.api_field_name(name).expect("compiled approval field");
+        let mut descriptor=json!({
+            "version":1,"authority":guard.authority,"policy":guard.policy,
+            "target":input(&guard.target),"request":input(&guard.request),"result":input(&guard.result),"submission":input(&guard.submission),
+            "subjectFields":guard.subject_fields.iter().map(field).collect::<BTreeSet<_>>(),
+            "contextFields":guard.context_fields.iter().map(field).collect::<BTreeSet<_>>(),
+            "contextInputs":guard.context_inputs.iter().map(|id|input(id)).collect::<BTreeSet<_>>(),
+            "answers":guard.required_answers,
+        });
+        if !guard.result_fields.is_empty()||!guard.result_files.is_empty(){
+            descriptor["resultFields"]=json!(guard.result_fields.iter().map(|id|input(id)).collect::<BTreeSet<_>>());
+            descriptor["resultFiles"]=json!(guard.result_files.iter().map(|id|input(id)).collect::<BTreeSet<_>>());
+        }
+        binding_digest(&descriptor)
+    });
+    json!({"version":1, "receiptLookup":action.supports_receipt_lookup(ActionRouteKind::Invoke),
+        "targets":targets,"approvalDigest":approval})
+}
+
 fn action_metadata_entry(
     action: &CompiledAction,
     entities: &BTreeMap<String, CompiledEntity>,
@@ -2396,6 +2483,19 @@ fn action_metadata_entry(
             "maximumSnapshotBytes": action.maximum_snapshot_bytes,
         }
     });
+    // A selected caller can bind the full result only if every committed
+    // effect is visible. Never advertise or name a hidden effect.
+    if !action.execution.is_proposal()
+        && action.handler.is_none()
+        && selected_profile.is_some()
+        && action
+            .effects
+            .iter()
+            .all(|effect| selected_result_effects.contains(&effect.id))
+    {
+        metadata["immediateBinding"] =
+            immediate_binding(action, entities, &selected_result_effects);
+    }
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
         if let Some(subject) = &proposal.subject {
             metadata["subject"] = json!({"input": subject.input});
@@ -2572,6 +2672,10 @@ fn proposal_schema_for(options: ProposalSchemaOptions) -> Value {
                 "ifMatch":{"type":"string"},"availability":availability_schema()}
         }}
     }});
+    schema["properties"]["verifiedOwner"] = json!({"type":"object","additionalProperties":false,
+          "required":["version","digest","targetRevision"],"properties":{
+            "version":{"const":1},"digest":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
+            "targetRevision":{"type":"integer","minimum":1}}});
     if options.additions {
         append_proposal_additions_schema(&mut schema);
     }
@@ -3766,6 +3870,9 @@ fn action_problem_responses(
             ProblemExample::from_code(ProblemCode::MutationConflict),
             ProblemExample::from_code(ProblemCode::IdempotencyConflict),
         ];
+        if action.supports_receipt_lookup(kind) {
+            conflict_problems.push(ProblemExample::from_code(ProblemCode::ActionReceiptAbsent));
+        }
         if capabilities.acting_for_mode != ActingForHeaderMode::None {
             conflict_problems.push(ProblemExample::from_code(
                 ProblemCode::ActingForTargetOutsideParty,
@@ -5286,6 +5393,7 @@ fn registry_metadata_operation_schema() -> Value {
             "operation": non_empty_string,
             "sourceRecordType": non_empty_string,
             "responseRecordType": non_empty_string,
+            "trustedFilingDigests":{"type":"array","uniqueItems":true,"items":sha256_digest_schema()},
             "accessProfile": non_empty_string,
             "accessProfiles": string_list_schema(Some(1)),
             "requiredCapabilities": string_list,
@@ -5408,6 +5516,16 @@ fn registry_metadata_action_schema() -> Value {
             "route": non_empty_string,
             "conditionRoute": {"type": ["string", "null"], "minLength": 1},
             "inputMode": {"type": "string", "enum": ["fixed", "handler"]},
+            "immediateBinding":{
+                "type":"object","additionalProperties":false,
+                "required":["version","receiptLookup","targets","approvalDigest"],
+                "properties":{
+                    "version":{"type":"integer","const":1},
+                    "receiptLookup":{"type":"boolean"},
+                    "targets":{"type":"object","additionalProperties":non_empty_string},
+                    "approvalDigest":{"oneOf":[{"type":"null"},sha256_digest_schema()]}
+                }
+            },
             "maximumInputStringBytes": {"type": ["integer", "null"], "minimum": 1},
             "inputs": {"type": "array", "items": {"type": "object"}},
             "referenceInputs": {
@@ -5594,6 +5712,7 @@ fn registry_metadata_proposals_schema() -> Value {
                                 ]
                             }
                         },
+                        "ownerBindingDigest":{"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
                         "readableInputs": string_list,
                         "writableInputs": string_list,
                         "readableContextFields": string_list

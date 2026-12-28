@@ -8,7 +8,7 @@
 use crate::{PostgresStore, ReviewRuntimeError, StoreError};
 use chrono::{DateTime, Utc};
 use registry_casework_core::{
-    declared_result_file, CaseworkActsAs, CaseworkProject, ClockPolicy, ContentDigest,
+    declared_result_files, CaseworkActsAs, CaseworkProject, ClockPolicy, ContentDigest,
     PolicyBinding, ResultFileRule, ReviewContextPolicy, ReviewContextProvider, ReviewPolicyClosure,
     ReviewProgressCode, StoredClosureError,
 };
@@ -101,13 +101,21 @@ impl PolicyDocument {
 
     /// The file a result under this policy may name. A settled result keeps
     /// its file for as long as it is kept, whichever release reads it.
-    pub(crate) fn result_file(&self) -> Option<ResultFileRule> {
-        declared_result_file(self.0.get("resultSchema"))
+    pub(crate) fn result_files(&self) -> Vec<ResultFileRule> {
+        declared_result_files(self.0.get("resultSchema"))
     }
 
     /// Whether reviews under this policy hold or show a file.
     pub(crate) fn uses_files(&self) -> bool {
-        self.result_file().is_some() || declared_result_file(self.0.get("displaySchema")).is_some()
+        !self.result_files().is_empty()
+            || !declared_result_files(self.0.get("displaySchema")).is_empty()
+            || self.0["displaySchema"]["x-registry-office"]["questions"]
+                .as_object()
+                .is_some_and(|questions| {
+                    questions
+                        .values()
+                        .any(|rule| rule["input"]["type"] == "file")
+                })
     }
 
     /// Terminal and accountability retention, in days.

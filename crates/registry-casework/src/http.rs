@@ -276,6 +276,10 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
     let review = Router::new()
         .route("/v1/review-requests", post(create_review_request))
         .route(
+            "/v1/review-requests/{request_id}/successors",
+            post(create_review_successor),
+        )
+        .route(
             "/v1/review-requests/timed",
             post(create_timed_review_request),
         )
@@ -401,6 +405,18 @@ pub fn router_with_recorder(state: HttpState, recorder: Arc<RefusalRecorder>) ->
         .route(
             "/v1/review-tasks/{task_id}/decisions",
             post(decide_review_task),
+        )
+        .route(
+            "/v1/review-tasks/{task_id}/follow-ups",
+            get(task_followups).post(request_followup),
+        )
+        .route(
+            "/v1/review-requests/{request_id}/follow-ups",
+            get(applicant_followups),
+        )
+        .route(
+            "/v1/review-requests/{request_id}/follow-ups/{followup_id}/reply",
+            post(reply_followup),
         )
         .route("/v1/review-tasks/{task_id}/asks", post(ask_applicant))
         .route(
@@ -904,6 +920,22 @@ async fn create_review_request(
         .create_review_request(&actor, request, idempotency_key(&headers)?)
         .await
         .map_err(HttpError::from)?;
+    Ok(review_acceptance(outcome))
+}
+
+async fn create_review_successor(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(request_id): Path<Uuid>,
+    ReviewCreateJson(correction): ReviewCreateJson<ReviewCorrection>,
+) -> Result<Response, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;
+    let outcome = state
+        .service
+        .correct_review(&actor, request_id, correction, idempotency_key(&headers)?)
+        .await?;
     Ok(review_acceptance(outcome))
 }
 
@@ -1469,6 +1501,84 @@ async fn answer_review_ask(
         Err(ReviewRuntimeError::NotFound) => Ok(bare_not_found()),
         Err(error) => Err(HttpError::from(error)),
     }
+}
+
+async fn task_followups(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(task): Path<Uuid>,
+) -> Result<Json<ReviewFollowUps>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
+    Ok(Json(state.service.task_followups(&actor, task).await?))
+}
+
+async fn request_followup(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(task): Path<Uuid>,
+    StrictJson(body): StrictJson<FollowUpRequest>,
+) -> Result<Json<ReviewFollowUp>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEWER_ROLES).await?;
+    Ok(Json(
+        state
+            .service
+            .request_followup(
+                &actor,
+                task,
+                body,
+                if_match(&headers)?,
+                idempotency_key(&headers)?,
+            )
+            .await?,
+    ))
+}
+
+async fn applicant_followups(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path(request): Path<Uuid>,
+) -> Result<Json<ReviewFollowUps>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate_with_fit(
+        &state,
+        &headers,
+        profile.as_deref(),
+        REVIEW_ROLES,
+        crate::auth::RequesterFit::TrustedProducerOrInitiator,
+    )
+    .await?;
+    Ok(Json(
+        state.service.applicant_followups(&actor, request).await?,
+    ))
+}
+
+async fn reply_followup(
+    RequestState(state): RequestState,
+    headers: HeaderMap,
+    OptionalAccessProfile(profile): OptionalAccessProfile,
+    Path((request, id)): Path<(Uuid, Uuid)>,
+    StrictJson(body): StrictJson<FollowUpReply>,
+) -> Result<Json<ReviewFollowUp>, HttpError> {
+    reject_source_profile(&headers)?;
+    let (actor, _) = authenticate_with_fit(
+        &state,
+        &headers,
+        profile.as_deref(),
+        REVIEW_ROLES,
+        crate::auth::RequesterFit::TrustedProducerOrInitiator,
+    )
+    .await?;
+    Ok(Json(
+        state
+            .service
+            .reply_followup(&actor, request, id, body, idempotency_key(&headers)?)
+            .await?,
+    ))
 }
 
 async fn ask_applicant(

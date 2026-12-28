@@ -859,6 +859,11 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
     let held = parse_body(&registry, action, ActionRouteKind::Invoke, &wrapped).unwrap();
     assert!(!parsed.lookup_receipt);
     assert!(held.lookup_receipt);
+    let observed = serde_json::to_vec(&json!({"observeReceipt": command})).unwrap();
+    let explicit = parse_body(&registry, action, ActionRouteKind::Invoke, &observed).unwrap();
+    assert!(explicit.lookup_receipt && explicit.observe_receipt);
+    assert_eq!(explicit.input, parsed.input);
+    assert_eq!(explicit.preconditions, parsed.preconditions);
     assert!(parse_action_envelope(
         &registry,
         action,
@@ -880,6 +885,9 @@ fn invocation_uses_public_names_and_a_closed_typed_envelope() {
         mixed,
         json!({"lookupReceipt": lookup}),
         json!({"lookupReceipt": null}),
+        json!({"observeReceipt": null}),
+        json!({"observeReceipt":command,"lookupReceipt":command}),
+        json!({"observeReceipt":lookup}),
     ] {
         assert!(parse_body(
             &registry,

@@ -7,6 +7,18 @@
   that is not a whole number in range, as `invalid-request` before any request.
   Before, it truncated a fraction and wrapped a large limit or submission
   version, so `2 ** 32 + 2` read submission 2.
+- A service can opt in to owner verification on a Proposal Get grant. The
+  `verifyOwner` setting pins the issuer and principal claim. A matching
+  direct human filing receives a declaration digest and the frozen target
+  revision. The caller still needs separate Record access to read any fields.
+- The metadata for authorized reads and fixed immediate Actions can now
+  include trusted filing and Action bindings. An approval guard can bind
+  named result fields and the complete ordered set of file references.
+- The `observeReceipt` request checks an immediate Action's exact key and
+  prepared body without submitting a write. `409 action.receipt-absent`
+  reports absence only at observation time. An in-flight write may still
+  commit. Existing `lookupReceipt` requests keep their original response.
+
 - Fixed: a registry restored with `pg_dump` and `pg_restore` can be adopted
   when the restore changed how PostgreSQL writes some of its definitions. The
   row policies of many Proposal Actions and of `disclosureConditions` with

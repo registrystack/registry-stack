@@ -3,7 +3,10 @@
 
 `casework serve` and `documents serve` run as separate processes with the
 maintained laboratory-report example, a disposable PostgreSQL and S3-compatible
-object storage. This script owns both containers and removes them. It plays the
+object storage. This script owns the services it starts and removes them.
+Set CASEWORK_JOURNEY_POSTGRES_BIN to a PostgreSQL bin directory to use a
+fresh loopback cluster in the temporary workspace instead of a container.
+The script plays the
 identity provider, whose tokens it signs, and the content verifier, which
 Registry Stack does not ship.
 
@@ -262,6 +265,8 @@ class Journey:
         self.work = work
         self.containers: list[str] = []
         self.services: list[Service] = []
+        self.native = os.environ.get("CASEWORK_JOURNEY_POSTGRES_BIN")
+        self.cluster = self.work / "postgres-data"
 
     def container(self, name: str, *arguments: object) -> str:
         identity = f"casework-report-file-journey-{name}-{secrets.token_hex(4)}"
@@ -275,6 +280,8 @@ class Journey:
     def close(self) -> None:
         for service in self.services:
             service.kill()
+        if self.native and (self.cluster / "postmaster.pid").exists():
+            run(Path(self.native) / "pg_ctl", "-D", self.cluster, "-m", "fast", "stop")
         for container in self.containers:
             subprocess.run(["docker", "rm", "--force", "--volumes", container], capture_output=True, check=False)
 
@@ -287,7 +294,18 @@ class Journey:
         self.admin_password = secrets.token_hex(16)
         environment = self.work / "postgres.env"
         private_file(environment, f"POSTGRES_PASSWORD={self.admin_password}\n")
-        self.postgres = self.container("postgres", "--publish", "127.0.0.1::5432", "--env-file", environment, POSTGRES)
+        if self.native:
+            secret = self.work / "initial-password"
+            private_file(secret, self.admin_password + "\n")
+            self.port_number = free_port()
+            run(Path(self.native) / "initdb", "-D", self.cluster, "--username=postgres", "--no-locale",
+                "--encoding=UTF8", "--auth-local=peer", "--auth-host=scram-sha-256", f"--pwfile={secret}")
+            secret.unlink()
+            run(Path(self.native) / "pg_ctl", "-D", self.cluster, "-l", self.work / "postgres.log",
+                "-o", f"-p {self.port_number} -h 127.0.0.1 -k ''", "-w", "start")
+        else:
+            self.postgres = self.container("postgres", "--publish", "127.0.0.1::5432",
+                                           "--env-file", environment, POSTGRES)
         access, secret = "journey-access", secrets.token_hex(16)
         self.secret("documents", "s3-access-key-id", access)
         self.secret("documents", "s3-secret-access-key", secret)
@@ -315,7 +333,8 @@ class Journey:
             except OSError:
                 return False
 
-        eventually("PostgreSQL readiness", postgres_ready)
+        if not self.native:
+            eventually("PostgreSQL readiness", postgres_ready)
         eventually("object storage readiness", objects_ready)
         curl = self.work / "curl.config"
         private_file(curl, f'user = "{access}:{secret}"\n')
@@ -323,7 +342,7 @@ class Journey:
             "--aws-sigv4", "aws:amz:us-east-1:s3", "-X", "PUT", f"{self.objects}/reports")
 
     def database(self, product: str) -> None:
-        host = self.port(self.postgres, 5432)
+        host = f"127.0.0.1:{self.port_number}" if self.native else self.port(self.postgres, 5432)
         for role in ("runtime", "migration"):
             password = secrets.token_hex(16)
             self.secret(product, f"{role}-database-url",

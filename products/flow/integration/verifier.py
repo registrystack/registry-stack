@@ -41,11 +41,11 @@ class CheckCertificate(BaseHTTPRequestHandler):
         # The fixture explicitly inspects the render before either verdict.
         # A parser error is not the expected rejection.
         try:
-            check_pdf(data, "Certificate for", NAME)
+            check_pdf(data, self.server.expected, NAME)
             verdict = "approved"
         except AssertionError:
             try:
-                check_pdf(data, "Certificate for", REJECT)
+                check_pdf(data, self.server.expected, REJECT)
             except AssertionError:
                 return self.send_error(422)
             verdict = "rejected"
@@ -59,12 +59,13 @@ class CheckCertificate(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def verifier(root):
+def verifier(root, expected="Certificate for"):
     if root.stat().st_mode & 0o077:
         raise ValueError("expected private test directory")
     with ThreadingHTTPServer(("127.0.0.1", 0), CheckCertificate) as server:
         server.origin = f"http://127.0.0.1:{server.server_port}"
         server.results = []
+        server.expected = expected
         server.key = secrets.token_hex(32)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -76,7 +77,7 @@ def verifier(root):
 
 
 @contextmanager
-def verified_store(service, root):
+def verified_store(service, root, *, expected="Certificate for"):
     from hosted import run, serving
 
     # rstack dev normally disables content verification. Keep the same package,
@@ -105,7 +106,7 @@ def verified_store(service, root):
         sock.bind(("127.0.0.1", 0))
         config["listener"]["bind"] = f"127.0.0.1:{sock.getsockname()[1]}"
     origin = "http://" + config["listener"]["bind"]
-    with verifier(root) as check:
+    with verifier(root, expected) as check:
         config["contentVerification"] = dict(type="http", url=check.origin + "/verify",
                                              authorizationRef="secret:env/VERIFY_TOKEN",
                                              policyId="test-certificate")

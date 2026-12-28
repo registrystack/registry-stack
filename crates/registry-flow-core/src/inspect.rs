@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Editor and review projections derived from checked objects. These views are
 //! never inputs to the interpreter and have no independent storage format.
-use crate::{Index, Kind, Mapping, Process, Project, Step};
+use crate::{Index, Kind, Process, Project, Step};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+impl Step {
+    fn decision_dependency(&self) -> Option<&str> {
+        (self.kind == Kind::Decide
+            || matches!(self.local, Some(crate::local::Local::Each { .. }))
+                && !self.reference.is_empty())
+        .then_some(self.reference.as_str())
+    }
+}
 
 impl Process {
     pub(crate) fn invalid_consumers<'a>(
@@ -36,11 +45,7 @@ impl Process {
                 .as_ref()
                 .map(|c| c.field.as_str())
         });
-        step.inputs
-            .values()
-            .filter_map(Mapping::source)
-            .chain(step.initiator.as_deref())
-            .chain(step.evidence_sources.iter().map(String::as_str))
+        step.sources()
             .chain(tests)
             .filter_map(|s| s.split_once('.').map(|(producer, _)| producer))
     }
@@ -57,7 +62,7 @@ impl Process {
         }
         let mut consumers = Index::<Vec<&str>>::new();
         for step in self.steps.values() {
-            if step.kind == Kind::Decide && step.reference == object {
+            if step.decision_dependency() == Some(object) {
                 sources.insert(&step.id);
             }
             for producer in self.producers(step) {
@@ -140,12 +145,27 @@ impl Project {
                 if matches!(step.kind, Kind::Event | Kind::Request) {
                     item["outputs"] = json!(p.input);
                 }
-                if step.kind == Kind::Decide {
-                    let decision = &self.plan.decisions[&step.reference];
-                    dependencies.insert(format!("decision/{}", step.reference));
+                if let Some(name) = step.decision_dependency() {
+                    let decision = &self.plan.decisions[name];
+                    dependencies.insert(format!("decision/{name}"));
                     item["inputTypes"] = json!(decision.inputs);
                     item["outputs"] = json!({(decision.output.clone()):decision.codes});
                     item["capabilities"] = json!(["decide"]);
+                }
+                if let Some(local) = &step.local {
+                    // A table inside an iteration contributes one value per
+                    // item, while the activity itself returns a collection.
+                    item["outputs"] = json!(step.local_outputs);
+                    item["local"] = json!(local);
+                    item["capabilities"] = match local {
+                        crate::local::Local::Prepare(_) => json!(["prepare"]),
+                        crate::local::Local::Each { .. }
+                            if step.decision_dependency().is_some() =>
+                        {
+                            json!(["each", "decide"])
+                        }
+                        crate::local::Local::Each { .. } => json!(["each"]),
+                    };
                 }
                 if let Some((alias, _)) = step.reference.split_once('.') {
                     if alias != "local" {

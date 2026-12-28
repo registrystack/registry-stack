@@ -1,0 +1,210 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "count",
+  "input": {
+    "first": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+    "other": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+    "aisle": "8cb2c008-e608-45d7-bff5-8de0e97acea3",
+    "historic": 1,
+    "label": "West",
+    "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+    "observed": 5,
+    "submission": 1
+  },
+  "responses": {
+    "now": {
+      "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+      "version": 2,
+      "serial": "X-10",
+      "label": "East",
+      "quantity": 1,
+      "status": "current"
+    },
+    "prior": {
+      "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+      "version": 1,
+      "serial": "X-10",
+      "label": "West",
+      "quantity": 1,
+      "status": "historical"
+    },
+    "batch": {
+      "slots": [
+        {
+          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+          "version": 2,
+          "serial": "X-10",
+          "label": "East",
+          "quantity": 1
+        },
+        {
+          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+          "version": 1,
+          "serial": "Y-40",
+          "label": "West",
+          "quantity": 0
+        }
+      ],
+      "status": "loaded"
+    },
+    "path": {
+      "slots": [
+        {
+          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+          "version": 2,
+          "serial": "X-10",
+          "label": "East",
+          "quantity": 1
+        },
+        {
+          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+          "version": 1,
+          "serial": "Y-40",
+          "label": "West",
+          "quantity": 0
+        }
+      ],
+      "status": "loaded"
+    },
+    "checkpoint": {
+      "slots": [
+        {
+          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+          "version": 2,
+          "serial": "X-10",
+          "label": "East",
+          "quantity": 1
+        },
+        {
+          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+          "version": 1,
+          "serial": "Y-40",
+          "label": "West",
+          "quantity": 0
+        }
+      ],
+      "status": "loaded"
+    },
+    "search": {
+      "slots": [
+        {
+          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+          "version": 1,
+          "serial": "Y-40",
+          "label": "West",
+          "quantity": 0
+        }
+      ],
+      "status": "loaded"
+    },
+    "request": {
+      "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+      "version": 5,
+      "state": "submitted",
+      "submission": 2,
+      "suggested": "Upper",
+      "requestedSlot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+      "status": "loaded"
+    },
+    "retained": {
+      "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+      "submission": 1,
+      "latest": false,
+      "frozen": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "status": "loaded"
+    },
+    "changes": {
+      "proposals": [
+        {
+          "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+          "version": 5,
+          "state": "submitted",
+          "submission": 2
+        },
+        {
+          "proposal": "b76811cf-1c93-499d-8caf-1bcfa678dc49",
+          "version": 2,
+          "state": "submitted",
+          "submission": 1
+        }
+      ],
+      "status": "loaded"
+    }
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "now",
+        "operation": "register.read",
+        "values": {
+          "recordId": "1e95c237-04cd-4012-a974-1ff12112dd1a"
+        }
+      },
+      {
+        "step": "prior",
+        "operation": "register.read",
+        "values": {
+          "recordId": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+          "version": 1
+        }
+      },
+      {
+        "step": "batch",
+        "operation": "register.read",
+        "values": {
+          "fromSlot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+          "intoSlot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db"
+        }
+      },
+      {
+        "step": "path",
+        "operation": "register.read",
+        "values": {
+          "aisle": "8cb2c008-e608-45d7-bff5-8de0e97acea3"
+        }
+      },
+      {
+        "step": "checkpoint",
+        "operation": "register.read",
+        "values": {}
+      },
+      {
+        "step": "search",
+        "operation": "register.read",
+        "values": {
+          "label": "West"
+        }
+      },
+      {
+        "step": "request",
+        "operation": "register.detail",
+        "values": {
+          "proposalId": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+          "observed": 5
+        }
+      },
+      {
+        "step": "retained",
+        "operation": "register.detail",
+        "values": {
+          "proposalId": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+          "version": 1
+        }
+      },
+      {
+        "step": "changes",
+        "operation": "register.related",
+        "values": {
+          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a"
+        }
+      }
+    ],
+    "end": "counted",
+    "output": {
+      "current": "East",
+      "former": "West",
+      "latest": false
+    }
+  }
+}

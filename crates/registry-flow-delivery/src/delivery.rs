@@ -245,6 +245,8 @@ pub struct Refusal {
 
 #[derive(Copy, Clone, PartialEq, Eq, Serialize)]
 pub enum ResultKind {
+    /// An installed template carrying only explicitly mapped business facts.
+    Independent,
     Ready,
     Refusal,
 }

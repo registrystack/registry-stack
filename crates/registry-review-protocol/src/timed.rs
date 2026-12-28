@@ -112,8 +112,18 @@ pub type TimedReviewCancelResponse = ReviewCancelResponse<TimedReviewResultStatu
 
 impl TimedReviewResult {
     pub fn check_for(&self, binding: &TimedReviewRequestAccepted) -> Result<(), ProtocolError> {
+        self.check_for_with_approval_form(binding, None)
+    }
+
+    /// Correlate a timed decision, including the admission interval, under
+    /// the consumer's independently installed approval form pin.
+    pub fn check_for_with_approval_form(
+        &self,
+        binding: &TimedReviewRequestAccepted,
+        form: Option<&PolicyBinding>,
+    ) -> Result<(), ProtocolError> {
         binding.check()?;
-        self.check()?;
+        self.check_with_approval_form(form)?;
         let expected = &binding.accepted;
         if self.request_id != expected.request_id
             || self.subject != expected.subject

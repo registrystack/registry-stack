@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use registry_flow_delivery::{documents::Status, notices::Progress};
+use registry_messaging_client::MessageStatus;
+use serde::de::DeserializeOwned;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Trace {
+    step: String,
+    operation: String,
+    key: String,
+    scope: String,
+    request: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proof<T> {
+    trace: Trace,
+    receipt: T,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rendered {
+    key: String,
+    content: ContentRef,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    application: String,
+    ready: Ready,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Issued {
+    application: String,
+    selector: String,
+    grant: Grant,
+}
+
+impl Trace {
+    fn confirm<T: Serialize>(self, receipt: T, output: Value) -> Result<Observation> {
+        Ok(Observation::Confirmed {
+            output,
+            evidence: serde_json::to_value(Proof {
+                trace: self,
+                receipt,
+            })?,
+            completed_at: None,
+        })
+    }
+}
+
+impl Source {
+    pub(super) fn entry<'a>(&self, r: &'a Invocation) -> Result<&'a Value> {
+        let chosen = text(&r.protected["roles"], &self.role)?;
+        let (step, field) = chosen.split_once('.').ok_or(Error::Invalid)?;
+        let entry = &r.protected["steps"][&self.step];
+        require(
+            step == self.step
+                && step != r.step
+                && (self.required_fields.contains(field)
+                    || self.fields.values().any(|f| f == field))
+                && entry["output"]
+                    .get(field)
+                    .is_some_and(|value| !value.is_null())
+                && entry["operation"] == self.operation
+                && entry["output"].is_object()
+                && self.fields.iter().all(|(name, field)| {
+                    entry["output"]
+                        .get(field)
+                        .is_some_and(|v| !v.is_null() && r.call["values"].get(name) == Some(v))
+                }),
+        )?;
+        Ok(entry)
+    }
+
+    fn receipt<T: DeserializeOwned>(&self, r: &Invocation, scope: &str) -> Result<T> {
+        let entry = self.entry(r)?;
+        let proof: Proof<T> = serde_json::from_value(entry["evidence"].clone())?;
+        let trace = proof.trace;
+        require(
+            trace.scope == scope
+                && trace.step == self.step
+                && trace.operation == self.operation
+                && trace.key != r.operation_key
+                && Digest::new(&trace.key).is_ok()
+                && Digest::new(trace.request).is_ok()
+                && entry.get("operationKey").is_none_or(|v| *v == trace.key)
+                && entry["acceptance"].is_null(),
+        )?;
+        Ok(proof.receipt)
+    }
+
+    fn ready(&self, r: &Invocation, scope: &str) -> Result<Ready> {
+        let stored: Stored = self.receipt(r, scope)?;
+        require(
+            stored.application == text(&r.call["values"], "application")?
+                && self.entry(r)?["output"]
+                    == json!({"status":"ready","document":stored.ready.document(),"version":stored.ready.version()}),
+        )?;
+        Ok(stored.ready)
+    }
+}
+
+impl GrantCheck {
+    fn grant(
+        &self,
+        r: &Invocation,
+        scope: &str,
+        target: &directory::Entry,
+        selector: &str,
+    ) -> Result<Grant> {
+        let ready = self.document.ready(r, scope)?;
+        let issued: Issued = self.grant.receipt(r, scope)?;
+        let grant = issued.grant;
+        require(
+            issued.selector == selector
+                && issued.application == text(&r.call["values"], "application")?
+                && target.recipient.as_str() == grant.recipient()
+                && grant.valid_binding()
+                && grant.covers(&ready)
+                && self.grant.entry(r)?["output"]
+                    == json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?}),
+        )?;
+        Ok(grant)
+    }
+}
+
+impl Delivery {
+    async fn binding(&self, r: &Invocation) -> Result<(Trace, BearerToken)> {
+        require(
+            !r.run.is_nil()
+                && r.step == self.step
+                && r.operation == self.operation
+                && r.deadline_seconds.is_none()
+                && r.service_role == self.binding.role
+                && r.destination == self.binding.destination
+                && r.audience == self.binding.audience
+                && Digest::new(&r.operation_key).is_ok()
+                && !r.binding_revision.is_empty()
+                && r.protected["process"] == self.process
+                && r.protected["steps"].is_object(),
+        )?;
+        let mut call = json!(self.settings);
+        call["step"] = json!(r.step);
+        call["operation"] = json!(r.operation);
+        call["values"] = r.call["values"].clone();
+        let values = call["values"].as_object().ok_or(Error::Invalid)?;
+        require(
+            call == r.call
+                && values.len() == self.fields.len()
+                && values
+                    .iter()
+                    .all(|(k, v)| self.fields.get(k).is_some_and(|field| field.accepts(v))),
+        )?;
+        let origin = match (r.protected.get("caller"), r.protected.get("producer")) {
+            (Some(c), None) => {
+                let _: registry_flow::VerifiedCaller = serde_json::from_value(c.clone())?;
+                c
+            }
+            (None, Some(event)) => {
+                let _: registry_flow::VerifiedEvent = serde_json::from_value(event.clone())?;
+                event
+            }
+            _ => return Err(Error::Denied),
+        };
+        match &self.task {
+            Task::Grant { directory, .. } | Task::Message { directory, .. } => {
+                directory.resolve(self, r)?;
+            }
+            _ => {}
+        }
+        let bearer = token(&self.token).await?;
+        let caller = bearer.caller_digest();
+        if caller.is_none() && !matches!(self.task, Task::Render { .. }) {
+            return Err(Error::Denied);
+        }
+        let scope = digest(&(
+            "delivery-scope-v2",
+            r.run,
+            &self.process,
+            &r.binding_revision,
+            origin,
+        ))?;
+        let request = digest(&(
+            &self.pin,
+            &scope,
+            &r.operation_key,
+            &r.call,
+            &r.protected["roles"],
+            &r.protected["steps"],
+            caller,
+        ))?;
+        let trace = Trace {
+            operation: r.operation.clone(),
+            step: r.step.clone(),
+            key: r.operation_key.clone(),
+            request,
+            scope,
+        };
+        if let Some(prepared) = r.protected.get("prepared") {
+            require(*prepared == json!(trace))?;
+        }
+        Ok((trace, bearer))
+    }
+
+    async fn attempt(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        require(
+            r.protected.get("prepared").is_some()
+                && mode != Mode::Close
+                && (accepted.is_none()
+                    || mode == Mode::Lookup
+                        && matches!(
+                            self.task,
+                            Task::Message {
+                                evidence: Evidence::Delivered,
+                                ..
+                            }
+                        )),
+        )?;
+        let (trace, bearer) = self.binding(r).await?;
+        let client = self
+            .database
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .protected_session()
+            .await?;
+        let journal = Handoff::new(&client);
+        let run = r.run.to_string();
+        let effect = Effect {
+            institution: &r.service_role,
+            run: &run,
+            element: &r.operation_key,
+            operation: &r.operation,
+            destination: &r.destination,
+        };
+        let values = &r.call["values"];
+        let budget = TimeDelta::seconds(self.binding.recovery_seconds);
+        let first = mode == Mode::Dispatch;
+        let exchange = if first {
+            Exchange::First
+        } else {
+            Exchange::Lookup
+        };
+        match &self.task {
+            Task::Render {
+                template,
+                client,
+                data,
+            } => {
+                let issued: DateTime<Utc> = serde_json::from_value(values["issuedAt"].clone())?;
+                let facts = project(data, values, &["issuedAt"])?;
+                let render = template
+                    .project(effect, &trace.scope, issued, &facts)
+                    .map_err(failure)?;
+                if first {
+                    journal
+                        .attach(&trace.key, &[render.key()])
+                        .await
+                        .map_err(failure)?;
+                }
+                let content = match journal.render(&render, client, &bearer, exchange).await {
+                    Ok(content) => content,
+                    // Render has no durable mutation. The protected staging
+                    // table is the authoritative receipt for this operation.
+                    Err(Failure::Unknown) if !first => return Ok(Observation::NoReceipt),
+                    Err(error) => return Err(failure(error)),
+                };
+                let output = json!({"status":"rendered","content":render.key(),"digest":content.digest(),"length":content.length(),"mediaType":"pdf"});
+                trace.confirm(
+                    Rendered {
+                        key: render.key().into(),
+                        content,
+                    },
+                    output,
+                )
+            }
+            Task::Store {
+                store,
+                source,
+                file,
+            } => {
+                let (key, content) = if let Some(office) = file {
+                    let (content, id, file) =
+                        office.reference(source.entry(r)?, r, &trace.scope)?;
+                    let key = effect.key("file").map_err(failure)?;
+                    if first {
+                        journal.attach(&trace.key, &[&key]).await.map_err(failure)?;
+                        let bytes = office.read(id, &file).await?;
+                        journal
+                            .stage_file(&key, &content, bytes)
+                            .await
+                            .map_err(failure)?;
+                    }
+                    (key, content)
+                } else {
+                    let render: Rendered = source.receipt(r, &trace.scope)?;
+                    require(
+                        render.content.subject() == trace.scope
+                            && render.key == text(values, "content")?
+                            && source.entry(r)?["output"]
+                                == json!({"status":"rendered","content":render.key,"digest":render.content.digest(),"length":render.content.length(),"mediaType":"pdf"}),
+                    )?;
+                    (render.key, render.content)
+                };
+                let label = values
+                    .get("label")
+                    .map(|_| text(values, "label"))
+                    .transpose()?;
+                let request = store
+                    .prepare_document(effect, &content, label)
+                    .map_err(failure)?;
+                let mode = dispatch_mode(
+                    &journal,
+                    &trace.key,
+                    &[request.key(), request.upload_key()],
+                    exchange,
+                )
+                .await?;
+                match journal
+                    .archive(&key, &request, store, &bearer, mode, budget)
+                    .await
+                    .map_err(failure)?
+                {
+                    Some(Status::Ready(ready)) => {
+                        let output = json!({"status":"ready","document":ready.document(),"version":ready.version()});
+                        trace.confirm(
+                            Stored {
+                                ready,
+                                application: text(values, "application")?.into(),
+                            },
+                            output,
+                        )
+                    }
+                    Some(Status::Rejected) => trace.confirm(
+                        json!({"reservation":request.key(),"upload":request.upload_key()}),
+                        json!({"status":"rejected"}),
+                    ),
+                    Some(Status::Pending) => Ok(Observation::Pending),
+                    None | Some(Status::AwaitingContent) if !first => Ok(Observation::NoReceipt),
+                    _ => Ok(Observation::Unknown),
+                }
+            }
+            Task::Grant {
+                store,
+                directory,
+                source,
+            } => {
+                let row = directory.resolve(self, r)?;
+                let doc = text(values, "document")?;
+                let version = text(values, "version")?;
+                let prior = source
+                    .as_ref()
+                    .map(|s| s.ready(r, &trace.scope))
+                    .transpose()?;
+                if (prior.is_none() || row.document.is_some())
+                    && (row.document.is_none_or(|v| v.to_string() != doc)
+                        || row.version.is_none_or(|v| v.to_string() != version))
+                {
+                    return Err(Error::Denied);
+                }
+                let ready = store
+                    .ready(&bearer, doc, version, &trace.scope, prior.as_ref())
+                    .await
+                    .map_err(failure)?;
+                let request = store
+                    .prepare_release(effect, row.recipient, &ready)
+                    .map_err(failure)?;
+                let mode = dispatch_mode(&journal, &trace.key, &[request.key()], exchange).await?;
+                let Some(grant) = journal
+                    .release(&request, store, &bearer, mode, budget)
+                    .await
+                    .map_err(failure)?
+                else {
+                    return Ok(Observation::NoReceipt);
+                };
+                let output = json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?});
+                trace.confirm(
+                    Issued {
+                        grant,
+                        application: text(values, "application")?.into(),
+                        selector: self.settings["selector"].clone(),
+                    },
+                    output,
+                )
+            }
+            Task::Message {
+                template,
+                sender,
+                directory,
+                data,
+                access,
+                evidence,
+            } => {
+                let target = directory.resolve(self, r)?;
+                let grant = access
+                    .as_ref()
+                    .map(|a| a.grant(r, &trace.scope, &target, &self.settings["selector"]))
+                    .transpose()?;
+                let address = target.address.ok_or(Error::Denied)?;
+                let notice = template
+                    .message(
+                        effect,
+                        &trace.request,
+                        &address,
+                        project(data, values, &["application"])?,
+                        grant.as_ref(),
+                    )
+                    .map_err(failure)?;
+                let reader = if let Some(a) = access {
+                    Some(token(&a.connection.token).await?)
+                } else {
+                    None
+                };
+                let check = access
+                    .as_ref()
+                    .zip(reader.as_ref())
+                    .map(|(a, t)| (&a.store, t));
+                if first {
+                    journal
+                        .attach(&trace.key, &[&trace.key, notice.key()])
+                        .await
+                        .map_err(failure)?;
+                    journal
+                        .attempt(&trace.key, &trace.request, exchange, budget)
+                        .await
+                        .map_err(failure)?;
+                    journal
+                        .attempt(notice.key(), notice.digest(), exchange, budget)
+                        .await
+                        .map_err(failure)?;
+                }
+                let receipt = sender
+                    .exchange(&notice, &bearer, exchange, check)
+                    .await
+                    .map_err(failure)?;
+                journal
+                    .record(notice.key(), notice.digest(), &receipt)
+                    .await
+                    .map_err(failure)?;
+                if *evidence == Evidence::Accepted {
+                    let output = json!({"status":"accepted","message":receipt.id()});
+                    journal
+                        .record(&trace.key, &trace.request, &output)
+                        .await
+                        .map_err(failure)?;
+                    return trace.confirm(receipt, output);
+                }
+                let view = sender
+                    .observe(&notice, &receipt, &bearer, check)
+                    .await
+                    .map_err(failure)?;
+                let ack = Acceptance {
+                    binding: json!({"trace":trace,"receipt":receipt}),
+                    created_at: view.accepted_at,
+                    due_at: None,
+                    available_until: view.expires_at,
+                };
+                require(accepted.is_none_or(|a| *a == ack))?;
+                let status = match view.status {
+                    MessageStatus::Failed => "failed",
+                    MessageStatus::Expired => "delivery-expired",
+                    MessageStatus::Cancelled => "cancelled",
+                    MessageStatus::Delivered => "delivered",
+                    MessageStatus::Unknown => return Ok(Observation::Unknown),
+                    _ => {
+                        return Ok(if accepted.is_none() {
+                            Observation::Accepted(ack)
+                        } else {
+                            Observation::Pending
+                        })
+                    }
+                };
+                let report = json!({"receipt":receipt,"status":view.status,"dispatch":view.dispatch,"report":view.report,
+                    "acceptedAt":view.accepted_at,"expiresAt":view.expires_at,"reportedAt":view.reported_at});
+                journal
+                    .record(&trace.key, &trace.request, &report)
+                    .await
+                    .map_err(failure)?;
+                if view.status == MessageStatus::Delivered {
+                    match view.progress {
+                        Progress::Confirmed => (),
+                        Progress::InactiveGrant => {
+                            return Ok(Observation::DeliveredAccessInactive {
+                                evidence: json!({"trace":trace,"receipt":report,"grant":notice.grant_id().ok_or(Error::Invalid)?}),
+                            })
+                        }
+                        _ => return Ok(Observation::Unknown),
+                    }
+                }
+                trace.confirm(report, json!({"status":status,"message":receipt.id()}))
+            }
+        }
+    }
+}
+
+async fn dispatch_mode(
+    journal: &Handoff<'_>,
+    parent: &str,
+    keys: &[&str],
+    mode: Exchange,
+) -> Result<Exchange> {
+    if mode == Exchange::Lookup {
+        return Ok(mode);
+    }
+    journal.attach(parent, keys).await.map_err(failure)?;
+    Ok(if journal.attempted(keys[0]).await.map_err(failure)? {
+        Exchange::Repeat
+    } else {
+        Exchange::First
+    })
+}
+
+#[async_trait]
+impl Owner for Delivery {
+    fn migrations(&self) -> &'static [registry_flow::Migration] {
+        &[
+            registry_flow::Migration {
+                id: "handoff-v1",
+                sql: registry_flow_delivery::handoff::MIGRATION,
+            },
+            registry_flow::Migration {
+                id: "handoff-retention-v1",
+                sql: registry_flow_delivery::handoff::RETENTION,
+            },
+        ]
+    }
+    async fn preflight(&self) -> Result<()> {
+        let bearer = token(&self.token).await?;
+        match &self.task {
+            Task::Store { store, .. } => store.check_policy(&bearer).await.map_err(failure)?,
+            Task::Grant { directory, .. } => directory.check(
+                &self.resolver,
+                &self.process,
+                &self.settings["selector"],
+                None,
+            )?,
+            Task::Message {
+                template,
+                directory,
+                ..
+            } => directory.check(
+                &self.resolver,
+                &self.process,
+                &self.settings["selector"],
+                Some(template.transport()),
+            )?,
+            Task::Render {
+                client, template, ..
+            } => template.preflight(client, &bearer).await.map_err(failure)?,
+        }
+        Ok(())
+    }
+    async fn access(&self, r: &Invocation) -> Result<()> {
+        self.binding(r).await.map(|_| ())
+    }
+    async fn permits(&self, r: &Invocation) -> bool {
+        self.access(r).await.is_ok()
+    }
+    async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
+        require(r.protected.get("prepared").is_none())?;
+        Ok(Some(serde_json::to_value(self.binding(r).await?.0)?))
+    }
+    async fn observe(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
+        match self.attempt(r, mode, accepted).await {
+            Ok(o) => o,
+            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+            Err(Error::Unavailable) => Observation::Unknown,
+            Err(_) => Observation::Invalid,
+        }
+    }
+}

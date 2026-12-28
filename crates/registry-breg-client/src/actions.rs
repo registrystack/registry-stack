@@ -683,6 +683,32 @@ impl BaseRegistryClient {
         original_inputs: &Map<String, Value>,
         original_key: &BRegIdempotencyKey,
     ) -> Result<BRegComplete<BRegActionReceipt>, BaseRegistryClientError> {
+        self.read_action_receipt(action, prepared, original_inputs, original_key, false)
+            .await
+    }
+
+    /// Check once without writing. Only the typed ActionReceiptAbsent refusal
+    /// establishes a missing receipt at observation time. An in-flight
+    /// invocation may still win. Never use a fresh key after this observation.
+    pub async fn observe_action_receipt(
+        &self,
+        action: &BRegActionBinding,
+        prepared: &BRegPreparedAction,
+        original_inputs: &Map<String, Value>,
+        original_key: &BRegIdempotencyKey,
+    ) -> Result<BRegComplete<BRegActionReceipt>, BaseRegistryClientError> {
+        self.read_action_receipt(action, prepared, original_inputs, original_key, true)
+            .await
+    }
+
+    async fn read_action_receipt(
+        &self,
+        action: &BRegActionBinding,
+        prepared: &BRegPreparedAction,
+        original_inputs: &Map<String, Value>,
+        original_key: &BRegIdempotencyKey,
+        explicit: bool,
+    ) -> Result<BRegComplete<BRegActionReceipt>, BaseRegistryClientError> {
         if action.mode() != crate::BRegActionMode::Immediate {
             return Err(action_recovery_refusal());
         }
@@ -691,7 +717,11 @@ impl BaseRegistryClient {
         // An older server requires top-level input, so it cannot mistake
         // a lookup for an invocation. Keep the original bytes intact.
         let body = [
-            br#"{"lookupReceipt":"#.as_slice(),
+            if explicit {
+                br#"{"observeReceipt":"#.as_slice()
+            } else {
+                br#"{"lookupReceipt":"#.as_slice()
+            },
             request.body.as_slice(),
             b"}",
         ]
@@ -2354,6 +2384,25 @@ mod tests {
                 &[br#"{"lookupReceipt":"#.as_slice(), &sent.1, b"}"].concat()
             );
         }
+        let observed = client
+            .observe_action_receipt(&action, &restored, &input, &key)
+            .await
+            .unwrap();
+        assert_eq!(
+            observed.value.application_identifier(),
+            held.value.application_identifier()
+        );
+        {
+            let calls = requests.lock().unwrap();
+            assert_eq!(calls.len(), before + 2);
+            let (lookup_key, lookup_body) = &calls[before + 1];
+            assert_eq!(lookup_key, &sent.0);
+            assert_eq!(
+                lookup_body,
+                &[br#"{"observeReceipt":"#.as_slice(), &sent.1, b"}"].concat()
+            );
+        }
+        let before = before + 1;
         *receipt.lock().unwrap() = Value::Null;
         assert!(client
             .lookup_action_receipt(&action, &restored, &input, &key)

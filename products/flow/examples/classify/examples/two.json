@@ -1,0 +1,44 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "classify",
+  "input": {
+    "visits": [
+      {
+        "id": "a",
+        "finding": "blocked"
+      },
+      {
+        "id": "b",
+        "finding": "clear"
+      }
+    ]
+  },
+  "responses": {},
+  "expect": {
+    "rule": {
+      "classes[0]": "rule_1",
+      "classes[1]": "rule_0"
+    },
+    "values": {
+      "summary.blockedCount": 1,
+      "summary.anyBlocked": true,
+      "summary.problems": [
+        {
+          "finding": "blocked"
+        }
+      ],
+      "classes.items": [
+        {
+          "route": "hold"
+        },
+        {
+          "route": "allow"
+        }
+      ]
+    },
+    "calls": [],
+    "end": "done",
+    "output": {}
+  }
+}

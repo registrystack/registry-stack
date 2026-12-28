@@ -113,6 +113,19 @@ test('gates formats by the docset product that publishes them', async () => {
   assert.equal(product('documents').checkPage, 'reference/documents-configuration');
 });
 
+test('lists experimental Registry Flow files for operators and authors without generated reports', async () => {
+  const { products } = await buildConfigurationFormats();
+  const flow = products.find((product) => product.id === 'flow');
+  assert.equal(flow.title, 'Registry Flow');
+  assert.deepEqual(flow.formats.map(({ id, audience, stability }) => [id, audience, stability]), [
+    ['flow/installation', 'operator', 'experimental'],
+    ['flow/runtime', 'operator', 'experimental'],
+    ['flow/project', 'authored', 'experimental'],
+    ['flow/provider', 'authored', 'experimental'],
+    ['flow/example', 'authored', 'experimental'],
+  ]);
+});
+
 test('publishes Coordinator formats with their stability and check commands', async () => {
   const document = await buildConfigurationFormats();
   const coordinator = document.products.find((product) => product.id === 'coordinator');

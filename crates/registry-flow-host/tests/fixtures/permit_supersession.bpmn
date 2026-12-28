@@ -1,0 +1,69 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:permits"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="submission" name="Application submitted"/>
+  <process id="request" isExecutable="true">
+    <startEvent id="start" name="Application received">
+      <extensionElements><flow:event ref="register.application_submitted" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="submission"/>
+    </startEvent>
+    <serviceTask id="read" name="Read submitted application">
+      <extensionElements>
+        <flow:call ref="register.read" projection="permit_review_current">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="submitted" gatewayDirection="Diverging"/>
+    <userTask id="ask" name="Ask the office">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="public_places" office="places" version="1">
+          <flow:input name="subject" from="read.application"/>
+          <flow:input name="venue" from="read.venue"/>
+          <flow:input name="day" from="read.day"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <boundaryEvent id="limit" attachedToRef="ask" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="replaced" gatewayDirection="Converging"/>
+    <exclusiveGateway id="withdrawals" gatewayDirection="Converging"/>
+    <endEvent id="withdrawn" name="Application withdrawn"/>
+    <endEvent id="application_changed" name="Application changed"/>
+    <endEvent id="answered" name="Answer received"/>
+    <endEvent id="unable" name="Unable to assess"/>
+    <endEvent id="timed_out" name="Timed out"/>
+    <sequenceFlow id="start_read" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="check_read" sourceRef="read" targetRef="submitted"/>
+    <sequenceFlow id="current" sourceRef="submitted" targetRef="ask">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "current"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="withdrawn_before_read" sourceRef="submitted" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="check_answer" sourceRef="ask" targetRef="result"/>
+    <sequenceFlow id="found" sourceRef="result" targetRef="answered">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unknown" sourceRef="result" targetRef="unable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed_while_waiting" sourceRef="result" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.status = "superseded"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="withdrawn_while_waiting" sourceRef="result" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">ask.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="changed" sourceRef="replaced" targetRef="application_changed"/>
+    <sequenceFlow id="withdraw" sourceRef="withdrawals" targetRef="withdrawn"/>
+    <sequenceFlow id="expired" sourceRef="limit" targetRef="timed_out"/>
+  </process>
+</definitions>

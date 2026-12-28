@@ -1916,6 +1916,23 @@ fn exact_tombstone_batch_and_immediate_action_contracts_promote() {
 
     assert!(action.continues_from().is_empty());
 
+    let mut scoped = value.clone();
+    scoped["actions"][0]["immediateBinding"] =
+        json!({"version":1,"receiptLookup":true,"targets":{},"approvalDigest":null});
+    assert!(parse(&scoped)
+        .select_action("register-company", "company-writer")
+        .is_ok());
+    for (field, invalid) in [
+        ("version", json!(2)),
+        ("targets", json!({"changed":"item"})),
+        ("receiptLookup", json!(1)),
+        ("approvalDigest", json!("opaque")),
+    ] {
+        let mut malformed = scoped.clone();
+        malformed["actions"][0]["immediateBinding"][field] = invalid;
+        assert!(BRegMetadata::from_slice(&serde_json::to_vec(&malformed).unwrap()).is_err());
+    }
+
     let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
     let mut continued = value.clone();
     continued["actions"][0]["continuesFrom"] = json!([
@@ -2145,4 +2162,45 @@ fn exact_tombstone_batch_and_immediate_action_contracts_promote() {
             .kind(),
         BRegMetadataSelectionErrorKind::ContractMismatch
     );
+}
+
+#[test]
+fn trusted_filing_metadata_is_bounded_and_must_be_a_unique_digest_set() {
+    let mut source = fixture();
+    let parse = |source: &Value| BRegMetadata::from_slice(&serde_json::to_vec(source).unwrap());
+    source["operations"][0]["trustedFilingDigests"] = json!([REVISION]);
+    assert_eq!(
+        parse(&source).unwrap().operations()[0].trusted_filing_digests(),
+        &[REVISION]
+    );
+    for invalid in [
+        json!([REVISION, REVISION]),
+        json!([""]),
+        json!([false]),
+        json!({}),
+    ] {
+        source["operations"][0]["trustedFilingDigests"] = invalid;
+        assert!(parse(&source).is_err());
+    }
+}
+
+#[test]
+fn owner_binding_is_available_only_for_a_single_direct_get_permission() {
+    let mut value = proposal_action_metadata();
+    value["proposals"]["actions"][0]["ownerBindingDigest"] = json!(REVISION);
+    let parsed = parse(&value);
+    assert_eq!(
+        parsed.proposal_actions()[0].owner_binding_digest(),
+        Some(REVISION)
+    );
+    for (name, invalid) in [
+        ("ownerBindingDigest", json!("not-a-digest")),
+        ("party", json!("owner")),
+        ("readableInputs", json!([])),
+        ("operations", json!(["list"])),
+    ] {
+        let mut malformed = value.clone();
+        malformed["proposals"]["actions"][0][name] = invalid;
+        assert!(BRegMetadata::from_slice(&serde_json::to_vec(&malformed).unwrap()).is_err());
+    }
 }

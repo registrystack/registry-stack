@@ -737,6 +737,7 @@ impl ReviewAuthorityRegistry {
         authority: &str,
         expected: &ReviewRequestAccepted,
         seconds: Option<u32>,
+        form: Option<&serde_json::Value>,
     ) -> Result<crate::review_integration::AcceptedReviewEvidence, MutationError> {
         let configured = self
             .authorities
@@ -748,8 +749,16 @@ impl ReviewAuthorityRegistry {
             .await
             .map_err(|_| MutationError::Unavailable)?;
         let auth = || ReviewAuth::new(&token, &configured.profile);
-        let acceptance = configured
-            .client
+        // The form is opt-in and bound to the policy from the compiled
+        // guard. A caller never supplies the policy used to decode a result.
+        let scoped = form.map(|_| {
+            configured
+                .client
+                .with_trace_context(None)
+                .with_approval_form(expected.policy.clone())
+        });
+        let client = scoped.as_ref().unwrap_or(&configured.client);
+        let acceptance = client
             .acceptance(auth(), expected)
             .await
             .map_err(|_| MutationError::Unavailable)?
@@ -759,20 +768,18 @@ impl ReviewAuthorityRegistry {
                 binding
                     .check_duration(seconds)
                     .map_err(|_| MutationError::PreconditionFailed)?;
-                let result = configured
-                    .client
+                let result = client
                     .timed_result(auth(), &binding)
                     .await
                     .map_err(|_| MutationError::Unavailable)?;
-                Self::check_action_result(authority, &acceptance, result)
+                Self::check_action_result(authority, &acceptance, result, form)
             }
             (None, None) => {
-                let result = configured
-                    .client
+                let result = client
                     .result(auth(), expected)
                     .await
                     .map_err(|_| MutationError::Unavailable)?;
-                Self::check_action_result(authority, &acceptance, result)
+                Self::check_action_result(authority, &acceptance, result, form)
             }
             _ => Err(MutationError::PreconditionFailed),
         }
@@ -782,11 +789,13 @@ impl ReviewAuthorityRegistry {
         authority: &str,
         acceptance: &registry_review_client::ReviewAcceptance,
         response: ReviewResultResponse<ReviewResult<S>>,
+        form: Option<&serde_json::Value>,
     ) -> Result<crate::review_integration::AcceptedReviewEvidence, MutationError> {
         let ReviewResultResponse::Available(result) = response else {
             return Err(MutationError::PreconditionFailed);
         };
-        if acceptance.available_until != Some(result.value.available_until)
+        if result.value.result.as_ref() != form
+            || acceptance.available_until != Some(result.value.available_until)
             || result.value.completed_at < acceptance.created_at
             || result.value.available_until <= chrono::Utc::now()
         {

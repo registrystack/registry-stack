@@ -144,6 +144,8 @@ pub struct BRegResponseMetadata {
     /// not carry response headers.
     #[serde(skip)]
     engine_version: Option<String>,
+    #[serde(skip)]
+    response_bytes: Option<usize>,
 }
 
 impl BRegResponseMetadata {
@@ -153,7 +155,20 @@ impl BRegResponseMetadata {
             etag,
             location: None,
             engine_version: None,
+            response_bytes: None,
         }
+    }
+
+    /// Exact decoded body size for bounded register and Proposal reads.
+    /// No response bytes or cursor are exposed through this measure.
+    #[must_use]
+    pub fn response_bytes(&self) -> Option<usize> {
+        self.response_bytes
+    }
+
+    pub(crate) fn with_response_bytes(mut self, size: usize) -> Self {
+        self.response_bytes = Some(size);
+        self
     }
 
     pub(crate) fn with_engine_version(mut self, engine_version: Option<String>) -> Self {

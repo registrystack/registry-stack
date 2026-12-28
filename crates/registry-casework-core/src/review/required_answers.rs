@@ -7,12 +7,32 @@ use std::collections::BTreeSet;
 const MAXIMUM_REQUIRED_ANSWERS: usize = 16;
 const MAXIMUM_INTERVALS: usize = 16;
 
-/// The map key is the answer policy ID. The version and digest pin its
-/// complete closure, including the trusted producer and deciding team.
+/// With a source, the key is an independent role rather than the policy
+/// name. Only named source fields are disclosed, under their display names.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnswerSource {
+    pub policy: registry_platform_yaml::LocalId,
+    pub procedure: registry_platform_yaml::LocalId,
+    pub step: registry_platform_yaml::LocalId,
+    /// Explicitly require an untimed answer, instead of an elapsed interval.
+    #[serde(default)]
+    pub untimed: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub question: BTreeMap<registry_platform_yaml::ExternalId, registry_platform_yaml::ExternalId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub result: BTreeMap<registry_platform_yaml::ExternalId, registry_platform_yaml::ExternalId>,
+}
+
+/// Legacy keys name the answer policy. An explicit source allows multiple
+/// ordered steps under the same policy. Both pin the complete closure.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequiredReviewAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<AnswerSource>,
     pub version: String,
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Digest"))]
     pub digest: ContentDigest,
@@ -20,7 +40,11 @@ pub struct RequiredReviewAnswer {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub outcome: String,
     /// Accepted elapsed intervals, measured by the answer owner.
-    #[serde(deserialize_with = "crate::typed::unique_list")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::typed::unique_list"
+    )]
     #[cfg_attr(feature = "schema", schemars(
         with = "Vec<registry_platform_yaml::BoundedU32<1, { u32::MAX }>>",
         length(min = 1, max = MAXIMUM_INTERVALS), extend("uniqueItems" = true)
@@ -30,6 +54,7 @@ pub struct RequiredReviewAnswer {
 
 /// Protected correlation of one actual answer, never a display field.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewAnswerReference {
     pub request_id: Uuid,
@@ -94,13 +119,21 @@ impl ReviewPolicy {
                 "Declare up to 16 required answers on a submitted approval with excludeInitiator on every stage.",
             );
         }
+        let mut steps = BTreeSet::new();
+        let mut releases = BTreeSet::new();
         for (id, requirement) in &self.required_answers {
             let intervals = &requirement.expires_after_seconds;
-            if id == &self.id
+            let source = requirement.from.as_ref();
+            if source.map_or(id.as_str(), |s| s.policy.as_str()) == self.id
+                || source.is_some_and(|s| {
+                    !steps.insert((&s.procedure, &s.step))
+                        || s.result.values().any(|name| !releases.insert(name))
+                })
                 || !valid_identifier(id)
                 || !valid_identifier(&requirement.outcome)
                 || !valid_version(&requirement.version)
-                || !(1..=MAXIMUM_INTERVALS).contains(&intervals.len())
+                || intervals.len() > MAXIMUM_INTERVALS
+                || intervals.is_empty() != source.is_some_and(|s| s.untimed)
                 || intervals.contains(&0)
                 || intervals.iter().collect::<BTreeSet<_>>().len() != intervals.len()
             {
@@ -108,7 +141,7 @@ impl ReviewPolicy {
                     "casework.review-policy.invalid-required-answer",
                     format!("/requiredAnswers/{}", registry_platform_yaml::escape_pointer_segment(id)),
                     "expected another answer policy, an outcome and distinct positive elapsed intervals",
-                    "Pin another policy by version and digest, name its outcome and list 1 to 16 positive intervals in seconds.",
+                    "Pin each source step and outcome, with 1 to 16 positive intervals in seconds or an explicitly untimed source. Use distinct result targets.",
                 );
             }
         }
@@ -122,7 +155,11 @@ impl ReviewPolicy {
         findings: &mut Findings,
     ) {
         for (id, requirement) in &self.required_answers {
-            let answer = project.review_policies.iter().find(|p| &p.id == id);
+            let target = requirement
+                .from
+                .as_ref()
+                .map_or_else(|| id.clone(), |s| s.policy.as_str().to_owned());
+            let answer = project.review_policies.iter().find(|p| p.id == target);
             let valid = answer.is_some_and(|p| {
                 p.purpose == ReviewPurpose::Answer
                     && p.version == requirement.version
@@ -137,11 +174,16 @@ impl ReviewPolicy {
                         .trusted_producers
                         .iter()
                         .filter(|producer| producer.review_policies.contains(&self.id))
-                        .all(|producer| producer.review_policies.contains(id))
+                        .all(|producer| producer.review_policies.contains(&target))
                     && p.result_schema.as_ref().is_some_and(|result| {
-                        [&p.display_schema, result]
-                            .iter()
-                            .all(|schema| closed_fields_covered(schema, &self.display_schema))
+                        if let Some(source) = &requirement.from {
+                            selected(&p.display_schema, &source.question, &self.display_schema)
+                                && selected(result, &source.result, &self.display_schema)
+                        } else {
+                            [&p.display_schema, result]
+                                .iter()
+                                .all(|schema| closed_fields_covered(schema, &self.display_schema))
+                        }
                     })
                     && p.closure_with(project.policy_dependencies(p))
                         .is_ok_and(|closure| closure.identity.digest == requirement.digest)
@@ -151,11 +193,32 @@ impl ReviewPolicy {
                     "casework.review-policy.unavailable-required-answer",
                     format!("{at}/requiredAnswers/{}",registry_platform_yaml::escape_pointer_segment(id)),
                     "the required answer must match a submitted answer policy, its result and its producer grants",
-                    "Pin the exact policy, require a structured outcome, exclude the initiator, grant both policies and include every question and answer field in the approval display.",
+                    "Pin the exact policy, require a structured outcome, exclude the initiator, grant both policies and include the selected question and answer fields in the approval display.",
                 );
             }
         }
     }
+}
+
+// Only exact required fields can be carried into an explicit role. The
+// recipient must declare the same shape, including any file limits.
+fn selected(
+    schema: &Value,
+    mapping: &BTreeMap<registry_platform_yaml::ExternalId, registry_platform_yaml::ExternalId>,
+    display: &Value,
+) -> bool {
+    mapping.iter().all(|(source, target)| {
+        let field = schema["properties"].get(source.as_str());
+        field.is_some()
+            && display["properties"].get(target.as_str()) == field
+            && [(schema, source), (display, target)]
+                .into_iter()
+                .all(|(s, name)| {
+                    s["required"]
+                        .as_array()
+                        .is_some_and(|names| names.iter().any(|n| n == name.as_str()))
+                })
+    })
 }
 
 // Sharing field names makes the mapping unambiguous. A new question or

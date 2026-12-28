@@ -23,6 +23,15 @@ An initiator identity includes the claim name that supplied its value. The
 client validates that member as part of the request and submission digest; the
 provider decides whether it matches the producer's trusted binding.
 
+Opt in to a signed approval with
+`client.clone().with_approval_form(binding)` only when the installed policy
+requires the form. Supply the complete trusted `PolicyBinding`. Deriving it
+from the received result would defeat this check. A scoped clone accepts
+approved objects from that exact pin, including a terminal result returned
+when withdrawing a request. Plain clients continue to reject such payloads.
+Check the returned fields and exact file versions against the effects the
+producer will authorize.
+
 For a timed review call `create_or_recover_timed_request` with
 `timed_submission_digest` of the complete envelope and store the returned
 `TimedReviewRequestAccepted`. The client checks the producer header, interval,

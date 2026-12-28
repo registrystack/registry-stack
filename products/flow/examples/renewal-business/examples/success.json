@@ -1,0 +1,95 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "renewal_business",
+  "input": {
+    "recordId": "00000000-0000-4000-8000-000000000022",
+    "revision": 2
+  },
+  "responses": {
+    "read": {
+      "status": "current",
+      "licence": "00000000-0000-4000-8000-000000000022",
+      "subject": "fixture:filing",
+      "initiator": "fixture:clerk",
+      "registrationNumber": "L-121",
+      "category": "retail",
+      "currentExpiry": "2027-01-31",
+      "proposedExpiry": "2028-01-31",
+      "businessId": "00000000-0000-4000-8000-000000000033"
+    },
+    "review": {
+      "status": "approved",
+      "outcome": "renew",
+      "completedAt": "2027-01-10T12:00:00Z",
+      "receipt": "fixture:approval"
+    },
+    "renew": {
+      "status": "committed",
+      "licence": "00000000-0000-4000-8000-000000000022",
+      "revision": 3
+    },
+    "company": {
+      "status": "current",
+      "businessName": "Reliable Bakery"
+    },
+    "later": {
+      "status": "current",
+      "businessName": "Reliable Bakery"
+    }
+  },
+  "expect": {
+    "rule": {},
+    "values": {},
+    "calls": [
+      {
+        "step": "read",
+        "operation": "register.read",
+        "values": {
+          "recordId": "00000000-0000-4000-8000-000000000022",
+          "revision": 2
+        }
+      },
+      {
+        "step": "company",
+        "operation": "register.read",
+        "values": {
+          "business": "00000000-0000-4000-8000-000000000033"
+        }
+      },
+      {
+        "step": "review",
+        "operation": "offices.review",
+        "values": {
+          "subject": "fixture:filing",
+          "registrationNumber": "L-121",
+          "currentExpiry": "2027-01-31",
+          "newExpiry": "2028-01-31",
+          "businessName": "Reliable Bakery"
+        },
+        "policy": "licence_renewal",
+        "initiator": "fixture:clerk"
+      },
+      {
+        "step": "later",
+        "operation": "register.read",
+        "values": {
+          "business": "00000000-0000-4000-8000-000000000033"
+        }
+      },
+      {
+        "step": "renew",
+        "operation": "register.action",
+        "values": {
+          "licence": "00000000-0000-4000-8000-000000000022",
+          "subject": "fixture:filing",
+          "approval": "fixture:approval",
+          "newExpiry": "2028-01-31",
+          "businessName": "Reliable Bakery"
+        }
+      }
+    ],
+    "end": "done",
+    "output": {}
+  }
+}

@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Resolve exact provider choices independently of connection aliases.
+//! A settings tuple never selects authority outside its own operation.
+use crate::{binding::Context, installation::Grant};
+use registry_flow::{Error, Owner, Result};
+use registry_flow_core::{
+    Activity, Basis, Kind, Mapping, Operation, Process, Settings, Step, Type,
+};
+use serde::Deserialize;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Variant {
+    pub settings: Settings,
+    pub register: Option<crate::register::Config>,
+    pub human: Option<crate::human::Config>,
+    pub delivery: Option<crate::delivery::Config>,
+    pub notification: Option<Notification>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Notification {}
+
+impl Variant {
+    pub fn kind(&self) -> &'static str {
+        if self.register.is_some() {
+            "register"
+        } else if self.human.is_some() {
+            "human"
+        } else if self.delivery.is_some() {
+            "delivery"
+        } else {
+            "notification"
+        }
+    }
+
+    fn matches_export(&self, op: &Operation) -> bool {
+        let Some(pin) = &op.native else { return true };
+        if let Some(register) = &self.register {
+            if pin.project != register.source || pin.revision != register.registry_revision {
+                return false;
+            }
+            if let Some(read) = &register.read {
+                return pin.record_type.as_ref() == Some(&read.record_type)
+                    && pin.action_revision.is_none()
+                    && pin.inputs.is_empty()
+                    && pin.effects.is_empty()
+                    && read.fields.len() == pin.outputs.len()
+                    && read.fields.iter().all(|(flow, name)| {
+                        pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                    });
+            }
+            if let Some(action) = &register.action {
+                return pin.action_revision.as_ref() == Some(&action.definition_revision)
+                    && pin.record_type.is_none()
+                    && pin.outputs.is_empty()
+                    && pin.inputs.len() == action.inputs.len()
+                    && action.inputs.iter().all(|(name, flow)| {
+                        pin.inputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                    })
+                    && pin.effects.len() == action.effects.len()
+                    && pin
+                        .effects
+                        .iter()
+                        .all(|key| action.effects.contains_key(key));
+            }
+        }
+        if let Some(human) = &self.human {
+            return pin.revision == human.policy.digest
+                && pin.record_type.is_none()
+                && pin.action_revision.is_none()
+                && pin.effects.is_empty()
+                && pin.inputs.len() == human.display.len()
+                && pin.outputs.len() == human.results.len()
+                && human.display.iter().all(|(name, flow)| {
+                    pin.inputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                })
+                && human.results.iter().all(|(name, flow)| {
+                    pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                });
+        }
+        false
+    }
+
+    fn accepts(&self, op: &Operation) -> bool {
+        use Activity::*;
+        if [
+            self.register.is_some(),
+            self.human.is_some(),
+            self.delivery.is_some(),
+            self.notification.is_some(),
+        ]
+        .into_iter()
+        .filter(|v| *v)
+        .count()
+            != 1
+            || !self.matches_export(op)
+        {
+            return false;
+        }
+        match op.activity {
+            ReadRecord | RunRegistryAction => self.register.is_some(),
+            AskAnOffice | RequestDecision => self.human.is_some(),
+            RenderDocument | StoreDocument | GrantDocumentAccess | SendMessage => {
+                self.delivery.is_some()
+            }
+            NotifyASystem => self.notification.is_some() && notification_contract(op),
+        }
+    }
+
+    pub fn install(&self, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+        match (&self.register, &self.human, &self.delivery) {
+            (Some(pin), None, None) => crate::register::install(pin, ctx),
+            (None, Some(pin), None) => crate::human::install(pin, ctx),
+            (None, None, Some(pin)) => crate::delivery::install(pin, ctx),
+            _ => Err(Error::Incompatible),
+        }
+    }
+}
+
+impl Grant {
+    pub(crate) fn selection(&self, op: &Operation) -> Result<&Variant> {
+        let mut selected = self
+            .variants
+            .iter()
+            .flatten()
+            .filter(|v| v.settings == op.settings);
+        let variant = selected.next().ok_or(Error::Incompatible)?;
+        if selected.next().is_some() || !variant.accepts(op) {
+            return Err(Error::Incompatible);
+        }
+        Ok(variant)
+    }
+
+    pub(crate) fn check_variants(&self, ops: &[Operation], versioned: bool) -> Result<()> {
+        match &self.variants {
+            None if !versioned => Ok(()),
+            Some(variants) if versioned && (1..=128).contains(&variants.len()) => {
+                let mut actions = std::collections::BTreeMap::new();
+                for variant in variants {
+                    if let Some(register) = &variant.register {
+                        if let Some(action) = &register.action {
+                            let identity = (
+                                &register.source,
+                                &register.registry_revision,
+                                &action.definition_revision,
+                            );
+                            if actions
+                                .insert(&action.name, identity)
+                                .is_some_and(|prior| prior != identity)
+                            {
+                                return Err(Error::Incompatible);
+                            }
+                        }
+                    }
+                    let mut matches = ops.iter().filter(|op| op.settings == variant.settings);
+                    self.selection(matches.next().ok_or(Error::Incompatible)?)?;
+                    if matches.next().is_some() {
+                        return Err(Error::Incompatible);
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(Error::Incompatible),
+        }
+    }
+}
+
+// This is the receiver's actual wire protocol. It has no rejection receipt.
+fn notification_contract(op: &Operation) -> bool {
+    op.settings.is_empty()
+        && op.inputs.len() == 2
+        && op.outputs.len() == 2
+        && op.origins.len() == 2
+        && op.requires.is_empty()
+        && op.initiator.is_none()
+        && op.exclusive_key.is_none()
+        && ["eventRef", "record"].iter().all(|key| {
+            op.inputs
+                .get(*key)
+                .is_some_and(|f| !f.optional && f.kind == Type::Reference)
+                && op
+                    .origins
+                    .get(*key)
+                    .is_some_and(|o| o.start && o.basis.is_none())
+        })
+        && op.outputs.get("status").is_some_and(|s| {
+            s.kind == Type::Code
+                && !s.optional
+                && s.codes.len() == 1
+                && s.codes.iter().any(|c| c.as_str() == "acknowledged")
+        })
+        && op.outputs.get("ack").is_some_and(|a| {
+            !a.optional && a.kind == Type::Reference && a.basis == Basis::Confirmed
+        })
+        && op.correlates.len() == 1
+        && op.correlates.get("ack").map(String::as_str) == Some("eventRef")
+}
+pub(crate) fn check_notification(p: &Process, step: &Step, op: &Operation) -> Result<()> {
+    let start = &p.steps[&p.start];
+    if start.kind != Kind::Event
+        || !notification_contract(op)
+        || op.origins["eventRef"].field == op.origins["record"].field
+    {
+        return Err(Error::Incompatible);
+    }
+    for (name, o) in &op.origins {
+        if !matches!(step.inputs.get(name), Some(Mapping::From(src)) if p.direct_source(src)==Some(format!("{}.{}",p.start,o.field).as_str()))
+        {
+            return Err(Error::Incompatible);
+        }
+    }
+    Ok(())
+}

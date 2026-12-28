@@ -94,6 +94,19 @@ impl InstalledPlan {
         Self::assemble(project, approved_digest, deployment)
     }
 
+    pub(crate) fn subscriptions(&self) -> Result<Vec<(&str, &str, &str)>> {
+        let mut subscriptions = Vec::new();
+        for (trigger, source) in &self.event_sources {
+            let process = &self.checked.processes[trigger];
+            let (_, event) = process.steps[&process.start]
+                .reference
+                .split_once('.')
+                .ok_or(Error::Incompatible)?;
+            subscriptions.push((trigger.as_str(), source.as_str(), event));
+        }
+        Ok(subscriptions)
+    }
+
     pub fn exclusive_targets(&self) -> &BTreeSet<ExclusiveTarget> {
         &self.exclusive
     }
@@ -136,8 +149,8 @@ impl InstalledPlan {
             return Err(Error::Incompatible);
         }
         let mut exclusive = BTreeSet::new();
-        let mut actions = BTreeSet::new();
-        let mut destinations = BTreeSet::new();
+        let mut actions = BTreeMap::new();
+        let mut destinations = BTreeMap::new();
         let mut operations = BTreeSet::new();
         let mut events = BTreeSet::new();
         for process in plan.processes.values() {
@@ -178,9 +191,21 @@ impl InstalledPlan {
                         .get("action")
                         .filter(|id| !id.is_empty())
                         .ok_or(Error::Incompatible)?;
+                    // Two projections can select different checked origins of the
+                    // same native action. Its ownership spans all projections.
+                    let definition = op
+                        .native
+                        .as_ref()
+                        .and_then(|pin| pin.action_revision.as_ref());
+                    let occurrence = (&process.id, &step.reference, definition, key);
+                    let previous = actions.insert((owner, action), occurrence);
+                    let destination =
+                        destinations.insert((&binding.destination, action), occurrence);
                     if binding.kind != Kind::Exclusive
-                        || !actions.insert((owner, action))
-                        || !destinations.insert((&binding.destination, action))
+                        || previous != destination
+                        || previous.is_some_and(|prior| {
+                            plan.capability_version.is_none() || prior != occurrence
+                        })
                     {
                         return Err(Error::Incompatible);
                     }
@@ -266,14 +291,44 @@ impl Plan for InstalledPlan {
             .map_err(|_| Error::Invalid)?;
         match (progress.next, progress.end) {
             (Some(c), None) => {
-                let step = &self.checked.processes[trigger].steps[&c.step];
-                let mut call = serde_json::to_value(&step.settings)?;
-                call["step"] = json!(c.step);
-                call["operation"] = json!(c.operation);
-                call["values"] = c.values;
+                let call = self
+                    .checked
+                    .invocation(trigger, &c)
+                    .map_err(|_| Error::Invalid)?;
                 let mut protected = json!({});
+                if self.checked.capability_version.is_some() {
+                    let step = &self.checked.processes[trigger].steps[&c.step];
+                    let op = self.checked.operation(step).ok_or(Error::Invalid)?;
+                    protected["roles"] = json!(step.roles);
+                    protected["rules"] = json!(progress.rule);
+                    if let Some(key) = &op.exclusive_key {
+                        let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                        let value = c
+                            .values
+                            .get(key)
+                            .filter(|v| !v.is_null())
+                            .ok_or(Error::Invalid)?;
+                        protected["business"] = json!({"provider":self.checked.contracts[alias].provider,
+                            "action":op.settings.get("action").ok_or(Error::Invalid)?,
+                            "key":crate::model::digest(value)?});
+                    }
+                }
                 if let Some(initiator) = c.initiator {
                     protected["initiator"] = json!(initiator);
+                }
+                // Replay gives the actual route, including the pending call.
+                // Keep the first use of a policy on its original identity.
+                let mut seen = BTreeSet::new();
+                let mut repeated = Vec::new();
+                for prior in &progress.calls {
+                    if let Some(policy) = &prior.policy {
+                        if !seen.insert((&prior.operation, policy)) {
+                            repeated.push(&prior.step);
+                        }
+                    }
+                }
+                if !repeated.is_empty() {
+                    protected["repeated"] = json!(repeated);
                 }
                 Ok(Advance::Call(Call {
                     step: c.step,

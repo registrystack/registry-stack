@@ -42,6 +42,7 @@ const GROUPED_EXPERIMENTAL_LABELS = [
   ['messaging/', 'Registry Messaging'],
   ['render/', 'Registry Render'],
   ['adapter/', 'Registry Adapter'],
+  ['flow/', 'Registry Flow'],
   ['breg/odrl-', '`bregctl generate odrl`'],
   ['platform/session-', '`registry-session`'],
 ];

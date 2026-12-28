@@ -808,6 +808,7 @@ async fn approvals_in_one_stage_must_agree_on_the_outcome_they_release() {
             ReviewSettlement::Approved {
                 outcome,
                 public_reason,
+                result: None,
             },
     } = transition
     else {

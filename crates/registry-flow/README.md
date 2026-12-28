@@ -39,7 +39,13 @@ Inspect the plan's ledger identity, project version, package digest, deployment 
 
 The operator plan lists each exclusive action, its owner and its business key. A ledger reserves each provider action and destination action for one process. The activation transaction retires its predecessor and preserves its original admission scope across trigger and connection renames. The ledger cannot arbitrate another database. Enable a second deployment only where the target owner also enforces exclusive issuance and durable business uniqueness across all callers.
 
-Use `serve --prior /absolute/path/to/previous-runtime.yaml` for each still-needed standalone deployment. Keep the corresponding approved artifact and role definitions intact. The standalone host accepts processes with zero external operations. A product host supplies maintained owner clients, authenticated installation facts, event sources and pinned bindings through `registry_flow::runtime::Providers` and calls `registry_flow::cli::run_with_provider`. A host which initializes adapters from `Runtime::service_roles` and `InstalledPlan::checked` can call `registry_flow::cli::run_loaded` with that same runtime.
+For each earlier deployment needed by a run in `inventory.open`, repeat `--prior /absolute/path/to/previous-runtime.yaml` on `plan`, `apply` and `serve`. This list includes cancelled runs with reason `delivery-unknown`. They still need the original binding to look up a late receipt. Keep each prior until its open runs finish and its unknown deliveries are reconciled. Keep the approved artifacts, runtime files, service roles and installation inputs available. Check `priorBindingRevisions` before approving. The digest covers these revisions.
+
+The installed host rebuilds prior plans against the proposed installation and checks current grants. A changed destination or event projection can prevent an exact match. If `inventory.incompatible` lists runs or a prior cannot load, keep the current version active. Use the original verified inputs where still authorized, or pause admissions, finish open runs and reconcile unknown deliveries on the active version. Then plan again and obtain a fresh approval. Apply waits for in-flight admissions and holds new admissions while it checks every required deployment again. If a late admission blocks activation, inspect a fresh plan before retrying.
+
+Embedded hosts pass the same verified plans to `Database::activate_with_priors` and `Flow::open`. `Database::activate` requires the candidate package to cover every run in `inventory.open`. Hosts using `Runtime::activation_plan` and `Runtime::apply` supply these plans through `Runtime::with_activation_priors`.
+
+The standalone host accepts processes with zero external operations. A product host supplies maintained owner clients, authenticated installation facts, event sources and pinned bindings through `registry_flow::runtime::Providers` and calls `registry_flow::cli::run_with_provider`. A host which initializes adapters from `Runtime::service_roles` and `InstalledPlan::checked` can call `registry_flow::cli::run_loaded` with that same runtime.
 
 For a signed record or proposal delivery, `HookField::Revision` selects the resource's actual version from `recordRevision` or `proposalRevision`. A proposal must match the installed action, exact proposal reference and data revision. The worker retains the verified source and subject in the private ledger. An authenticated document start uses the original token issuer and subject and opaque recipient and contact references. Only the authorized contact resolver turns those references into an address. Neither receipt lookup nor a retry may select a new recipient.
 
@@ -87,6 +93,14 @@ cargo run --locked --manifest-path crates/registry-flow/Cargo.toml --features sc
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features schema
 ```
 
+Run the installed host carry tests separately, each on a fresh loopback database. Set `FLOW_TEST_DATABASE_URL` and set `TEST_NAME` to `changed_endpoint_must_not_strand_a_prior_run`, `changed_projection_must_not_strand_a_prior_run` or `open_runs_require_the_original_installation`.
+
+```sh
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --lib "bootstrap::carry::$TEST_NAME" -- --ignored --exact
+```
+
+Repeat `open_runs_require_the_original_installation` on a fresh database with `default_transaction_isolation` set to `repeatable read` to check that activation takes its snapshot after waiting for admissions.
+
 For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. To exercise TLS and restore in the HTTP test, also set `FLOW_TEST_CA` and `FLOW_TEST_RESTORE_URL` to the CA file and another empty database respectively. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test. Set `FLOW_TEST_RETENTION=1` on the notification test to exercise two real 60-second retention periods.
 
 ```sh
@@ -100,7 +114,7 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Boundary | Invariant | Verification |
 | --- | --- | --- |
 | Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
-| Activation | The package digest, role assignments, current ledger and original deployment bindings are pinned. A missing prior plan prevents startup. | Native permit, office and upgrade tests |
+| Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |

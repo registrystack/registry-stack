@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    ownership, Error, InstalledPlan, Package, Result, ENGINE_VERSION, INTERPRETER_VERSION,
+    ownership, Error, InstalledPlan, Package, Plan, Result, ENGINE_VERSION, INTERPRETER_VERSION,
 };
 use deadpool_postgres::{Client, Manager, Pool};
 use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
@@ -30,7 +30,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -73,6 +73,53 @@ pub(crate) async fn audit(
     )
     .await?;
     Ok(())
+}
+
+/// Activation and worker startup must accept exactly the same deployment.
+pub(crate) fn matches_activation(p: &Package, row: &tokio_postgres::Row) -> bool {
+    row.get::<_, &[u8]>("package") == p.bytes
+        && row.get::<_, &str>("version") == p.version
+        && row.get::<_, &str>("package_digest") == p.package_digest
+        && row.get::<_, &str>("institution") == p.institution
+        && row.get::<_, &str>("project") == p.project
+        && p.binding_revision()
+            .is_ok_and(|r| r == row.get::<_, &str>("binding_revision"))
+        && serde_json::to_value(&p.bindings).is_ok_and(|b| b == row.get::<_, Value>("bindings"))
+}
+
+// Cancellation ends execution, but late receipt lookup still uses the original binding.
+pub(crate) const NEEDS_DEPLOYMENT: &str =
+    "(r.ended_at IS NULL OR (r.state='cancelled' AND r.reason='delivery-unknown'))";
+
+/// Check each deployment once, including those still needed for reconciliation.
+pub(crate) async fn incompatible_priors(
+    client: &impl tokio_postgres::GenericClient,
+    current: &Package,
+    prior: &[Arc<dyn Plan>],
+) -> Result<Vec<Uuid>> {
+    let mut blocked = Vec::new();
+    for row in client
+        .query(
+            &format!(
+                "SELECT p.package,p.bindings,p.version,p.binding_revision,p.institution,p.project,
+                    a.package_digest,pending.runs
+             FROM flow_packages p JOIN flow_activations a USING (activation_id) JOIN
+             (SELECT activation_id, array_agg(run_id) AS runs FROM flow_runs r
+              WHERE {NEEDS_DEPLOYMENT} GROUP BY activation_id) pending USING (activation_id)"
+            ),
+            &[],
+        )
+        .await?
+    {
+        if !matches_activation(current, &row)
+            && !prior
+                .iter()
+                .any(|plan| matches_activation(plan.package(), &row))
+        {
+            blocked.extend(row.get::<_, Vec<Uuid>>("runs"));
+        }
+    }
+    Ok(blocked)
 }
 
 impl Database {
@@ -311,6 +358,11 @@ impl Database {
             tx.batch_execute(include_str!("../migrations/004.sql"))
                 .await?;
         }
+        if schema.applied.len() < 5 {
+            tx.batch_execute(include_str!("../migrations/005.sql"))
+                .await?;
+            ownership::backfill_events(&tx).await?;
+        }
         for migration in migrations {
             let expected = migration.digest()?;
             if let Some(row) = tx
@@ -350,8 +402,10 @@ impl Database {
         let mut incompatible = Vec::new();
         for run in client
             .query(
-                "SELECT run_id,engine_version,interpreter_version FROM flow_runs
-            WHERE ended_at IS NULL ORDER BY run_id",
+                &format!(
+                    "SELECT run_id,engine_version,interpreter_version FROM flow_runs r
+            WHERE {NEEDS_DEPLOYMENT} ORDER BY run_id"
+                ),
                 &[],
             )
             .await?
@@ -383,6 +437,27 @@ impl Database {
         expected: Option<Uuid>,
         operator_hash: &str,
     ) -> Result<Uuid> {
+        self.activate_with_priors(
+            package,
+            binding_revision,
+            database_id,
+            expected,
+            operator_hash,
+            &[],
+        )
+        .await
+    }
+
+    /// Use the same verified prior plans here and in Flow::open.
+    pub async fn activate_with_priors(
+        &self,
+        package: &Package,
+        binding_revision: &str,
+        database_id: &str,
+        expected: Option<Uuid>,
+        operator_hash: &str,
+        priors: &[Arc<dyn Plan>],
+    ) -> Result<Uuid> {
         if package.binding_revision()? != binding_revision
             || package.bytes.is_empty()
             || package.package_digest.is_empty()
@@ -397,7 +472,9 @@ impl Database {
         self.provider(false).await?;
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
-        tx.batch_execute("LOCK TABLE flow_activations IN EXCLUSIVE MODE")
+        // Fence admissions (FOR SHARE on flow_packages) before the first
+        // snapshot, so even repeatable read sees every admission we waited for.
+        tx.batch_execute("LOCK TABLE flow_activations, flow_packages IN EXCLUSIVE MODE")
             .await?;
         let layout = layout();
         let prior = activation::active_activation(&*tx, &layout)
@@ -425,13 +502,18 @@ impl Database {
         }
         if tx
             .query_opt(
-                "SELECT 1 FROM flow_runs WHERE ended_at IS NULL
-            AND (engine_version <> $1 OR interpreter_version <> $2) LIMIT 1",
+                &format!(
+                    "SELECT 1 FROM flow_runs r WHERE {NEEDS_DEPLOYMENT}
+            AND (engine_version <> $1 OR interpreter_version <> $2) LIMIT 1"
+                ),
                 &[&ENGINE_VERSION, &INTERPRETER_VERSION],
             )
             .await?
             .is_some()
         {
+            return Err(Error::Incompatible);
+        }
+        if !incompatible_priors(&*tx, package, priors).await?.is_empty() {
             return Err(Error::Incompatible);
         }
         if let Some(previous) = expected {
@@ -556,6 +638,7 @@ pub struct Inventory {
     pub ledger: Uuid,
     pub role: String,
     pub active: Option<Uuid>,
+    /// Runs still requiring a deployment for execution or late receipt lookup.
     pub open: Vec<Uuid>,
     pub incompatible: Vec<Uuid>,
 }

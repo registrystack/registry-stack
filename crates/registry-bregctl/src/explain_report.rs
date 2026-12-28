@@ -224,7 +224,8 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
         let plan = &action["plan"];
         if plan["type"] == "scripted" {
             let action_plan = &plan["actionPlan"];
-            lines.pairs_at(2, &[("Action Plan", text(&action_plan["source"]).into())]);
+            let script = format!("Rhai script ({})", text(&action_plan["source"]));
+            lines.pairs_at(2, &[("Action logic", script)]);
             if let Some(module) = action_plan["sourceModule"].as_str() {
                 lines.pairs_at(2, &[("source module", module.into())]);
             }
@@ -240,6 +241,7 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
                 );
             }
         } else {
+            lines.pairs_at(2, &[("Action logic", "fixed changes".into())]);
             for effect in items(&plan["effects"]) {
                 lines.listed(
                     2,

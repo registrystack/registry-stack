@@ -145,7 +145,12 @@ async fn finalize(
 impl Flow {
     /// Called only by registered engine activities. A replay uses immutable
     /// activity receipts, and a crash inside an attempt recovers by its key.
-    pub(crate) async fn tick(&self, ticket: Ticket, finalizing: bool) -> Result<Turn> {
+    pub(crate) async fn tick(
+        &self,
+        ticket: Ticket,
+        finalizing: bool,
+        margin_ms: i64,
+    ) -> Result<Turn> {
         let run = ticket.run;
         let mut client = self.db.client().await?;
         let tx = client.transaction().await?;
@@ -155,6 +160,23 @@ impl Flow {
         }
         if let Some(t) = cached(&tx, ticket).await? {
             return Ok(t);
+        }
+        // The worker can beat the sweeper after restart. Check the persisted
+        // appointment under the same row lock before consuming the wake. A
+        // stale appointment from another revision cannot stop current work.
+        let revision = row.get::<_, i64>("revision");
+        if row.get::<_, Option<i64>>("wait_revision") == Some(revision)
+            && row
+                .get::<_, Option<DateTime<Utc>>>("check_expected_at")
+                .is_some_and(|expected| {
+                    row.get::<_, DateTime<Utc>>("observed")
+                        .signed_duration_since(expected)
+                        > chrono::TimeDelta::milliseconds(margin_ms)
+                })
+        {
+            crate::engine::interrupt(&tx, ticket, revision, true).await?;
+            tx.commit().await?;
+            return Ok(Turn::Fenced);
         }
         if row.get::<_, String>("state") == "blocked" {
             return commit(tx, ticket, Turn::Blocked).await;
@@ -295,15 +317,23 @@ impl Flow {
             deadline_seconds: call.deadline_seconds,
         };
         if !request.protected.is_object()
-            || ["prepared", "caller", "start", "producer", "steps"]
-                .iter()
-                .any(|k| request.protected.get(k).is_some())
+            || [
+                "prepared", "caller", "start", "producer", "steps", "process",
+            ]
+            .iter()
+            .any(|k| request.protected.get(k).is_some())
             || producer
                 .is_some_and(|origin| origin.protect(&input, &mut request.protected).is_err())
         {
             return block(tx, ticket, "invalid-protection").await;
         }
         request.protected["steps"] = proofs;
+        // These are derived on every replay. Keep the durable invocation
+        // byte-compatible with pending effects from earlier releases.
+        let repeated = request
+            .protected
+            .as_object_mut()
+            .and_then(|m| m.remove("repeated"));
         if let Some(e) = pending {
             let original: Invocation = serde_json::from_value(e.get("request"))?;
             if let Some(prepared) = original.protected.get("prepared") {
@@ -368,18 +398,58 @@ impl Flow {
                 a.mode = Mode::Lookup;
             }
         }
+        // A duplicate occurrence must not even reacquire fresh conditions.
+        // On a restart the original step can reclaim its own reservation.
+        if a.first {
+            if let Some(business) = a.request.protected.get("business") {
+                let provider = business["provider"].as_str().ok_or(Error::Invalid)?;
+                let action = business["action"].as_str().ok_or(Error::Invalid)?;
+                let key = business["key"].as_str().ok_or(Error::Invalid)?;
+                // Select the claim from the original activation. A single
+                // insert arbitrates competing occurrences across workers.
+                if tx
+                    .execute(
+                        "INSERT INTO flow_business_identities
+                     (provider,action,destination,key_digest,run_id,step)
+                     SELECT c.provider,c.action,c.destination,$1,$2,$3
+                     FROM flow_exclusive_targets c JOIN flow_runs r USING(activation_id)
+                     WHERE r.run_id=$2 AND r.trigger_id=c.trigger_id AND c.provider=$4
+                        AND c.action=$5 AND c.destination=$6 ON CONFLICT DO NOTHING",
+                        &[
+                            &key,
+                            &run,
+                            &a.request.step,
+                            &provider,
+                            &action,
+                            &a.request.destination,
+                        ],
+                    )
+                    .await?
+                    != 1 && tx.query_opt(
+                    "SELECT 1 FROM flow_business_identities WHERE provider=$1 AND action=$2 AND destination=$3
+                       AND key_digest=$4 AND run_id=$5 AND step=$6",
+                    &[&provider,&action,&a.request.destination,&key,&run,&a.request.step]).await?.is_none()
+                {
+                    return block(tx, ticket, "duplicate-business-key").await;
+                }
+            }
+        }
         tx.commit().await?;
         drop(client);
         // No PostgreSQL transaction is held across audit fsync, a live
         // permissions check, a client request or a receipt lookup.
         let actor = self.pseudonym("service", &a.request.service_role)?;
+        let mut dispatch = a.request.clone().for_owner(&trigger, repeated);
         let audited = self.before("owner-attempt", &actor).await.is_ok();
-        let allowed = audited
-            && tokio::time::timeout(policy.attempt_timeout, self.owner.permits(&a.request))
+        let access = if audited {
+            tokio::time::timeout(policy.attempt_timeout, self.owner.access(&dispatch))
                 .await
-                .unwrap_or(false);
-        let prepared = if allowed && a.first {
-            tokio::time::timeout(policy.attempt_timeout, self.owner.prepare(&a.request))
+                .unwrap_or(Err(Error::Unavailable))
+        } else {
+            Err(Error::Unavailable)
+        };
+        let prepared = if access.is_ok() && a.first {
+            tokio::time::timeout(policy.attempt_timeout, self.owner.prepare(&dispatch))
                 .await
                 .unwrap_or(Err(Error::Unavailable))
         } else {
@@ -400,13 +470,31 @@ impl Flow {
         if !audited {
             return block(tx, ticket, "audit-unavailable").await;
         }
-        if !allowed {
-            return block(tx, ticket, "authority-denied").await;
+        if let Err(error) = access {
+            let reason = match error {
+                Error::Unavailable => "owner-unavailable",
+                Error::Denied | Error::Unauthenticated => "authority-denied",
+                _ => "binding-invalid",
+            };
+            return block(tx, ticket, reason).await;
+        }
+        // Authority or condition acquisition may have used the last of the
+        // recovery window. Never begin a replacement dispatch after expiry.
+        if a.mode == Mode::Dispatch && row.get::<_, DateTime<Utc>>("observed") >= a.recovery_until {
+            return block(tx, ticket, "recovery-expired").await;
         }
         if a.first {
             match prepared {
-                Ok(Some(value)) if value.is_object() => a.request.protected["prepared"] = value,
+                Ok(Some(value)) if value.is_object() => {
+                    dispatch.protected["prepared"] = value.clone();
+                    a.request.protected["prepared"] = value;
+                }
                 Ok(None) if binding.kind != Kind::Exclusive => {}
+                Err(Error::Unavailable) => return block(tx, ticket, "owner-unavailable").await,
+                Err(Error::Denied | Error::Unauthenticated) => {
+                    return block(tx, ticket, "authority-denied").await
+                }
+                Err(Error::Conflict) => return block(tx, ticket, "condition-refused").await,
                 _ => return block(tx, ticket, "missing-preparation").await,
             }
             let hash = digest(&serde_json::to_value(&a.request)?)?;
@@ -434,8 +522,7 @@ impl Flow {
         drop(client);
         let observation = tokio::time::timeout(
             policy.attempt_timeout,
-            self.owner
-                .observe(&a.request, a.mode, a.acceptance.as_ref()),
+            self.owner.observe(&dispatch, a.mode, a.acceptance.as_ref()),
         )
         .await
         .unwrap_or(Observation::Unknown);
@@ -480,7 +567,7 @@ impl Flow {
         let mut confirmed = None;
         let mut closed = false;
         match observation {
-            Observation::Unknown | Observation::Pending
+            Observation::Unknown | Observation::Pending | Observation::NoReceipt
                 if row.get::<_, Option<String>>("stopping").as_deref() == Some("cancel")
                     && a.binding.kind == Kind::Notification
                     && a.mode == Mode::Lookup
@@ -617,17 +704,36 @@ impl Flow {
                         .map_err(|_| Error::Invalid)?;
                 }
             }
-            Observation::Unknown => {
+            Observation::Unknown | Observation::NoReceipt => {
+                let absent = matches!(observation, Observation::NoReceipt);
+                if absent && (a.mode != Mode::Lookup || a.acceptance.is_some()) {
+                    return block(tx, ticket, "invalid-evidence").await;
+                }
                 if !stopping {
                     reason = "outcome-unknown";
                 }
-                // Lookup first after every uncertain dispatch. Only a
-                // receiver-enforced durable business key permits a repeat.
+                // A failed lookup grants no right to send. Reads have
+                // no side effect and retry with the pinned selector.
                 if a.acceptance.is_none() {
-                    let repeat = a.mode == Mode::Lookup
+                    let read = a.binding.kind == Kind::Read;
+                    let repeat = (read || (absent && a.binding.business_uniqueness))
                         && !stopping
+                        && now < a.recovery_until
                         && a.attempts < policy.maximum_attempts
                         && policy.on_uncertain == UncertainOutcome::RetryThenHold;
+                    if absent {
+                        audit(
+                            &tx,
+                            run,
+                            "no-receipt",
+                            "worker",
+                            json!({"step":step,"retry":repeat,"attempts":a.attempts}),
+                        )
+                        .await?;
+                    }
+                    if read && !stopping && !repeat {
+                        return block(tx, ticket, "attempts-exhausted").await;
+                    }
                     let phase = if repeat { "retryable" } else { "unknown" };
                     tx.execute(
                         "UPDATE flow_effects SET phase=$3 WHERE run_id=$1 AND step=$2",

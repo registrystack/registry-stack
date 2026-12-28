@@ -148,7 +148,7 @@ def decide(service, host, admission, body, accepted):
     assert result.get("publicReason") == decision.get("publicReason")
     reject_leaks(result, NAME, PHONE, PRIVATE)
     print("Certificate review", request, result["resultId"], result["submissionDigest"], flush=True)
-    return result
+    return task["requesterReference"], result
 
 
 def compare_store(rows, verdicts):
@@ -159,12 +159,52 @@ def compare_store(rows, verdicts):
         assert item["version"]["status"] == {"approved": "ready", "rejected": "rejected"}[verdict]
 
 
-def exercise_documents(host, service, issuer, verdicts):
+def check_receipts(keys, receipts, lookups, results, saved):
+    from permit_loss import check_lookup, check_review_recovery
+
+    assert len(keys) == len(set(keys)) == len(receipts) == len(results) == 3
+    assert {row[2] for row in lookups} == set(keys) == set(saved)
+    assert len({receipt["requestId"] for receipt in receipts}) == len(keys)
+    for key, receipt, (reference, result) in zip(keys, receipts, results):
+        assert reference == key
+        check_lookup([key], [row for row in lookups if row[2] == key], receipt)
+        check_review_recovery([receipt], result)
+        assert saved[key] == receipt
+
+
+def run_certificate(host, service, body, outcome):
+    admission = begin(host, body, body["application"])
+    decision = decide(service, host, admission, body, outcome != "refused")
+    status = host.completed(admission, outcome, None)
+    assert begin(host, body, body["application"]) == admission
+    reject_leaks(status, NAME, PHONE, PRIVATE)
+    assert not tasks(service)
+    return decision
+
+
+def exercise_documents(host, service, issuer, verdicts, *, recovery=None):
     staff_queue(service, "certificates", "certificate-office", ["staff"])
     first, second, rejected = [dict(application=row["application"], name=NAME, recipient=row["recipient"],
                           contact=row["contact"]) for row in contact_bindings(issuer)]
 
     rejected["name"] = REJECT
+    cases = [(first, "delivered"), (second, "refused"), (rejected, "document_rejected")]
+    if recovery:
+        import psycopg
+
+        loss, db = recovery
+        _, receipts, (keys, lookups) = loss
+        results = [run_certificate(host, service, body, outcome) for body, outcome in cases]
+        with psycopg.connect(db["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
+                             sslrootcert=db["RSTACK_DEV_DATABASE_CA"],
+                             options="-c default_transaction_read_only=on") as connection:
+            saved = connection.execute(
+                "SELECT operation_key, receipt FROM registry_flow.flow_delivery_attempts "
+                "WHERE operation_key = ANY(%s)", (keys,)).fetchall()
+        check_receipts(keys, receipts, lookups, results, dict(saved))
+        assert [verdict for _, verdict in verdicts] == ["approved", "rejected"]
+        print(f"Recovered {len(keys)} original certificate reviews with {len(lookups)} receipt reads")
+        return
 
     def grants(actor):
         return service.request("documents", "/v1/document-grants", actor)[1]["items"]
@@ -187,14 +227,8 @@ def exercise_documents(host, service, issuer, verdicts):
         assert not tasks(service) and not inbox(service)
         assert not grants("documents-staff") and not grants("other-reader") and not documents()
 
-    for body, outcome in [(first, "delivered"), (second, "refused"), (rejected, "document_rejected")]:
-        accepted = outcome != "refused"
-        admission = begin(host, body, body["application"])
-        result = decide(service, host, admission, body, accepted)
-        status = host.completed(admission, outcome, None)
-        assert begin(host, body, body["application"]) == admission
-        reject_leaks(status, NAME, PHONE, PRIVATE)
-        assert not tasks(service)
+    for body, outcome in cases:
+        _, result = run_certificate(host, service, body, outcome)
         if outcome == "delivered":
             [grant] = grants("documents-staff")
             document, version = grant["documentId"], grant["versionId"]
@@ -211,7 +245,7 @@ def exercise_documents(host, service, issuer, verdicts):
         else:
             assert grants("documents-staff") == [grant] and not grants("other-reader")
             assert_inbox(inbox(service), [document, PUBLIC])
-            if accepted:
+            if outcome == "document_rejected":
                 assert len(verdicts) == 2 and verdicts[1][1] == "rejected"
                 assert verdicts[0][0] != verdicts[1][0]
             else:

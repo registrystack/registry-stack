@@ -57,6 +57,7 @@ ENDPOINTS = [
     Endpoint("POST","/v1/operator/completion-deliveries/{event_id}/redeliver","redeliverCompletion",body="CompletionRedeliveryRequest",revision="positive",idempotency=True),
     Endpoint("GET","/v1/review-policies","listReviewPolicies","ReviewPolicyClosureList"),
     Endpoint("GET","/v1/review-policies/{policy_id}","getReviewPolicy","ReviewPolicyClosure"),
+    Endpoint("POST","/v1/review-requests/{request_id}/successors","createOrRecoverReviewSuccessor","ReviewSuccessor","ReviewCorrection",idempotency=True,review=True),
     Endpoint("POST","/v1/review-requests/timed","createOrRecoverTimedReviewRequest","TimedReviewRequestAccepted","TimedReviewCreateRequest",idempotency=True,review=True),
     Endpoint("POST","/v1/review-requests/{request_id}/expire","settleReviewExpiry","ReviewResult","TimedReviewRequestAccepted",review=True),
     Endpoint("POST","/v1/review-requests","createOrRecoverReviewRequest","ReviewRequestAccepted","ReviewCreateRequest",idempotency=True,review=True),
@@ -94,6 +95,12 @@ ENDPOINTS = [
     Endpoint("DELETE","/v1/review-tasks/{task_id}/file","removeReviewTaskFile",source=True),
     Endpoint("GET","/v1/review-tasks/{task_id}/file/content","openReviewTaskFile",source=True,download=True),
     Endpoint("GET","/v1/review-tasks/{task_id}/context/file","openReviewTaskContextFile",source=True,download=True),
+    Endpoint("GET","/v1/review-tasks/{task_id}/follow-ups","taskFollowUps","ReviewFollowUps"),
+    Endpoint("POST","/v1/review-tasks/{task_id}/follow-ups","requestFollowUp","ReviewFollowUp","FollowUpRequest",revision="positive",idempotency=True),
+    Endpoint("GET","/v1/review-requests/{request_id}/follow-ups","applicantFollowUps","ReviewFollowUps"),
+    Endpoint("POST","/v1/review-requests/{request_id}/follow-ups/{followup_id}/reply","replyFollowUp","ReviewFollowUp","InputFollowUpReply",idempotency=True),
+    Endpoint("GET","/v1/review-tasks/{task_id}/follow-ups/{followup_id}/file","openSupplement",download=True),
+    Endpoint("PUT","/v1/review-requests/{request_id}/follow-ups/{followup_id}/file","attachSupplement","ReviewTaskFile",upload=True),
     Endpoint("POST","/v1/review-tasks/{task_id}/asks","askApplicant","ReviewTaskAsked","ReviewTaskAskRequest",source=True,revision="positive",idempotency=True),
     Endpoint("POST","/v1/review-tasks/{task_id}/decisions","decideReviewTask",body="ReviewTaskDecisionRequest",source=True,revision="positive",idempotency=True),
     Endpoint("GET","/v1/review-tasks/{task_id}/task-templates","previewReviewTaskTemplates","TaskTemplatePreviews",source=True),
@@ -356,6 +363,17 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":256,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
         if endpoint.operation_id == "lookupReviewAcceptance":
             parameters.append(parameter("Registry-Review-Submission-Digest","header",{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},True,"Exact digest of the original submission, including the elapsed deadline if one was supplied."))
+        if endpoint.path == "/v1/review-tasks/{task_id}/file":
+            parameters.append(parameter("Registry-Review-File-Field", "header",
+                {"type":"string","pattern":"^[!-+.-~\\-]{1,128}$"}, False,
+                "The declared file field. Send it together with the item index for every named slot."))
+            parameters.append(parameter("Registry-Review-File-Index", "header",
+                {"type":"integer","minimum":0,"maximum":15}, False,
+                "Zero-based item index. A non-list field uses zero."))
+        if endpoint.download:
+            parameters.append(parameter("Registry-Review-File-Version", "header",
+                {"type":"string","format":"uuid"}, endpoint.operation_id=="openSupplement",
+                "The exact version ID supplied by Casework. Required for named slots."))
         if endpoint.upload:
             parameters.append(parameter("Registry-Content-Digest","header",{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},True,"SHA-256 of the file. Casework refuses bytes that do not match it."))
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
@@ -374,11 +392,11 @@ def document(contract: dict, wire: dict) -> dict:
                 "description":"The provider accepts immutable elapsed deadlines on this policy.",
                 "required":True, "schema":{"const":"registry.review.expiry.v1"},
             }
-        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest") or endpoint.operation_id == "lookupReviewAcceptance":
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewCorrection") or endpoint.operation_id == "lookupReviewAcceptance":
             for status in ("200", "201"):
                 if status in responses:
                     responses[status]["headers"]["Registry-Review-Producer"] = {"description":"Authenticated trusted producer identity for this acceptance or exact recovery. Optional for compatibility with older providers; never a substitute for the submission digest.","schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"}}
-                    if endpoint.body == "TimedReviewCreateRequest" or endpoint.operation_id == "lookupReviewAcceptance":
+                    if endpoint.body in ("TimedReviewCreateRequest","ReviewCorrection") or endpoint.operation_id == "lookupReviewAcceptance":
                         header = responses[status]["headers"]["Registry-Review-Producer"]
                         header["required"] = True
                         header["description"] = "Authenticated producer identity used to verify the submission digest."
@@ -394,7 +412,7 @@ def document(contract: dict, wire: dict) -> dict:
             operation["requestBody"]={"required":True,"content":{"application/json":{"schema":ref(endpoint.body)}}}
         if endpoint.upload:
             operation["requestBody"]={"required":True,"description":"The bytes of the file. Content-Type is one media type the review policy accepts for its file. Content-Length states its exact size, 64 MiB at most, and a chunked upload is refused.","content":{"*/*":{"schema":FILE_BYTES}}}
-            operation["description"]="Repeating the same file is safe and continues an upload whose reply was lost. Another file replaces the attached one."
+            operation["description"]="Repeating the same file is safe and continues an upload whose reply was lost. Another file replaces only the selected slot."
         if endpoint.response and endpoint.response not in schemas:raise ValueError(f"missing Rust success DTO {endpoint.response}")
         if endpoint.idempotency:operation["description"]="Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly."
         if endpoint.operation_id == "lookupReviewAcceptance":
@@ -414,7 +432,7 @@ def document(contract: dict, wire: dict) -> dict:
                 "and returns the retained winner on every repeat. Only a 200 result with status expired "
                 "proves timeout. The producer supplies no current time or status."
             )
-        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewTaskDecisionRequest","TaskApprovalRequest"):
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest","ReviewCorrection","ReviewTaskDecisionRequest","TaskApprovalRequest"):
             headers=responses.get("400",{}).get("headers",{})
             prefix="Registry-Review" if endpoint.review else "Registry-Casework"
             headers[prefix+"-Validation-Path"]={"description":"Bounded value-free JSON path; present together with the validation reason.","schema":{"type":"string","maxLength":256}}
@@ -501,6 +519,7 @@ def publish_path_parameters(openapi: dict) -> None:
         "policy_id": "policyId",
         "request_id": "requestId",
         "ask_id": "askId",
+        "followup_id": "followupId",
         "task_id": "taskId",
         "grant_id": "grantId",
         "event_id": "eventId",

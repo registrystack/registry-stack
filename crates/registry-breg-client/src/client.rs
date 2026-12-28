@@ -2050,8 +2050,8 @@ impl BaseRegistryClient {
         crate::strict_json::from_slice(&body)
             .map_err(|_| body_failure(status.as_u16(), trace.clone()))?;
         Ok(BRegWire {
+            metadata: BRegResponseMetadata::new(trace, etag).with_response_bytes(body.len()),
             body,
-            metadata: BRegResponseMetadata::new(trace, etag),
             media_type: APPLICATION_JSON.to_owned(),
             link: None,
             status: status.as_u16(),
@@ -2500,8 +2500,10 @@ impl BaseRegistryClient {
             )
             .await?;
         Ok(BRegWire {
+            metadata: BRegResponseMetadata::new(trace_id, etag)
+                .with_engine_version(engine_version)
+                .with_response_bytes(body.len()),
             body,
-            metadata: BRegResponseMetadata::new(trace_id, etag).with_engine_version(engine_version),
             media_type: expected_media.to_owned(),
             link,
             status: status.as_u16(),
