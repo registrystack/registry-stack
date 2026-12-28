@@ -28,7 +28,7 @@
         "status": {"type": "code", "codes": ["booked", "unavailable"], "basis": "proposed"},
         "visit": {"type": "string", "maximumLength": 64, "basis": "confirmed", "on": ["booked"], "publish": true}
       },
-      "directHttp": {
+      "http": {
         "destination": "fixed",
         "method": "POST",
         "effect": "write",

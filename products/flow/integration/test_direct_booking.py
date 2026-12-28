@@ -39,9 +39,9 @@ class Booking(unittest.TestCase):
         self.assertEqual(policy["verifiedFields"], ["visit"])
         self.assertEqual(policy["allowedPrivateCidrs"], ["10.2.3.4/32"])
         self.assertEqual((policy["transport"], policy["authentication"]), ("verified-tls", "bearer"))
-        self.assertEqual(policy["protocol"]["nonCommit"], op["directHttp"]["responses"]["409"]["when"])
+        self.assertEqual(policy["protocol"]["nonCommit"], op["http"]["responses"]["409"]["when"])
         self.assertNotIn("secret:", booking.PROVIDER.read_text())
-        self.assertEqual(op["directHttp"]["body"]["json"]["/requestKey"], {"from": "operationKey"})
+        self.assertEqual(op["http"]["body"]["json"]["/requestKey"], {"from": "operationKey"})
         self.assertEqual(op["recovery"]["settlement"], "by-key")
 
     def test_loss_then_miss_and_conflict_still_recovers_exactly_one_visit(self):
