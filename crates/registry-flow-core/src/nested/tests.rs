@@ -563,3 +563,62 @@ fn nested_export_requires_the_new_version_and_identifiable_descendants() {
         .identity = None;
     assert!(!approved(invalid, true));
 }
+
+#[test]
+fn nested_prepare_forwards_private_key_paths_even_when_selection_hides_every_key() {
+    use crate::{local::execute_with_paths, Progress};
+    let project =
+        crate::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/nested_prepare"))
+            .unwrap();
+    let plan = &project.plan;
+    let process = &plan.processes["inspect"];
+    let mut observed = Index::from([(
+        "start.buildings".into(),
+        json!([
+            {"building":"B", "exits":[{"exit":"2","accessible":false},{"exit":"1","accessible":true}]},
+            {"building":"C", "exits":[]},
+            {"building":"A", "exits":[{"exit":"1","accessible":true}]}
+        ]),
+    )]);
+    let mut progress = Progress::default();
+    let mut paths = Index::new();
+    for id in ["prep", "groups", "selected"] {
+        let (values, keys) = execute_with_paths(
+            plan,
+            process,
+            &process.steps[id],
+            &observed,
+            &mut progress,
+            &paths,
+        )
+        .unwrap();
+        paths.extend(keys);
+        observed.extend(values.into_iter().map(|(k, v)| (format!("{id}.{k}"), v)));
+    }
+    assert_eq!(
+        paths["prep.exitRows"],
+        [path("B", "2"), path("B", "1"), path("A", "1")]
+    );
+    assert_eq!(
+        paths["groups.byBuilding"],
+        ["B", "C", "A"].map(|b| vec![(String::new(), b.into())])
+    );
+    for key in ["groups.byBuilding.open", "selected.open"] {
+        assert_eq!(paths[key], [path("B", "1"), path("A", "1")]);
+    }
+    assert_eq!(
+        observed["selected.open"],
+        json!([{"accessible":true},{"accessible":true}])
+    );
+    assert!(progress.calls.is_empty() && progress.values.is_empty());
+    paths.get_mut("prep.exitRows").unwrap().pop();
+    assert!(execute_with_paths(
+        plan,
+        process,
+        &process.steps["selected"],
+        &observed,
+        &mut progress,
+        &paths
+    )
+    .is_err());
+}

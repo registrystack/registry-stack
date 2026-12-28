@@ -593,7 +593,7 @@ fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> 
         return Ok(());
     }
     if step.kind == Kind::Local {
-        return crate::local::parse(ext, step);
+        return crate::local::parse(ext, step, profile != Profile::Legacy);
     }
     if step.kind == Kind::End {
         shape(ext, &[], &["output"])?;
