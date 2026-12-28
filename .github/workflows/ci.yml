@@ -5381,6 +5381,18 @@ jobs:
           # A tar keeps the executable bits an artifact upload would drop.
           tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .
 
+      - name: Check the standalone Casework preview with the built Registry Session
+        if: needs.changes.outputs.service_previews == 'true'
+        env:
+          RSTACK_SESSION_BIN: ${{ runner.temp }}/ci-binaries/registry-session
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/casework-preview-session.log"
+          cargo test --locked --profile ci -p registry-rstack-dev --lib -- --ignored --exact \
+            preview::tests::casework_only_preview_passes_the_registry_session_checker \
+            | tee "${log}"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "${log}" || { echo "::error::expected the Casework preview Session check to pass"; exit 1; }
+
       - name: Upload the shared CI-profile binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
