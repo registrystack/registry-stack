@@ -349,6 +349,7 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
             blocked_by_detail: [("shape-changed".to_owned(), blocked)].into(),
             review_requests_unsettled: 0,
             may_be_blocked,
+            may_be_blocked_by_record_type: Default::default(),
             additional_forms_changed: 0,
             dropped_recovery_targets: Vec::new(),
         }];
@@ -1110,6 +1111,7 @@ fn continuing_proposals(continues: u64) -> OpenProposalImpact {
         blocked_by_detail: Default::default(),
         review_requests_unsettled: 0,
         may_be_blocked: 0,
+        may_be_blocked_by_record_type: Default::default(),
         additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),
     }

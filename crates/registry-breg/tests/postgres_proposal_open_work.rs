@@ -1084,6 +1084,7 @@ async fn the_open_proposal_report_counts_continuing_and_blocked_submissions() {
             .collect(),
         review_requests_unsettled: 0,
         may_be_blocked: 0,
+        may_be_blocked_by_record_type: Default::default(),
         additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),
     };
