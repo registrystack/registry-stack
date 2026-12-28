@@ -537,95 +537,6 @@ const casework = productToolset({
   devRuns: true,
 });
 
-// Registry Coordinator's reviewed-notice journey composes the three product
-// runtimes it actually calls. Its example-owned session helper owns teardown;
-// the ordinary product-session sweep remains as an idempotent fallback when a
-// reader interrupts startup before the helper records readiness.
-// The source gate uses the published Messaging image pinned below. A release
-// rehearsal may supply its own exact image.
-const COORDINATOR_MESSAGING_IMAGE = 'ghcr.io/registrystack/messaging@sha256:2f0c0613fbf9843484d158f1c69496a6806b1b23f624d484cb4488a5abf5c49f';
-
-export function coordinatorTutorialEnvironment(repoRoot, packages, image = process.env.COORDINATOR_TUTORIAL_MESSAGING_IMAGE ?? COORDINATOR_MESSAGING_IMAGE) {
-  if (!/^ghcr\.io\/registrystack\/messaging@sha256:[0-9a-f]{64}$/u.test(image)) {
-    throw new ToolsetError('Coordinator tutorial Messaging image requires an exact published digest');
-  }
-  const version = workspaceReleaseTag(repoRoot).slice(1);
-  const wheels = readdirSync(packages).filter((name) => name.startsWith(`registry_stack_client-${version}-`) && name.endsWith('.whl'));
-  if (wheels.length !== 1) throw new ToolsetError(`provide exactly one host wheel for registry-stack-client ${version} in ${packages}`);
-  return {
-    REGISTRY_STACK_VERSION: version,
-    REGISTRY_STACK_CLIENT: join(packages, wheels[0]),
-    MESSAGING_IMAGE: image,
-  };
-}
-
-const coordinatorProduct = productToolset({
-  label: 'coordinator, BReg, Casework, and Messaging',
-  commands: /(^|[^\w./=-])(coordinatorctl|coordinator|reviewed-notice-input)([^\w./-]|$)|products\/coordinator\/examples\/reviewed-notice\/session\.py/mu,
-  includes: ['breg', 'casework'],
-  binaries: [
-    ['rstack', 'RSTACK_BIN'],
-    ['coordinator', 'COORDINATOR_BIN'],
-    ['coordinatorctl', 'COORDINATORCTL_BIN'],
-    ['breg', 'BREG_BIN'],
-    ['bregctl', 'BREGCTL_BIN'],
-    ['casework', 'CASEWORK_BIN'],
-    ['caseworkctl', 'CASEWORKCTL_BIN'],
-  ],
-  cargoArgs: [
-    '-p', 'registry-rstack',
-    '-p', 'registry-coordinator',
-    '-p', 'registry-breg', '--features', 'registry-breg/runtime', '-p', 'registry-bregctl',
-    '-p', 'registry-casework', '-p', 'registry-caseworkctl',
-  ],
-  profileVariable: 'COORDINATOR_TUTORIAL_CARGO_PROFILE',
-  targetName: 'coordinator-tutorial-source',
-  sessions: [
-    ['caseworkctl', '.casework/dev/state.json'],
-  ],
-  devRuns: true,
-});
-
-function reviewedNoticeSessionDir(readerDir) {
-  return join(readerDir, 'tutorial-work', 'reviewed-notice');
-}
-
-const coordinator = {
-  ...coordinatorProduct,
-
-  async prepare(context) {
-    const devEnv = await coordinatorProduct.prepare(context);
-    const packages = await clientPackages(context.repoRoot);
-    return {
-      ...devEnv,
-      COORDINATOR_TUTORIAL_BIN_DIR: context.binDir,
-      REVIEWED_NOTICE_SESSION_DIR: reviewedNoticeSessionDir(context.readerDir),
-      ...coordinatorTutorialEnvironment(context.repoRoot, packages),
-    };
-  },
-
-  async teardown(context) {
-    let helperStopped = true;
-    const sessionDir = reviewedNoticeSessionDir(context.readerDir);
-    if (existsSync(join(sessionDir, 'session.json'))) {
-      const helper = join(context.readerDir, 'products', 'coordinator', 'examples', 'reviewed-notice', 'session.py');
-      const stateDir = join(dirname(context.readerDir), 'rstack-dev');
-      const stop = spawnSync('python3', [helper, 'stop', '--session-dir', sessionDir], {
-        encoding: 'utf8',
-        env: { ...process.env, RSTACK_DEV_STATE_DIR: stateDir },
-      });
-      if (stop.status !== 0) {
-        console.error(`could not stop the reviewed-notice session:\n${stop.stdout}${stop.stderr}`);
-        helperStopped = false;
-      } else {
-        console.log('stopped the reviewed-notice tutorial session');
-      }
-    }
-    const productSessionsStopped = await coordinatorProduct.teardown(context);
-    return helperStopped && productSessionsStopped;
-  },
-};
-
 // Registry Discovery: discovery and discoveryctl. A page serves the index
 // from a background fence, which the runner stops itself, so there is no
 // local development session to stop here.
@@ -791,4 +702,4 @@ const none = {
   },
 };
 
-export const TOOLSETS = { breg, casework, coordinator, discovery, evidence, scheduling, none };
+export const TOOLSETS = { breg, casework, discovery, evidence, scheduling, none };

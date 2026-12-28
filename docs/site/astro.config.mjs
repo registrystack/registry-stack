@@ -13,6 +13,7 @@ import remarkGfm from 'remark-gfm';
 import { discoveryHeaderForBase } from './src/lib/page-markdown.ts';
 import { cliReferenceSidebar } from './src/lib/cli-reference-sidebar.mjs';
 import { flattenSidebarGroups } from './src/lib/sidebar.mjs';
+import { coordinatorRetirementRedirects } from './src/lib/coordinator-retirement-redirects.mjs';
 import { buildNotaryRetirementRedirects } from './src/lib/notary-retirement-redirects.mjs';
 import { buildRelayRetirementRedirects } from './src/lib/relay-retirement-redirects.mjs';
 import {
@@ -584,6 +585,8 @@ export default defineConfig({
     '/start/evaluate-breg/': internalRedirect('/operate/breg/'),
     ...bregRewriteRedirects(internalRedirect),
     ...foldedPageRedirects(internalRedirect),
+    // A retired alias also appears in foldedPageRedirects for older docsets.
+    ...coordinatorRetirementRedirects(selectedDocset, internalRedirect),
     // One client package documents the retained namespaces in one reference.
     '/reference/breg-client-api/': internalRedirect('/reference/client-api/'),
     // The deprecation rules are a section of the one stability promise page.
@@ -1009,6 +1012,13 @@ export default defineConfig({
             { label: 'API contract', slug: 'reference/apis/registry-coordinator' },
             coordinatorOpenApiSidebarGroup,
             { label: 'Security model', slug: 'security/coordinator' },
+          ],
+        }] : []),
+        ...(selectedDocset.products?.['registry-flow'] ? [{
+          label: 'Registry Flow',
+          collapsed: true,
+          items: [
+            { label: 'Simulate a permit decision', slug: 'start/flow' },
           ],
         }] : []),
         ...(hasDocuments ? [{

@@ -18,7 +18,7 @@ A release that needs a fresh database cannot carry your pending work across the 
 For v0.63.0, [build your BReg package again](#upgrade-breg-to-v0630), also if your project did not change.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
-If you run Coordinator, finish its open cases first. They do not survive the upgrade [to v0.63.0](#upgrade-coordinator-to-v0630), [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
+If you run Coordinator, finish its open cases first. They do not survive the upgrade [to a new database](#protect-open-coordinator-cases-before-upgrading), [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
@@ -116,8 +116,6 @@ changes policy digests restarts at the first stage when it is resubmitted.
     crates/registry-breg/src/review_recovery.rs, ReviewRecoveryRefusal::InitiatorUpgrade;
     crates/registry-breg/src/startup.rs, review_binding_startup_error;
     crates/registry-breg/src/migration.rs, activate;
-    crates/registry-coordinator/src/operations.rs, submit_review;
-    crates/registry-coordinator/src/store/recovery.rs, check_runtime_bindings;
     crates/registry-review-protocol/src/lib.rs, ReviewCreateRequest, deny_unknown_fields;
     crates/registry-breg/src/review_store.rs, terminal_submission_error, run_one_review;
     crates/registry-review-client/src/client.rs, validation headers of a problem answer;
@@ -158,7 +156,6 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 5. Upgrade [Scheduling](../../scheduling/) and [Messaging](../../messaging/) independently.
    On a fresh database, account for outstanding appointments before reopening capacity.
    A callback for a message missing from the new database can return `204` without recording the report.
-   Start Coordinator after every service that its workflows call. If BReg hooks start its workflows, start it before that BReg.
 6. Confirm each service is ready and test a request with the matching client before resuming traffic.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
 
@@ -185,7 +182,7 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
 1. Rehearse steps 4 to 6 on a [restored copy](../back-up-and-restore/#restore-registry-casework) and note how long `apply` takes.
    Choose a quiet window that is longer. Nobody can work in Casework between steps 3 and 6.
 2. Pause the services that submit reviews. A BReg that keeps running sends its reviews again once Casework is back.
-   A Coordinator that still runs tries a call up to 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
+   A Coordinator that still runs tries a call up to 10 times over several minutes and then [holds the case](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run).
 3. Stop `registry-mcp` if you run it. Then stop **every** v0.61.0 Casework instance and start none again.
    An older instance that still runs can close an open question that has `work`, when a request without `work` arrives for the same subject and policy. The question then reads `superseded`, although nobody asked it again.
    If you run Casework in `registry-compact`, you can't stop it alone. [Finish the open Coordinator cases and run `retain`](#upgrade-coordinator-to-v0620) first. Then stop the whole process and back up each database. Apply the Casework change, and plan and apply Coordinator in its new namespace. Then start the new [`registry-compact`](../../one-process/#upgrade). Freeing a stopped Coordinator also stops every product for that time.
@@ -206,8 +203,8 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
    If BReg hooks start your workflows, start Coordinator before BReg: do step 8 first.
    If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
    BReg v0.62.0 records it when Casework doesn't know a part of the review request, which usually means that Casework is older than BReg.
-8. If you run Coordinator, [start v0.62.0 in a new namespace](#upgrade-coordinator-to-v0620). Only then apply a workflow that [asks an office a question of its own](../../../reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
-   Coordinator v0.61.0 also refuses a package with a [calendar `limit`](../../../reference/coordinator-configuration/#calendar-limits) or with [`resultOf`](../../../configure/coordinator/#take-a-review-request-back), so start v0.62.0 everywhere before you apply one.
+8. If you run Coordinator, [start v0.62.0 in a new namespace](#upgrade-coordinator-to-v0620). Only then apply a workflow that [asks an office a question of its own](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
+   Coordinator v0.61.0 also refuses a package with a [calendar `limit`](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#calendar-limits) or with [`resultOf`](https://docs.registrystack.org/v/0.62.0/configure/coordinator/#take-a-review-request-back), so start v0.62.0 everywhere before you apply one.
    Upgrade your own services that submit reviews before they send `work`.
 9. Send one test review and decide it. Then let callers back in, and switch the calendars and BReg hooks that you stopped on again.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
@@ -266,21 +263,21 @@ There is no upgrade in place. A case that is still open stays in the old databas
 Finish every open case on the old version first:
 
 1. If the old Coordinator has stopped working on all its cases, free it before anything else. Installing v0.62.0 does not help these cases, because it can't read them.
-   This can happen after `retry-same`, when the time limit of the case passes before the retry starts. [Free the stopped worker](../../coordinator/#free-a-stopped-worker) on the version you run now, and start that same version again.
+   This can happen after `retry-same`, when the time limit of the case passes before the retry starts. [Free the stopped worker](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#free-a-stopped-worker) on the version you run now, and start that same version again.
 2. Follow steps 1 and 2 of [Replace the Coordinator database](#replace-the-coordinator-database): stop new cases, but keep Coordinator running, and let the open ones finish. A calendar runs inside Coordinator, so activate a package without its `calendarTriggers`.
    The BReg v0.61.0 points there apply only if you also come from v0.60.x.
 3. Look for work that ended cases still leave open. The lists of the step before do not show it, and the lists of the new version start empty.
    - `coordinatorctl list --office OFFICE`, for each office: close the work, or give it to the office with its record number.
    - `coordinatorctl list --unknown-reminders`: run `coordinatorctl reconcile-reminder` for each message. If Messaging holds no receipt, v0.61.0 can't close the message: write the case down.
    - `coordinatorctl doctor`: each number above 0 under `dependentRuns` in `state.revisions` counts cases that are not settled yet.
-4. [Preview and apply `retain`](../../coordinator/#erase-ended-payloads) while the old version still runs. After the switch, nothing erases data in the old database.
+4. [Preview and apply `retain`](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#erase-ended-payloads) while the old version still runs. After the switch, nothing erases data in the old database.
    `retain` leaves out cases with open office work or an unconfirmed message. Their data stays until you delete the old database.
 5. Follow steps 3, 4 and 6 of [Replace the Coordinator database](#replace-the-coordinator-database): stop Coordinator, back it up and choose an unused namespace.
-6. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`.
+6. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`.
    Check `deployment-status` and start Coordinator. Only then, at step 9 of the upgrade, switch the callers, calendars and BReg hooks that you stopped on again. For a calendar, apply the package that has it.
    If BReg hooks start your cases, look at [`bregctl hook list`](../../breg-webhooks/#inspect-and-recover-deliveries) afterwards. Replay the dead letters that opened no case, neither in the old Coordinator nor in the new one.
 
-A package in which an ending sets [`resolution` on its `followUp`](../../../reference/coordinator-configuration/#let-a-person-close-the-work-of-one-ending) needs v0.62.0. An older version refuses it, so keep the previous package for going back.
+A package in which an ending sets [`resolution` on its `followUp`](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#let-a-person-close-the-work-of-one-ending) needs v0.62.0. An older version refuses it, so keep the previous package for going back.
 You can use your v0.61.0 packages without building them again.
 If you do build again, a workflow with offices gets a new digest, because the package now holds their names, and v0.61.0 refuses it. A workflow with a review request also gets a new `workflowRevision`.
 Update `expectedDigest` in the runtime file for each new digest, and your callers for each new `workflowRevision`.
@@ -288,10 +285,10 @@ Update `expectedDigest` in the runtime file for each new digest, and your caller
 Run `check` and `test` of the v0.62.0 `coordinatorctl` on your projects before the upgrade:
 
 - `check` has new warnings. They stop a pipeline that uses `--deny-warnings`.
-- `test` and `package` now refuse an example whose reply to a [review withdrawal](../../../configure/coordinator/#take-a-review-request-back) doesn't match the request it withdraws. Copy `requestId`, `subject`, `policy` and `submissionDigest` from the accepted request.
+- `test` and `package` now refuse an example whose reply to a [review withdrawal](https://docs.registrystack.org/v/0.62.0/configure/coordinator/#take-a-review-request-back) doesn't match the request it withdraws. Copy `requestId`, `subject`, `policy` and `submissionDigest` from the accepted request.
 
-Alert on `coordinator_withdrawals_unconfirmed`, which counts a withdrawal after ten failed attempts. A case with an [unconfirmed withdrawal](../../coordinator/#unconfirmed-withdrawals) stays `running`, so an alert on `attention` doesn't show it. Without an office in `deadlineFollowUp` nobody is told at the limit, so look at `coordinatorctl list --failure-code withdrawal-unconfirmed`.
-Upgrade the clients before you apply a workflow that [tells the applicant about a correction](../../coordinator/#messages-about-a-correction) (`notice`). An older client can't read a case whose message is in the state `retry`.
+Alert on `coordinator_withdrawals_unconfirmed`, which counts a withdrawal after ten failed attempts. A case with an [unconfirmed withdrawal](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#unconfirmed-withdrawals) stays `running`, so an alert on `attention` doesn't show it. Without an office in `deadlineFollowUp` nobody is told at the limit, so look at `coordinatorctl list --failure-code withdrawal-unconfirmed`.
+Upgrade the clients before you apply a workflow that [tells the applicant about a correction](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#messages-about-a-correction) (`notice`). An older client can't read a case whose message is in the state `retry`.
 
 Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
 The old namespace holds personal data. Set the date on which you delete it, its backups and its state keys, by the retention rule of your institution. No command does this for you.
@@ -307,29 +304,18 @@ Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can rea
     crates/registry-coordinator-client/src/model.rs ReminderState;
     crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
 
-## Upgrade Coordinator to v0.63.0
+## Protect open Coordinator cases before upgrading
 
-:::danger[Running Coordinator cases do not survive this upgrade]
-Coordinator v0.63.0 does not take over the database of v0.62.0 or any earlier version. It creates a new one with schema version 13.
-There is no upgrade in place. A case that is still open stays in the old database, and the new version can't read, continue or list it.
+:::danger[Open cases stay in the old database]
+Finish or reconcile every case on the old version before changing the installation.
+Keep the old database, state keys, packages, runtime file and binaries together.
+Never point one version at the other version's database.
 :::
 
-1. On the version you run now, do steps 1 to 5 of [the upgrade to v0.62.0](#upgrade-coordinator-to-v0620). They finish the open cases and the work that ended cases leave open, erase old payloads, and stop and back up Coordinator.
-2. Check that `database.pool.maximumConnections` is not set, or is at least 10. With fewer connections Coordinator [works on fewer steps at the same time](../../coordinator/#steps-at-the-same-time).
-3. Set the stop timeout of your container or service manager to [31 seconds or more](../../coordinator/#stop-the-service). A call to an outside service can now take 10 seconds instead of 2. The Helm chart and our Compose files have it already.
-4. With the v0.63.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `12`. Then start Coordinator.
+Follow the [recovery steps for v0.62.0](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run) if that is the version you run.
+A Registry Flow project cannot resume a Coordinator case.
 
-Your services now get several calls at the same time, up to 4 for a product and up to 2 for an outside service. Before, they got one. If a provider can take only one, set [`maximumConcurrentCalls`](../../../reference/coordinator-configuration/#calls-at-the-same-time) to `1` first.
-
-A command that may have arrived now goes out again only as the caller of its first send. Before you change the identity that a connection signs in with, settle the steps in doubt. Otherwise these cases wait for a person with [`caller-changed`](../../coordinator/#send-a-held-command-again).
-
-Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
-Never run one version on the database of the other. Cases that started on v0.63.0 stay in its database, so finish them before you go back.
-
-{/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
-    crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT;
-    crates/registry-coordinator/src/runtime.rs DEFAULT_PRODUCT_CALLS, DEFAULT_OUTSIDE_CALLS;
-    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
+{/* Evidence: crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work and crates/registry-flow-core/src/native.rs PROJECT_FORMAT. */}
 
 ## Upgrade BReg to v0.63.0
 
@@ -685,7 +671,7 @@ A case that is still open stays in the old database with its waits, deadlines an
 Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.60.x:
 
 1. Stop new cases. Pause the callers and event sources that start them, and keep Coordinator running.
-   Calendar triggers run inside Coordinator, so pausing callers does not stop them. For each workflow with `calendarTriggers`, activate a package without them, or [remove the workflow](../../coordinator/#change-the-workflows) once its cases have ended.
+   Calendar triggers run inside Coordinator, so pausing callers does not stop them. For each workflow with `calendarTriggers`, activate a package without them, or [remove the workflow](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#change-the-workflows) once its cases have ended.
    With v0.60.x, leave out `--operator-reference`, which that version does not accept.
 2. Let the open cases finish. Run `coordinatorctl list` with `--state running`, then `--state attention`, `--state failed` and `--state cancel-requested`.
    Each answer shows at most 20 cases. Pass its `nextCursor` to `--cursor` and repeat until there is none.
@@ -701,11 +687,11 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
    Replace each contract that differs and package the workflow again.
    The Action's `revision` changes in v0.61.0 if one of its inputs has a `pattern`, or if you rewrote a condition of the Action or of a constraint on a Record type it uses.
    `coordinatorctl plan` and `apply` don't compare the contract with BReg. With an old one they succeed, and every call to that Action then stops with `action-contract-changed`.
-   From v0.62.0, [`coordinatorctl check-actions`](../../coordinator/#check-a-register-change) compares them and counts the open runs that could still reach the Action.
+   From v0.62.0, [`coordinatorctl check-actions`](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#check-a-register-change) compares them and counts the open runs that could still reach the Action.
    If a workflow polls with `bounded-poll`, set `intervalSeconds` to at least 30 and place each wait directly after the read it repeats. v0.61.0 refuses to package any other layout.
-   In its fixtures, move the first successful answer of that read from `replies` to [the first response of the wait](../../../reference/coordinator-configuration/#bounded-poll-fixtures). Give each review receipt in a fixture a nonzero `requestId`.
-   `coordinatorctl check` can warn with `coordinator.follow-up.stopped-unowned`. Set `workflow.deadlineFollowUp` to the [office that owns stopped runs](../../../reference/coordinator-configuration/#work-lists-and-reminders). The warning stops a pipeline that uses `--deny-warnings`.
-5. With the v0.61.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `10`.
+   In its fixtures, move the first successful answer of that read from `replies` to [the first response of the wait](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#bounded-poll-fixtures). Give each review receipt in a fixture a nonzero `requestId`.
+   `coordinatorctl check` can warn with `coordinator.follow-up.stopped-unowned`. Set `workflow.deadlineFollowUp` to the [office that owns stopped runs](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#work-lists-and-reminders). The warning stops a pipeline that uses `--deny-warnings`.
+5. With the v0.61.0 tools, [plan and apply](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `10`.
    Don't start it yet. Coordinator refuses to call an Action whose contract in BReg differs from the one in its workflow.
    You start it [just before BReg v0.61.0](#stop-services-and-activate-the-successor) if BReg hooks start its workflows, and [with the remaining services](#check-the-remaining-services-before-reopening-traffic) if not.
 6. Tell callers not to repeat a start they sent before the switch.
@@ -817,7 +803,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 3. If BReg hooks start Coordinator workflows, start Coordinator v0.61.0 now too. It also starts without BReg.
    If BReg starts first, an event saved by v0.60.x that finds no Coordinator is tried up to 5 times in about 15 seconds and then becomes a dead letter. Its case opens only when you replay the event.
    BReg v0.61.0 tries an event it saves itself for 88 hours, once you remove `maximumAttempts` in step 4. Its case then opens late, up to an hour after Coordinator is back.
-   Coordinator tries a call to a service that isn't up yet 10 times over several minutes. After that, [settle the held step](../../coordinator/#recover-a-run).
+   Coordinator tries a call to a service that isn't up yet 10 times over several minutes. After that, [settle the held step](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run).
 4. In one edit, switch the package path and digest and remove `maximumAttempts` from each hook destination. Then run `bregctl verify --runtime-config FILE` and start BReg.
    Files from v0.60.x state 1 to 5. Without the number, BReg retries new events for 88 hours. Keep it only if a late event is worse than a missing one.
    Confirm the active digest with `bregctl status --runtime-config FILE` and read a retained Record.
@@ -1547,9 +1533,9 @@ Rerun Casework JSON report producers with the matching tools and update their co
 See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
 For Coordinator, [replace the database](#replace-the-coordinator-database). It refuses earlier database layouts, and running cases stay behind.
-Upgrade every replica before you apply a workflow with a [calendar limit](../../../reference/coordinator-configuration/#calendar-limits). A Coordinator that does not know these limits refuses the package.
-The same applies to a workflow package with [office names](../../../reference/coordinator-configuration/#work-lists-and-reminders): Coordinator v0.61.0 and earlier refuse it. `coordinatorctl package` from v0.62.0 adds the names when the project declares them, so keep the package that v0.61.0 runs for as long as you may [go back to it](#upgrade-coordinator-to-v0620).
-To [replace a workflow](../../coordinator/#change-the-workflows) on the current installation,
+Upgrade every replica before you apply a workflow with a [calendar limit](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#calendar-limits). A Coordinator that does not know these limits refuses the package.
+The same applies to a workflow package with [office names](https://docs.registrystack.org/v/0.62.0/reference/coordinator-configuration/#work-lists-and-reminders): Coordinator v0.61.0 and earlier refuse it. `coordinatorctl package` from v0.62.0 adds the names when the project declares them, so keep the package that v0.61.0 runs for as long as you may [go back to it](#upgrade-coordinator-to-v0620).
+To [replace a workflow](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#change-the-workflows) on the current installation,
 keep the bindings needed by admitted runs and review the changes with `coordinatorctl plan`.
 
 ### Evidence and Discovery

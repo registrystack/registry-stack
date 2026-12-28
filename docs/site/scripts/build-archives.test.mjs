@@ -186,7 +186,6 @@ test('archive generation excludes current-source generators', async () => {
     'generate-casework-configuration.mjs',
     'generate-render-configuration.mjs',
     'generate-messaging-configuration.mjs',
-    'generate-coordinator-configuration.mjs',
     'generate-documents-configuration.mjs',
     'generate-configuration-formats.mjs',
     'generate-cli-reference.mjs',
@@ -200,6 +199,10 @@ test('archive generation excludes current-source generators', async () => {
       new RegExp(`scripts/${script.replace('.', '\\.')}`),
     );
   }
+  // Only legacy archive staging may supply a missing Coordinator table.
+  const legacyCoordinator = /scripts\/generate-coordinator-configuration\.mjs/u;
+  assert.doesNotMatch(archiveGeneration, legacyCoordinator);
+  assert.doesNotMatch(packageJson.scripts['generate:source'], legacyCoordinator);
   assert.match(
     packageJson.scripts.build,
     /node scripts\/apply-archive-seo\.mjs dist/,

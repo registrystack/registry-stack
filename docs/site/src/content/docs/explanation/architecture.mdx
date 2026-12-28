@@ -55,8 +55,6 @@ The office can [verify answers in its application](../../tutorials/request-evide
 - [Registry Manifest](../../reference/glossary/#registry-manifest) validates and renders portable static metadata.
 - Registry Discovery serves a curated public index. Current contracts index Evidence providers.
 - Registry Casework coordinates human review while mutations remain with the source system.
-- Registry Coordinator runs reviewed, finite workflows across durable waits. Receiving products
-  keep authority over every effect.
 - Registry Messaging delivers one operational message per request through operator-configured
   providers. The caller decides why, when, and to whom.
 - Registry Scheduling keeps one capacity ledger in PostgreSQL. Holds and appointments are
@@ -70,11 +68,21 @@ The office can [verify answers in its application](../../tutorials/request-evide
 - Registry Platform supplies bounded primitives. It does not decide product policy. Its SQLite
   boundary opens a database read-only and installs a statement authoriser that denies by default.
 
-{/* Evidence: crates/registry-coordinator/Cargo.toml; crates/registry-messaging/Cargo.toml;
+<DocsetProduct product="registry-flow">
+
+[Registry Flow](../../start/flow/) lets one office check a procedure against invented examples.
+Build the checker from source to follow the steps without calling the services.
+In a live procedure, each product authorises its own operations.
+
+{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and products/flow/activities.md. */}
+
+</DocsetProduct>
+
+{/* Evidence: crates/registry-messaging/Cargo.toml;
     crates/registry-scheduling/Cargo.toml; crates/registry-render/Cargo.toml;
     crates/registry-adapter/Cargo.toml; crates/registry-documents/Cargo.toml;
     release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE;
-    products/coordinator/README.md; products/messaging/README.md; products/scheduling/README.md;
+    products/messaging/README.md; products/scheduling/README.md;
     products/render/README.md; products/adapter/README.md; products/documents/README.md;
     crates/registry-platform-sqlite/src/schema.rs (SQLITE_OPEN_READ_ONLY);
     crates/registry-platform-sqlite/src/statement.rs (install_authorizer, authorize). */}

@@ -375,10 +375,8 @@ command is bound to the registry revision. That revision changes with the compil
 covers `generated/action-contracts.json` and its schema, which are not in the package, so no reason
 names a difference in them. After the revision changes, a client sends the saved command only if it
 supports [`continuesFrom`](../../reference/breg-api/#actions-in-metadata) and the new register
-lists the earlier revision there. Coordinator does so from v0.63.0. Otherwise the client refuses the
-command before it sends it: a Coordinator run then stops with `prepared-command-mismatch`, or is
-held for a person when an earlier attempt has an unknown result. Settle such commands before you
-apply, also when the answer is yes.
+lists the earlier revision there. Otherwise the client refuses the command before sending it.
+Settle any earlier attempt with an unknown result before you apply, even when the answer is yes.
 
 | `breg.unattended.*` code | Why a person decides | What to do |
 | --- | --- | --- |
@@ -493,8 +491,7 @@ any of it.
     a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table;
     crates/registry-breg/src/compiler.rs, compile_project (revision over canonical_inventory_bytes);
     crates/registry-breg/src/artifacts.rs, generate_artifacts;
-    crates/registry-breg-client/src/actions.rs, recover_action, recover_continued_action;
-    crates/registry-coordinator/src/breg_action.rs, current_action, ready. */}
+    crates/registry-breg-client/src/actions.rs, recover_action, recover_continued_action. */}
 
 ### Read what reaches open work without stopping it
 
@@ -512,15 +509,14 @@ yourself:
 - **`changedRulesAroundActions`** lists the Actions that stay the same while something around them
   changes for a profile that may use them before and after: its grant for the Action, the time
   zone, or a rule of a Record type that the Action writes or checks, for example a row boundary, a
-  timer, or what a hook does under a principal. Open cases of other systems, such as Coordinator,
-  are not counted here. They go on under the new rule. To stop them, hold or cancel them first.
+  timer, or what a hook does under a principal. Open cases of other systems are not counted here. They go on under the new rule. To stop them, hold or cancel them first.
 
 `plan` does not see everything. It names the id of a destination and does not compare the address
 behind it, which stands in the runtime file. A field that a hook already sent and that gets a higher
 classification is not in the first list, but it is a reason for a person in the unattended answer. A
 new release can also treat the same register in another way: read its release notes.
 
-An Action that changes itself is not in the second list. Coordinator holds a run for it.
+An Action that changes itself is not in the second list.
 `activeRulesUnreadable: true` means that this release cannot read the rules of the active package.
 `plan` then names every receiver with all its fields, and no Action.
 

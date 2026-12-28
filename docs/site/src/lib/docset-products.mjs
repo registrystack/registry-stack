@@ -46,12 +46,14 @@ export const PRODUCT_PAGES = Object.freeze({
   ]),
   'registry-coordinator': Object.freeze([
     'start/coordinator',
+    'tutorials/review-an-application-and-send-a-notice',
     'configure/coordinator',
     'operate/coordinator',
     'reference/coordinator-configuration',
     'reference/apis/registry-coordinator',
     'security/coordinator',
   ]),
+  'registry-flow': Object.freeze(['start/flow']),
   'registry-documents': Object.freeze([
     'start/documents',
     'tutorials/first-documents',
@@ -84,6 +86,7 @@ export const PRODUCT_CLI_BINARIES = Object.freeze({
   'registry-render': Object.freeze(['registry-render']),
   'registry-messaging': Object.freeze(['messaging', 'messagingctl']),
   'registry-coordinator': Object.freeze(['coordinator', 'coordinatorctl']),
+  'registry-flow': Object.freeze(['flow']),
   'registry-documents': Object.freeze(['documents', 'documentsctl']),
   'registry-adapter': Object.freeze(['adapter', 'adapter-job', 'adapterctl', 'registry-transform']),
 });

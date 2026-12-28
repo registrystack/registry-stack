@@ -1268,6 +1268,14 @@ only after the rehearsal has passed from the published previous release.
 
 ### Rehearse the upgrade from the previous release
 
+Registry Flow first appears as a source preview. It has no previous
+release binary. Include its [source upgrade steps](../products/flow/CHANGELOG.md)
+in the compatibility notes. When testing an earlier preview, use a copy
+of its project and installation. Rebuild the `classify` project, verify the
+new digest and check both row decisions in `examples/two.json`. Check the
+updated installation before approving a new plan. Keep this rehearsal
+separate from upgrades of released services.
+
 BReg starts from the native Record, Dataset, Action, and Proposal model. State
 and packages from the retired entity/Request model have no in-place upgrade
 path; pilot operators start a new native registry. Native package successors,
@@ -2138,12 +2146,12 @@ and `validate-docsets`, and the Pages deployment fails once a published release
 other than that newest candidate is newer than the selector, until every
 published release before it is promoted.
 
-Once the release is published, run the archive tutorial
-[Review an application and send an approval notice](../docs/site/src/content/docs/tutorials/review-an-application-and-send-a-notice.mdx)
+Once the release is published, run the
+[reviewed notice release check](../products/coordinator/examples/reviewed-notice/verify-release.md)
 from the published assets, the published unified Python client and the
 release's source archive, once on Linux amd64 and once on macOS arm64. Record
-both results in the publication record PR. Its page test runs from a checkout
-and skips asset preparation, and the candidate reference host proves the same
+both results in the publication record PR. The preparation tests use fixtures,
+and the candidate reference host proves the same
 workflow from images on Linux only, so nothing else checks this path.
 
 ## Failure handling

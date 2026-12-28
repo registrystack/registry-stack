@@ -422,9 +422,7 @@ digests. A policy digest covers the policy and only what it uses. That is its qu
 serve them, its deciding access profiles, producers, clocks, calendars, task templates and context
 provider. Adding an unrelated queue, team or profile leaves it unchanged, and so does an `inbox` limit.
 The whole `trustedProducers` entry of each program that may use the policy counts, also its `issuer`,
-`subject` and `completion`. After such a change, update every program that pins the digest. A Coordinator
-case that reaches a decision under the earlier digest
-[waits for a person](../../operate/coordinator/#recover-a-run).
+`subject` and `completion`. After such a change, update every program that pins the digest.
 
 Authenticated calls carry `Authorization: Bearer ...` and optional `accessProfile` query selection
 when multiple profiles admit the token. For strict policy pinning, read `policyBindings[]` from

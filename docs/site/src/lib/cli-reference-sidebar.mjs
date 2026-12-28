@@ -16,6 +16,7 @@ const binaries = [
   'registry-mcp',
   'coordinator',
   'coordinatorctl',
+  'flow',
   'casework',
   'caseworkctl',
   'scheduling',

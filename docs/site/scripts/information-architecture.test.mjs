@@ -5,10 +5,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { parse } from 'yaml';
+import { coordinatorRetirementRedirects } from '../src/lib/coordinator-retirement-redirects.mjs';
 import { headingSlugs } from './check-draft-links.mjs';
 
 import { cliReferenceSidebar } from '../src/lib/cli-reference-sidebar.mjs';
-import { omittedCliBinaries, productRoutes } from '../src/lib/docset-products.mjs';
+import { isEntryGatedOut, omittedCliBinaries, productRoutes, selectedDocset } from '../src/lib/docset-products.mjs';
 import {
   buildRelayRetirementRedirects,
   RELAY_RETIREMENT,
@@ -276,6 +278,7 @@ const messagingPageRoutes = [
 ];
 const coordinatorPageRoutes = [
   '/start/coordinator/',
+  '/tutorials/review-an-application-and-send-a-notice/',
   '/configure/coordinator/',
   '/operate/coordinator/',
   '/reference/coordinator-configuration/',
@@ -415,6 +418,7 @@ test('uses the product navigation in its published order', () => {
     'Registry Render',
     'Registry Messaging',
     'Registry Coordinator',
+    'Registry Flow',
     'Registry Document Store',
     'Registry Adapter',
     'Registry Discovery',
@@ -429,7 +433,7 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     current: 'latest',
     released: 'v0.29.0',
     docsets: [
-      { id: 'latest', status: 'current', availability: 'unreleased', path: '/dev/', products: { 'registry-casework': { ref: 'HEAD' }, 'registry-scheduling': { ref: 'HEAD' }, 'registry-render': { ref: 'HEAD' }, 'registry-adapter': { ref: 'HEAD' }, 'registry-discovery': { ref: 'HEAD' } } },
+      { id: 'latest', status: 'current', availability: 'unreleased', path: '/dev/', products: { 'registry-flow': { ref: 'HEAD' }, 'registry-casework': { ref: 'HEAD' }, 'registry-scheduling': { ref: 'HEAD' }, 'registry-render': { ref: 'HEAD' }, 'registry-adapter': { ref: 'HEAD' }, 'registry-discovery': { ref: 'HEAD' } } },
       // The last archive that predates the OID4VCI supporting service's document.
       { id: 'v0.19.0', status: 'archived', availability: 'released', path: '/v/0.19.0/', products: {} },
       { id: 'v0.29.0', status: 'archived', availability: 'released', path: '/v/0.29.0/', products: {} },
@@ -501,6 +505,7 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Render'), hasRender, id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Messaging'), hasMessaging, id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Coordinator'), hasCoordinator, id);
+    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Flow'), id === 'latest', id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Document Store'), hasDocuments, id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Adapter'), hasAdapter, id);
     // The citizen services are seated inside the Base Registry Engine section,
@@ -806,6 +811,7 @@ test('uses the formal product names for top-level sections', () => {
     'Registry Render',
     'Registry Messaging',
     'Registry Coordinator',
+    'Registry Flow',
     'Registry Document Store',
     'Registry Adapter',
     'Registry Discovery',
@@ -842,6 +848,7 @@ test('publishes one overview route for every section that has one', () => {
     ['Registry Render', "slug: 'start/registry-render'"],
     ['Registry Messaging', "slug: 'start/messaging'"],
     ['Registry Coordinator', "slug: 'start/coordinator'"],
+    ['Registry Flow', "slug: 'start/flow'"],
     ['Registry Document Store', "slug: 'start/documents'"],
     ['Operations', "slug: 'operate'"],
     ['Reference', "slug: 'reference'"],
@@ -1188,7 +1195,7 @@ test('provisioning guides install the standalone tools their commands invoke', (
 });
 
 test('operator installations offer publisher verification before executing downloaded files', () => {
-  for (const name of ['adapter', 'breg', 'casework', 'coordinator', 'documents', 'messaging', 'scheduling']) {
+  for (const name of ['adapter', 'breg', 'casework', 'documents', 'messaging', 'scheduling']) {
     const page = readFileSync(resolve(siteRoot, 'src/content/docs/operate', name + '.mdx'), 'utf8');
     const firstInstall = page.search(/^[ \t]*(?:curl .*\| bash|(?:\w+_ASSET_DIR=\S+ )?bash .*install\.sh)/m);
     assert.ok(firstInstall > 0, name + ' installer');
@@ -1453,9 +1460,7 @@ test('keeps the Coordinator journey in one product lane', () => {
     'reference/apis/registry-coordinator',
     'security/coordinator',
   ]);
-  for (const slug of slugs) {
-    assert.ok(hasDocForSlug(slug), `${slug} must be reachable from the Coordinator journey`);
-  }
+  assert.deepEqual(slugs, productRoutes('registry-coordinator').map((route) => route.slice(1, -1)));
   assert.equal(
     [...sidebarSource.matchAll(/slug: 'reference\/coordinator-configuration'/g)].length,
     1,
@@ -1545,7 +1550,8 @@ test('does not publish a product chooser beside the homepage', () => {
 
 test('every hand-authored sidebar slug resolves to a published documentation page', () => {
   const slugs = [...sidebarSource.matchAll(/slug: '([^']+)'/g)].map((match) => match[1]);
-  const missing = [...new Set(slugs)].filter((slug) => !hasDocForSlug(slug));
+  const current = selectedDocset(parse(readFileSync(resolve(siteRoot, 'src/data/docsets.yaml'), 'utf8')), {});
+  const missing = [...new Set(slugs)].filter((slug) => !isEntryGatedOut(slug, current) && !hasDocForSlug(slug));
 
   assert.deepEqual(missing, []);
 });
@@ -1673,4 +1679,29 @@ test('keeps source-assurance artifacts out of the adopter navigation', () => {
   assert.doesNotMatch(sidebarSource, /label: 'Journeys'|label: 'Source assurance'/);
   assert.doesNotMatch(sidebarSource, /slug: 'journeys/);
   assert.match(configSource, /'\/journeys\/': internalRedirect\('\/'\)/);
+});
+
+test('only Flow docsets redirect retired Coordinator pages and Markdown to migration guidance', () => {
+  const retirement = '...coordinatorRetirementRedirects(selectedDocset, internalRedirect)';
+  assert.ok(configSource.indexOf(retirement) > configSource.indexOf('...foldedPageRedirects(internalRedirect)'));
+  for (const base of ['', '/dev', '/v/1.0.0']) {
+    const local = (path) => base + path;
+    const routesFor = (product) => coordinatorRetirementRedirects({ products: { [product]: {} } }, local);
+    const redirects = routesFor('registry-flow');
+    for (const route of [
+      ...coordinatorPageRoutes,
+      '/explanation/how-coordinator-works/',
+      '/reference/apis/coordinator/',
+      '/reference/apis/coordinator/operations/startrun/',
+      '/reference/cli/coordinator/',
+      '/reference/cli/coordinatorctl/',
+      '/reference/cli/coordinatorctl/connection/add/',
+    ]) {
+      for (const source of [route, route.slice(0, -1) + '.md']) {
+        assert.equal(redirects[source], local('/start/flow/#moving-from-coordinator'), source);
+      }
+    }
+    assert.equal(redirects['/start/flow/'], undefined);
+    assert.deepEqual(routesFor('registry-coordinator'), {});
+  }
 });

@@ -10,7 +10,7 @@ source_repos:
   - registry-casework
   - registry-scheduling
   - registry-messaging
-  - registry-coordinator
+  - registry-stack
   - registry-render
   - registry-discovery
 last_reviewed: "2026-11-20"
@@ -27,7 +27,7 @@ Product names stay in English, including on future translated pages.
 
 <dl class="glossary-dl">
   <dt id="access-profile">access profile</dt>
-  <dd>A named permission set assigned to a verified caller. In Base Registry Engine (BReg) it bounds scopes, purposes, claims, operations, fields, and rows (<a href="../../configure/breg-access/">Control access per profile</a>). In Casework it sets scopes, `principalClaim`, and `actsAs` (<a href="../../configure/casework/">Author a Casework policy</a>). In Coordinator it binds clients, subjects, and scopes to workflows and operator routes.</dd>
+  <dd>A named permission set assigned to a verified caller. In Base Registry Engine (BReg) it bounds scopes, purposes, claims, operations, fields, and rows (<a href="../../configure/breg-access/">Control access per profile</a>). In Casework it sets scopes, `principalClaim`, and `actsAs` (<a href="../../configure/casework/">Author a Casework policy</a>).</dd>
 
   <dt id="accountability-record">accountability record</dt>
   <dd>Casework's protected record of who made a <a href="#decision">Decision</a> and their private reason, retained for `accountabilityRetentionDays` and never sent to the producer (<a href="../../operate/casework-retention/">Retention in Casework</a>).</dd>
@@ -218,14 +218,18 @@ Product names stay in English, including on future translated pages.
   <dt id="registry-casework">Registry Casework</dt>
   <dd>The human-review product coordinating <a href="#producer">producer</a> <a href="#review-request">ReviewRequests</a> and human <a href="#review-task">ReviewTasks</a> while sources keep their data, disclosure, and write authority (<a href="../../start/casework/">Registry Casework overview</a>).</dd>
 
-  <dt id="registry-coordinator">Registry Coordinator</dt>
-  <dd>The workflow product executing reviewed <a href="#workflow">workflows</a> of product calls and <a href="#wait">waits</a> across outages and restarts while each called product keeps its authority (<a href="../../start/coordinator/">Registry Coordinator overview</a>).</dd>
-
   <dt id="registry-discovery">Registry Discovery</dt>
   <dd>A curated, read-only index over public W3C DCAT 3 catalogues, Eclipse Dataspace Protocol `2025-1` connectors, and Registry Evidence descriptions (<a href="../../start/discovery/">Registry Discovery overview</a>).</dd>
 
   <dt id="registry-documents">Registry Document Store</dt>
   <dd>The document custody product holding <a href="#document">document</a> bytes for owning systems and releasing verified <a href="#document-version">versions</a> under <a href="#document-grant">document grants</a>. Binaries `documents` and `documentsctl`, <a href="../../reference/api-stability/#experimental-surfaces">Beta</a> from v0.57.0.</dd>
+
+  <DocsetProduct product="registry-flow">
+
+  <dt id="registry-flow">Registry Flow</dt>
+  <dd>A product for checking a procedure within one office. <a href="../../start/flow/">Build the checker from source</a> to simulate an application with invented replies.</dd>
+
+  </DocsetProduct>
 
   <dt id="registry-manifest">Registry Manifest</dt>
   <dd>The Rust library and `registry-manifest` CLI validating portable `metadata.yaml` and rendering standards metadata offline (<a href="../../products/registry-manifest/">overview</a>, <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a>).</dd>
@@ -264,16 +268,13 @@ Product names stay in English, including on future translated pages.
   <dd>One human review step created when a <a href="#stage">stage</a> activates, holding queue, revision, holder, and <a href="#decision">Decision</a>.</dd>
 
   <dt id="rhai">Rhai</dt>
-  <dd>The bounded embedded scripting language used by Evidence <a href="#derivation">Derivations</a>, BReg <a href="#action-plan">Action logic</a>, and Coordinator <a href="#transform">Transforms</a>.</dd>
+  <dd>The bounded embedded scripting language used by Evidence <a href="#derivation">Derivations</a> and BReg <a href="#action-plan">Action logic</a>.</dd>
 
   <dt id="role">role</dt>
   <dd>An authored job identifier under `roles` in `service.yaml` linking an actor kind, holder claim names, and product <a href="#access-profile">access profiles</a> while products own permissions.</dd>
 
   <dt id="row-boundary">row boundary</dt>
   <dd>A BReg <a href="#access-profile">access profile</a> rule binding one record field to a verified token claim via `equals` or `in` so requests reach only matching rows.</dd>
-
-  <dt id="run">run</dt>
-  <dd>One admitted execution of a Coordinator <a href="#workflow">workflow</a>, pinned to its admitted workflow revision across upgrades.</dd>
 
   <dt id="scheduling-fixture">scheduling fixture</dt>
   <dd>A YAML case replayed offline by `schedulingctl test` asserting expected accepted and refused bookings.</dd>
@@ -317,22 +318,15 @@ Product names stay in English, including on future translated pages.
   <dt id="token">token</dt>
   <dd>A signed statement from an <a href="#issuer">issuer</a> about a caller. Products accept signed access tokens and read only named claims from them (<a href="../tokens-claims-and-headers/">Tokens, claims and headers</a>, <a href="../standards/">Standards register</a>).</dd>
 
-  <dt id="transform">Transform</dt>
-  <dd>A bounded <a href="#rhai">Rhai</a> computation called by a Coordinator <a href="#workflow">workflow</a> `type: transform` mapping using only supplied typed inputs.</dd>
-
   <dt id="trust-domain">trust domain</dt>
   <dd>The institutional boundary (`service.trustDomain`) governed by one set of operators, policy, signer, and audit stream.</dd>
-
-  <dt id="wait">wait</dt>
-  <dd>A Coordinator step pausing a <a href="#run">run</a> until an instant (`wait-until`) or completion (`wait-for`, such as a Casework <a href="#review-result">ReviewResult</a>) without renewing approvals or creating authority.</dd>
 
   <dt id="wallet">wallet</dt>
   <dd>A holder-owned credential app. Evidence never talks to wallets directly: `registry-evidence-oid4vci` delivers credentials (<a href="../../configure/evidence-oid4vci/">Deliver to a wallet</a>) and `registry-evidence-oid4vp` receives presentations.</dd>
 
-  <dt id="workflow">workflow</dt>
-  <dd>A finite YAML graph of five step types (call, branch, wait-until, wait-for, end) packaged and digest-pinned for Registry Coordinator.</dd>
-
 </dl>
+
+{/* Evidence: products/flow/examples/permit/examples/{approved,refused}.json and scripts/install-local.sh flow-checker. */}
 
 {/* Evidence: crates/registry-breg/src/contract.rs, RegistryProject, ActionPlanSource, ActionExecutionSource,
     FunctionSource, BoundaryOperator, required_purposes, and Operation;

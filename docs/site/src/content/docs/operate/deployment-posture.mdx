@@ -88,9 +88,7 @@ They represent deliberate operator choices that relax a stricter default, such a
 `accessTokenType: JWT`, a custom `scopeClaim`, issuer-level `actorKind` or `clientActorKinds`,
 loopback HTTP issuer URLs, `private-network-plaintext` observer hook destinations in
 Document Store and Registry Scheduling,
-`anonymousHttps: operator-approved` in Registry Adapter,
-[`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands) on a connection of
-Registry Coordinator, or
+`anonymousHttps: operator-approved` in Registry Adapter or
 `secretProviders.file.mountPolicy: compose-native`, which accepts root-owned Docker Compose
 secret mounts at mode `0444`. Registry Evidence and both wallet adapters do not accept that
 member, so it is never an explicit production setting there.
@@ -142,7 +140,7 @@ A process running in `production` enforces four boundaries:
   - Base Registry Engine, Registry Scheduling, Registry Evidence, `registry-mcp`, and `breg-mcp`
     answer HTTP 401 with problem code `platform.task-grant.development-assertion` and a `Bearer`
     challenge.
-  - Registry Casework, Registry Messaging, Document Store, Registry Coordinator, Registry Render,
+  - Registry Casework, Registry Messaging, Document Store, Registry Render,
     Registry Adapter, Evidence OID4VCI, and Evidence OID4VP answer HTTP 401 with their standard
     credential-refusal response (`authentication.refused`, `render.unauthorized`, GovStack
     `unauthorized`, `adapter.payment.authentication-required`, or equivalent) and a `Bearer`
@@ -258,13 +256,6 @@ depend on posture:
 
 - [Deploy and operate the Document Store](../documents/#check-apply-and-start) and
   [Document Store configuration reference](../../reference/documents-configuration/#deployment-posture)
-
-</DocsetProduct>
-
-<DocsetProduct product="registry-coordinator">
-
-- [Deploy Coordinator](../coordinator/) and
-  [Coordinator configuration reference](../../reference/coordinator-configuration/#deployment-posture)
 
 </DocsetProduct>
 

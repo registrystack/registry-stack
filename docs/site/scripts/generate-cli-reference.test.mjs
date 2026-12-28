@@ -98,6 +98,22 @@ test('renders the committed catalogue while keeping the job host unreviewed and 
   assert.doesNotMatch(pages.get('index.mdx'), /\(\.\/adapter-job\/\)/u);
 });
 
+test('keeps Flow authoring draft and source-only without listing retired Coordinator commands', async () => {
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const docsRoot = fileURLToPath(new URL('../', import.meta.url));
+  const catalog = validateCatalog(await loadCatalog(repoRoot));
+  const metadata = YAML.parse(await readFile(join(docsRoot, 'src/data/cli-reference.yaml'), 'utf8'));
+  const pages = renderCatalog(catalog, metadata);
+  for (const path of ['flow.mdx', 'flow/init.mdx', 'flow/test.mdx']) {
+    assert.match(pages.get(path), /status: draft\ndraft: true/u);
+    assert.match(pages.get(path), /last_reviewed: "unreviewed"/u);
+    assert.match(pages.get(path), /no numbered-release asset/u);
+  }
+  assert.doesNotMatch(pages.get('index.mdx'), /\.\/(?:flow|coordinator(?:ctl)?)\//u);
+  assert.ok(!pages.has('coordinator.mdx'));
+  assert.ok(!pages.has('coordinatorctl.mdx'));
+});
+
 test('keeps the offline transformation commands draft and source-only', async () => {
   const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const docsRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -203,16 +219,15 @@ test('wraps a docset-gated product group of the index in a DocsetProduct region'
   assert.equal(index.match(/<DocsetProduct /gu).length, 5);
 });
 
-test('wraps the Registry Coordinator group of the index in a DocsetProduct region', () => {
+test('wraps the Registry Flow group of the index in a DocsetProduct region', () => {
   const index = renderCatalog(fixtureCatalog(), fixtureReviewMetadata()).get('index.mdx');
   const region = index.match(
-    /\n<DocsetProduct product="registry-coordinator">\n([\s\S]*?)\n<\/DocsetProduct>\n/u,
+    /\n<DocsetProduct product="registry-flow">\n([\s\S]*?)\n<\/DocsetProduct>\n/u,
   );
-  assert.ok(region, 'the Registry Coordinator group must sit in a DocsetProduct region');
-  assert.match(region[1], /^## Registry Coordinator$/mu);
-  assert.match(region[1], /\(\.\/coordinator\/\)/u);
-  assert.match(region[1], /\(\.\/coordinatorctl\/\)/u);
-  assert.doesNotMatch(index.replace(region[0], '\n'), /coordinator/iu);
+  assert.ok(region, 'the Registry Flow group must sit in a DocsetProduct region');
+  assert.match(region[1], /^## Registry Flow$/mu);
+  assert.match(region[1], /\(\.\/flow\/\)/u);
+  assert.doesNotMatch(index.replace(region[0], '\n'), /flow/iu);
 });
 
 test('wraps the Base Registry Engine citizen gateway group of the index in a DocsetProduct region', () => {
@@ -474,8 +489,8 @@ test('the docs check generates missing outputs before validating CLI parity', as
 
 test('new unreviewed binaries stay draft while reviewed pages stay current', () => {
   const catalog = fixtureCatalog();
-  catalog.binaries.find((binary) => binary.name === 'coordinatorctl').subcommands.push(command('start', 'coordinatorctl'));
-  const excluded = ['coordinator', 'coordinatorctl'];
+  catalog.binaries.find((binary) => binary.name === 'flow').subcommands.push(command('init', 'flow'));
+  const excluded = ['flow'];
   const metadata = fixtureReviewMetadata({
     status: 'current',
     last_reviewed: '2026-10-06',
@@ -484,15 +499,15 @@ test('new unreviewed binaries stay draft while reviewed pages stay current', () 
   const pages = renderCatalog(catalog, metadata);
   assert.match(pages.get('breg.mdx'), /status: current/u);
   assert.doesNotMatch(pages.get('breg.mdx'), /draft: true/u);
-  assert.match(pages.get('coordinatorctl.mdx'), /status: draft\ndraft: true/u);
-  assert.match(pages.get('coordinatorctl.mdx'), /last_reviewed: "unreviewed"/u);
-  assert.match(pages.get('coordinatorctl/start.mdx'), /status: draft\ndraft: true/u);
-  assert.doesNotMatch(pages.get('index.mdx'), /\.\/coordinator(?:ctl)?\//u);
+  assert.match(pages.get('flow.mdx'), /status: draft\ndraft: true/u);
+  assert.match(pages.get('flow.mdx'), /last_reviewed: "unreviewed"/u);
+  assert.match(pages.get('flow/init.mdx'), /status: draft\ndraft: true/u);
+  assert.doesNotMatch(pages.get('index.mdx'), /\.\/flow\//u);
   assert.match(pages.get('index.mdx'), /\.\/breg\//u);
 
   assert.throws(() => validateReviewMetadata({ ...metadata, unreviewed_binaries: null }, catalog), /array of strings/u);
   assert.throws(() => validateReviewMetadata({ ...metadata, unreviewed_binaries: ['unknown'] }, catalog), /unknown binary/u);
-  assert.throws(() => validateReviewMetadata({ ...metadata, unreviewed_binaries: ['coordinator', 'coordinator'] }, catalog), /duplicates/u);
+  assert.throws(() => validateReviewMetadata({ ...metadata, unreviewed_binaries: ['flow', 'flow'] }, catalog), /duplicates/u);
 });
 
 test('source-build-only metadata names known binaries once', () => {

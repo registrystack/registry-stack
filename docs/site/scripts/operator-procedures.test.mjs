@@ -10,24 +10,6 @@ function shellBlocks(page) {
   return [...page.matchAll(/^```(?:sh|bash).*\n([\s\S]*?)^```$/gmu)];
 }
 
-test('Coordinator retention lets the operator copy the preview without erasing data', () => {
-  const page = guide('coordinator');
-  const blocks = shellBlocks(page)
-    .filter(([, code]) => /^coordinatorctl retain /mu.test(code));
-  assert.equal(blocks.length, 2, 'preview and erasure need separate copy buttons');
-  const [preview, apply] = blocks;
-  assert.doesNotMatch(preview[1], /--apply/u);
-  assert.match(apply[1], /--apply/u);
-  const decision = page.slice(preview.index + preview[0].length, apply.index);
-  assert.match(decision, /eligible/u);
-  assert.match(decision, /:::danger/u);
-  for (const flag of ['--before', '--limit', '--url', '--token-file']) {
-    const argument = new RegExp(`${flag}\\s+(\\S+)`, 'u');
-    assert.match(preview[1], argument);
-    assert.equal(apply[1].match(argument)?.[1], preview[1].match(argument)[1], flag);
-  }
-});
-
 test('Scheduling warns before replacing the supply records', () => {
   const page = guide('scheduling');
   const apply = page.indexOf('\nschedulingctl records apply ');
@@ -62,40 +44,30 @@ test('the Document Store plan shows the schema changes the operator must inspect
   assert.match(review, /`pendingSchemaVersions`/u);
 });
 
-test('Coordinator plan review names the fields that explain pending changes', () => {
-  const apply = guide('coordinator').split('## Apply and start')[1];
-  const plan = apply.split(' apply --operator-reference')[0];
-  for (const key of ['workflows', 'schema.pending', 'runtimeRole', 'unattendedReasons']) {
-    assert.ok(plan.includes(`\`${key}\``), key);
-  }
+test(`documents checks the same runtime file before provisioning and planning`, () => {
+  const page = guide('documents');
+  const commands = page.split('\n').filter((line) =>
+    line.startsWith(`documentsctl `) && line.includes('--runtime-config'));
+  const steps = ['check', 'provision', 'plan'].map((step) =>
+    commands.findIndex((line) => line.split(' ').includes(step)));
+  assert.ok(steps[0] >= 0 && steps[0] < steps[1] && steps[1] < steps[2], 'check, provision, then plan');
+  const paths = steps.map((step) => commands[step].match(/--runtime-config (\S+)/u)?.[1]);
+  assert.match(paths[0], /^\//u);
+  assert.equal(new Set(paths).size, 1);
 });
 
-for (const product of ['documents', 'coordinator']) {
-  test(`${product} checks the same runtime file before provisioning and planning`, () => {
-    const page = guide(product);
-    const commands = page.split('\n').filter((line) =>
-      line.startsWith(`${product}ctl `) && line.includes('--runtime-config'));
-    const steps = ['check', 'provision', 'plan'].map((step) =>
-      commands.findIndex((line) => line.split(' ').includes(step)));
-    assert.ok(steps[0] >= 0 && steps[0] < steps[1] && steps[1] < steps[2], 'check, provision, then plan');
-    const paths = steps.map((step) => commands[step].match(/--runtime-config (\S+)/u)?.[1]);
-    assert.match(paths[0], /^\//u);
-    assert.equal(new Set(paths).size, 1);
-  });
-
-  test(`${product} lets the operator inspect the plan and activation before starting`, () => {
-    const page = guide(product);
-    const blocks = shellBlocks(page).map(([, code]) => code.split('\n'));
-    const command = (name) => blocks.findIndex((lines) =>
-      lines.some((line) => line.startsWith(`${product}ctl `) && line.split(' ').includes(name)));
-    const plan = command('plan');
-    const apply = command('apply');
-    const status = command(product === 'coordinator' ? 'deployment-status' : 'status');
-    const serve = blocks.findIndex((lines) =>
-      lines.some((line) => line.startsWith(`${product} --runtime-config`)));
-    assert.ok(plan >= 0 && plan < apply && apply <= status && status < serve);
-  });
-}
+test(`documents lets the operator inspect the plan and activation before starting`, () => {
+  const page = guide('documents');
+  const blocks = shellBlocks(page).map(([, code]) => code.split('\n'));
+  const command = (name) => blocks.findIndex((lines) =>
+    lines.some((line) => line.startsWith(`documentsctl `) && line.split(' ').includes(name)));
+  const plan = command('plan');
+  const apply = command('apply');
+  const status = command('status');
+  const serve = blocks.findIndex((lines) =>
+    lines.some((line) => line.startsWith(`documents --runtime-config`)));
+  assert.ok(plan >= 0 && plan < apply && apply <= status && status < serve);
+});
 
 test('a single product can check and generate with the same saved identity facts', () => {
   const page = guide('advanced/generate-identity-configuration').replace(/\\\n\s*/gu, ' ');

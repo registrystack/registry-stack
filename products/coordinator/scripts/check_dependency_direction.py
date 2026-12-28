@@ -84,8 +84,6 @@ ALLOWED_DEPENDENTS = {
     "registry-compact": frozenset({COORDINATOR_RUNTIME}),
     # Production entry point selects one existing server at process startup.
     "registry-service-runtime": frozenset({COORDINATOR_RUNTIME}),
-    # Builds the published CLI reference from the `coordinator` command tree.
-    "registry-cli-docs": frozenset({COORDINATOR_RUNTIME}),
     "registry-stack-client": frozenset({"registry-coordinator-client"}),
 }
 

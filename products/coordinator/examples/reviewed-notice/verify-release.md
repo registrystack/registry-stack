@@ -1,38 +1,23 @@
----
-title: Review an application and send an approval notice
-description: Run Base Registry Engine (BReg), Casework, Coordinator, and Messaging together, then prove that an unchanged approved application produces one local email.
-status: current
-owner: registry-docs
-source_repos:
-  - registry-stack
-last_reviewed: "2026-11-30"
-doc_type: tutorial
-persona:
-  - operator
-locale: en
-standards_referenced: []
-tutorial_test:
-  toolset: coordinator
-  checkout: true
----
+# Verify a published release with the reviewed notice workflow
 
-import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+Use this check for a Registry Stack release that ships Coordinator. Run it once on
+Linux amd64 and once on macOS arm64 with the source archive and packaged tools
+from that release. Record both results in the publication record pull request.
 
-Run one Registry Coordinator **[workflow](../../reference/glossary/#workflow)**, `reviewed-notice`, across Base Registry Engine (BReg), Registry Casework and Registry Messaging.
-You will approve an application in Casework so Messaging sends an approval email, even across a Coordinator restart.
+Approve a synthetic application in Casework across a Coordinator restart. The
+`reviewed-notice` workflow reads the application in Base Registry Engine (BReg)
+and asks Messaging to send a notice. Check that the run finishes and exactly
+one approval email arrives in local Mailpit.
 
-<QuickstartMeta
-  outcome="One approved, unchanged application produces one finished run and one email in local Mailpit."
-  time="About 20 minutes"
-  level="Local evaluation only"
-  prerequisites={['Docker 24 or later with host networking', 'OpenSSL', 'Python 3.11 or later and uv', 'curl', 'jq', 'PostgreSQL psql on PATH', 'Linux amd64 or macOS arm64', 'Verified native tools, a matching source archive, and the unified Python client']}
-/>
+Allow about 20 minutes for this local evaluation. You need Docker 24 or later
+with host networking, OpenSSL, Python 3.11 or later, uv, curl, jq and PostgreSQL
+`psql` on your `PATH`.
 
 ## Prepare verified release assets
 
-This tutorial requires Registry Stack 0.53 or later (`rstack dev issuer`) and `psql` on your `PATH`.
+This check requires Registry Stack 0.53 or later for `rstack dev issuer`.
 
-Choose a [release](https://github.com/registrystack/registry-stack/releases/latest) and how to verify it before running the preparation script.
+Select the version under test from the [release list](https://github.com/registrystack/registry-stack/releases).
 The script checks every file against `SHA256SUMS`.
 To verify the publisher signature first, open the guide of your release at `https://github.com/registrystack/registry-stack/blob/<tag>/release/VERIFY.md`.
 Replace `<tag>` with the release tag, including the leading `v`.
@@ -42,8 +27,8 @@ Place the release manifest, `SHA256SUMS`, the unified Python wheel for your plat
 Extract the matching source archive into a fresh directory and work from its root.
 `SHA256SUMS` does not list the source archive, because GitHub makes it from the release tag.
 
-{/* Evidence: products/coordinator/scripts/test-real-services.py, start_dev_issuer, coordinator_service, messaging_service;
-    products/coordinator/examples/reviewed-notice/session.py, serve. */}
+<!-- Evidence: products/coordinator/scripts/test-real-services.py, start_dev_issuer, coordinator_service, messaging_service;
+    products/coordinator/examples/reviewed-notice/session.py, serve. -->
 
 Set `REGISTRY_STACK_VERSION` (without the leading `v`) and `REGISTRY_STACK_ASSETS` (absolute path to your asset directory), then run the preparation block in Bash.
 It verifies checksums against `SHA256SUMS`, unpacks macOS FIPS bundles beside their executables and writes tools into a private directory under `tutorial-work`:
@@ -140,8 +125,8 @@ Preparation checks the release manifest against `SHA256SUMS` before reading the 
 The start step below downloads the Linux amd64 image, together with the PostgreSQL and Mailpit images.
 It uses the same local Unix socket and Docker engine for the downloads and the rest of the session.
 
-{/* Evidence: release/VERIFY.md, Verify release identity and image bindings;
-    products/coordinator/examples/reviewed-notice/session.py, pull_images, messaging_image_tools. */}
+<!-- Evidence: release/VERIFY.md, Verify release identity and image bindings;
+    products/coordinator/examples/reviewed-notice/session.py, pull_images, messaging_image_tools. -->
 
 Export the prepared directory onto your `PATH` and verify every binary is executable:
 
@@ -185,7 +170,7 @@ Look for the steps that check the application revision and request a review.
 ```
 
 A `call` invokes a product over a named connection (`review` for Casework), `choose` branches to the next step and `finish` ends with an outcome.
-The **[wait](../../reference/glossary/#wait)** in `await-review` gives the office 14 days to decide.
+The **wait** in `await-review` gives the office 14 days to decide.
 An approval counts if Casework recorded it by the limit and Coordinator reads it before taking the timeout route.
 Coordinator checks the application revision and permission to send a notice again before calling Messaging.
 A late approval triggers no notice.
@@ -193,7 +178,7 @@ A late approval triggers no notice.
 ## Start the products and the run
 
 `session.py` starts BReg, Casework and Coordinator natively alongside Messaging, PostgreSQL and Mailpit in Docker (loopback HTTP only, for local evaluation).
-It seeds one application for Amina Example and starts one **[run](../../reference/glossary/#run)** (`POST /v1/runs`).
+It seeds one application for Amina Example and starts one **run** (`POST /v1/runs`).
 Before it starts anything, it downloads each container image that Docker does not have yet and shows the progress.
 On a slow connection this can take long. You can stop it with Ctrl-C and run the block again later.
 
@@ -239,10 +224,10 @@ staff_headers="$(jq -r .staffHeaderFile "$session")"
   "$(jq -r .coordinatorHeaderFile "$session")" > tutorial-work/coordinator.token)
 ```
 
-{/* Evidence: products/coordinator/examples/reviewed-notice/session.py, start, serve;
+<!-- Evidence: products/coordinator/examples/reviewed-notice/session.py, start, serve;
     products/coordinator/scripts/test-real-services.py, Journey.start, coordinator_service,
     tls_database, mailpit; products/coordinator/scripts/real_service_fixtures.py, write_breg,
-    write_review_casework. */}
+    write_review_casework. -->
 
 ## Inspect the waiting run
 
@@ -311,7 +296,7 @@ caseworkctl api "/v1/review-tasks/$task_id/claim?accessProfile=staff" \
 
 The command exits successfully when Casework returns the claimed task.
 
-Before you decide, restart Coordinator. The run is durable state, not a running process:
+Before you decide, restart Coordinator to check that the pending run survives a restart.
 
 ```sh
 python3 products/coordinator/examples/reviewed-notice/session.py restart-coordinator \
@@ -353,8 +338,8 @@ caseworkctl api "/v1/review-tasks/$task_id/decisions?accessProfile=staff" \
 The command exits successfully when Casework records the decision and answers `204`.
 If either operation returns `412`, read the task again and check its current state before deciding whether to act.
 
-{/* Evidence: crates/registry-casework/src/review.rs, claim_review_task, decide_review_task, review_idempotent_response;
-    crates/registry-casework/src/http.rs, if_match_with_minimum. */}
+<!-- Evidence: crates/registry-casework/src/review.rs, claim_review_task, decide_review_task, review_idempotent_response;
+    crates/registry-casework/src/http.rs, if_match_with_minimum. -->
 
 Refresh the staff and Coordinator tokens before inspecting the finished run.
 Use the same commands if an expired token causes a `401` response.
@@ -410,7 +395,7 @@ curl -fsS "$mailpit_url/api/v1/messages" \
 One email reached Amina's address on record. A changed application, a withdrawn `noticeAllowed`,
 or a rejection would each have finished without calling Messaging.
 
-{/* Evidence: products/coordinator/examples/reviewed-notice/workflow.yaml, notice-accepted. */}
+<!-- Evidence: products/coordinator/examples/reviewed-notice/workflow.yaml, notice-accepted. -->
 
 ## Stop the session
 
@@ -445,10 +430,10 @@ docker rm --force --volumes <container-id>
 Docker can still finish an interrupted command, so repeat the first block until it lists nothing.
 Then use a fresh `REVIEWED_NOTICE_SESSION_DIR` for the next start.
 
-{/* Evidence: products/coordinator/examples/reviewed-notice/session.py, signal_supervisor, serve;
-    products/coordinator/scripts/test-real-services.py, cleanup, cleanup_containers. */}
+<!-- Evidence: products/coordinator/examples/reviewed-notice/session.py, signal_supervisor, serve;
+    products/coordinator/scripts/test-real-services.py, cleanup, cleanup_containers. -->
 
-## Next
+## Review the workflow
 
-The [Registry Coordinator overview](../../start/coordinator/) explains the run, its wait, who
-owned each effect, and how an operator recovers a run.
+See the [reviewed notice project](README.md#workflow-decisions) for the routes
+and checks that determine whether the application can produce a notice.

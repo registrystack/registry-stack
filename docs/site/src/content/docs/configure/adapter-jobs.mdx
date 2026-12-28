@@ -13,7 +13,7 @@ standards_referenced: []
 
 The Registry Adapter reads in place by default. Use an ingestion job (`adapter-job`) only when the
 receiver must own a copy of each record, such as registering submissions into Base Registry Engine
-(BReg) or starting a Coordinator workflow. Evidence checks and live consultations stay read paths.
+(BReg). Evidence checks and live consultations stay read paths.
 Delivery is neither approval nor application: the job tracks only what its destination accepted.
 
 ## Ownership and rules
@@ -23,15 +23,15 @@ Six rules govern ingestion jobs:
 1. Read in place by default. Copy only when the receiver must own the record.
 2. One owner per concern: the source owns its data and acts as the retry buffer. The job reads,
    projects, maps for direct BReg, hands off, and tracks position. BReg and review providers own
-   authority, review, and application. Coordinator owns lookups, waits, and human escalation.
+   authority, review, and application.
 3. Products stand alone: the job may hold a BReg client behind off-by-default `direct-breg` or
    Coordinator trigger signing keys, never another product's client.
 4. Identity and progress only, never payloads at rest. The cursor advances only after the page
    settles, and a stopped pass leaves it unchanged.
 5. The bounded pass is the only unit of work. Triggers decide only when a pass starts, hook bodies
    are untrusted, and a queue is a source.
-6. Direct only for one BReg operation with no lookup. Everything needing lookup, branching, or
-   waits goes to Coordinator, and refusals never fall back between destinations.
+6. Use direct delivery only for one BReg operation without a lookup, a branch or a wait.
+   Never switch destinations after a refusal.
 
 {/* Evidence: crates/registry-adapter-core/src/job.rs, AdapterJob, JobDestination. */}
 
@@ -145,7 +145,7 @@ cancels or tombstones.
 
 | Aspect | Direct to BReg (`direct-breg`) | Signed event to Coordinator (`signed-coordinator-event`) |
 | --- | --- | --- |
-| Use when | One BReg immediate Action or Proposal start+submit with no lookup | Needs lookup, branching, waits, human escalation, or non-BReg writes |
+| Destination | One BReg immediate Action or Proposal start and submit with no lookup | An existing signed event trigger |
 | Adapter holds | `registry-breg-client` + BReg credential | One 32 to 64 byte HMAC key per trigger, no product client |
 | Mapping | [Reviewed field mapping](../adapter/#field-mapping) or a job-owned Rhai script | Rhai Transform inside the Coordinator workflow |
 | Retry identity | Command keys from `(job, key, sequence)` | Stable event ID from `(job, key, sequence)` |
@@ -163,9 +163,7 @@ mapped operation. Drift on a `pending` row stops the pass (`adapter.job.breg-rec
 separate start and submit keys from `(job, key, sequence)`. Pending rows older than the job's
 declared `receiptRetentionDays` (BReg default 7 days, after which retries return
 `410 idempotency.expired`) are held for manual reconciliation. Actions declaring target-condition
-keys are refused at bind time (`adapter.job.breg-action-guarded`): route updates and lookups to
-Coordinator instead (BReg's `lookup.unresolved` does not distinguish missing from duplicate or
-hidden records).
+keys are refused at bind time (`adapter.job.breg-action-guarded`). BReg uses `lookup.unresolved` for missing, duplicate and hidden records alike.
 
 For a generated mapping that uses tables, child lists or joins, add both
 `destination.mapping.model` and `destination.mapping.schema`.

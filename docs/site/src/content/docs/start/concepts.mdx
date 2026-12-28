@@ -40,12 +40,11 @@ A signed assertion states what a source held at one moment.
 The relying party decides whether that fact satisfies its rule.
 A [ReviewResult](../../reference/glossary/#review-result) records what reviewers decided, while the calling system decides what happens next.
 
-Registry Adapter's optional payment host and Registry Coordinator's payment operations coordinate collections and disbursements against BReg records, yet no product moves money.
-Neither grants callers authority to assert financial facts.
+Registry Adapter's optional payment host coordinates collections and disbursements against BReg records.
+It neither moves money nor grants callers authority to assert financial facts.
 
 {/* Evidence: AGENTS.md, "Registry Stack Agent Guidance"; products/casework/README.md;
-    products/adapter/README.md;
-    crates/registry-coordinator/src/operations.rs, RequestCollection, RequestDisbursement. */}
+    products/adapter/README.md. */}
 
 ## How products compose
 

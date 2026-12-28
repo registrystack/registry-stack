@@ -278,7 +278,7 @@ A verifier still holding only the current set answers `400 call-context.invalid`
 3. Mount the combined set and restart every instance of each product that sets `authentication.callContext`:
    - [Base Registry Engine (BReg)](../../operate/breg/#verify-session-call-contexts)
    - [Registry Casework](../../reference/casework-configuration/#signed-call-context)
-   - [Registry Coordinator](../../reference/coordinator-configuration/#acting-for-a-party)
+   - Registry Coordinator in existing deployments
    - [Document Store](../../operate/documents/#verify-session-call-contexts), including the mandate register behind it
    - [Evidence](../../operate/evidence-audit/#caller-authentication)
    - [Registry Messaging](../../reference/messaging-configuration/#verify-session-calls)
@@ -587,9 +587,7 @@ What works under the hold depends on the product:
 - Base Registry Engine (BReg): no function workaround is needed for a person's own Records.
   An externally signed-in person reaches BReg directly without scopes through the client-bound people profile (`requiredScopes: unrestricted`, `requesterClients`, and a `sub` row boundary).
   BReg enforces per-person row boundaries on the person's exchanged token.
-- Registry Coordinator: calling through a page function with an `asService` role is the normal path under every sign-in kind, both native and external.
-  Coordinator admits only a client's own service identity to start a run, never a person's token or a delegated `act` token.
-  Session charges `functions.serviceCallsPerPerson` once when a signed-in page call first uses a service role (on its first `asService` swap), not on page calls that make no service swap.
+- Session charges `functions.serviceCallsPerPerson` once when a signed-in page call first uses a service role (on its first `asService` swap), not on page calls that make no service swap.
 - Registry Casework: every Casework access profile requires at least one scope, so an externally signed-in person cannot reach Casework directly under the hold.
   When a page calls a function with an `asService` role, Casework sees only the function's service identity and does not enforce per-person ownership for the caller.
   That service role can reach every person's records permitted by its Casework access profile.
@@ -624,7 +622,6 @@ In each case, the owner accepts the retained limit that per-person separation li
     crates/registry-session/src/pass/service_rate.rs charge_service_call;
     crates/registry-platform-config/src/service_compiler.rs ProductKind;
     crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
-    crates/registry-coordinator/src/access.rs authenticate;
     crates/registry-casework-core/src/config.rs required_scopes;
     crates/registry-documents-core/src/project.rs AccessProfile;
     crates/registry-evidence-oid4vp/src/config.rs TokenIssuerConfig. */}

@@ -25,6 +25,15 @@ test('refuses unknown tables, sources, dynamic attributes and unsupported attrib
   }
 });
 
+test('the Flow tutorial exposes real check commands to Markdown readers', () => {
+  const body = readFileSync(new URL('../src/content/docs/start/flow.mdx', import.meta.url), 'utf8');
+  const rendered = expandReferenceTables(body, undefined, 'start/flow');
+  assert.match(rendered, /\| .+ \| `flow check <project>` \|/);
+  assert.doesNotMatch(rendered, /ConfigurationFormatChecks/);
+  assert.throws(() => expandReferenceTables('<ConfigurationFormatChecks product="breg" />', undefined, 'start/flow'),
+    /Invalid configuration format product/);
+});
+
 test('keeps fenced examples and unrelated MDX unchanged', () => {
   const body = '```mdx\n<ApiReferenceTable id="missing" />\n```\n<Other id="routes" />';
   assert.equal(expandReferenceTables(body, sources), body);

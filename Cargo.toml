@@ -188,6 +188,7 @@ registry-evidence-verifier = { path = "crates/registry-evidence-verifier", versi
 registry-evidencectl = { path = "crates/registry-evidencectl", version = "0.63.0" }
 registry-flow-core = { path = "crates/registry-flow-core", version = "0.63.0" }
 registry-flow-delivery = { path = "crates/registry-flow-delivery", version = "0.63.0" }
+registry-flowctl = { path = "crates/registry-flowctl", version = "0.63.0" }
 registry-linkml = { path = "crates/registry-linkml", version = "0.63.0" }
 registry-manifest-core = { path = "crates/registry-manifest-core", version = "0.63.0" }
 registry-manifest-cli = { path = "crates/registry-manifest-cli", version = "0.63.0" }

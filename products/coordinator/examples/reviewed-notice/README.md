@@ -23,7 +23,7 @@ Rust input helper. `--messaging-image` accepts an exact published
 with Docker host networking and only the owned fixture directory mounted.
 Use the source archive, native tools, unified wheel, and Messaging image from
 one release. Follow the
-[tutorial](https://docs.registrystack.org/dev/tutorials/review-an-application-and-send-a-notice/)
+[release verification guide](verify-release.md)
 to choose a compatible release, verify the assets, restart Coordinator, and clean up.
 The Python projection uses
 pinned RFC 8785 canonicalization over the same three reviewed fields; refusal

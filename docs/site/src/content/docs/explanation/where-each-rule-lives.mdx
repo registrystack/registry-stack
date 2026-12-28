@@ -13,12 +13,9 @@ standards_referenced: []
 
 Each kind of logic in a Registry Stack service belongs to one owning product with its own notation and limits (even where several products embed Rhai, each sets distinct inputs, helpers, and bounds). Base Registry Engine (BReg) owns rules that must hold whenever a record changes, while other products own processes around records.
 
-Two products publish machine-readable operation catalogues: Registry Coordinator's operation catalogue and Registry Adapter's effective contract. Other products expose JSON Schemas and `<product>ctl explain`.
+Registry Adapter publishes a machine-readable [effective contract](../../reference/adapter-effective-contract/).
 
-{/* Evidence: products/coordinator/generated/operations/catalog.json;
-    products/coordinator/generated/operations/README.md;
-    crates/registry-adapter-engine/src/effective_contract.rs EffectiveContract;
-    crates/registry-coordinator/src/external_http.rs. */}
+{/* Evidence: crates/registry-adapter-engine/src/effective_contract.rs EffectiveContract. */}
 
 ## Where each kind of logic goes
 
@@ -27,32 +24,41 @@ Two products publish machine-readable operation catalogues: Registry Coordinator
 | Field validation and patterns | BReg Record type fields (type, bounds, vocabulary, required, PostgreSQL regex `pattern`, plus Action input `pattern`) | Field declaration in `registry.yaml` | `registry-project.schema.json`, `bregctl explain model` (`pattern` is enforced in DB and omitted from generated JSON Schema/OpenAPI) |
 | Preconditions on current data | BReg Action `commitGuards` (`targets` and `evidence`), checked at commit | Guard entries on the Action | `bregctl explain actions` for `targets` only; `commitEvidence` in the package file `inventories/actions.json` for `evidence` |
 | Derived values | BReg generated identifiers (`generate`) and live derived fields (reviewed SQL read-only views) | `generate` or Record type `derived` block | `registry-project.schema.json` |
-| Time-varying rates and thresholds | BReg `temporal` Record type with `temporal-non-overlap` (workflows read via `breg.read-in-force/v1` and pass values as Action inputs) | Record type and changing Action | `registry-project.schema.json`, `generated/operations/catalog.json` |
+| Time-varying rates and thresholds | BReg `temporal` Record type with `temporal-non-overlap` | Record type and changing Action | `registry-project.schema.json` |
 | Action calculation and branching | BReg Action `plan`: `fixed` or `scripted` (Rhai) | Typed `inputs`, `writes`, refusal codes, ABI `registry.action-plan/v1` | `bregctl generate actions` (`action-contracts/v1`) |
 | Record timers | BReg Record type `timers` enabled by `timerGrants` (invoking non-public immediate Actions) | Timer declaration on Record type | `registry-project.schema.json` (no portable Action contract) |
 | Events and webhooks | BReg `hooks` (post-commit, `url` or local `rhai` with ABI `registry.hook-handler/v1`) | `trigger`, `projection`, optional `when` | `bregctl explain events`, `generated/event-schemas/` |
 | Review then apply | BReg Proposal Action (`execution.mode: proposal`) + Casework review | Action `review` and `application` blocks | `bregctl generate actions` |
-| Multi-step or cross-product process | Registry Coordinator `workflow.yaml` (`call`, `choose`, `wait-until`, `wait-for`, `finish`, pure Rhai Transforms) | Typed workflow input and named finishes | `generated/operations/catalog.json`, Coordinator project schema |
-| Calls to external systems | Adapter pack routes (Camel YAML + Rhai mapping) served as a facade, or Coordinator `external.get/v1` / `external.command/v1` (idempotent POST) | Profile operations / connection `commandPath` | Adapter effective contract / [Coordinator catalogue](https://github.com/registrystack/registry-stack/blob/main/products/coordinator/generated/operations/README.md) |
+| Calls to external systems | Adapter pack routes (Camel YAML and Rhai mapping) served as a facade | Profile operations | Adapter effective contract |
 | Minimum-disclosure questions | Registry Evidence `AssertionDefinition`, Source (Adapter pack route), and Derivation | Requirement URI, purpose, subject selectors | `generated/evidence-definitions-v1.schema.json`, OpenAPI |
 | Documents and certificates | Registry Render (Typst PDF) and Registry Document Store (verified custody and grants) | Template bundle / document policy and grants | `render/schemas/project.schema.json`, Document Store project and event schemas |
 | Human review steps | Registry Casework `ReviewPolicy` (stages, queues, outcomes, clocks) | `casework.yaml` | `generated/project/project.schema.json`, `caseworkctl explain` |
 | Notifications | Registry Messaging versioned templates (with JSON Schema), providers, sender profiles | Template input schema | `generated/authoring/template.schema.json`, `messagingctl generate templates` |
 | Appointments | Registry Scheduling policy (offerings, holds, bookings, observer hooks) | `scheduling.yaml` | `generated/project/project.schema.json`, `schedulingctl explain` |
 
+<DocsetProduct product="registry-flow">
+
+For a procedure in one office, [build Registry Flow from source](../../start/flow/).
+Keep the steps in a BPMN process and the rules it uses in DMN decision tables.
+Use `flow inspect` to see which fields each step sends to a service.
+
+{/* Evidence: products/flow/examples/permit/flow.yaml and crates/registry-flowctl/tests/cli.rs inspect_exposes_checked_sources_by_consuming_port. */}
+
+</DocsetProduct>
+
 A [service function](../../reference/glossary/#service-function) can compose product APIs within one request while each product checks authority independently.
 
 {/* Evidence: crates/registry-breg/tests/native_patterns.rs; crates/registry-breg/src/immediate_actions.rs;
     crates/registry-breg/src/artifacts.rs inspect_action;
     crates/registry-breg/src/generated_identifiers.rs; crates/registry-breg/src/derived_sql.rs;
-    crates/registry-breg/src/postgres/history_read.rs; crates/registry-coordinator/src/read_in_force.rs;
+    crates/registry-breg/src/postgres/history_read.rs;
     crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs;
     crates/registry-breg/src/contract.rs TimerSource, ACTION_PLAN_ABI_V1;
     crates/registry-breg/src/hooks.rs; crates/registry-breg/src/proposal_hooks.rs;
     crates/registry-breg/src/api/proposals.rs;
     products/breg/generated/authoring/registry-project.schema.json;
     products/breg/generated/event-schemas/proposal-lifecycle.schema.json;
-    crates/registry-coordinator/src/definition.rs; products/adapter/README.md;
+    products/adapter/README.md;
     products/evidence/README.md; products/render/README.md; products/documents/README.md;
     products/casework/README.md; products/messaging/README.md; products/scheduling/README.md. */}
 
@@ -61,7 +67,7 @@ A [service function](../../reference/glossary/#service-function) can compose pro
 ## Limits on Action logic and external calls
 
 - [Action logic](../../configure/breg-actions/#action-logic) cannot read stored Records. Rhai scripts can use `today()` for the registry date when you set `project.timezone`. Immediate Actions can also use `evidence::resolve` for declared facts.
-- **External logic**: Registry Stack has no plugin mechanism for rules in external systems. Expose external systems via Adapter pack routes (facade writes appear as unserved in the effective contract) or call them from Coordinator via `external.get/v1` / `external.command/v1` (providers must deduplicate on `Idempotency-Key` because Coordinator never verifies external effects).
+- **External logic**: Registry Stack has no plugin mechanism for rules in external systems. Expose external systems via Adapter pack routes (facade writes appear as unserved in the effective contract).
 - **Trusted context**: authority comes only from verified tokens, reviewed configuration, and product state, never caller-supplied field names ([Who can act](../../security/#who-can-act)).
 
 {/* Evidence: crates/registry-breg/src/rhai_planner.rs register_action_helpers;
@@ -74,5 +80,4 @@ A [service function](../../reference/glossary/#service-function) can compose pro
 
 - [How a registry works](../configuration-defined-registry/)
 - [Actions and Proposals](../../configure/breg-actions/)
-- [Registry Coordinator overview](../../start/coordinator/)
 - [How the products fit together](../../start/concepts/)

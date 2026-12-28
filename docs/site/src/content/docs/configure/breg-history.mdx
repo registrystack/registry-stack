@@ -47,7 +47,7 @@ Declare an IANA `project.timezone` (for example `Asia/Colombo` or `UTC`) wheneve
 Live temporal routes:
 
 - `:current` returns Records in force now (local date for date intervals, current instant for timestamps) and `:as-of?asOf=...` returns Records in force at `asOf` (`400 query.invalid` on bad format), echoing `asOf` in collection `meta`.
-- Use `limit=2` without `$count` or `$orderby` to distinguish 0, 1, or multiple in-force Records without paging (used by Coordinator's `breg.read-in-force/v1`).
+- Use `limit=2` without `$count` or `$orderby` to distinguish 0, 1, or multiple in-force Records without paging.
 - Missing row-boundary claims return `404 resource.not-found` and empty claim arrays return `401 authentication.refused` (never silent empty lists).
 
 Snapshot query example:
