@@ -46,13 +46,16 @@ class FormalReturn(unittest.TestCase):
         self.assertEqual(journey.notice(selected),
                          "Please correct your filing. Correct the expiry date. 2029-01-31 Confirm the category.")
         self.assertNotIn(selected["reason"], journey.notice(selected))
+        released = {k: selected[k] for k in ("outcome", "publicReason", "result")}
+        released["status"] = selected["type"]
+        journey.check_release(selected, released)
         for change in ("instruction", "example", "code", "private"):
-            altered = copy.deepcopy(selected)
+            altered = copy.deepcopy(released)
             altered["result"]["corrections"][0][change] = "unapproved"
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 journey.check_release(selected, altered)
         with self.assertRaises(AssertionError):
-            journey.check_release(selected, dict(selected, result=None))
+            journey.check_release(selected, dict(released, result=None))
 
     def test_the_checked_return_ends_without_an_action_and_never_publishes_corrections(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,6 +81,41 @@ class FormalReturn(unittest.TestCase):
                              ["register.read", "offices.review"])
             self.assertNotIn("corrections", returned["events"][1]["response"])
             self.assertNotIn("receipt", returned["events"][1]["response"])
+            [send] = read(project / "contracts/providers/messaging.licensing.json")["operations"]["deliver"]
+            self.assertEqual(send["settings"]["selector"], "initiator")
+            self.assertEqual(send["origins"]["reason"]["group"], "returned")
+            self.assertEqual(send["origins"]["reason"]["field"], "publicReason")
+            self.assertEqual(send["origins"]["application"]["field"], "licence")
+            self.assertEqual(send["settings"]["evidence"], "delivered")
+            self.assertEqual(send["recovery"]["settlement"], "by-key")
+
+    def test_return_and_escalation_have_independent_rosters_and_minimal_messaging_grants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            journey.office_policy(root)
+            office = read(root / "casework/casework.yaml")
+            self.assertEqual(office["teams"]["licensing-office"]["serves"], ["licensing"])
+            self.assertEqual(office["teams"]["escalation-office"]["serves"], ["escalation"])
+            self.assertTrue(office["reviewPolicies"][journey.POLICY]["stages"][0]["excludeInitiator"])
+            base = journey.messaging(root, None, None)
+            model = read(base / "messaging.yaml")
+            self.assertEqual(model["accessProfiles"]["case-notices"]["templates"], ["corrections"])
+            self.assertEqual(model["accessProfiles"]["case-notices"]["senderProfiles"], ["counter"])
+            template = base / "templates/corrections/1"
+            self.assertEqual((template / "en/text.j2").read_text(), "{{ instructions }}")
+            self.assertEqual(read(template / "schema.json")["required"], ["instructions"])
+            self.assertFalse(read(template / "schema.json")["additionalProperties"])
+
+    def test_a_replacement_cannot_change_the_retained_request_result_subject_or_digest(self):
+        previous = dict(requestId="request", resultId="result", subject={"version": "2"},
+                        submissionDigest="sha256:" + "1" * 64, status=journey.RETURN,
+                        result={"private": "never include me"})
+        expected = {k: previous[k] for k in ("requestId", "resultId", "subject", "submissionDigest")}
+        self.assertEqual(journey.marker(None), {"version": 1})
+        self.assertEqual(journey.marker(previous), {"version": 1, "previous": expected})
+        for settlement in ("rejected", "answered", "approved", "superseded"):
+            with self.subTest(settlement=settlement), self.assertRaises(AssertionError):
+                journey.marker(dict(previous, status=settlement))
 
     def test_replacement_and_identity_require_exact_owner_evidence(self):
         data = dict(registrationNumber=register.CASES[0][0], currentExpiry=register.CURRENT,

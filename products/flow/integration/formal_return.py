@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Return a real filed licence, deliver Casework's corrections and renew only after approval."""
+
+import argparse
+import json
+import re
+import shutil
+import tempfile
+from contextlib import ExitStack
+from copy import deepcopy
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from uuid import UUID
+
+import psycopg
+
+import delivery
+import delivery_runs
+import group_runs
+import hosted
+import human_runs as office
+import issuance_runs
+import licensing
+import occurrences
+import permit_loss
+import register_loss
+import register_runs as register
+import renewal_sites
+import rich_reviews
+import signed_runs
+from projects import PRODUCTS, closed, read, write
+from receiver import wait_for
+from reviews import staff_queue
+from services import launch
+
+POLICY = "licence_renewal"
+RETURN = "changes-requested"
+REASON = "Please correct your filing."
+NOTICE = dict(sender="counter", template="corrections", version="1", locale="en",
+              selector="initiator", evidence="delivered")
+
+
+def office_policy(root):
+    """Use the Casework formal-return contract on the existing licensing office."""
+    office.licensing_office(root)
+    source = read(PRODUCTS / "casework/fixtures/formal-return/casework.yaml")
+    path = root / "casework/casework.yaml"
+    model = read(path)
+    policy = model["reviewPolicies"][POLICY]
+    model["reviewPolicies"] = {POLICY: policy}
+    model["accessProfiles"]["initiator"] = dict(source["accessProfiles"]["initiator"], principalClaim="sub")
+    model["trustedProducers"]["flow"].update(issuer=signed_runs.ISSUER, trustedInitiatorIssuer=signed_runs.ISSUER,
+                                             initiatorProfile="initiator", reviewPolicies=[POLICY])
+    model["queues"]["escalation"] = source["queues"]["escalation"]
+    model["teams"]["escalation-office"] = dict(model["teams"]["licensing-office"],
+                                                 label="Escalation staff", serves=["escalation"])
+    original = source["reviewPolicies"]["application"]
+    policy["outcomes"]["revise"] = dict(original["outcomes"]["revise"], publicReason="required",
+                                         maximumPublicReasonLength=128)
+    controls = original["displaySchema"]["x-registry-office"]["formalReturn"]
+    controls.update(limit=dict(maximumReturns=2, escalationQueue="escalation"), codes=dict(
+        expiry=dict(input="proposedExpiry", kind="field", instruction="Correct the expiry date.", example="2029-01-31"),
+        category=dict(input="category", kind="field", instruction="Confirm the category.")))
+    policy["displaySchema"] = closed(registrationNumber=office.REGISTRATION, currentExpiry=office.DATE,
+                                     proposedExpiry=office.DATE, category=dict(type="string", enum=["retail", "professional"]))
+    policy["displaySchema"]["x-registry-office"] = dict(procedure="renewal", step="decide", formalReturn=controls)
+    write(path, model)
+    return policy
+
+
+def registry(pin):
+    model = register.licensing_project(pin)
+    licence = model["recordTypes"]["licence"]
+    pointer = "replaces-revision"
+    licence["fields"].append(register._field(pointer, "int64", api="replacesRevision", required=False))
+    licence["hooks"][0]["projection"] = [pointer]
+    actions = model["actions"]
+    amend = deepcopy(actions["file_renewal"])
+    actions["amend_renewal"] = amend
+    amend["inputs"].append(next(f for f in licence["fields"] if f["id"] == "category"))
+    amend["commitGuards"]["targets"][0]["when"]["equals"] = "filed"
+    writes = amend["plan"]["effects"][0]["set"]
+    del writes["first-submitted-at"]
+    writes[pointer] = dict(fromSystem="previous-revision")
+    writes["category"] = dict(fromInput="category")
+    renewal = actions["renew_licence"]
+    renewal["commitGuards"]["approval"]["contextFields"].append("category")
+    next(f for f in renewal["inputs"] if f["id"] == "new-expiry")["apiName"] = "proposedExpiry"
+    profiles = model["accessProfiles"]
+    profiles["licensing_clerk"]["permissions"]["actions"].append(register._grant("amend_renewal", "licence"))
+    [filing] = profiles["licensing_read"]["permissions"]["records"]
+    filing["readableFields"].append(pointer)
+    profiles["licensing_membership"] = dict(register._profile("service", "membership", records=[filing]),
+                                              requesterClients=["licensing-membership"])
+    return model
+
+
+def definitions(root, binaries, origin):
+    owners = root / "owners"
+    office_policy(owners)
+    pin = licensing.policies(owners, binaries)[POLICY]
+    # The grouped launcher provisions the independent Casework reader. Stage
+    # only the native projects and the register's ordinary empty-list check.
+    register.licensing(owners, origin, {"products": {}, "roles": {}},
+                       {"audiences": {}, "people": {}}, pin["digest"])
+    write(owners / "breg/registry.yaml", registry(pin["digest"]))
+    return pin
+
+
+def changes(rules, names):
+    assert names and len(set(names)) == len(names)
+    items = []
+    for code in names:
+        rule = rules["codes"][code]
+        item = dict(code=code, instruction=rule["instruction"])
+        if "example" in rule:
+            item["example"] = rule["example"]
+        items.append(item)
+    return dict(type=RETURN, outcome="revise", reason=delivery.PRIVATE, publicReason=REASON,
+                result=dict(version=1, corrections=items))
+
+
+def notice(decision):
+    words = [decision["publicReason"]]
+    for item in decision["result"]["corrections"]:
+        words.append(item["instruction"])
+        if "example" in item:
+            words.append(item["example"])
+    return " ".join(words)
+
+
+def marker(previous):
+    binding = dict(version=1)
+    if previous:
+        assert previous["status"] == RETURN
+        binding["previous"] = {k: previous[k] for k in ("requestId", "resultId", "subject", "submissionDigest")}
+    return binding
+
+
+def check_release(decision, result):
+    assert result["status"] == decision["type"] == RETURN and result["outcome"] == decision["outcome"]
+    assert result["publicReason"] == decision["publicReason"] and result.get("result") == decision["result"]
+    delivery.reject_leaks(result, decision["reason"], "submitterSubject", "replacesRevision")
+
+
+def identity(row, revision, previous=None):
+    """Reconstruct the owner subject from its selected facts and the actual filing revision."""
+    assert row["revisionId"] == str(revision)
+    data = row["domainData"]
+    assert "replacesRevision" in data
+    assert data["replacesRevision"] == (int(previous["subject"]["version"]) if previous else None)
+    facts = {k: data[k] for k in register.FILED}
+    digest = group_runs.digest_of(dict(facts, recordId=row["recordId"], revision=revision))
+    subject = dict(source="licensing", type="licence", id=row["recordId"], version=str(revision), digest=digest)
+    applicant = dict(issuer=data["submitterIssuer"], principalClaim=data["submitterClaim"],
+                     subject=data["submitterSubject"])
+    assert applicant == dict(issuer=signed_runs.ISSUER, principalClaim="sub", subject="licensing-clerk")
+    first = group_runs.work_time(data["firstSubmittedAt"])
+    if previous:
+        assert previous["subject"]["id"] == subject["id"] and previous["subject"]["digest"] != digest
+        assert previous["initiator"] == applicant and previous["firstSubmittedAt"] == first
+    return dict(subject=subject, initiator=applicant, firstSubmittedAt=first)
+
+
+def messaging(root, _binaries, _scenario):
+    """Provision one approved SMS template on the existing disposable Messaging owner."""
+    source = root / "service"
+    starter = PRODUCTS / "messaging/examples/starter"
+    model = read(starter / "messaging.yaml")
+    model["providers"].pop("mail-relay")
+    model["senderProfiles"] = dict(counter=model["senderProfiles"]["reminders-sms"])
+    model["templates"] = [dict(id="corrections", version="1")]
+    model["accessProfiles"]["case-notices"].update(senderProfiles=["counter"], templates=["corrections"])
+    shutil.copytree(starter / "providers", source / "providers")
+    template = source / "templates/corrections/1"
+    shutil.copytree(starter / "templates/appointment-reminder-sms/1", template)
+    write(template / "schema.json", closed(instructions=dict(type="string", minLength=1, maxLength=256)))
+    write(template / "sample.json", dict(instructions=REASON))
+    (template / "en/text.j2").write_text("{{ instructions }}")
+    write(source / "messaging.yaml", model)
+    dev = read(starter / "dev.yaml")
+    dev["people"]["messaging-case-system"] = dev["people"].pop("case-system")
+    journeys = read(starter / "dev-journeys.yaml")
+    journeys["journeys"] = journeys["journeys"][:1]  # The starter's read-only availability probe.
+    write(source / "dev-journeys.yaml", journeys)
+    write(source / "service.yaml", read(starter / "service.yaml"))
+    write(source / "dev.yaml", dev)
+    return source
+
+
+def sources(root, owners=None, flow=None):
+    """Reuse the checked renewal, author the return, then add a separate notification contract."""
+    project = occurrences.sources(root, conditional=True)
+    mappings = root / "mappings/renewal"
+    casework, breg = (read(mappings / name) for name in ("casework.json", "breg.json"))
+    [review] = casework["operations"]["review"]
+    review["inputs"].update(newExpiry="proposedExpiry", category="category")
+    origins = review["contract"]["origins"]
+    origins["category"] = dict(origins["currentExpiry"], field="category")
+    outputs = review["contract"]["outputs"]
+    outputs["status"]["codes"].append(RETURN)
+    outputs["outcome"]["codes"].append("revise")
+    for field in ("outcome", "completedAt"):
+        outputs[field]["on"].append(RETURN)
+    reason = dict(type="string", maximumLength=128, basis="confirmed")
+    outputs["publicReason"] = dict(reason, on=[RETURN])
+    [action] = breg["operations"]["action"]
+    action["inputs"]["newExpiry"] = "proposedExpiry"
+    approval = action["contract"]["origins"]["approval"]
+    approval["inputs"] = origins
+    write(mappings / "casework.json", casework)
+    write(mappings / "breg.json", breg)
+    path = project / "processes/service.bpmn"
+    graph = path.read_text().replace('id="review"', 'id="decide"').replace('Ref="review"', 'Ref="decide"')
+    graph = graph.replace("review.status", "decide.status").replace("review.receipt", "decide.receipt")
+    graph = graph.replace('<flow:input name="registrationNumber"',
+                          '<flow:input name="category" from="read.category"/>\n          <flow:input name="registrationNumber"')
+    graph = graph.replace("</process>", '''<endEvent id="changes-requested"/>
+    <sequenceFlow id="return_filing" sourceRef="review_route" targetRef="changes-requested">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">decide.status = "changes-requested"</conditionExpression>
+    </sequenceFlow>
+  </process>''')
+    path.write_text(graph)
+    for path in (project / "examples").glob("*.json"):
+        example = read(path)
+        example["events"][1]["step"] = "decide"
+        call = example["expect"]["calls"][1]
+        call["step"] = "decide"
+        call["values"]["category"] = example["events"][0]["response"]["category"]
+        write(path, example)
+    if owners:
+        project = licensing.authored(root, project, owners, flow)
+    returned = dict(approval, group="returned", field="publicReason")
+    notification = delivery_runs.capability("send-message", NOTICE,
+        dict(application=dict(delivery_runs.REF, basis="confirmed"), reason=reason),
+        dict(message=delivery_runs.REF), delivery_runs.DELIVERY_STATUSES,
+        dict(application=action["contract"]["origins"]["licence"], reason=returned))
+    notification.update(purpose="correction", recipient="initiator")
+    notification["recovery"]["settlement"] = "by-key"
+    provider = delivery_runs.provider("messaging.licensing", operations=dict(deliver=[notification]))
+    provider["apiVersion"] = provider["apiVersion"].replace("/v1alpha1", "/v1alpha2")
+    del provider["capabilityVersion"]
+    write(project / "contracts/providers/messaging.licensing.json", provider)
+    manifest = read(project / "flow.yaml")
+    manifest["connections"]["outbox"] = provider["provider"]
+    manifest["processes"]["renewal"]["asService"]["products"].append("outbox")
+    write(project / "flow.yaml", manifest)
+    graph = graph.replace('targetRef="changes-requested"', 'targetRef="notify"')
+    settings = " ".join(f'{key}="{value}"' for key, value in NOTICE.items())
+    notice_task = f'''<serviceTask id="notify">
+      <extensionElements>
+        <flow:call ref="outbox.deliver" {settings}>
+          <flow:input name="application" from="read.licence"/>
+          <flow:input name="reason" from="decide.publicReason"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="delivery" gatewayDirection="Diverging"/>
+    <sequenceFlow id="reported" sourceRef="notify" targetRef="delivery"/>'''
+    rejected = read(project / "examples/declined.json")
+    for status in delivery_runs.DELIVERY_STATUSES:
+        end = RETURN if status == "delivered" else "notice_" + status
+        if end != RETURN:
+            notice_task += f'\n    <endEvent id="{end}"/>'
+        notice_task += f'''
+    <sequenceFlow id="receipt_{status}" sourceRef="delivery" targetRef="{end}">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "{status}"</conditionExpression>
+    </sequenceFlow>'''
+        returned_case = deepcopy(rejected)
+        events = returned_case["events"]
+        events[1]["response"].update(status=RETURN, outcome="revise", publicReason=REASON)
+        events.append(dict(step="notify", response=dict(status=status, message="fixture:message")))
+        expected = returned_case["expect"]
+        expected["calls"].append(dict(step="notify", operation="outbox.deliver",
+                                       values=dict(application=returned_case["input"]["recordId"], reason=REASON)))
+        expected["end"] = end
+        write(project / "examples" / (("returned" if end == RETURN else end) + ".json"), returned_case)
+    (project / "processes/service.bpmn").write_text(graph.replace("</process>", notice_task + "\n  </process>"))
+    return project
