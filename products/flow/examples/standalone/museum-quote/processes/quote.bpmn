@@ -1,0 +1,46 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:museum"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="quote" name="Quote a museum visit" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="desk.visit"/></extensionElements>
+    </startEvent>
+    <callActivity id="tickets" name="Classify up to two guests at once" calledElement="ticket">
+      <extensionElements>
+        <flow:items from="start.guests" item="guest" output="results" concurrency="2"/>
+        <flow:input name="age" from="guest.age"/>
+      </extensionElements>
+      <multiInstanceLoopCharacteristics isSequential="false"/>
+    </callActivity>
+    <task id="total" name="Count paid tickets">
+      <extensionElements>
+        <flow:prepare>
+          <flow:input name="rows" from="tickets.results"/>
+          <flow:count name="paid" items="rows" field="outcome" value="paid"/>
+        </flow:prepare>
+      </extensionElements>
+    </task>
+    <businessRuleTask id="fee" name="Look up the group price">
+      <extensionElements>
+        <flow:decision ref="price">
+          <flow:input name="guests" from="tickets.count"/>
+          <flow:input name="paid" from="total.paid"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <exclusiveGateway id="route" default="priced"/>
+    <endEvent id="add_guests"/>
+    <endEvent id="quoted">
+      <extensionElements><flow:output name="price" from="fee.amount"/></extensionElements>
+    </endEvent>
+    <sequenceFlow id="enter" sourceRef="start" targetRef="tickets"/>
+    <sequenceFlow id="collect" sourceRef="tickets" targetRef="total"/>
+    <sequenceFlow id="calculate" sourceRef="total" targetRef="fee"/>
+    <sequenceFlow id="check" sourceRef="fee" targetRef="route"/>
+    <sequenceFlow id="empty" sourceRef="route" targetRef="add_guests">
+      <conditionExpression xsi:type="tFormalExpression">fee.amount = "missing"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="priced" sourceRef="route" targetRef="quoted"/>
+  </process>
+</definitions>

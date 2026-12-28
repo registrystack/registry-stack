@@ -1,0 +1,22 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "quote",
+  "input": {"guests": [{"id": "A", "age": 35}, {"id": "B", "age": 9}, {"id": "C", "age": 13}]},
+  "events": [],
+  "expect": {
+    "route": [
+      "start", "tickets",
+      "tickets[A]/begin", "tickets[A]/band", "tickets[B]/begin", "tickets[A]/choose",
+      "tickets[B]/band", "tickets[A]/paid", "tickets[B]/choose", "tickets[B]/free",
+      "tickets[C]/begin", "tickets[C]/band", "tickets[C]/choose", "tickets[C]/paid",
+      "total", "fee", "route", "quoted"
+    ],
+    "rule": {"fee": "two", "tickets[A]/band": "twelve_or_over", "tickets[B]/band": "under_twelve", "tickets[C]/band": "twelve_or_over"},
+    "values": {"total.paid": 2, "fee.amount": "ten_credits"},
+    "calls": [],
+    "disclosures": {},
+    "end": "quoted",
+    "output": {"price": "ten_credits"}
+  }
+}

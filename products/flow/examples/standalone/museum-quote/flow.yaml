@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: museum_quote, version: "1"}
+connections: {desk: museum.desk}
+processes:
+  quote:
+    file: processes/quote.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+  ticket:
+    file: processes/ticket.bpmn
+    callable:
+      inputs:
+        age: {type: integer, minimum: 0, maximum: 110, basis: confirmed}
+      returns:
+        free: {}
+        paid: {}
+decisions: [decisions/admission.dmn, decisions/price.dmn]

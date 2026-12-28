@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: catalogue_check, version: "1"}
+connections: {books: partner.catalogue}
+processes:
+  pickup:
+    file: processes/pickup.bpmn
+    callers: {machine: {roles: [enquirer]}}
+    asService: {role: catalogue-reader, products: [books]}
+    runDeadlineDays: 3
+  check_title:
+    file: processes/check_title.bpmn
+    callable:
+      inputs:
+        title: {type: code, codes: [atlas, almanac], basis: confirmed}
+      returns:
+        ready: {}
+        loaned: {}
+        missing: {}
+        retry: {}
