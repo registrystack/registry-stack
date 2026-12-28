@@ -898,6 +898,12 @@ class RustGateInventoryTest(unittest.TestCase):
         # A sibling shard can fail before the separate Flow workspace runs.
         self.assertEqual("${{ !cancelled() && contains(matrix.shards, 'flow') }}", step["if"])
         self.assertIs(step.get("continue-on-error", False), False)
+        # The permit test reads the delivered PDF back with pdftotext.
+        commands = step["run"].splitlines()
+        self.assertIn(
+            "bash .github/scripts/install-apt-packages.sh poppler-utils",
+            commands[: commands.index(runner)],
+        )
         # Exercise the runner's database and test selection without starting Docker.
         trace = r"""
             docker() {
