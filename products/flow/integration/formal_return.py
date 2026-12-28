@@ -531,3 +531,190 @@ def decide(held, rules, number, returns):
         result = held.settle(decision)
         assert result["status"] == "approved"
     return decision, result
+
+
+def effects(ledger, run, returned):
+    rows = ledger.execute(
+        "SELECT request->>'operation',operation_key,attempts,phase,disposition,request->'protected',"
+        "acceptance #> '{binding,receipt,accepted}',output,evidence FROM registry_flow.flow_effects "
+        "WHERE run_id=%s", (run,)).fetchall()
+    assert len(rows) == 3
+    assert {row[0] for row in rows} == {
+        "register.read", "offices.review", "outbox.deliver" if returned else "register.action"}
+    assert all((attempts, phase, disposition) == (1, "confirmed", "committed")
+               for _, _, attempts, phase, disposition, *_ in rows)
+    return {op: (key, proof, accepted, output, evidence)
+            for op, key, _, _, _, proof, accepted, output, evidence in rows}
+
+
+def check_registry(owners, before, result, channel, action):
+    record = before["recordId"]
+    assert before["revisionId"] == result["subject"]["version"] and before["domainData"]["status"] == "filed"
+    after = register.inspect_licence(owners, record)
+    with hosted.register_observer(owners) as db:
+        rows = db.execute(
+            "SELECT a.application_id::text,r.target_record_id::text,r.target_record_revision,r.mutation_kind,a.result_count "
+            "FROM registry_internal.registry_immediate_action_results r JOIN "
+            "registry_internal.registry_immediate_action_applications a USING(key_reference, action_id) "
+            "WHERE r.action_id='renew_licence'").fetchall()
+        assert db.execute("SELECT count(*) FROM registry_internal.registry_immediate_action_applications "
+                          "WHERE action_id='renew_licence'").fetchone() == (int(bool(action)),)
+    if result["status"] == RETURN:
+        assert action is None and not rows and channel.key is None and not channel.replies
+        assert after == before
+        print("No renewal request, application, receipt or licence change on return.", flush=True)
+        return
+    assert result["status"] == "approved"
+    key, _, _, _, evidence = action
+    assert key == channel.key and len(channel.replies) == 2
+    status, receipt = channel.replies[0]
+    assert status == 200 and receipt["action"] == "renew_licence" and channel.replies[1] == (status, receipt)
+    assert receipt["applicationId"] == evidence["applicationId"]
+    inputs = channel.command["input"]
+    assert inputs["approvalRequestId"] == result["requestId"] and inputs["approvalResultId"] == result["resultId"]
+    assert inputs["licenceId"] == record and inputs["proposedExpiry"] == before["domainData"]["proposedExpiry"]
+    assert renewal_sites.submission_digest(json.loads(inputs["approvalSubmission"])) == result["submissionDigest"]
+    path = "/v1/actions/renew_licence?accessProfile=licensing_write"
+    assert owners.request("breg", path, "write-worker", method="POST", key=key,
+                          body=dict(lookupReceipt=channel.command))[1] == receipt
+    revision = int(before["revisionId"]) + 1
+    assert rows == [(receipt["applicationId"], record, revision, "patch", 1)]
+    assert after["recordId"] == record and after["revisionId"] == str(revision)
+    assert after["domainData"] == dict(before["domainData"], status="renewed", currentExpiry=inputs["proposedExpiry"],
+                                      approvalRequestId=result["requestId"], approvalResultId=result["resultId"])
+    print("BReg confirmed one guarded patch of the original licence at revision", revision, flush=True)
+
+
+def check_office(owners, record, work, requester, results):
+    """Match the retained owner case, decisions and exact predecessor proofs in the isolated office."""
+    name = read(owners.source.parent / "casework/runtime.yaml")["identity"]["databaseId"]
+    assert re.fullmatch(r"group-[0-9a-f]{12}", name)
+    case = group_runs.digest_of(["registry.review.return.v1", "licensing", "licence", record, POLICY])
+    with psycopg.connect(owners.env["RSTACK_DEV_DATABASE_URL"], dbname="cw_" + name[6:],
+                         sslmode="verify-full", sslrootcert=owners.env["RSTACK_DEV_DATABASE_CA"],
+                         options="-c default_transaction_read_only=on") as db:
+        assert db.pgconn.ssl_in_use and db.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        assert db.execute("SELECT (SELECT count(*) FROM casework_review_requests), "
+                          "(SELECT count(*) FROM casework_review_tasks), (SELECT count(*) FROM casework_review_decisions), "
+                          "(SELECT count(*) FROM casework_review_results)").fetchone() == (len(results),) * 4
+        slots = db.execute("SELECT return_case,return_round FROM casework_review_work_keys ORDER BY return_round")
+        assert slots.fetchall() == [(case, i + 1) for i in range(len(results))]
+        rows = db.execute(
+            "SELECT r.request_id::text,r.work_id::text,r.requester_reference,r.work_round,r.return_replaces,"
+            "r.lifecycle,t.queue_id,t.state,d.actor_issuer,d.actor_subject,d.profile_id,s.result_id::text,s.status "
+            "FROM casework_review_requests r JOIN casework_review_tasks t USING(request_id) "
+            "JOIN casework_review_decisions d USING(request_id) JOIN casework_review_results s USING(request_id) "
+            "WHERE r.subject_id=%s ORDER BY r.work_round", (record,)).fetchall()
+        successors = db.execute(
+            "SELECT previous_request_id::text,previous_result_id::text,previous_digest,request_id::text "
+            "FROM casework_review_successors").fetchall()
+    assert rows == [(r["requestId"], work, requester, n, n if n > 1 else None, r["status"], queue, "decided",
+                     signed_runs.ISSUER, staff, "licensing_reviewer", r["resultId"], r["status"])
+                    for n, (r, queue, staff) in enumerate(results, 1)]
+    assert set(successors) == {(prev["requestId"], prev["resultId"], prev["submissionDigest"], new["requestId"])
+                               for (prev, *_), (new, *_) in zip(results, results[1:])}
+    print("Casework confirmed one case and work ID,", len(results), "decisions,", len(successors),
+          "verified replacements.", flush=True)
+
+
+def verify_notice(sms, delivered, decision, output):
+    assert output["status"] == "delivered"
+    receipt = delivery.message(sms, output["message"])
+    assert receipt["status"] == receipt["report"] == "delivered" and receipt["dispatch"] == "submitted"
+    delivered.append(notice(decision))
+    print("Messaging delivered", len(decision["result"]["corrections"]), "approved corrections together.", flush=True)
+
+
+def exercise(args):
+    returns = 2 if args.scenario == "exhausted" else 1
+    rounds = 1 if args.scenario == "first" else returns + 1
+    channel = renewal_sites.Renewal(lose=True)
+    loss = renewal_sites.LostVisit()
+    with tempfile.TemporaryDirectory(prefix="flow-return-") as private, ExitStack() as stack:
+        root = Path(private)
+        owners, sms, host, pin, rules, record = prepare(args, root, stack, channel, loss)
+        ledger = stack.enter_context(psycopg.connect(
+            host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
+            autocommit=True, options="-c default_transaction_read_only=on"))
+        assert ledger.pgconn.ssl_in_use and ledger.execute("SHOW transaction_read_only").fetchone() == ("on",)
+        running = stack.enter_context(ExitStack())
+
+        def start():
+            running.enter_context(hosted.serving(host.command, host.env, host.origin))
+
+        start()
+        runs, results, delivered = set(), [], []
+        filed = work = requester = None
+        delivery.assert_inbox(delivery.inbox(sms), [])
+        for number in range(1, rounds + 1):
+            lost = loss if number == 2 else None
+            if lost:
+                lost.armed = True
+                lost.release.set()
+            filed, display = submit(owners, record, number + 1, filed)
+            event, reference, revision = hosted.committed_record(owners, host.hook["eventType"], number - 1)
+            assert revision == number + 1
+            [admission] = wait_for(lambda: [r for r in host.lookup(reference) if r["run"] not in runs], 90)
+            run = admission["run"]
+            runs.add(run)
+            if lost:
+                recover_acceptance(lost, ledger, run, running.close, start)
+            before = register.inspect_licence(owners, record)
+            limit = rules["limit"]
+            queue = limit["escalationQueue"] if number > limit["maximumReturns"] else "licensing"
+            person = "relief" if number % 2 == 0 else "staff"
+            held = claim(owners, host, ledger, admission, queue, person, pin, filed, display, lost)
+            assert held.accepted["requestId"] not in {r["requestId"] for r, *_ in results}
+            decision, result = decide(held, rules, number, returns)
+            returned = result["status"] == RETURN
+            if not returned:
+                renewal_sites.recover_receipt(channel, ledger, host, admission, running.close, start)
+            final = host.completed(admission, RETURN if returned else "done", None)
+            assert host.output(final) == {}
+            check_private(final, decision)
+            hosted.check_delivery(owners)
+            rows = effects(ledger, run, returned)
+            key, proof, accepted, output, evidence = rows["offices.review"]
+            assert key == loss.keys[number - 1] and loss.keys.count(key) == 1
+            assert accepted == held.accepted and evidence["result"] == result
+            producer = proof["producer"]
+            assert (producer["eventId"], producer["source"], producer["reference"], producer["revision"]) == (
+                event, host.hook["source"], reference, revision)
+            assert producer["objectType"] == "licence" and "actionId" not in producer
+            assert producer["predecessor"] == ("firstSubmission" if number == 1 else {"revision": revision - 1})
+            if number == 1:
+                work, requester = proof["workId"], key
+            previous = results[-1][0] if results else None
+            check_submission(evidence["request"], proof, result, filed, display, number, previous, work, requester)
+            check_projection(output, result)
+            results.append((result, queue, person))
+            check_office(owners, record, work, requester, results)
+            check_registry(owners, before, result, channel, rows.get("register.action"))
+            if returned:
+                verify_notice(sms, delivered, decision, rows["outbox.deliver"][3])
+            delivery.assert_inbox(delivery.inbox(sms), delivered)
+            assert {r["run"] for r in host.lookup(reference)} == runs
+            for retained, *_ in results:
+                route = "/v1/review-requests/" + retained["requestId"] + "/result"
+                assert owners.request("casework", route, office.WORKER)[1] == retained
+        assert len(delivered) == returns and len(runs) == len(loss.keys) == rounds
+        assert len(loss.lookups) == int(rounds > 1)
+    print("Formal return", args.scenario, "passed with", rounds, "reviews and", returns,
+          "recipient deliveries. Disposable owners stopped.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin-dir", required=True, type=Path)
+    parser.add_argument("--postgres-bin-dir", required=True, type=Path)
+    parser.add_argument("--flow-bin-dir", type=Path)
+    parser.add_argument("--expected-digest")
+    parser.add_argument("--scenario", choices=["first", "successor", "exhausted"], default="exhausted")
+    args = parser.parse_args()
+    args.flow_bin_dir = (args.flow_bin_dir or args.bin_dir).resolve()
+    args.bin_dir, args.postgres_bin_dir = args.bin_dir.resolve(), args.postgres_bin_dir.resolve()
+    exercise(args)
+
+
+if __name__ == "__main__":
+    main()
