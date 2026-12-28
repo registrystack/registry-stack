@@ -7348,6 +7348,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "action.evidence-failed",
             "action.guard-failed",
             "action.handler-failed",
+            "action.receipt-absent",
             "action.refused",
             "attachment.content-type",
             "attachment.digest-mismatch",
