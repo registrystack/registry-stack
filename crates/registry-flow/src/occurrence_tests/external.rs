@@ -5,6 +5,7 @@ use super::*;
 #[derive(Default)]
 struct Partner {
     attempts: std::sync::Mutex<BTreeMap<uuid::Uuid, Vec<String>>>,
+    started: tokio::sync::Notify,
 }
 
 #[async_trait]
@@ -21,11 +22,17 @@ impl Owner for Partner {
         assert_eq!(mode, Mode::Dispatch);
         assert!(acceptance.is_none());
         assert_eq!(request.operation, "directory.hours");
-        let mut calls = self.attempts.lock().unwrap();
-        let same = calls.entry(request.run).or_default();
-        let digest = digest(&json!(request)).unwrap();
-        assert!(same.iter().all(|previous| previous == &digest));
-        same.push(digest);
+        {
+            let mut calls = self.attempts.lock().unwrap();
+            let same = calls.entry(request.run).or_default();
+            let digest = digest(&json!(request)).unwrap();
+            assert!(same.iter().all(|previous| previous == &digest));
+            same.push(digest);
+        }
+        if request.call["values"]["period"] == "pm" {
+            self.started.notify_one();
+            return std::future::pending().await;
+        }
         match request.call["values"]["district"].as_str().unwrap() {
             "east" => Observation::Unknown,
             "north" => Observation::Denied,
@@ -191,4 +198,60 @@ async fn read_failure_route_requires_exact_budget_and_transient_unavailability()
             json!({"possibleDisclosure":true,"attempts":2})
         );
     }
+
+    // Lose the worker after each durable dispatch, before any observation.
+    // Replaying the same ticket must never look up a receipt for a plain read.
+    let run = flow
+        .admit(
+            &who,
+            "opening",
+            "interrupted",
+            json!({"district":"east","period":"pm"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    assert!(matches!(step(&flow, run, 1, false).await, Turn::Continue));
+    for (attempt, ticket) in [(1_i16, 2), (2, 4)] {
+        tokio::select! {
+            _ = owner.started.notified() => {}
+            _ = step(&flow, run, ticket, false) => panic!("expected a pending read"),
+        }
+        // Advance only the outstanding lease and its scheduled wake.
+        let n = ledger
+            .execute(
+                "UPDATE flow_effects SET leased_until=now(),next_check=now()
+             WHERE run_id=$1 AND phase='reserved' AND attempts=$2 AND leased_until IS NOT NULL",
+                &[&run, &attempt],
+            )
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(matches!(
+            step(&flow, run, ticket, false).await,
+            Turn::Continue
+        ));
+        assert_eq!(owner.attempts.lock().unwrap()[&run].len(), attempt as usize);
+        let Turn::Wait(ms) = step(&flow, run, ticket + 1, false).await else {
+            panic!("expected the retry delay or absolute deadline")
+        };
+        if attempt == 1 {
+            assert!((1..=1000).contains(&ms));
+            tokio::time::sleep(std::time::Duration::from_millis(ms + 10)).await;
+        }
+    }
+    let status = flow.status(&who, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("attempt-budget"));
+    assert!(status.outcome.is_none());
+    let row = ledger
+        .query_one(
+            "SELECT attempts, next_check IS NULL AND leased_until IS NULL
+             AND disposition IS NULL AND evidence IS NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i16>(0), 2);
+    assert!(row.get::<_, bool>(1));
 }
