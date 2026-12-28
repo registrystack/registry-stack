@@ -1313,8 +1313,11 @@ it does not try to model the rest of Envoy.
   them, so a shared connection manager written once with an anchor must be written
   out in full). Every field is written in snake_case: Envoy also reads a field by
   its lowerCamelCase name, and the check refuses any key with an upper-case letter
-  outside metadata, a JSON body format, runtime values and the names under
-  `typed_per_filter_config`. Booleans are `true` or `false`: a plain `y`, `n`,
+  outside plain data (`filter_metadata`, node metadata, a JSON format, static
+  runtime values) and the names under `typed_per_filter_config`,
+  `typed_extension_protocol_options` and `typed_filter_metadata`. A member is
+  plain data by its place, not by its name alone: a filter or a map entry with one
+  of these names is read as configuration. Booleans are `true` or `false`: a plain `y`, `n`,
   `yes`, `no`, `on` or `off` is a boolean to Envoy and is refused. Enum values are
   read in any case, as Envoy reads them.
 - **Static only.** Listeners, routes, virtual hosts and filters are written inline.
