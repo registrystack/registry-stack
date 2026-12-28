@@ -10,7 +10,6 @@ use registry_flow_core::{load, load_sources, Project};
 use registry_platform_config::sha256_uri;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_testing::ReservedPort;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -155,7 +154,7 @@ async fn exercise(root: &Path, project: Project, db: &str, digest: &str, name: &
         "--operator",
         "clerk",
     ]);
-    let client = Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))
         .build()

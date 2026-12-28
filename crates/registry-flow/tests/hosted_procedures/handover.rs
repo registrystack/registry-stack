@@ -97,7 +97,7 @@ impl Drop for Server {
 
 async fn serve(mut cmd: Command, base: &str) -> Server {
     let mut server = Server(cmd.stdout(Stdio::null()).spawn().unwrap());
-    let client = Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))
         .build()

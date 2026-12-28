@@ -63,11 +63,13 @@ fn incompatible_project(_private_diagnostics: Vec<core::Diagnostic>) -> Error {
     Error::Incompatible
 }
 
-pub(crate) fn incompatible_projection(_private_diagnostic: core::Diagnostic) -> Error {
+pub(crate) fn incompatible_projection(private_diagnostic: core::Diagnostic) -> Error {
+    drop(private_diagnostic);
     Error::Incompatible
 }
 
-pub(crate) fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
+pub(crate) fn invalid_projection(private_diagnostic: core::Diagnostic) -> Error {
+    drop(private_diagnostic);
     Error::Invalid
 }
 
