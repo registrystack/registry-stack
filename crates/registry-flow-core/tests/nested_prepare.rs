@@ -500,3 +500,76 @@ fn no_fallback_when_paths_are_missing_duplicated_or_substituted_on_restart() {
     }
     refuse(json!(waiting), 2000, "swap");
 }
+
+#[test]
+fn flatten_inside_a_keyed_parent_call_keeps_the_entire_prefix() {
+    let mut files = keyed_project();
+    let mut provider: Value = serde_json::from_slice(&files[PROVIDER]).unwrap();
+    let row =
+        &mut provider["requests"]["inspect"]["fields"]["buildings"]["items"]["exits"]["items"];
+    row["doors"] = json!({
+        "type":"collection","basis":"confirmed","identity":"door",
+        "maximumItems":2, "maximumBytes":256,
+        "items":{"door":{"type":"reference","basis":"confirmed"},
+                 "accessible":{"type":"boolean","basis":"confirmed"}}
+    });
+    let child = serde_json::to_string(&row["doors"]).unwrap();
+    files.insert(PROVIDER.into(), serde_json::to_vec(&provider).unwrap());
+    replace(
+        &mut files,
+        "flow.yaml",
+        "      returns: {finished: {}}",
+        &format!("            doors: {child}\n      returns: {{finished: {{}}}}"),
+    );
+    let site = "processes/site.bpmn";
+    replace(
+        &mut files,
+        site,
+        r#"from="start.exits""#,
+        r#"from="prep.doors""#,
+    );
+    replace(
+        &mut files,
+        site,
+        r#"<endEvent id="finished"/>"#,
+        r#"<task id="prep"><extensionElements><flow:prepare>
+        <flow:input name="exits" from="start.exits"/>
+        <flow:flatten items="exits" child="doors" output="doors" maximumItems="64" maximumBytes="32768">
+          <flow:input name="accessible" from="child.accessible"/>
+        </flow:flatten>
+      </flow:prepare></extensionElements></task>
+      <endEvent id="finished"/>"#,
+    );
+    replace(
+        &mut files,
+        site,
+        r#"sourceRef="begin" targetRef="visit"/>"#,
+        r#"sourceRef="begin" targetRef="prep"/>
+      <sequenceFlow id="flat" sourceRef="prep" targetRef="visit"/>"#,
+    );
+    let p = load_sources(files).unwrap().plan;
+    let input = json!({"buildings":["A","B"].map(|building| json!({"building":building,"exits":[
+        {"exit":"1", "accessible":true,"doors":[{"door":"1","accessible":true}]}
+    ]}))});
+    let start = p.begin("nested-flatten", "inspect", &input, 0).unwrap();
+    let waiting = wake(&p, &start, 0);
+    let checkpoint = json!(waiting);
+    let sites = checkpoint["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["process"] == "site")
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 2);
+    for site in sites {
+        let building = &site["path"][0]["key"];
+        assert_eq!(
+            site["paths"]["prep.doors"],
+            json!([[["", building], ["exits", "1"], ["doors", "1"]]])
+        );
+    }
+    assert_eq!(
+        wake(&p, &waiting, 1000).progress.end.as_deref(),
+        Some("done")
+    );
+}
