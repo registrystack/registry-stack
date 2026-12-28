@@ -270,3 +270,35 @@ fn report_and_mapping_use_the_same_external_operation_as_the_checked_export() {
             .any(|id| id == "call-external"));
     }
 }
+
+#[test]
+fn rich_results_and_scheduled_starts_are_closed_and_v2_only() {
+    let docs = registry_flow_core::schema::documents().unwrap();
+    let schema = |name: &str| -> Value { serde_json::from_slice(&docs[name]).unwrap() };
+    let report = schema("report.v1alpha2.schema.json");
+    let prior = schema("report.schema.json");
+    for pointer in [
+        "/$defs/Decision/properties/table",
+        "/$defs/Rule/properties/outputs",
+        "/$defs/Progress/properties/matchedRules",
+        "/properties/schedulePreviews",
+        "/$defs/Flatten",
+    ] {
+        assert!(report.pointer(pointer).is_some(), "{pointer}");
+        assert!(prior.pointer(pointer).is_none(), "{pointer}");
+    }
+    assert_eq!(
+        report["$defs"]["Progress"]["properties"]["matchedRules"]["propertyNames"]["$ref"],
+        "#/$defs/OccurrencePath"
+    );
+    assert!(report["$defs"]["Transform"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|arm| arm["properties"]["flatten"]["$ref"] == "#/$defs/Flatten"));
+    let project = schema("project.v1alpha2.schema.json");
+    let process = &project["$defs"]["ProcessV2"];
+    assert_eq!(process["allOf"][0]["if"]["required"][0], "schedule");
+    assert_eq!(process["allOf"][0]["then"]["required"][0], "asService");
+    assert_eq!(process["then"]["not"]["anyOf"][0]["required"][0], "callers");
+}
