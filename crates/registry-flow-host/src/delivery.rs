@@ -35,7 +35,9 @@ mod directory;
 mod dispatch;
 mod file;
 mod install;
+mod returns;
 pub(crate) use install::install;
+pub(crate) use returns::check_message;
 
 pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
     use registry_flow_delivery::handoff;
@@ -223,6 +225,7 @@ enum Task {
         directory: Directory,
         data: Projection,
         access: Option<Box<GrantCheck>>,
+        correction: Option<Box<returns::Correction>>,
         evidence: Evidence,
     },
 }

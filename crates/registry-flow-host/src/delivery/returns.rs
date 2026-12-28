@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Deliver the public release of one verified formal return. The office
+//! already checked the wording and codes against this exact policy revision.
+use super::*;
+use crate::human::{check_result, Body};
+use registry_flow::{Predecessor, VerifiedEvent};
+use registry_flow_core::{Method, Protection, Settlement};
+use registry_review_protocol::{
+    ContentDigest, PolicyBinding as ReviewPolicy, ReviewAcceptance, ReviewCorrections,
+    ReviewResult, ReviewResultStatus,
+};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) struct Correction {
+    filing: Source,
+    decision: Source,
+    initiator: String,
+    policy: ReviewPolicy,
+}
+
+impl Correction {
+    pub(super) fn new(ctx: &Context<'_>) -> Result<Self> {
+        let op = ctx.operation;
+        let filing = Source::new(
+            ctx,
+            &op.origins["application"].group,
+            &[Activity::ReadRecord],
+        )?;
+        let decision = Source::new(
+            ctx,
+            &op.origins["reason"].group,
+            &[Activity::RequestDecision],
+        )?;
+        let review = &ctx.process.steps[&decision.step];
+        let office = ctx.plan.operation(review).ok_or(Error::Incompatible)?;
+        let pin = office.native.as_ref().ok_or(Error::Incompatible)?;
+        let (from, field) = review
+            .initiator_source()
+            .and_then(|path| ctx.process.direct_source(path))
+            .and_then(|path| path.split_once('.'))
+            .ok_or(Error::Incompatible)?;
+        require(
+            ctx.plan.composition.is_some()
+                && ctx.process.steps[&ctx.process.start].kind == registry_flow_core::Kind::Event
+                && from == filing.step
+                && office.recovery.settlement == Some(Settlement::ByKey)
+                && office.outputs.get("publicReason").is_some_and(|f| {
+                    f.kind == Type::String
+                        && f.basis == Basis::Confirmed
+                        && !f.optional
+                        && f.on.len() == 1
+                        && f.on[0].as_str() == "changes-requested"
+                })
+                && ctx.step.roles.len() == 2
+                && pin.answer_roles.is_none(),
+        )?;
+        let policy = ReviewPolicy {
+            id: review
+                .settings
+                .get("policy")
+                .ok_or(Error::Incompatible)?
+                .clone(),
+            version: review
+                .settings
+                .get("version")
+                .ok_or(Error::Incompatible)?
+                .clone(),
+            digest: ContentDigest::parse(pin.revision.as_str()).map_err(|_| Error::Incompatible)?,
+        };
+        policy.check().map_err(|_| Error::Incompatible)?;
+        Ok(Self {
+            filing,
+            decision,
+            initiator: field.into(),
+            policy,
+        })
+    }
+
+    pub(super) fn project(&self, r: &Invocation, target: &directory::Entry) -> Result<Value> {
+        let prior = self.decision.entry(r)?;
+        let read = self.filing.entry(r)?;
+        let body = Body::prior(prior)?;
+        let receipt: ReviewAcceptance =
+            serde_json::from_value(prior["acceptance"]["binding"]["receipt"].clone())?;
+        let result: ReviewResult = serde_json::from_value(prior["evidence"]["result"].clone())?;
+        body.check_time(&receipt)?;
+        check_result(&receipt, &result)?;
+        let request = body.request();
+        let applicant = request.initiator.as_ref().ok_or(Error::Invalid)?;
+        let event: VerifiedEvent = serde_json::from_value(r.protected["producer"].clone())?;
+        let revision = u64::try_from(event.revision).map_err(|_| Error::Invalid)?;
+        let filing = &read["evidence"];
+        let subject = &result.subject;
+        // The signed event reference is opaque. The record owner binds the
+        // actual ID and filing fields, including the first submission time.
+        require(
+            prior.get("returnReview").is_some()
+                && prior["procedure"] == r.protected["process"]
+                && prior["occurrence"]["run"] == json!(r.run)
+                && read["occurrence"]["run"] == json!(r.run)
+                && request.policy == self.policy.clone().into()
+                && result.policy == self.policy
+                && result.status == ReviewResultStatus::ChangesRequested
+                && prior["output"]["status"] == "changes-requested"
+                && result.subject == request.subject
+                && event.action_id.is_none()
+                && event.object_type == subject.subject_type
+                && subject.version == revision.to_string()
+                && subject.id == text(&r.call["values"], "application")?
+                && filing["recordId"] == subject.id
+                && filing["recordType"] == subject.subject_type
+                && filing["revision"] == revision
+                && filing["source"] == subject.source
+                && filing["identity"] == self.filing.fields["application"]
+                && subject.digest
+                    == crate::register::subject_digest(&subject.id, revision, &filing["facts"])?
+                && filing["submission"]
+                    == json!({"subject":subject,"initiator":applicant,
+                "firstSubmittedAt":request.first_submitted_at})
+                && read["output"][&self.initiator] == digest(applicant)?
+                && target.recipient.as_str() == applicant.subject
+                && target.document.is_none(),
+        )?;
+        match event.predecessor {
+            Predecessor::FirstSubmission if prior["returnReview"].get("previous").is_none() => (),
+            Predecessor::Revision(n)
+                if prior["returnReview"]["previous"]["subject"]["version"] == n.to_string() =>
+            {
+                ()
+            }
+            _ => return Err(Error::Denied),
+        }
+        let reason = result.public_reason.as_deref().ok_or(Error::Invalid)?;
+        require(r.call["values"]["reason"] == reason)?;
+        let corrections = ReviewCorrections::read(result.result.as_ref().ok_or(Error::Invalid)?)
+            .map_err(|_| Error::Invalid)?;
+        let mut words = vec![reason];
+        for item in &corrections.corrections {
+            words.push(item.instruction.as_str());
+            words.extend(item.example.as_deref());
+        }
+        Ok(json!({"instructions":words.join(" ")}))
+    }
+}
+
+/// Pure shared target/installation check for the by-key SMS profile.
+/// Other delivery channels keep their existing settlement contracts.
+pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
+    let Config::Message {
+        transport: Channel::SmsReports,
+        data,
+        access: None,
+        ..
+    } = config
+    else {
+        return Err(Error::Incompatible);
+    };
+    let origin = |name: &str| {
+        op.origins
+            .get(name)
+            .filter(|o| o.provider.is_some() && o.operation.is_some())
+            .ok_or(Error::Incompatible)
+    };
+    let release = origin("reason")?;
+    let filing = origin("application")?;
+    require(
+        op.activity == Activity::SendMessage
+            && op.purpose.as_str() == "correction"
+            && op.recipient.as_str() == "initiator"
+            && op
+                .settings
+                .get("selector")
+                .is_some_and(|s| s == "initiator")
+            && op
+                .settings
+                .get("evidence")
+                .is_some_and(|s| s == "delivered")
+            && op.recovery.settlement == Some(Settlement::ByKey)
+            && op.recovery.method == Method::Lookup
+            && op.recovery.protection == Protection::None
+            && op.recovery.maximum_attempts.get() == 1
+            && data.len() == 1
+            && data.iter().all(|(template, source)| {
+                template.as_str() == "instructions" && source.as_str() == "reason"
+            })
+            && op.requires.is_empty()
+            && op.origins.len() == 2
+            && release.field == "publicReason"
+            && release.group != filing.group
+            && op.inputs.len() == 2
+            && [("application", Type::Reference), ("reason", Type::String)]
+                .iter()
+                .all(|(k, ty)| {
+                    op.inputs.get(*k).is_some_and(|v| {
+                        v.kind == *ty && v.basis == Basis::Confirmed && !v.optional && !v.constant
+                    })
+                }),
+    )
+}

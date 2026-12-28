@@ -80,7 +80,7 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
 }
 
 impl Source {
-    fn new(ctx: &Context<'_>, role: &LocalId, activity: &[Activity]) -> Result<Self> {
+    pub(super) fn new(ctx: &Context<'_>, role: &LocalId, activity: &[Activity]) -> Result<Self> {
         let mut sources = BTreeSet::new();
         let mut fields = BTreeMap::new();
         let mut required_fields = BTreeSet::new();
@@ -438,6 +438,12 @@ impl Config {
                 };
                 outputs(op, &[("message", Reference)], statuses)?;
                 inputs(op, &[("application", Reference)], Some(data))?;
+                let correction = if op.recovery.settlement.is_some() {
+                    check_message(self, op)?;
+                    Some(Box::new(returns::Correction::new(ctx)?))
+                } else {
+                    None
+                };
                 // Omitting the access clause cannot turn an archive notice into
                 // an independent message or expose another stored version.
                 for field in data.values() {
@@ -456,6 +462,15 @@ impl Config {
                                 require(access.is_some() && field.as_str() == "document")?
                             }
                             Activity::GrantDocumentAccess => return Err(Error::Denied),
+                            Activity::RequestDecision
+                                if ctx.plan.composition.is_some()
+                                    && operation.outputs["status"]
+                                        .codes
+                                        .iter()
+                                        .any(|c| c.as_str() == "changes-requested") =>
+                            {
+                                require(correction.is_some())?
+                            }
                             _ => (),
                         }
                     }
@@ -529,6 +544,7 @@ impl Config {
                     directory: directory.clone(),
                     data: data.clone(),
                     access: check,
+                    correction,
                     evidence,
                 })
             }

@@ -133,7 +133,7 @@ impl GrantCheck {
 }
 
 impl Delivery {
-    async fn binding(&self, r: &Invocation) -> Result<(Trace, BearerToken)> {
+    async fn binding(&self, r: &Invocation) -> Result<(Trace, BearerToken, Option<Value>)> {
         require(
             !r.run.is_nil()
                 && r.step == self.step
@@ -170,12 +170,25 @@ impl Delivery {
             }
             _ => return Err(Error::Denied),
         };
-        match &self.task {
-            Task::Grant { directory, .. } | Task::Message { directory, .. } => {
+        let message = match &self.task {
+            Task::Grant { directory, .. } => {
                 directory.resolve(self, r)?;
+                None
             }
-            _ => {}
-        }
+            Task::Message {
+                directory,
+                data,
+                correction,
+                ..
+            } => {
+                let recipient = directory.resolve(self, r)?;
+                Some(match correction {
+                    Some(notice) => notice.project(r, &recipient)?,
+                    None => project(data, &r.call["values"], &["application"])?,
+                })
+            }
+            _ => None,
+        };
         let bearer = token(&self.token).await?;
         let caller = bearer.caller_digest();
         if caller.is_none() && !matches!(self.task, Task::Render { .. }) {
@@ -207,7 +220,7 @@ impl Delivery {
         if let Some(prepared) = r.protected.get("prepared") {
             require(*prepared == json!(trace))?;
         }
-        Ok((trace, bearer))
+        Ok((trace, bearer, message))
     }
 
     async fn attempt(
@@ -229,7 +242,7 @@ impl Delivery {
                             }
                         )),
         )?;
-        let (trace, bearer) = self.binding(r).await?;
+        let (trace, bearer, message) = self.binding(r).await?;
         let client = self
             .database
             .as_ref()
@@ -414,9 +427,9 @@ impl Delivery {
                 template,
                 sender,
                 directory,
-                data,
                 access,
                 evidence,
+                ..
             } => {
                 let target = directory.resolve(self, r)?;
                 let grant = access
@@ -429,7 +442,7 @@ impl Delivery {
                         effect,
                         &trace.request,
                         &address,
-                        project(data, values, &["application"])?,
+                        message.ok_or(Error::Invalid)?,
                         grant.as_ref(),
                     )
                     .map_err(failure)?;
