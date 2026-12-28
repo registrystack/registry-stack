@@ -6,6 +6,7 @@ import os
 import secrets
 import socket
 import tempfile
+import uuid
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -20,11 +21,12 @@ import issuance_evidence as evidence
 import issuance_owners as definitions
 import licensing
 import register_runs as register
+from admission import replay_event
 from delivery import NAME, PHONE, assert_inbox, check_pdf, digest, download, inbox, message, reject_leaks
 from issuance_owners import LETTER, LICENCE, MANDATE, PROJECTION
 from projects import read, write
 from receiver import wait_for
-from services import database
+from services import database, exchange
 from verifier import verified_store
 
 NUMBER, CATEGORY, EXPIRY = register.CASES[0]
@@ -178,13 +180,17 @@ def host_environment(args, root, stack):
     db = stack.enter_context(database(root, args.postgres_bin_dir))
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
            if key in os.environ}
-    env.update(hosted.operator(), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
+    env.update(hosted.operator(cancel=getattr(args, "scenario", None) == "late-revoked"),
+               DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
     return address, origin, env
 
 
 def create_host(args, root, env, address, origin, hook, roles, package):
-    write(root / "runtime.yaml", hosted.runtime(root, package, address))
+    runtime = hosted.runtime(root, package, address)
+    if "CANCELLER" in env:
+        runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
+    write(root / "runtime.yaml", runtime)
     write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                       kind="RStackService", roles=roles))
     command = [args.flow_bin_dir / "flow-host", "--posture", "development",
@@ -204,8 +210,8 @@ def setup(args, root, stack):
         receiver.binding = "/v1/triggers/issuance/events", key
         service.events = receiver.events
     verdicts = stack.enter_context(verified_store(service, root, expected="Licence"))
-    gateway = (stack.enter_context(delivery_outcomes.provision(service, root, "failed"))
-               if args.scenario == "failed" else None)
+    gateway = (stack.enter_context(delivery_outcomes.provision(service, root, args.scenario))
+               if args.scenario in ("failed", "late-revoked") else None)
     flow = args.flow_bin_dir / "flow"
     project = definitions.authored(root, service, flow, issue=issue)
     report = hosted.run([flow, "build", project, "--output", root / "package", "--format", "json"], env)
@@ -403,7 +409,26 @@ def exercise(args):
                 grant, ver, delivery.REPRESENTATIVE)
             print("Stopped after the committed representative grant and lost reply", flush=True)
             start()
-            evidence.replay(service, host, reference, admission)
+            replay_event(service, host, reference, admission)
+        if args.scenario == "late-revoked":
+            trace.allow_revocation = True
+            delivery_outcomes.verify(service, host, admission, gateway, licence=True)
+            assert trace.revoked
+            status = host.status(admission)
+            path = admission["statusLink"] + "/commands"
+            command = {"action": "cancel", "commandId": str(uuid.uuid4()), "reasonCode": "incident",
+                       "expectedRevision": status["revision"]}
+            exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
+            headers = {"Authorization": "Bearer " + host.env["CANCELLER"]}
+            response = exchange(host.origin, path, headers, method="POST", body=command)[1]
+            assert response["state"] == "waiting", response["state"]
+            cancelled = host.completed(admission, "cancelled", reference, terminal="cancelled")
+            assert cancelled["reason"] == "delivered-access-inactive"
+            assert response == exchange(host.origin, path, headers, method="POST", body=command)[1]
+            trace.verify(record, confirmed(service, record, approval), True)
+            assert len(gateway.requests) == 1
+            print("Operator cancelled after delivery. One renewal and one send retained.", flush=True)
+            return
         blocked = args.scenario in DENIED
         output = None
         if blocked:
@@ -438,7 +463,8 @@ def main():
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--expected-digest")
-    parser.add_argument("--scenario", choices=("delivered", "failed", *DENIED, "missing-time", "wrong-policy"),
+    parser.add_argument("--scenario", choices=("delivered", "failed", "late-revoked", *DENIED,
+                                              "missing-time", "wrong-policy"),
                         default="delivered")
     parser.add_argument("--loss", action="store_true", help="drop the first grant response and restart Flow")
     args = parser.parse_args()

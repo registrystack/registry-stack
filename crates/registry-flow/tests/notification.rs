@@ -4,6 +4,7 @@
 //! consuming an event twice, even after retirement of its original plan.
 
 use async_trait::async_trait;
+use chrono::{TimeDelta, Utc};
 use registry_flow::*;
 use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileDestination};
 use registry_platform_posture::Posture;
@@ -86,7 +87,9 @@ fn install(version: &str) -> Arc<InstalledPlan> {
 #[derive(Default)]
 struct Faults {
     dispatch: Option<(String, String)>,
+    send_window: Option<TimeDelta>,
     receipt: bool,
+    pending: bool,
     inactive: bool,
     empty_proof: bool,
     lookups: usize,
@@ -106,7 +109,12 @@ impl Owner for Receiver {
             && r.operation == "receiver.notify"
             && r.destination == "local-office"
     }
-    async fn observe(&self, r: &Invocation, mode: Mode, _: Option<&Acceptance>) -> Observation {
+    async fn observe(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Observation {
         if r.step == "first" {
             assert_eq!(mode, Mode::Dispatch);
             return Observation::Confirmed {
@@ -119,11 +127,36 @@ impl Owner for Receiver {
         let identity = (r.operation_key.clone(), r.binding_revision.clone());
         if mode == Mode::Dispatch {
             assert!(state.dispatch.replace(identity).is_none());
+            if let Some(window) = state.send_window {
+                let now = Utc::now();
+                return Observation::Accepted(Acceptance {
+                    binding: json!({"key":r.operation_key}),
+                    created_at: now - TimeDelta::minutes(1),
+                    due_at: None,
+                    available_until: now + window,
+                });
+            }
             return Observation::Unknown;
         }
         assert!(mode == Mode::Lookup);
         assert_eq!(state.dispatch.as_ref(), Some(&identity));
         state.lookups += 1;
+        if state.send_window.is_some() {
+            if accepted.is_none() {
+                let now = Utc::now();
+                return Observation::Accepted(Acceptance {
+                    binding: json!({"key":r.operation_key}),
+                    created_at: now - TimeDelta::minutes(1),
+                    due_at: None,
+                    available_until: now - TimeDelta::seconds(1),
+                });
+            }
+            let acceptance = accepted.unwrap();
+            assert_eq!(acceptance.binding["key"], r.operation_key);
+            if Utc::now() < acceptance.available_until {
+                return Observation::Pending;
+            }
+        }
         if state.empty_proof {
             return Observation::DeliveredAccessInactive {
                 evidence: json!({}),
@@ -135,6 +168,9 @@ impl Owner for Receiver {
             };
         }
         if !state.receipt {
+            if state.pending {
+                return Observation::Pending;
+            }
             return Observation::Unknown;
         }
         Observation::Confirmed {
@@ -162,6 +198,7 @@ async fn wait(flow: &Flow, user: &Principal, engine: &Engine, run: Uuid, want: &
         if status.state == want {
             return status;
         }
+        assert_ne!(status.state, "blocked", "expected {want}, got {status:?}");
         assert!(
             std::time::Instant::now() < deadline,
             "expected {want}, got {status:?}"
@@ -325,6 +362,32 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     let engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
+    // The owner can confirm delivery after the send deadline, even when
+    // Flow first records the queued receipt after that deadline.
+    for (key, millis) in [("late-report", 500), ("late-acceptance", -500)] {
+        *owner.0.lock().unwrap() = Faults {
+            send_window: Some(TimeDelta::milliseconds(millis)),
+            receipt: true,
+            ..Default::default()
+        };
+        let run = flow
+            .admit(
+                &operator,
+                "notify",
+                key,
+                json!({"eventId":key,"recordRef":"test:record"}),
+                None,
+            )
+            .await
+            .unwrap()
+            .run;
+        let done = wait(&flow, &operator, &engine, run, "completed").await;
+        assert_eq!(done.outcome.as_deref(), Some("acknowledged"));
+        assert!(owner.0.lock().unwrap().lookups > 0);
+    }
+    for late_acceptance in [false, true] {
+        cancel_pending_withdrawal(&flow, &owner, &operator, &engine, late_acceptance).await;
+    }
     for late in [false, true] {
         inactive_delivery(&flow, &db, &owner, &operator, &engine, late).await;
     }
@@ -410,6 +473,10 @@ async fn inactive_delivery(
         .extend([Permission::ReadAll, Permission::Wake]);
     *owner.0.lock().unwrap() = Faults {
         inactive: !late,
+        // A send deadline cannot extend automatic recovery or prevent
+        // cancellation and a later lookup under the original acceptance.
+        send_window: late.then_some(TimeDelta::milliseconds(500)),
+        pending: late,
         ..Default::default()
     };
     let key = if late { "late-inactive" } else { "inactive" };
@@ -492,4 +559,76 @@ async fn inactive_delivery(
         AND evidence->'receipt'->>'key'=operation_key AND evidence->'receipt'->>'receipt'='private-receipt'
         FROM flow_effects WHERE run_id=$1 AND step='send'",&[&run]).await.unwrap();
     assert!(stored.get::<_, bool>(0));
+}
+
+async fn cancel_pending_withdrawal(
+    flow: &Flow,
+    owner: &Receiver,
+    operator: &Principal,
+    engine: &Engine,
+    late_acceptance: bool,
+) {
+    *owner.0.lock().unwrap() = Faults::default();
+    let key = if late_acceptance {
+        "accept-at-cancel"
+    } else {
+        "withdraw-then-cancel"
+    };
+    let run = flow
+        .admit(
+            operator,
+            "notify",
+            key,
+            json!({"eventId":key,"recordRef":"test:record"}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let expired = wait(flow, operator, engine, run, "blocked").await;
+    assert_eq!(expired.reason.as_deref(), Some("recovery-expired"));
+    let mut caller = operator.clone();
+    caller.permissions = vec![Permission::ReadOwn, Permission::Withdraw];
+    let pending = flow
+        .command(&caller, run, &command(&expired, Action::Withdraw))
+        .await
+        .unwrap();
+    assert_eq!(pending.reason.as_deref(), Some("withdrawal-pending"));
+    let blocked = wait(flow, operator, engine, run, "blocked").await;
+    assert_eq!(blocked.reason.as_deref(), Some("recovery-expired"));
+    assert!(blocked.receipt.is_none());
+    let cancel = command(&blocked, Action::Cancel);
+    assert!(matches!(
+        flow.command(&caller, run, &cancel).await,
+        Err(Error::Denied)
+    ));
+
+    // Only the operator's cancellation permits a final lookup past the
+    // recovery limit. The receiver rejects a second dispatch.
+    let lookups = owner.0.lock().unwrap().lookups;
+    if late_acceptance {
+        // The owner first confirms acceptance on the final lookup, but
+        // has no terminal delivery result until late reconciliation.
+        owner.0.lock().unwrap().send_window = Some(TimeDelta::zero());
+    } else {
+        // A pending lookup without an acceptance is not a delivery receipt.
+        owner.0.lock().unwrap().pending = true;
+    }
+    let accepted = flow.command(operator, run, &cancel).await.unwrap();
+    assert!(
+        accepted.revision > blocked.revision,
+        "cancel ignored: {accepted:?}"
+    );
+    let done = wait(flow, operator, engine, run, "cancelled").await;
+    assert_eq!(owner.0.lock().unwrap().lookups, lookups + 1);
+    assert_eq!(done.reason.as_deref(), Some("delivery-unknown"));
+    assert_eq!(done.outcome.as_deref(), Some("cancelled"));
+    assert!(done.receipt.is_some());
+    owner.0.lock().unwrap().receipt = true;
+    let resolved = flow
+        .command(operator, run, &command(&done, Action::Reconcile))
+        .await
+        .unwrap();
+    assert_eq!(resolved.reason.as_deref(), Some("delivery-accounted"));
+    assert_eq!(resolved.receipt, done.receipt);
 }

@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 import licensing
 import move
 import submission
-from admission import check_admission, check_single_run
+from admission import check_admission, check_single_run, replay_event
 from projects import read, write
 from receiver import receiver, wait_for
 from services import database, exchange, launch, STACK
@@ -95,7 +95,7 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator(*, documents=False, recovery=False, reconcile=False):
+def operator(*, documents=False, recovery=False, reconcile=False, cancel=False):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
@@ -107,6 +107,10 @@ def operator(*, documents=False, recovery=False, reconcile=False):
     claims.update(scope="flow:inspect flow:result", jti=str(uuid.uuid4()))
     reader = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
     tokens = dict(JWKS=json.dumps(dict(keys=[public])), OPERATOR=token, RESULT_READER=reader)
+    if cancel:
+        claims.update(scope="flow:inspect flow:cancel", jti=str(uuid.uuid4()))
+        tokens["CANCELLER"] = jwt.encode(claims, key, algorithm="ES256",
+                                        headers={"typ": "at+jwt", "kid": "operator-key"})
     if reconcile:
         claims.update(scope="flow:inspect flow:reconcile", jti=str(uuid.uuid4()))
         tokens["RECONCILER"] = jwt.encode(claims, key, algorithm="ES256",
@@ -393,7 +397,9 @@ def notify_or_submit(variant, host, service, box, replay):
         admission = host.admitted(reference)
 
     outcome = "acknowledged" if variant == "move" else "received"
-    host.completed(admission, outcome, reference)
+    terminal = host.completed(admission, outcome, reference)
+    if replay:
+        replay_event(service, host, reference, admission, terminal)
     if variant == "move":
         assert not (box / "lose-next-response").exists()
         with closing(sqlite3.connect(box / "inbox.db")) as db:

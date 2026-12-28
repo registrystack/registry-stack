@@ -26,6 +26,21 @@ def check_single_run(admission, status, rows):
         assert rows[0]["receipt"] == status["receipt"]
 
 
+def replay_event(service, host, reference, admission, terminal=None):
+    """Redeliver an original signed event and check both durable identities."""
+    path, body, original = service.events[0]
+    headers = {key: original[key] for key in ("Content-Type", "webhook-id",
+                                              "webhook-timestamp", "webhook-signature")}
+    receipt = exchange(host.origin, path, headers=headers, method="POST", body=body, expected=(202,))[1]
+    assert receipt == admission
+    status = host.status(admission)
+    check_single_run(admission, status, host.lookup(reference))
+    if terminal is not None:
+        for field in ("state", "outcome", "receipt"):
+            assert status[field] == terminal[field]
+    print("Signed replay preserved one admission and the existing run", flush=True)
+
+
 def check_admission(service, origin, operator_headers, object_type):
     """An installed host must trust the same ephemeral source, schema and signing key."""
     loopback(origin)

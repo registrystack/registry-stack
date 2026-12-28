@@ -139,7 +139,8 @@ def cases(args):
     issue = [*python, HERE / "issuance_runs.py", *both]
     yield "issuance", issue
     yield "issuance-loss", [*issue, "--loss"]
-    for scenario in ("failed", "no-contact", "wrong-source", "wrong-recipient", "missing-time", "wrong-policy"):
+    for scenario in ("failed", "late-revoked", "no-contact", "wrong-source", "wrong-recipient",
+                     "missing-time", "wrong-policy"):
         yield "issuance-" + scenario, [*issue, "--scenario", scenario]
     yield "issuance-archive", [*python, HERE / "issuance_archive.py", *both]
     for name in ("report", "signed", "office-exchange"):
