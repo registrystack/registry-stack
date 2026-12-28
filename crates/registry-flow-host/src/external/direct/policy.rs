@@ -99,6 +99,13 @@ fn ceiling(base: u32, requested: Option<u32>) -> Result<u32> {
 }
 
 impl Config {
+    pub(crate) fn allows_request(&self, op: &registry_flow_core::Operation) -> bool {
+        self.enabled
+            && op.purpose == self.purpose
+            && op.recipient == self.recipient
+            && self.verified_fields.is_empty()
+            && (op.http.is_none() || op.direct_http().is_some())
+    }
     pub(crate) fn protected(&self) -> bool {
         self.authentication == Authentication::Bearer
             && self.destination == Destination::Fixed

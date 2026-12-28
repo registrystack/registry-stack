@@ -397,19 +397,28 @@ fn document<T: JsonSchema>(
         direct["responses"]["propertyNames"] = json!({"pattern":"^([1-5][0-9]{2}|default)$"});
         direct["headers"]["propertyNames"] = json!({"type":"string","maxLength":128});
         let operation = &mut v["$defs"]["Operation"];
-        operation["if"] =
-            json!({"properties":{"activity":{"enum":["call-external","http-request"]}}});
+        operation["if"] = json!({"properties":{"activity":{"const":"call-external"}}});
         let bindings = json!([{"required":["http"]},{"required":["function"]},{"required":["settings"],"properties":{"settings":{"required":["operationName"]}}}]);
         operation["then"] = json!({"required":["settings"], "properties":{"settings":{"required":["version"]}},
             "oneOf":bindings});
         operation["else"] = json!({"not":{"anyOf":bindings}});
         operation["allOf"] = json!([
+            {"if":{"properties":{"activity":{"const":"http-request"}}},"then":{"required":["settings"],"properties":{"settings":{"required":["request","version"],"maxProperties":2}}},"else":{"properties":{"settings":{"not":{"required":["request"]}}}}},
             {"if":{"properties":{"activity":{"const":"proposal-operation"}}},"then":{"required":["proposal"]},"else":{"not":{"required":["proposal"]}}},
             {"if":{"properties":{"activity":{"const":"await-proposal"}}},"then":{"required":["wait"]},"else":{"not":{"required":["wait"]}}},
             {"if":{"properties":{"activity":{"enum":["check-evidence","request-presentation","offer-credential","check-credential-status"]}}},"then":{"required":["evidence"]},"else":{"not":{"required":["evidence"]}}}
         ]);
         let recovery = &mut v["$defs"]["Recovery"]["properties"];
         recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
+        recovery["reconciliationIntervalSeconds"] =
+            json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
+    }
+    if name == "project" && version == V2 {
+        let direct = &mut v["$defs"]["HttpRequest"]["properties"];
+        direct["responses"]["propertyNames"] = json!({"pattern":"^([1-5][0-9]{2}|default)$"});
+        direct["headers"]["propertyNames"] = json!({"type":"string","maxLength":128});
+        let recovery = &mut v["$defs"]["Recovery"]["properties"];
+        recovery["settlement"] = json!({"type":"string","enum":["by-key","manual"]});
         recovery["reconciliationIntervalSeconds"] =
             json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
     }

@@ -25,6 +25,8 @@ pub struct ProjectV2 {
     pub scripts: BTreeMap<LocalId, crate::script::Script>,
     #[serde(default)]
     pub connections: BTreeMap<LocalId, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub http_requests: BTreeMap<LocalId, crate::external::HttpRequest>,
     #[serde(default)]
     pub copies: BTreeMap<LocalId, CopyOrigin>,
     #[serde(default)]
@@ -199,6 +201,9 @@ pub struct Composition {
     // Rebuilt only from the reviewed package bytes, never from serialized code.
     #[serde(skip)]
     pub(crate) compiled_scripts: Index<crate::script::Compiled>,
+    // Consumed while binding the manifest to independently approved exports.
+    #[serde(skip)]
+    pub(crate) http_requests: BTreeMap<LocalId, crate::external::HttpRequest>,
     pub interfaces: Index<Callable>,
     pub imports: Index<Import>,
     pub deadlines_days: Index<u32>,
@@ -229,7 +234,10 @@ fn invalid(id: &str) -> Diagnostic {
 
 impl ProjectV2 {
     pub(crate) fn split(self) -> Checked<(FlowProject, Composition)> {
-        let mut c = Composition::default();
+        let mut c = Composition {
+            http_requests: self.http_requests,
+            ..Composition::default()
+        };
         let mut processes = BTreeMap::new();
         for (key, p) in self.processes {
             if let Some(schedule) = p.schedule {

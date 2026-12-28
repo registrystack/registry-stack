@@ -310,7 +310,7 @@ pub(crate) fn recovery_issue(
             "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
         ));
     }
-    if op.direct_http().is_some() {
+    if op.direct_http().is_some() || op.activity == crate::Activity::HttpRequest {
         // The mapping checks the effect, proof and recovery method together.
         return None;
     }
@@ -379,6 +379,11 @@ fn validate_provider(
     }
     for (operation, variants) in &export.operations {
         for op in variants {
+            if op.activity == crate::Activity::HttpRequest && op.http.is_some() {
+                return Err(vec![problem("http.author", operation,
+                    "This provider includes the project request mapping.",
+                    "Keep the approved signature here and define the request in flow.yaml under httpRequests.").at(name)]);
+            }
             if let Some(roles) = op.native.as_ref().and_then(|n| n.answer_roles.as_ref()) {
                 if !v2
                     || op.activity != crate::Activity::RequestDecision
@@ -703,7 +708,7 @@ pub(crate) fn load_analyzed(
             return Err(fail());
         }
         let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
-        let contract = provider_contract(&name, bytes, &provider, v2)?;
+        let mut contract = provider_contract(&name, bytes, &provider, v2)?;
         if let Err(d) = check_provider(&contract, v2) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
@@ -751,9 +756,53 @@ pub(crate) fn load_analyzed(
             )
             .at(ROOT)]);
         }
+        if let Some(c) = &mut plan.composition {
+            for op in contract
+                .operations
+                .values_mut()
+                .flatten()
+                .filter(|op| op.activity == crate::Activity::HttpRequest)
+            {
+                let key = &op.settings["request"];
+                let path = format!("httpRequests.{key}");
+                let mismatch = || {
+                    vec![problem("http.signature",&path,
+                    "The project request does not match the approved connection, inputs or recovery limits.",
+                    "Choose the request by name and use the exact exported connection alias, typed inputs and recovery policy.").at(ROOT)]
+                };
+                let id = registry_platform_yaml::LocalId::new(key).map_err(|_| mismatch())?;
+                let req = c.http_requests.remove(&id).ok_or_else(mismatch)?;
+                if req.connection != alias
+                    || serde_json::json!(&req.inputs) != serde_json::json!(&op.inputs)
+                    || serde_json::json!(&req.recovery) != serde_json::json!(&op.recovery)
+                {
+                    return Err(mismatch());
+                }
+                let http = req.mapping();
+                http.validate(&op.inputs, &op.outputs, &op.recovery)
+                    .map_err(|mut d| {
+                        d.field = format!("{path}.{}", d.field);
+                        vec![d.at(ROOT)]
+                    })?;
+                op.http = Some(crate::external::Http::Direct(Box::new(http)));
+            }
+        }
         plan.provider_digests
             .insert(alias.to_string(), sha256_uri(bytes));
         plan.contracts.insert(alias.to_string(), contract);
+    }
+    if let Some(name) = plan
+        .composition
+        .as_ref()
+        .and_then(|c| c.http_requests.keys().next())
+    {
+        return Err(vec![problem(
+            "http.unbound",
+            &format!("httpRequests.{name}"),
+            "This request has no matching approved operation.",
+            "Select a connection with an approved request and version or remove this definition.",
+        )
+        .at(ROOT)]);
     }
     for name in manifest.decisions {
         if !named(&name, "decisions/", ".dmn") {

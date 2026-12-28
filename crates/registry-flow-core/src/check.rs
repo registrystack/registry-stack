@@ -232,7 +232,8 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 .filter(|v| *v)
                 .count();
             let generic = op.activity == Activity::HttpRequest;
-            if modes != usize::from(external)
+            let signature = generic && op.http.is_none();
+            if modes != usize::from(external && !signature)
                 || op.settings.contains_key("request") != generic
                 || external
                     && (!v2
@@ -240,7 +241,10 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                         || op.native.is_some()
                         || op.settings.len() != 1 + usize::from(adapter || generic)
                         || !op.settings.contains_key("version")
-                        || generic && op.direct_http().is_none()
+                        || generic
+                            && (op.fixed_read().is_some()
+                                || !local(&op.settings["request"])
+                                || op.outputs.values().any(|f| f.basis != Basis::Proposed))
                         || adapter
                             && (read
                                 || r.method != Method::Lookup

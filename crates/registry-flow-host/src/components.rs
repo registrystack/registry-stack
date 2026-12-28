@@ -168,7 +168,13 @@ impl Variant {
         // Only installed owners implementing the matching settlement
         // protocol may create work under the extended contract.
         if let Some(method) = op.recovery.settlement {
-            if method != registry_flow_core::Settlement::ByKey
+            let manual = method == registry_flow_core::Settlement::Manual
+                && matches!(op.activity, HttpRequest | CallExternal)
+                && self.direct_http.is_some()
+                && op.recovery.method == registry_flow_core::Method::Reconcile
+                && op.recovery.protection == registry_flow_core::Protection::None
+                && op.recovery.maximum_attempts.get() == 1;
+            if (!manual && method != registry_flow_core::Settlement::ByKey)
                 || !(op.activity.human()
                     || (op.activity == SendMessage
                         && self.delivery.as_ref().is_some_and(|config| {
@@ -213,7 +219,12 @@ impl Variant {
             CheckEvidence | RequestPresentation | OfferCredential | CheckCredentialStatus => {
                 self.evidence.is_some() && op.evidence.is_some()
             }
-            HttpRequest => self.direct_http.is_some() && op.direct_http().is_some(),
+            // The independently approved export has the signature only.
+            // At activation the project supplies the checked request mapping.
+            HttpRequest => self
+                .direct_http
+                .as_ref()
+                .is_some_and(|c| c.allows_request(op)),
             CallExternal => {
                 self.external.is_some() && op.fixed_read().is_some()
                     || self.direct_http.is_some() && op.direct_http().is_some()

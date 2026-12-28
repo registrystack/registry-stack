@@ -342,6 +342,10 @@ fn component(
         return crate::adapter::target(adapter, op);
     }
     if let Some(config) = &choice.direct_http {
+        if op.activity == Activity::HttpRequest && op.http.is_none() {
+            // The target snapshot cannot vouch for a project-specific request.
+            return Ok(Handler::Unresolved);
+        }
         let origin = provider.endpoint.as_ref().map(|url| url.to_url());
         crate::external::direct::check_contract(config, op, origin.as_ref())?;
         return Ok(Handler::Independent);
