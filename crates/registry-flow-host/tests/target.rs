@@ -186,7 +186,7 @@ fn renewal() -> Fixture {
     );
     let role = "licensing-worker";
     let record = json!({"recordType":"licence","route":"licences","dataset":"licensing"});
-    let registry = "sha256:446aaf8c4f2da27f0263ab3214d4046353d67690dcf57ca44c6a58d7f9df1cb3";
+    let registry = "sha256:34b4616804fa2b5fb0c82a60afeba64ba8fa568504b4cedca189212c1e3e9eaa";
     let policy = json!({"id":"licence_renewal","version":"1","digest":"sha256:30fccadc1bb73fdd845753398e4530ddd23a1467313094c14b01983a2f41a4d7"});
     let issuer = "https://identity.licensing.example.test";
     let fields = [

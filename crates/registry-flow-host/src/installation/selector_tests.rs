@@ -117,3 +117,21 @@ fn legacy_delivery_pins_keep_their_serialized_form() {
     expected["kind"] = expected.as_object_mut().unwrap().remove("type").unwrap();
     assert_eq!(pin.pin_value().unwrap(), expected);
 }
+
+#[test]
+fn predecessor_field_matches_each_installation_schema() {
+    let check = |envelope, field: Value| {
+        let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
+        doc["hooks"]["renewal"] = json!({
+            "provider":"test", "source":"registry", "eventType":"renewed",
+            "schema":"urn:example:renewal", "replaySeconds":60, "objectType":"licence",
+            "hmacSha256KeyRef":"secret:env/EVENT_KEY", "projection":{}, "predecessorField":field
+        });
+        read(envelope, &doc.to_string())
+    };
+    check(ENVELOPE, json!("prior")).unwrap();
+    assert!(check(ENVELOPE, Value::Null).is_err());
+    assert!(check(ENVELOPE, json!("registry.prior")).is_err());
+    check(ENVELOPE_V2, json!("registry.prior")).unwrap();
+    assert!(check(ENVELOPE_V2, Value::Null).is_err());
+}

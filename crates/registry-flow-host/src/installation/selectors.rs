@@ -3,6 +3,7 @@
 //! Keep that choice local to the synchronous typed read, including rechecks.
 use super::{Installation, ENVELOPE, ENVELOPE_V2};
 use registry_platform_config as cfg;
+use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Deserializer};
 use std::{cell::Cell, path::Path};
 
@@ -77,6 +78,20 @@ impl Installation {
             first
         }
     }
+}
+
+// The original hook uses a local name. The extended hook names
+// a field issued by the registry, with its exact spelling, when present.
+pub(super) fn predecessor_field<'de, D>(de: D) -> Result<Option<ExternalId>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    if EXTENDED_SETTLEMENT.get() {
+        return ExternalId::deserialize(de).map(Some);
+    }
+    Option::<LocalId>::deserialize(de)?
+        .map(|id| ExternalId::new(id.as_str()).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 pub(crate) struct Typed<T>(pub(crate) T);
