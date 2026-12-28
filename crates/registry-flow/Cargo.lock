@@ -2965,6 +2965,9 @@ dependencies = [
 name = "registry-flow-core"
 version = "0.63.0"
 dependencies = [
+ "chrono",
+ "chrono-tz",
+ "registry-platform-calendar",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-yaml",
