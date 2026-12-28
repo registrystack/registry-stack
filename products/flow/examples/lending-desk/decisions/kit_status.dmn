@@ -1,14 +1,14 @@
 <definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
              namespace="urn:example:lending" name="Camera loans">
   <decision id="kit_status" name="Service takes priority over a waiting list">
-    <decisionTable hitPolicy="UNIQUE">
-      <input label="Camera body">
+    <decisionTable id="availability" hitPolicy="UNIQUE">
+      <input id="in_camera" label="Camera body">
         <inputExpression typeRef="string"><text>camera</text></inputExpression>
       </input>
-      <input label="Lens">
+      <input id="in_optic" label="Lens">
         <inputExpression typeRef="string"><text>optic</text></inputExpression>
       </input>
-      <output name="advice" typeRef="string">
+      <output id="out_advice" name="advice" typeRef="string">
         <outputValues><text>"ready", "later", "manual"</text></outputValues>
       </output>
       <rule id="body_service">
