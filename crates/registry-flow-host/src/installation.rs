@@ -114,7 +114,8 @@ pub struct Hook {
     pub replay_seconds: BoundedU32<1, 31536000>,
     pub object_type: LocalId,
     pub action_id: Option<LocalId>,
-    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    #[cfg_attr(feature = "schema", schemars(!default, with = "Option<LocalId>"))]
+    #[serde(default, deserialize_with = "selectors::predecessor_field")]
     pub predecessor_field: Option<ExternalId>,
     pub hmac_sha256_key_ref: cfg::SecretReference,
     pub previous_hmac_sha256_key_ref: Option<cfg::SecretReference>,
