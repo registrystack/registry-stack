@@ -152,16 +152,16 @@ impl Commands {
         request: &Invocation,
         wait: Wait,
         held: &Handle,
-        get: &BRegProposalGetBinding,
+        auth: &Authority,
     ) -> Result<Observation> {
         let limit = u64::from(self.config.maximum_bytes.get());
-        let client = self
+        let client = auth
             .client
             .with_maximum_response_bytes(limit)
             .map_err(|_| Error::Invalid)?;
         let retained = client
             .read_proposal_submission_by_id(
-                get,
+                &auth.get,
                 self.config.action.as_str(),
                 &held.id,
                 held.version,
@@ -175,7 +175,7 @@ impl Commands {
         let item = client
             .with_maximum_response_bytes(remaining)
             .map_err(|_| Error::Invalid)?
-            .get_proposal(get, &held.id)
+            .get_proposal(&auth.get, &held.id)
             .await
             .map_err(breg_error)?
             .value;

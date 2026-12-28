@@ -163,6 +163,7 @@ impl Commands {
     pub(super) async fn review(
         &self,
         request: &Invocation,
+        client: &BaseRegistryClient,
         meta: &BRegMetadata,
         get: &BRegProposalGetBinding,
         held: Option<&Handle>,
@@ -178,8 +179,7 @@ impl Commands {
                 .map_err(|_| Error::Denied)?;
             let call = BRegActionInvocationRequest::new(&action, inputs, None)
                 .map_err(|_| Error::Invalid)?;
-            let raw = self
-                .client
+            let raw = client
                 .prepare_action(&action, &call, &key)
                 .map_err(breg_error)?;
             return Ok(Reviewed {
@@ -191,7 +191,7 @@ impl Commands {
         }
         let held = held.ok_or(Error::Invalid)?;
         let item = Box::new(
-            self.client
+            client
                 .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
                 .map_err(|_| Error::Invalid)?
                 .get_proposal(get, &held.id)
@@ -249,8 +249,7 @@ impl Commands {
                     Verb::Submit | Verb::Retry | Verb::Cancel => json!({}),
                     _ => return Err(Error::Invalid),
                 };
-                let frozen = self
-                    .client
+                let frozen = client
                     .prepare_proposal(&item, verb.as_str(), body, &key)
                     .map_err(breg_error)?;
                 (
@@ -402,9 +401,11 @@ impl Commands {
         auth: &Authority,
     ) -> Result<Observation> {
         let saved = self.reservation(request, held, auth)?;
-        let checked = self.review(request, &auth.meta, &auth.get, held).await?;
+        let checked = self
+            .review(request, &auth.client, &auth.meta, &auth.get, held)
+            .await?;
         require(checked.bytes == saved.command && checked.prior == saved.prior)?;
-        let client = self
+        let client = auth
             .client
             .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
             .map_err(|_| Error::Invalid)?;

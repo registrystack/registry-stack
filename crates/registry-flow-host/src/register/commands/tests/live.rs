@@ -42,7 +42,7 @@ impl Fixture {
 fn observer(
     meta: &BRegMetadata,
     item: &BRegProposal,
-    client: BaseRegistryClient,
+    fixture: &Fixture,
     profile: &str,
     wait: Wait,
 ) -> Commands {
@@ -94,7 +94,19 @@ fn observer(
             business_uniqueness: false,
         },
         profile: profile.into(),
-        client,
+        client: fixture.client(if profile == "clerk" {
+            &fixture.clerk
+        } else {
+            &fixture.observer
+        }),
+        token: Arc::new(
+            StaticToken::new(if profile == "clerk" {
+                fixture.clerk.clone()
+            } else {
+                fixture.observer.clone()
+            })
+            .unwrap(),
+        ),
         producer: Some(Producer {
             step: "filing".into(),
             operation: "breg.records.prior".into(),
@@ -146,7 +158,7 @@ async fn observe_late_application() {
     let owner = observer(
         &meta,
         &submitted,
-        viewer,
+        &fixture,
         "observer",
         Wait {
             until: Until::Settlement,
@@ -193,7 +205,7 @@ async fn observe_late_application() {
     let filer = active.select_proposal_get("clerk").unwrap();
     let before = actor.get_proposal(&filer, &fixture.id).await.unwrap().value;
     assert_eq!(before.revision(), submitted.revision());
-    let mut clerk = observer(&active, &before, actor, "clerk", selection());
+    let mut clerk = observer(&active, &before, &fixture, "clerk", selection());
     let request = invocation(&clerk, &before);
     let Observation::Confirmed { output, .. } = clerk.observe(&request, Mode::Dispatch, None).await
     else {
@@ -207,24 +219,12 @@ async fn observe_late_application() {
         .prepare_proposal(&submitted, "apply", body.clone(), &key)
         .is_err());
     let blocked = command(
-        observer(
-            &meta,
-            &submitted,
-            fixture.client(&fixture.observer),
-            "observer",
-            selection(),
-        ),
+        observer(&meta, &submitted, &fixture, "observer", selection()),
         Verb::Apply,
     );
     assert!(matches!(blocked.grant(&meta), Err(Error::Denied)));
     let apply = command(
-        observer(
-            &active,
-            &before,
-            fixture.client(&fixture.clerk),
-            "clerk",
-            selection(),
-        ),
+        observer(&active, &before, &fixture, "clerk", selection()),
         Verb::Apply,
     );
     let get = apply.grant(&active).unwrap();
@@ -247,7 +247,7 @@ async fn observe_late_application() {
     native_draft(&fixture, &active, &before).await;
     native_submit(&fixture, &active, &before).await;
     let reviewed = apply
-        .review(&app_req, &active, &get, held.as_ref())
+        .review(&app_req, &apply.client, &active, &get, held.as_ref())
         .await
         .unwrap();
     verify_scope(&apply, &app_req, held.as_ref(), &reviewed).await;
@@ -264,7 +264,7 @@ async fn observe_late_application() {
     assert_eq!(output.as_object().unwrap().len(), 4);
     assert!(evidence.get("input").is_none());
     assert!(apply
-        .review(&app_req, &active, &get, held.as_ref())
+        .review(&app_req, &apply.client, &active, &get, held.as_ref())
         .await
         .is_err());
     assert_eq!(applied.state(), BRegProposalState::Applied);
@@ -330,25 +330,17 @@ fn command(mut owner: Commands, verb: Verb) -> Commands {
 /// Direct native sends exercise the public BReg client and the adapter's
 /// authorisation and projection separately from Flow activation.
 async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposal) {
-    let owner = |verb| {
-        command(
-            observer(
-                meta,
-                seed,
-                fixture.client(&fixture.clerk),
-                "clerk",
-                selection(),
-            ),
-            verb,
-        )
-    };
+    let owner = |verb| command(observer(meta, seed, fixture, "clerk", selection()), verb);
     let start = owner(Verb::Start);
     let mut req = invocation(&start, seed);
     req.protected = json!({"process":start.process,"roles":{},"steps":{}});
     req.call["values"] = json!({"applicantName":"Synthetic local draft","nationalityStatus":"national","jurisdiction":"zone-a"});
     assert!(start.check(&req).unwrap().is_none());
     let get = start.grant(meta).unwrap();
-    let review = start.review(&req, meta, &get, None).await.unwrap();
+    let review = start
+        .review(&req, &start.client, meta, &get, None)
+        .await
+        .unwrap();
     let first = review.send(&start.client).await.unwrap();
     assert!(matches!(
         start.committed(&req, None, None, &first).unwrap(),
@@ -363,18 +355,24 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
     req.call["values"]["applicantName"] = json!("Synthetic correction");
     let held = edit.check(&req).unwrap();
     let get = edit.grant(meta).unwrap();
-    let reviewed = edit.review(&req, meta, &get, held.as_ref()).await.unwrap();
+    let reviewed = edit
+        .review(&req, &edit.client, meta, &get, held.as_ref())
+        .await
+        .unwrap();
     let second = reviewed.send(&edit.client).await.unwrap();
     edit.committed(&req, held.as_ref(), Some(first.state()), &second)
         .unwrap();
-    assert!(edit.review(&req, meta, &get, held.as_ref()).await.is_err());
+    assert!(edit
+        .review(&req, &edit.client, meta, &get, held.as_ref())
+        .await
+        .is_err());
     let submit = owner(Verb::Submit);
     let req = invocation(&submit, &second);
     let held = submit.check(&req).unwrap();
     let get = submit.grant(meta).unwrap();
     // A required attachment is absent. The disabled link must refuse locally.
     assert!(submit
-        .review(&req, meta, &get, held.as_ref())
+        .review(&req, &submit.client, meta, &get, held.as_ref())
         .await
         .is_err());
     let cancel = owner(Verb::Cancel);
@@ -382,7 +380,7 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
     let held = cancel.check(&req).unwrap();
     let get = cancel.grant(meta).unwrap();
     let cancelled = cancel
-        .review(&req, meta, &get, held.as_ref())
+        .review(&req, &cancel.client, meta, &get, held.as_ref())
         .await
         .unwrap()
         .send(&cancel.client)
@@ -395,18 +393,7 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
 }
 
 async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposal) {
-    let owner = |verb| {
-        command(
-            observer(
-                meta,
-                seed,
-                fixture.client(&fixture.clerk),
-                "clerk",
-                selection(),
-            ),
-            verb,
-        )
-    };
+    let owner = |verb| command(observer(meta, seed, fixture, "clerk", selection()), verb);
     let submit = owner(Verb::Submit);
     let get = submit.grant(meta).unwrap();
     let draft = submit
@@ -418,7 +405,7 @@ async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegPropos
     let req = invocation(&submit, &draft);
     let held = submit.check(&req).unwrap();
     let checked = submit
-        .review(&req, meta, &get, held.as_ref())
+        .review(&req, &submit.client, meta, &get, held.as_ref())
         .await
         .unwrap();
     let submitted = checked.send(&submit.client).await.unwrap();
@@ -432,7 +419,7 @@ async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegPropos
     let held = message.check(&req).unwrap();
     let get = message.grant(meta).unwrap();
     let checked = message
-        .review(&req, meta, &get, held.as_ref())
+        .review(&req, &message.client, meta, &get, held.as_ref())
         .await
         .unwrap();
     let next = checked.send(&message.client).await.unwrap();
@@ -450,7 +437,7 @@ async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegPropos
     let held = cancel.check(&req).unwrap();
     let get = cancel.grant(meta).unwrap();
     let closed = cancel
-        .review(&req, meta, &get, held.as_ref())
+        .review(&req, &cancel.client, meta, &get, held.as_ref())
         .await
         .unwrap()
         .send(&cancel.client)
@@ -459,13 +446,7 @@ async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegPropos
     cancel
         .committed(&req, held.as_ref(), Some(next.state()), &closed)
         .unwrap();
-    let wait = observer(
-        meta,
-        seed,
-        fixture.client(&fixture.clerk),
-        "clerk",
-        selection(),
-    );
+    let wait = observer(meta, seed, fixture, "clerk", selection());
     let req = invocation(&wait, &submitted);
     let Observation::Confirmed { output, .. } = wait.observe(&req, Mode::Lookup, None).await else {
         panic!("missing cancellation")
@@ -481,17 +462,18 @@ async fn verify_scope(
     held: Option<&Handle>,
     checked: &write::Reviewed,
 ) {
-    let meta = owner
-        .client
+    let (client, caller) = owner.caller().await.unwrap();
+    let meta = client
         .registry_contract(Some(&owner.profile))
         .await
         .unwrap()
         .value;
     let get = owner.grant(&meta).unwrap();
-    let actor = ContentDigest::for_bytes(b"scope-test");
+    let actor = caller.unwrap();
     let mut request = req.clone();
     request.protected["prepared"] = owner.reserve(&request, held, &actor, checked).unwrap();
     let mut auth = Authority {
+        client,
         get,
         meta,
         actor: Some(actor),

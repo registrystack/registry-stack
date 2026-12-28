@@ -208,6 +208,7 @@ struct Commands {
     binding: Binding,
     profile: String,
     client: BaseRegistryClient,
+    token: Arc<dyn registry_platform_httputil::client::TokenProvider>,
     producer: Option<Producer>,
 }
 
@@ -223,7 +224,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     let producer = Producer::install(&ctx)?;
     let client = BaseRegistryClient::new(
         BaseRegistryClientConfig::new(ctx.endpoint, ctx.peer)
-            .with_token_provider(ctx.token)
+            .with_token_provider(ctx.token.clone())
             .with_maximum_mutation_retries(0),
     )
     .map_err(|_| Error::Incompatible)?;
@@ -236,6 +237,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         binding: ctx.binding.clone(),
         profile: ctx.profile,
         client,
+        token: ctx.token,
         producer,
     }))
 }
@@ -397,15 +399,35 @@ impl Commands {
 }
 
 struct Authority {
+    client: BaseRegistryClient,
     meta: BRegMetadata,
     get: BRegProposalGetBinding,
     actor: Option<ContentDigest>,
 }
 
 impl Commands {
+    // A caller digest is a continuity check, never a grant. For one attempt
+    // use exactly the credential that BReg authenticated on live metadata
+    // for every subsequent read, send or receipt query. Refresh at the next
+    // boundary and refuse a different issuer or subject on the original key.
+    async fn caller(&self) -> Result<(BaseRegistryClient, Option<ContentDigest>)> {
+        let token = self
+            .token
+            .bearer_token()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let actor = token
+            .caller_digest()
+            .map(|id| ContentDigest::for_bytes(&id));
+        if self.export.proposal.is_some() && actor.is_none() {
+            return Err(Error::Denied);
+        }
+        Ok((self.client.with_bearer_token(token), actor))
+    }
+
     async fn authority(&self) -> Result<Authority> {
-        let response = self
-            .client
+        let (client, actor) = self.caller().await?;
+        let response = client
             .registry_contract(Some(&self.profile))
             .await
             .map_err(breg_error)?;
@@ -417,7 +439,8 @@ impl Commands {
         Ok(Authority {
             meta: response.value,
             get,
-            actor: None,
+            actor,
+            client,
         })
     }
 
@@ -437,12 +460,7 @@ impl Commands {
                 return Ok(Observation::NotDispatched);
             }
             return self
-                .observe_wait(
-                    request,
-                    wait,
-                    handle.as_ref().ok_or(Error::Invalid)?,
-                    &auth.get,
-                )
+                .observe_wait(request, wait, handle.as_ref().ok_or(Error::Invalid)?, &auth)
                 .await;
         }
         match mode {
@@ -483,7 +501,13 @@ impl Owner for Commands {
         }
         let actor = auth.actor.as_ref().ok_or(Error::Incompatible)?;
         let checked = self
-            .review(request, &auth.meta, &auth.get, handle.as_ref())
+            .review(
+                request,
+                &auth.client,
+                &auth.meta,
+                &auth.get,
+                handle.as_ref(),
+            )
             .await?;
         self.reserve(request, handle.as_ref(), actor, &checked)
             .map(Some)
