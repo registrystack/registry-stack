@@ -13,6 +13,8 @@ fn bounds(plan: &Plan) -> registry_flow_core::Bounds {
 fn time_allows_serial_service_even_when_two_sites_can_be_live() {
     let project = load(RENEWAL).unwrap();
     let mut files = project.sources().clone();
+    // The supplied examples intentionally answer both sites out of order.
+    files.retain(|file, _| !file.starts_with("examples/"));
     let xml = files.get_mut("processes/service.bpmn").unwrap();
     *xml = std::str::from_utf8(xml)
         .unwrap()
@@ -27,6 +29,10 @@ fn time_allows_serial_service_even_when_two_sites_can_be_live() {
     assert_eq!(both.duration_seconds, 4 * 3600 + 2 * (3 * 3600 + 4 * 86400));
     assert_eq!(both.duration_seconds, one.duration_seconds);
     assert_eq!((both.waits, one.waits), (3, 2));
+    assert_eq!(
+        serial.plan.operation_peaks("renewal").unwrap()["offices.ask"],
+        2
+    );
     assert_eq!((both.requests, one.requests), (11, 11));
 }
 
@@ -79,6 +85,7 @@ fn capacity_is_specific_to_each_operation_not_the_owner_or_other_grants() {
     assert_eq!(peaks["offices.ask"], 2);
     assert!(peaks["offices.ask"] > granted["offices.ask"]);
     assert_eq!(peaks["offices.file"], 1);
+    assert!(peaks["offices.file"] < granted["offices.file"]);
     assert!(!peaks.contains_key("offices.unused"));
     assert_eq!(bounds(&plan).waits, 3);
 }
@@ -99,4 +106,6 @@ fn roots_count_sequential_uses_of_the_same_import_independently() {
         .unwrap()
         .plan;
     assert!(no_calls.operation_peaks("accept").unwrap().is_empty());
+    let legacy = load("../../products/flow/examples/permit").unwrap().plan;
+    assert!(legacy.operation_peaks("permit_issue").is_none());
 }

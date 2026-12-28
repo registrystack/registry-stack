@@ -28,7 +28,7 @@ fn plan() -> Plan {
 fn ordinary_call_and_exclusive_routes_keep_original_bounds() {
     let p = plan();
     assert_eq!(
-        p.bounds_for(&p.processes["accept"]).unwrap(),
+        p.bounds_for(&p.processes["accept"]).unwrap().0,
         Bounds {
             depth: 2,
             steps: 8,
@@ -73,12 +73,18 @@ fn graph(plan: &Plan, nodes: &[(&str, Kind, &str, &[&str])]) -> Process {
     p
 }
 
+fn child(plan: &mut Plan, name: &str, body: Bounds) {
+    let c = plan.composition.as_mut().unwrap();
+    c.bounds.insert(name.into(), body);
+    let mut peaks = Index::new();
+    if body.requests != 0 {
+        peaks.insert("office.read".into(), 1);
+    }
+    c.operation_peaks.insert(name.into(), peaks);
+}
+
 fn caller(plan: &mut Plan, body: Bounds) -> Process {
-    plan.composition
-        .as_mut()
-        .unwrap()
-        .bounds
-        .insert("body".into(), body);
+    child(plan, "body", body);
     graph(
         plan,
         &[
@@ -130,8 +136,10 @@ fn items_charge_serial_time_and_limit_peak_slots() {
     );
     for slots in [1, 2, 5, 8] {
         items(p.steps.get_mut("invoke").unwrap(), 5, slots);
+        let (bounds, peaks) = plan.bounds_for(&p).unwrap();
+        assert_eq!(peaks["office.read"], u64::from(slots.min(5)));
         assert_eq!(
-            plan.bounds_for(&p).unwrap(),
+            bounds,
             Bounds {
                 depth: 2,
                 steps: 3 + 5 * 3,
@@ -153,12 +161,10 @@ fn renewal_charges_seven_findings_four_delays_and_one_decision_and_write() {
     let mut plan = plan();
     let mut site = caller(&mut plan, REQUEST);
     site.steps.get_mut("invoke").unwrap().control = Some(repeat(3, 2));
-    let body = plan.bounds_for(&site).unwrap();
-    plan.composition
-        .as_mut()
-        .unwrap()
-        .bounds
-        .insert("site".into(), body);
+    let (body, site_peaks) = plan.bounds_for(&site).unwrap();
+    let c = plan.composition.as_mut().unwrap();
+    c.bounds.insert("site".into(), body);
+    c.operation_peaks.insert("site".into(), site_peaks);
     let mut p = graph(
         &plan,
         &[
@@ -173,8 +179,10 @@ fn renewal_charges_seven_findings_four_delays_and_one_decision_and_write() {
         ],
     );
     items(p.steps.get_mut("sites").unwrap(), 2, 2);
+    let (bounds, peaks) = plan.bounds_for(&p).unwrap();
+    assert_eq!(peaks["office.read"], 3);
     assert_eq!(
-        plan.bounds_for(&p).unwrap(),
+        bounds,
         Bounds {
             depth: 3,
             steps: 8 + 3 * 3 + 2 * (3 + 3 * 3 + 2),
@@ -203,7 +211,8 @@ fn only_between_passes_does_a_delay_add_a_wait() {
     );
     for (passes, days, delays) in [(1, 3, 0), (3, 0, 0), (3, 2, 2)] {
         p.steps.get_mut("invoke").unwrap().control = Some(repeat(passes, days));
-        let b = plan.bounds_for(&p).unwrap();
+        let (b, peaks) = plan.bounds_for(&p).unwrap();
+        assert!(peaks.is_empty());
         assert_eq!(b.steps, 3 + 3 * u64::from(passes) + delays);
         assert_eq!(b.duration_seconds, delays * u64::from(days) * 86400);
         assert_eq!(b.waits, u64::from(delays > 0));
@@ -213,11 +222,7 @@ fn only_between_passes_does_a_delay_add_a_wait() {
 #[test]
 fn nested_forks_share_prefix_and_suffix_and_merge_exclusive_paths() {
     let mut plan = plan();
-    plan.composition
-        .as_mut()
-        .unwrap()
-        .bounds
-        .insert("req".into(), REQUEST);
+    child(&mut plan, "req", REQUEST);
     let p = graph(
         &plan,
         &[
@@ -238,7 +243,8 @@ fn nested_forks_share_prefix_and_suffix_and_merge_exclusive_paths() {
             ("end", Kind::End, "", &[]),
         ],
     );
-    let b = plan.bounds_for(&p).unwrap();
+    let (b, peaks) = plan.bounds_for(&p).unwrap();
+    assert_eq!(peaks["office.read"], 3);
     assert_eq!(
         (b.steps, b.requests, b.waits, b.duration_seconds),
         (32, 6, 3, 240)

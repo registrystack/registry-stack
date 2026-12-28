@@ -209,6 +209,9 @@ pub struct Composition {
     pub products: Index<BTreeSet<String>>,
     pub returns: Index<Fields>,
     pub bounds: Index<crate::limits::Bounds>,
+    // Computed with the bounds of each checked procedure, including imports.
+    #[serde(skip)]
+    pub(crate) operation_peaks: Index<Index<u64>>,
     // Rebuilt from checked operations, including transitive calls. A
     // service cannot discharge these constraints with its own literals.
     #[serde(skip)]
@@ -957,13 +960,14 @@ impl Plan {
                     return Err(d);
                 }
             }
-            let bounds = self.bounds_for(&p).map_err(|d| d.at(&file))?;
+            let (bounds, peaks) = self.bounds_for(&p).map_err(|d| d.at(&file))?;
             let requirements = self.requirements_for(&p)?;
             let start_inputs = self.start_inputs(&p).map_err(|d| d.at(&file))?;
             let c = self.composition.as_mut().unwrap();
             c.start_inputs.insert(key.clone(), start_inputs);
             c.requirements.insert(key.clone(), requirements);
             c.bounds.insert(key.clone(), bounds);
+            c.operation_peaks.insert(key.clone(), peaks);
             c.products.insert(key.clone(), products);
             c.returns.insert(key.clone(), outputs);
             self.processes.insert(key, p);

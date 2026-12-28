@@ -5,7 +5,7 @@ use crate::{
     problem, work::object_bound, Checked, Control, Index, Kind, Plan, Process, Step, Type, Wait,
 };
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -78,11 +78,10 @@ impl Bounds {
         })
     }
 
-    // Work accumulates for every occurrence. Only live children contribute
-    // to the peak, and each batch takes at most one body duration.
-    fn occurrences(self, count: u64, concurrency: u64) -> Option<Self> {
-        let slots = concurrency.min(count);
-        if slots == 0 {
+    // An upper limit on concurrency guarantees no minimum service rate.
+    // Allow time for serial work even when several children may be live.
+    fn occurrences(self, count: u64, slots: u64) -> Option<Self> {
+        if slots == 0 || slots > count {
             return None;
         }
         Some(Self {
@@ -93,15 +92,15 @@ impl Bounds {
             requests: self.requests.checked_mul(count)?,
             attempts: self.attempts.checked_mul(count)?,
             waits: self.waits.checked_mul(slots)?,
-            duration_seconds: self.duration_seconds.checked_mul(count.div_ceil(slots))?,
+            duration_seconds: self.duration_seconds.checked_mul(count)?,
             ..self
         })
     }
 
-    fn call(mut self, step: &Step) -> Option<Self> {
+    fn call(mut self, step: &Step) -> Option<(Self, u64)> {
         self.depth = self.depth.checked_add(1)?;
         match &step.control {
-            None => Some(self),
+            None => Some((self, 1)),
             Some(Control::Items {
                 output,
                 concurrency,
@@ -115,9 +114,10 @@ impl Bounds {
                 }
                 let count = u64::from(field.maximum_items?.get());
                 self.items = self.items.checked_add(1)?;
-                let mut cost = self.occurrences(count, u64::from(*concurrency))?;
+                let slots = u64::from(*concurrency).min(count);
+                let mut cost = self.occurrences(count, slots)?;
                 cost.bytes = cost.bytes.checked_add(object_bound(&step.local_outputs))?;
-                Some(cost)
+                Some((cost, slots))
             }
             Some(Control::Repeat {
                 maximum,
@@ -135,19 +135,38 @@ impl Bounds {
                     cost.steps = cost.steps.checked_add(delays)?;
                     cost.waits = cost.waits.max(1);
                 }
-                Some(cost)
+                Some((cost, 1))
             }
         }
     }
 }
 
+fn include(peaks: &mut Index<u64>, child: &Index<u64>, slots: u64) -> Option<()> {
+    for (name, count) in child {
+        let current = peaks.entry(name.clone()).or_default();
+        *current = (*current).max(count.checked_mul(slots)?);
+    }
+    Some(())
+}
+
 impl Plan {
-    pub(crate) fn bounds_for(&self, p: &Process) -> Checked<Bounds> {
+    /// Simultaneous calls per named operation in one run of a checked process.
+    /// An empty map means no operations. Unknown processes and legacy plans
+    /// have no composition bounds.
+    pub fn operation_peaks(&self, process: &str) -> Option<&Index<u64>> {
+        self.composition.as_ref()?.operation_peaks.get(process)
+    }
+
+    pub(crate) fn bounds_for(&self, p: &Process) -> Checked<(Bounds, Index<u64>)> {
         let c = self.composition.as_ref().unwrap();
         let mut todo = VecDeque::from([p.start.as_str()]);
         let mut seen: Index<usize> = Index::new();
-        let mut costs: Index<Bounds> = Index::new();
-        let mut prefixes: Index<Bounds> = Index::new();
+        // Sequential steps and exclusive alternatives share a maximum in
+        // their enclosing arm. Carry its edge ID instead of copying a map
+        // along each path. None denotes the enclosing process.
+        let mut arms = BTreeMap::<Option<&str>, Index<u64>>::new();
+        let mut costs: Index<(Bounds, Option<&str>)> = Index::new();
+        let mut prefixes: Index<(Bounds, Option<&str>)> = Index::new();
         let mut peak = Bounds::default();
         while let Some(id) = todo.pop_front() {
             let fail = || {
@@ -159,6 +178,7 @@ impl Plan {
                 )
             };
             let step = &p.steps[id];
+            let (before, mut arm) = costs.remove(id).unwrap_or_default();
             let mut add = Bounds {
                 steps: 1,
                 depth: 1,
@@ -166,12 +186,23 @@ impl Plan {
             };
             match step.kind {
                 Kind::Call => {
-                    let body = c.bounds[&step.reference].call(step).ok_or_else(fail)?;
+                    let (body, slots) = c.bounds[&step.reference].call(step).ok_or_else(fail)?;
                     add = add.sequence(body).ok_or_else(fail)?;
+                    let child = self.operation_peaks(&step.reference).ok_or_else(fail)?;
+                    include(arms.entry(arm).or_default(), child, slots).ok_or_else(fail)?;
                 }
                 Kind::Join => {
-                    let prefix = prefixes.remove(&step.reference).ok_or_else(fail)?;
+                    let (prefix, parent) = prefixes.remove(&step.reference).ok_or_else(fail)?;
                     add = prefix.sequence(add).ok_or_else(fail)?;
+                    arm = parent;
+                    let mut simultaneous = Index::<u64>::new();
+                    for edge in &p.steps[&step.reference].outgoing {
+                        for (name, count) in arms.remove(&Some(edge.as_str())).unwrap_or_default() {
+                            let total = simultaneous.entry(name).or_default();
+                            *total = total.checked_add(count).ok_or_else(fail)?;
+                        }
+                    }
+                    include(arms.entry(arm).or_default(), &simultaneous, 1).ok_or_else(fail)?;
                 }
                 Kind::Wait => {
                     add.waits = 1;
@@ -183,6 +214,10 @@ impl Plan {
                 }
                 Kind::Service | Kind::User => {
                     let op = self.operation(step).ok_or_else(fail)?;
+                    arms.entry(arm)
+                        .or_default()
+                        .entry(step.reference.clone())
+                        .or_insert(1);
                     add.requests = 1;
                     add.attempts = op.recovery.maximum_attempts.get().into();
                     add.recovery_seconds = op.recovery.window_seconds.get().into();
@@ -200,11 +235,7 @@ impl Plan {
                 Kind::End | Kind::Local => add.bytes = object_bound(&step.local_outputs),
                 Kind::Fork | Kind::Decide | Kind::Merge | Kind::Split | Kind::Timer => {}
             }
-            let mut cost = costs
-                .remove(id)
-                .unwrap_or_default()
-                .sequence(add)
-                .ok_or_else(fail)?;
+            let mut cost = before.sequence(add).ok_or_else(fail)?;
             if !cost.within(Bounds::LIMITS) {
                 return Err(fail());
             }
@@ -212,16 +243,24 @@ impl Plan {
             // Measure each arm from zero. The matching join restores the
             // common prefix exactly once, including for nested regions.
             if step.kind == Kind::Fork {
-                prefixes.insert(id.to_owned(), cost);
+                prefixes.insert(id.to_owned(), (cost, arm));
                 cost = Bounds::default();
             }
-            for dest in step
+            for (dest, scope) in step
                 .outgoing
                 .iter()
-                .map(|edge| &p.routes[edge].target)
-                .chain(p.timers.get(id).map(|t| &t.id))
+                .map(|edge| {
+                    let scope = if step.kind == Kind::Fork {
+                        Some(edge.as_str())
+                    } else {
+                        arm
+                    };
+                    (&p.routes[edge].target, scope)
+                })
+                .chain(p.timers.get(id).map(|t| (&t.id, arm)))
             {
-                let v = costs.entry(dest.clone()).or_default();
+                let (v, next) = costs.entry(dest.clone()).or_default();
+                *next = scope;
                 *v = if p.steps[dest].kind == Kind::Join {
                     v.parallel(cost).ok_or_else(fail)?
                 } else {
@@ -234,7 +273,7 @@ impl Plan {
                 }
             }
         }
-        Ok(peak)
+        Ok((peak, arms.remove(&None).unwrap_or_default()))
     }
 }
 
