@@ -2,7 +2,6 @@
 //! The v2 business projection uses the same opaque Duroxide activity and
 //! receipt boundary as v1. A dispatch lease belongs to one effect alone.
 use super::*;
-#[cfg(test)]
 pub(crate) mod proposal;
 mod returns;
 use registry_flow_core::{Execution, Intent, Stimulus};
@@ -659,11 +658,6 @@ impl Flow {
         {
             return block(tx, ticket, "binding-invalid").await;
         }
-        let after_budget = operation
-            .http
-            .as_ref()
-            .and_then(|http| http.after_budget())
-            .map(|s| s.as_str());
         let reconciliation = if matches!(binding.kind, Kind::Review | Kind::Answer) {
             // An accepted task's next poll is independent of send retries.
             let seconds = operation
@@ -679,7 +673,6 @@ impl Flow {
             )
             .1
         };
-        let proposal_wait = operation.wait.is_some();
         let epoch: i64 = effect.get("lease_epoch");
         let attempts: i16 = effect.get("attempts");
         let first = attempts == 0;
@@ -775,6 +768,37 @@ impl Flow {
             .get::<_, Option<DateTime<Utc>>>("first_handed_at")
             .is_none();
         let handed = mode == Mode::Dispatch;
+        if first && handed && proposal::selected(operation) {
+            let checked = plan.execution().ok_or(Error::Incompatible)?;
+            // Read only the original activation's stable, operator-pinned source.
+            let mut source = None;
+            for process in checked.processes.values() {
+                let start = &process.steps[&process.start];
+                if start.kind != registry_flow_core::Kind::Event {
+                    continue;
+                }
+                let Some((alias, "submitted")) = start.reference.split_once('.') else {
+                    continue;
+                };
+                if checked.contracts[alias].provider != request.destination {
+                    continue;
+                }
+                if source.is_some() {
+                    return block(tx, ticket, "binding-invalid").await;
+                }
+                source=Some(tx.query_one("SELECT source FROM flow_event_scopes WHERE activation_id=$1 AND trigger_id=$2 AND event_name='submitted'",
+                    &[&row.get::<_,Uuid>("activation_id"),&process.id]).await?.get::<_,String>(0));
+            }
+            if let Err(e) =
+                proposal::reserve(&tx, &request, operation, source.as_deref().unwrap_or("")).await
+            {
+                return match e {
+                    Error::Conflict => hold(tx, ticket, &key, "duplicate-business-key").await,
+                    Error::Invalid => hold(tx, ticket, &key, "invalid-evidence").await,
+                    other => Err(other),
+                };
+            }
+        }
         let value = serde_json::to_value(&request)?;
         if !first && digest(&value)? != current.get::<_, String>("request_digest") {
             return block(tx, ticket, "request-mismatch").await;
@@ -840,15 +864,8 @@ impl Flow {
             storage: false,
             recovery_until: deadline,
         };
-        self.record_v2(
-            ticket,
-            attempt,
-            observation,
-            reconciliation,
-            after_budget,
-            proposal_wait,
-        )
-        .await
+        self.record_v2(ticket, attempt, observation, reconciliation, operation)
+            .await
     }
 
     async fn record_v2(
@@ -857,9 +874,14 @@ impl Flow {
         a: Attempt,
         observation: Observation,
         reconciliation: i64,
-        after_budget: Option<&str>,
-        proposal_wait: bool,
+        operation: &registry_flow_core::Operation,
     ) -> Result<Turn> {
+        let proposal_wait = operation.wait.is_some();
+        let after_budget = operation
+            .http
+            .as_ref()
+            .and_then(|h| h.after_budget())
+            .map(|s| s.as_str());
         let run = ticket.run;
         let key = &a.request.step;
         let mut client = self.db.client().await?;
@@ -1153,6 +1175,16 @@ impl Flow {
         }
 
         if let Some((phase, disposition, evidence, output)) = terminal {
+            if proposal::selected(operation) {
+                if let Err(e) = proposal::record(&tx, &a.request, &evidence, &output).await {
+                    return match e {
+                        Error::Conflict | Error::Invalid => {
+                            hold(tx, ticket, key, "evidence-conflict").await
+                        }
+                        other => Err(other),
+                    };
+                }
+            }
             if a.request.protected.get("returnReview").is_some()
                 && output["status"] == "changes-requested"
             {

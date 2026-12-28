@@ -205,6 +205,46 @@ impl Flow {
         {
             return Err(Error::Conflict);
         }
+        if let (Some(admission::Producer::Hook { event }), Some(compiled)) =
+            (&producer, current.execution())
+        {
+            if event.event_type == "proposal.submitted" {
+                use crate::worker::execution::proposal::{self, Correlation};
+                let process = &compiled.processes[trigger];
+                let (alias, _) = process.steps[&process.start]
+                    .reference
+                    .split_once('.')
+                    .ok_or(Error::Incompatible)?;
+                let provider = &compiled.contracts[alias];
+                let mut purposes = provider
+                    .operations
+                    .values()
+                    .flatten()
+                    .filter(|op| {
+                        proposal::selected(op)
+                            && op.settings.get("action") == event.action_id.as_ref()
+                    })
+                    .map(|op| op.purpose.as_str());
+                if let Some(purpose) = purposes.next() {
+                    if purposes.any(|p| p != purpose) {
+                        return Err(Error::Incompatible);
+                    }
+                    match proposal::correlate(&tx, p, event, &provider.provider, purpose, &scoped)
+                        .await?
+                    {
+                        Correlation::None => {}
+                        Correlation::Pending => {
+                            tx.commit().await?;
+                            return Err(Error::Unavailable);
+                        }
+                        Correlation::Proven(accepted) => {
+                            tx.commit().await?;
+                            return Ok(accepted);
+                        }
+                    }
+                }
+            }
+        }
         let accepted = self
             .insert_run(
                 &tx,

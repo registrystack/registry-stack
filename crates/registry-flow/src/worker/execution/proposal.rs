@@ -11,7 +11,7 @@ pub(crate) enum Correlation {
     Proven(Admission),
 }
 
-pub(super) fn selected(op: &Operation) -> bool {
+pub(crate) fn selected(op: &Operation) -> bool {
     op.activity == Activity::ProposalOperation
         && op
             .proposal
