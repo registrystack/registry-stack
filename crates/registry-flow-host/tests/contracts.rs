@@ -122,3 +122,23 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
     assert_eq!(doc["$defs"]["ExternalRead"]["additionalProperties"], false);
     assert!(doc["$defs"]["Grant"]["then"].get("not").is_some());
 }
+
+#[test]
+fn v2_publishes_operator_controls_without_extending_the_original_installer() {
+    for (bytes, extended) in [
+        (registry_flow_host::installation::schema().unwrap(), false),
+        (registry_flow_host::installation::schema_v2().unwrap(), true),
+    ] {
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for field in ["schedules", "allowLocalScripts"] {
+            assert_eq!(doc["properties"].get(field).is_some(), extended, "{field}");
+        }
+        if extended {
+            assert_eq!(
+                doc["properties"]["schedules"]["propertyNames"]["$ref"],
+                "#/$defs/LocalId"
+            );
+            assert_eq!(doc["properties"]["allowLocalScripts"]["default"], true);
+        }
+    }
+}

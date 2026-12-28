@@ -397,3 +397,32 @@ fn the_target_schema_includes_fixed_read_grants() {
         .unwrap()
         .contains(&json!("call-external")));
 }
+
+#[test]
+fn a_scheduled_start_needs_its_grant_and_an_ended_schedule_is_not_an_extra_trigger() {
+    let plan = load("tests/fixtures/calendar-start").unwrap().plan;
+    let mut doc = target::example();
+    doc["projectVersions"] = json!(["v1alpha2"]);
+    doc["callerRoles"] = json!(["clerk"]);
+    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX));
+    let missing = check(&plan, &doc);
+    assert!(missing
+        .findings
+        .iter()
+        .any(|f| f.field == "schedules.due_licences"));
+    for state in ["enabled", "paused", "retired"] {
+        doc["schedules"] = json!({"due_licences":state,"earlier":"retired"});
+        let comparison = check(&plan, &doc);
+        assert!(comparison
+            .findings
+            .iter()
+            .all(|f| !f.field.starts_with("schedules.")));
+    }
+    doc["schedules"]["earlier"] = json!("enabled");
+    assert!(check(&plan, &doc)
+        .findings
+        .iter()
+        .any(|f| f.field == "schedules.earlier"));
+    doc["schedules"]["earlier"] = json!("anything");
+    assert!(read(&serde_json::to_vec(&doc).unwrap()).is_err());
+}

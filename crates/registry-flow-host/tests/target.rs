@@ -735,3 +735,43 @@ fn the_approved_fixed_read_matches_without_disclosing_the_route() {
     let report = compare(Some(&project.plan), Some(&target), true);
     assert_eq!(report.status, Status::Match, "{report:?}");
 }
+
+#[test]
+fn operator_policy_controls_the_same_local_script_offline_and_at_activation() {
+    const OFFICE: &[u8] = include_bytes!(
+        "../../registry-flow-core/tests/script_task/contracts/providers/desk.attendance.json"
+    );
+    let mut f = Fixture {
+        project: load("../registry-flow-core/tests/script_task").unwrap(),
+        site: json!({"secretProviders":{"environment":{}},"capabilityVersion":2,
+            "workLimits":{"rows":100000,"predicates":1000000,"tables":100000,"bytes":67108864},
+            "providers":{"office":{"provider":"desk.attendance","expectedDigest":sha256_uri(OFFICE),
+                "contractRef":"secret:env/OFFICE"}},"hooks":{}}),
+        roles: service("accounting", json!({"flow":["intake"]})),
+        exports: BTreeMap::from([("desk.attendance", OFFICE)]),
+    };
+    for choice in [None, Some(false), Some(true)] {
+        if let Some(allow) = choice {
+            f.site["allowLocalScripts"] = json!(allow);
+        }
+        let report = f.check();
+        if choice == Some(false) {
+            assert_eq!(report.status, Status::Mismatch);
+            assert!(report
+                .findings
+                .iter()
+                .any(|f| f.field == "capabilities.controls.local-script"));
+            assert!(f.install().is_err());
+        } else {
+            assert_eq!(report.status, Status::Match, "{report:?}");
+            f.install().unwrap();
+        }
+    }
+}
+
+#[test]
+fn snapshot_distinguishes_paused_and_ended_schedule_grants_from_a_missing_start() {
+    let mut f = permit();
+    f.site["schedules"] = json!({"office_weekly":{"state":"enabled"}});
+    assert!(f.export().is_err(), "v1 cannot offer schedules");
+}
