@@ -556,7 +556,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: platform-all-features
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -713,13 +713,13 @@ jobs:
           cat "${SERVICE_CA_PEM_PATH}" "${OLD_CA_PEM_PATH}" > "${BUNDLE_PATH}"
 
       - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: platform-coverage
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install pinned coverage tool
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }}
 
@@ -790,7 +790,7 @@ jobs:
           path: target/platform-coverage
 
       - name: Upload platform coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           disable_search: true
           fail_ci_if_error: false
@@ -814,7 +814,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -881,14 +881,14 @@ jobs:
           toolchain: nightly
 
       - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: platform-fuzz-${{ matrix.group }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: products/platform/fuzz -> target
 
       - name: Install pinned cargo-fuzz
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
@@ -940,14 +940,14 @@ jobs:
           toolchain: nightly
 
       - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: evidence-fuzz-${{ matrix.group }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: products/evidence/fuzz -> target
 
       - name: Install pinned cargo-fuzz
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
@@ -983,14 +983,14 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-deny@0.19.8
 
@@ -1075,7 +1075,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1126,7 +1126,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1246,7 +1246,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1322,7 +1322,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1380,7 +1380,7 @@ jobs:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1430,7 +1430,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1518,7 +1518,7 @@ jobs:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1660,7 +1660,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1717,7 +1717,7 @@ jobs:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1816,7 +1816,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1870,7 +1870,7 @@ jobs:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -1995,7 +1995,7 @@ jobs:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2070,7 +2070,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2125,7 +2125,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2161,7 +2161,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2214,7 +2214,7 @@ jobs:
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2313,7 +2313,7 @@ jobs:
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2367,7 +2367,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2427,7 +2427,7 @@ jobs:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2555,7 +2555,7 @@ jobs:
           submodules: false
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2627,7 +2627,7 @@ jobs:
           persist-credentials: false
           submodules: false
       - name: Rust cache
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -2706,7 +2706,7 @@ jobs:
           } >> "${GITHUB_ENV}"
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -3225,7 +3225,7 @@ jobs:
           printf 'port=%s\n' "${port}" >> "${GITHUB_OUTPUT}"
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -3292,7 +3292,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -3328,7 +3328,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -3394,7 +3394,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -3889,7 +3889,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4169,7 +4169,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4304,7 +4304,7 @@ jobs:
             crates/registry-casework-client-node/package-lock.json
             docs/site/package-lock.json
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4489,7 +4489,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4556,7 +4556,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4621,7 +4621,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4686,7 +4686,7 @@ jobs:
           cache-dependency-path: docs/site/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4752,7 +4752,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -4807,7 +4807,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -5224,7 +5224,7 @@ jobs:
             crates/registry-stack-client-node/package-lock.json
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -5781,7 +5781,7 @@ jobs:
           deno-version: 2.9.7
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -5858,7 +5858,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
@@ -5916,7 +5916,7 @@ jobs:
           submodules: false
 
       - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: workspace-registry
           cache-targets: false
