@@ -676,6 +676,7 @@ pub struct BRegProposalTarget {
 /// public declaration. No owner identifiers or private hashes are exposed.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
+// new-code: allow(closed-client-response): Caller-held Proposals are strict. HTTP replies first project known fields in response::verified_owner.
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VerifiedOwner {
     version: u8,
@@ -3151,6 +3152,15 @@ mod tests {
             |value: &Value| BRegProposal::from_response(&serde_json::to_vec(value).unwrap());
         let parsed = parse(&raw).unwrap();
         assert_eq!(parsed.verified_owner(), Some((REVISION, 3)));
+        let mut extended = raw.clone();
+        extended["verifiedOwner"]["futureMember"] = json!({"revision": 4});
+        assert_eq!(
+            parse(&extended).unwrap().verified_owner(),
+            Some((REVISION, 3))
+        );
+        assert!(BRegProposal::from_slice(&serde_json::to_vec(&extended).unwrap()).is_err());
+        extended["verifiedOwner"]["targetRevision"] = json!(0);
+        assert!(parse(&extended).is_err());
         for (path, bad) in [
             ("/verifiedOwner/version", json!(2)),
             ("/verifiedOwner/targetRevision", json!(0)),
