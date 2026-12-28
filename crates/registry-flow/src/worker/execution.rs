@@ -286,6 +286,25 @@ async fn suppress(tx: &Transaction<'_>, run: Uuid) -> Result<()> {
     Ok(())
 }
 
+fn polling(
+    wait: Option<&registry_flow_core::proposal::Wait>,
+    window: i64,
+    retry: i64,
+) -> (i64, i64) {
+    let _ = wait;
+    (window, retry)
+}
+
+#[test]
+fn proposal_polling_uses_its_elapsed_budget_not_the_dispatch_retry() {
+    let wait = serde_json::from_value(json!({"applicationMode":"manual", "until":"settlement",
+        "maximumWaitSeconds":90,"reconciliationIntervalSeconds":15}))
+    .unwrap();
+    assert_eq!(polling(None, 300, 1), (300, 1));
+    assert_eq!(polling(Some(&wait), 300, 1), (90, 15));
+    assert_eq!(polling(Some(&wait), 75, 1), (75, 15));
+}
+
 fn choose(
     e: &Row,
     now: DateTime<Utc>,
