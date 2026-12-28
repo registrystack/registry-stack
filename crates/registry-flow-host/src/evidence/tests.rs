@@ -98,7 +98,7 @@ fn authorization_to_act_or_continue_a_wait_ends_at_the_exclusive_bound() {
 
 use crate::binding::Connection;
 use registry_evidence_client::{PeerPolicy, StaticToken};
-use registry_flow_core::{load_sources, Occurrence, Plan};
+use registry_flow_core::{load_sources, Execution, Plan, Stimulus};
 use registry_platform_config::{SecretProvider, SecretResolver};
 use uuid::Uuid;
 
@@ -110,6 +110,10 @@ fn fixture() -> Value {
         "jwksDigest":digest})
 }
 
+fn filing_descriptor() -> String {
+    digest(&json!({"version":1,"fields":["filedByIssuer","claim","person","filedAt"]})).unwrap()
+}
+
 fn config(f: &Value) -> Value {
     json!({"provider":"evidence.authority","accessProfile":"granted",
         "selection":{"profile":"reviewed","issuer":f["issuer"],"audience":f["audience"],
@@ -117,7 +121,7 @@ fn config(f: &Value) -> Value {
             "source":"record","applicant":"applicant","filing":"filing","answerType":"boolean",
             "verifier":"approved"},
         "read":{"registry":"source","recordType":"request","applicantIssuer":"https://identity.invalid",
-            "principalClaim":"sub","filingDigest":digest(&json!("approved-filing")).unwrap(),
+            "principalClaim":"sub","filingDigest":filing_descriptor(),
             "bindingField":{"output":"binding","field":"subjectBinding"},"selectors":{
                 "given_name":{"output":"given","field":"given"},
                 "family_name":{"output":"family","field":"family"},
@@ -147,6 +151,7 @@ processes:
         <startEvent id="start"><extensionElements><flow:request ref="book.begin"/></extensionElements></startEvent>
         <serviceTask id="load" name="Load"><extensionElements><flow:call ref="book.read">
           <flow:input name="id" from="start.id"/>
+          <flow:input name="version" from="start.version"/>
         </flow:call></extensionElements></serviceTask>
         <serviceTask id="check" name="Check"><extensionElements><flow:call ref="verifier.check" profile="reviewed">
           <flow:source role="record" step="load"/>
@@ -163,13 +168,15 @@ processes:
       </process></definitions>"#;
     let recovery = json!({"method":"read","protection":"none","maximumAttempts":2,
         "retryDelaySeconds":2,"windowSeconds":600,"evidenceSeconds":900});
+    let revision = json!({"type":"integer","basis":"confirmed","minimum":1,"maximum":10000});
     let reference = json!({"type":"reference","basis":"confirmed"});
     let text = json!({"type":"string","basis":"confirmed","maximumLength":200});
     let book = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
         "kind":"FlowProvider","provider":"breg.source","version":"1",
-        "requests":{"begin":{"version":"1","fields":{"id":reference}}},
+        "requests":{"begin":{"version":"1","fields":{"id":reference,"version":revision}}},
         "operations":{"read":[{"activity":"read-record","recipient":"source","purpose":"read",
-            "inputs":{"id":reference},"origins":{"id":{"start":true,"group":"start","field":"id"}},
+            "inputs":{"id":reference,"version":revision},"origins":{"id":{"start":true,"group":"start","field":"id"},
+                "version":{"start":true,"group":"start","field":"version"}},
             "outputs":{"status":{"type":"code","basis":"confirmed","codes":["found"]},
                 "applicant":reference,"filing":reference,"binding":text,
                 "given":text,"family":text,"birth":{"type":"date","basis":"confirmed"}},
@@ -201,7 +208,7 @@ processes:
     .plan
 }
 
-fn make_request(f: &Value) -> Invocation {
+fn make_request(p: &Plan, f: &Value) -> (Invocation, Execution) {
     let id = Uuid::new_v4();
     let run = Uuid::new_v4();
     let selector = "synthetic-enrolled";
@@ -213,26 +220,44 @@ fn make_request(f: &Value) -> Invocation {
     let submission = json!({"initiator":applicant,"firstSubmittedAt":"2025-01-01T00:00:00Z",
         "subject":{"source":"source","type":"request","id":id,"version":"4","digest":digest(&document).unwrap()}});
     let filing = digest(&submission).unwrap();
-    let source = Occurrence {
-        run: run.to_string(),
-        scope: vec![],
-        step: "load".into(),
-    };
-    let consumer = Occurrence {
-        step: "check".into(),
-        ..source.clone()
-    };
+    let state = p
+        .begin(
+            &run.to_string(),
+            "service",
+            &json!({"id":id,"version":4}),
+            0,
+        )
+        .unwrap();
+    let load = p.decide(&state, 0, Stimulus::Wake).unwrap();
+    let source = &load.intents[0].occurrence;
+    let key = source.key().unwrap();
     let prior = json!({"operation":"book.read","operationKey":source.effect("site","test","book.read","breg.source","business").unwrap(),
         "procedure":"service","occurrence":source,
         "output":{"filing":filing,"applicant":digest(&applicant).unwrap(),"binding":f["subject"],
            "given":selector,"family":selector,"birth":"2000-01-01","status":"found"},
         "evidence":{"recordId":id,"recordType":"request","source":"source","revision":4,
             "historical":false,"facts":facts,"submission":submission,
-            "filingDigest":digest(&json!("approved-filing")).unwrap(),
+            "filingDigest":filing_descriptor(),
             "selection":{"binding":"subjectBinding","given":"given","family":"family","birth":"birth"}}});
-    Invocation {
+    let check = p
+        .decide(
+            &load.state,
+            1,
+            Stimulus::Verified {
+                key: key.clone(),
+                output: prior["output"].clone(),
+                receipt: digest(&prior).unwrap(),
+            },
+        )
+        .unwrap();
+    let [intent] = check.intents.as_slice() else {
+        panic!("expected exactly one Evidence check")
+    };
+    let consumer = &intent.occurrence;
+    assert!(intent.producers.contains(&key));
+    let raw = Invocation {
         run,
-        step: "check".into(),
+        step: consumer.key().unwrap(),
         operation: "verifier.check".into(),
         operation_key: consumer
             .effect(
@@ -247,11 +272,12 @@ fn make_request(f: &Value) -> Invocation {
         audience: "urn:example:token".into(),
         service_role: "worker".into(),
         binding_revision: digest(&json!("approved")).unwrap(),
-        call: json!({"step":"check","operation":"verifier.check","profile":"reviewed","values":{}}),
+        call: p.invocation("service", &intent.call).unwrap(),
         protected: json!({"process":"service","procedure":"service","step":"check",
-          "occurrence":consumer,"roles":{"record":"load.filing"},"steps":{"load":prior}}),
+          "occurrence":consumer,"roles":intent.roles,"steps":{(key):prior}}),
         deadline_seconds: None,
-    }
+    };
+    (crate::selection::select(p, &raw).unwrap(), check.state)
 }
 
 fn binding() -> Binding {
@@ -314,8 +340,25 @@ fn only_the_exact_confirmed_read_supplies_the_filing_and_applicant() {
     let cfg: Config = serde_json::from_value(site).unwrap();
     let process = &p.processes["service"];
     let step = &process.steps["check"];
+    let register: crate::register::Config = serde_json::from_value(json!({
+    "source":"source","registryRevision":digest(&json!("schema")).unwrap(),
+    "read":{"recordType":"request","route":"requests","dataset":"records","recordId":"id",
+        "revision":"version","status":"found",
+        "fields":{"binding":"subjectBinding","given":"given","family":"family","birth":"birth"},
+        "filing":{"subject":"filing","initiator":"applicant","issuer":"https://identity.invalid",
+            "principalClaim":"sub","issuerField":"filedByIssuer","claimField":"claim",
+            "subjectField":"person","firstSubmittedAt":"filedAt",
+            "subjectFields":["subjectBinding","given","family","birth"]}}
+    }))
+    .unwrap();
+    crate::register::check_contract(
+        &register,
+        p.operation(&process.steps["load"]).unwrap(),
+        "breg.source",
+    )
+    .unwrap();
     let source = Source::resolve(&cfg, &p, process, step).unwrap();
-    let request = make_request(&f);
+    let (request, _) = make_request(&p, &f);
     assert!(source.identity(&cfg, &request).is_ok());
     for (path, value) in [
         ("/roles/record", json!("elsewhere.filing")),
@@ -341,6 +384,10 @@ fn only_the_exact_confirmed_read_supplies_the_filing_and_applicant() {
         *bad.protected.pointer_mut(path).unwrap() = value;
         assert!(source.identity(&cfg, &bad).is_err(), "{path}");
     }
+    let mut mismatched = config(&f);
+    mismatched["read"]["registry"] = json!("another");
+    let other: Config = serde_json::from_value(mismatched).unwrap();
+    assert!(Source::resolve(&other, &p, process, step).is_err());
     let mut changed = p.clone();
     changed
         .contracts
@@ -367,13 +414,14 @@ async fn native_evidence() {
     assert_eq!(endpoint.host_str(), Some("127.0.0.1"));
     let site = config(&f);
     let p = plan(&site);
-    let process = &p.processes["service"];
-    let step = &process.steps["check"];
-    let operation = p.operation(step).unwrap();
-    let token = Arc::new(StaticToken::new(f["token"].as_str().unwrap()).unwrap());
     let binding = binding();
     let connections = BTreeMap::<String, Connection>::new();
-    let build = |site: &Value| {
+    let build = |site: &Value, credential: &str| {
+        let p = plan(site);
+        let process = &p.processes["service"];
+        let step = &process.steps["check"];
+        let operation = p.operation(step).unwrap();
+        let token = Arc::new(StaticToken::new(f[credential].as_str().unwrap()).unwrap());
         let cfg: Config = serde_json::from_value(site.clone()).unwrap();
         install(
             &cfg,
@@ -395,8 +443,8 @@ async fn native_evidence() {
             },
         )
     };
-    let owner = build(&site).unwrap();
-    let mut request = make_request(&f);
+    let owner = build(&site, "token").unwrap();
+    let (mut request, state) = make_request(&p, &f);
     owner.preflight().await.unwrap();
     owner.access(&request).await.unwrap();
     request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
@@ -414,7 +462,27 @@ async fn native_evidence() {
     assert!(!owner.permits(&changed).await);
     let mut stale = site.clone();
     stale["questionDigest"] = json!(digest(&json!("changed")).unwrap());
-    assert!(build(&stale).unwrap().preflight().await.is_err());
+    assert!(build(&stale, "token").unwrap().preflight().await.is_err());
+    for name in ["issuer", "audience"] {
+        let mut mismatch = site.clone();
+        mismatch["selection"][name] = json!("urn:other");
+        assert_eq!(
+            build(&mismatch, "token").unwrap().preflight().await,
+            Err(Error::Denied)
+        );
+    }
+    let mut mismatch = site.clone();
+    mismatch["jwksDigest"] = json!(digest(&json!("wrong key")).unwrap());
+    assert!(build(&mismatch, "token").is_err());
+    let unentitled = build(&site, "refused").unwrap();
+    assert!(unentitled.access(&request).await.is_err());
+    assert!(matches!(
+        unentitled.observe(&request, Mode::Dispatch, None).await,
+        Observation::Denied
+    ));
+    let mut stronger = site.clone();
+    stronger["selection"]["statusPolicy"] = json!("required");
+    assert!(build(&stronger, "token").is_err());
     let case = std::env::var("FLOW_EVIDENCE_CASE").unwrap();
     let result = owner.observe(&request, Mode::Dispatch, None).await;
     if case == "outage" {
@@ -432,11 +500,33 @@ async fn native_evidence() {
         "private-applicant",
         f["subject"].as_str().unwrap(),
         f["token"].as_str().unwrap(),
+        f["refused"].as_str().unwrap(),
+        f["issuer"].as_str().unwrap(),
         "walletPayload",
         "proofBytes",
     ] {
         assert!(!output.to_string().contains(marker) && !evidence.to_string().contains(marker));
     }
+    let routed = p
+        .decide(
+            &state,
+            2,
+            Stimulus::Verified {
+                key: state.pending.keys().next().unwrap().clone(),
+                output: output.clone(),
+                receipt: digest(&evidence).unwrap(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        routed.state.progress.end.as_deref(),
+        Some(if case == "absent" {
+            "unsettled"
+        } else {
+            "finish"
+        })
+    );
+    assert_eq!(routed.state.progress.output, json!({}));
     if case == "absent" {
         assert_eq!(output, json!({"status":"not-established"}));
         return;
@@ -455,7 +545,7 @@ async fn native_evidence() {
     .unwrap();
     let mut wrong = f.clone();
     wrong["subject"] = json!(format!("urn:evidence:subject:v1_{}", "A".repeat(43)));
-    let mut wrong = make_request(&wrong);
+    let (mut wrong, _) = make_request(&p, &wrong);
     wrong.protected["prepared"] = owner.prepare(&wrong).await.unwrap().unwrap();
     assert!(matches!(
         owner.observe(&wrong, Mode::Dispatch, None).await,
