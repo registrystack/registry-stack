@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-const PAGE: usize = 64;
+pub(crate) const PAGE: usize = 64;
 
 pub use registry_flow_core::schedule::State;
 

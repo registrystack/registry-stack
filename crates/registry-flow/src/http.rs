@@ -325,6 +325,7 @@ impl Api {
             .route(STATUS, get(status))
             .route(COMMAND, post(command))
             .route(WAKE, post(wake))
+            .route(SCHEDULE_HISTORY, post(schedule_history))
             .route(METRICS, get(metrics))
             .route(CAPABILITIES, get(capabilities))
             .layer(DefaultBodyLimit::max(1_048_576))
@@ -379,6 +380,7 @@ pub const HOOK: &str = "/v1/triggers/{trigger}/hooks";
 pub const LOOKUP: &str = "/v1/runs/lookup";
 pub const STATUS: &str = "/v1/runs/{run}";
 pub const COMMAND: &str = "/v1/runs/{run}/commands";
+pub const SCHEDULE_HISTORY: &str = "/v1/schedules/history";
 pub const WAKE: &str = "/v1/runs/{run}/wake";
 pub const METRICS: &str = "/metrics";
 pub const CAPABILITIES: &str = "/v1/capabilities";
@@ -460,6 +462,29 @@ async fn status(
                 &caller,
                 run.parse().map_err(|_invalid_run_id| Error::Missing)?,
             )
+            .await?,
+    ))
+}
+
+/// Read private operator history using the same closed request envelope as run lookup.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ScheduleQuery {
+    pub schedule_id: registry_platform_yaml::LocalId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<chrono::NaiveDate>,
+}
+async fn schedule_history(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<crate::schedule::History>> {
+    let caller = api.caller(&headers).await?;
+    let query: ScheduleQuery = serde_json::from_value(decode(&body)?)?;
+    Ok(Json(
+        api.flow
+            .schedule_history(&caller, query.schedule_id.as_str(), query.before)
             .await?,
     ))
 }

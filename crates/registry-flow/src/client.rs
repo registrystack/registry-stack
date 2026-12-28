@@ -183,6 +183,43 @@ impl FlowClient {
         }
         Ok(status)
     }
+    pub async fn schedule_history(
+        &self,
+        token: &BearerToken,
+        schedule: &str,
+        before: Option<chrono::NaiveDate>,
+    ) -> Result<crate::schedule::History> {
+        let query = crate::http::ScheduleQuery {
+            schedule_id: LocalId::new(schedule).map_err(|_| Error::Invalid)?,
+            before,
+        };
+        let page: crate::schedule::History = self
+            .request(
+                token,
+                crate::http::SCHEDULE_HISTORY,
+                Some(&serde_json::to_value(&query)?),
+                None,
+                StatusCode::OK,
+            )
+            .await?;
+        if page.schedule_id != query.schedule_id
+            || page.slots.len() > crate::schedule::PAGE
+            || page
+                .slots
+                .first()
+                .is_some_and(|s| before.is_some_and(|until| s.local_date >= until))
+            || page
+                .slots
+                .windows(2)
+                .any(|s| s[1].local_date >= s[0].local_date)
+            || page
+                .next_before
+                .is_some_and(|date| page.slots.last().is_none_or(|s| s.local_date != date))
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(page)
+    }
     pub async fn lookup(&self, token: &BearerToken, reference: &Reference) -> Result<Vec<Status>> {
         self.request(
             token,

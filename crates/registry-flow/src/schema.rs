@@ -70,6 +70,9 @@ fn openapi() -> serde_json::Result<Value> {
     add::<Command>(&mut schemas, "Command")?;
     add::<Reference>(&mut schemas, "Reference")?;
     add::<Status>(&mut schemas, "Status")?;
+    add::<ScheduleQuery>(&mut schemas, "ScheduleQuery")?;
+    add::<crate::schedule::History>(&mut schemas, "ScheduleHistory")?;
+    schemas["ScheduleHistory"]["properties"]["slots"]["maxItems"] = json!(crate::schedule::PAGE);
     add::<HookEnvelope>(&mut schemas, "HookEnvelope")?;
     add::<LocalId>(&mut schemas, "LocalId")?;
     let schemas: Value = serde_json::from_str(
@@ -117,6 +120,13 @@ fn openapi() -> serde_json::Result<Value> {
             "200",
         ),
         (STATUS, "getRun", None, "Status", "200"),
+        (
+            SCHEDULE_HISTORY,
+            "scheduleHistory",
+            Some("ScheduleQuery"),
+            "ScheduleHistory",
+            "200",
+        ),
         (COMMAND, "commandRun", Some("Command"), "Status", "200"),
         (WAKE, "wakeRun", Some("Wake"), "", "204"),
         (CAPABILITIES, "getCapabilities", None, "Capabilities", "200"),

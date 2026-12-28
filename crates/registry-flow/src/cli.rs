@@ -80,6 +80,13 @@ pub enum Request {
     },
     /// Retrieve the allowed status of one run.
     Status { run: uuid::Uuid },
+    /// Read one page of settled schedule dates. Requires permission to read all runs.
+    ScheduleHistory {
+        schedule: String,
+        /// Return slots strictly before this local date (YYYY-MM-DD).
+        #[arg(long)]
+        before: Option<chrono::NaiveDate>,
+    },
     /// Read a resolved exact business reference from standard input.
     Lookup,
     /// Read one revision-checked command from standard input.
@@ -120,6 +127,9 @@ pub async fn run_loaded(
                 json!(client.start(&token, process, key, &body()?).await?)
             }
             Request::Status { run } => json!(client.status(&token, *run).await?),
+            Request::ScheduleHistory { schedule, before } => {
+                json!(client.schedule_history(&token, schedule, *before).await?)
+            }
             Request::Lookup => json!(
                 client
                     .lookup(&token, &serde_json::from_value(body()?)?)
