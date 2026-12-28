@@ -534,3 +534,32 @@ fn existing_flat_each_can_still_project_a_literal_capable_outer_field() {
         .unwrap();
     assert_eq!(result.values["classes.items"], json!([{"copy":true}]));
 }
+
+#[test]
+fn nested_export_requires_the_new_version_and_identifiable_descendants() {
+    fn approved(field: Field, v2: bool) -> bool {
+        let mut provider = json!({"apiVersion": if v2 { "id.registrystack.org/formats/flow/provider/v1alpha2" } else {"id.registrystack.org/formats/flow/provider/v1alpha1"},"kind":"FlowProvider",
+            "provider":"test.premises","version":"1","requests":{"inspect":{"version":"1","fields":{"buildings":field}}}});
+        if !v2 {
+            provider["capabilityVersion"] = json!(2);
+        }
+        let bytes = serde_json::to_vec(&provider).unwrap();
+        crate::verify_provider(
+            &bytes,
+            "test.premises",
+            &registry_platform_config::sha256_uri(&bytes),
+        )
+        .is_ok()
+    }
+    assert!(approved(source(), true));
+    assert!(!approved(source(), false));
+    let mut invalid = source();
+    invalid
+        .items
+        .as_mut()
+        .unwrap()
+        .get_mut("exits")
+        .unwrap()
+        .identity = None;
+    assert!(!approved(invalid, true));
+}
