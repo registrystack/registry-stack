@@ -441,6 +441,24 @@ The facade's audit journal is the `audit` block of the runtime file, as [Audit a
     crates/registry-platform-audit/src/writer.rs AuditWriter::open;
     crates/registry-adapter/src/payments/http.rs run_only. */}
 
+## Set the listener address
+
+The record service and the payment service serve plain HTTP, so end TLS at your proxy.
+In the runtime file, `listener` states where that is:
+
+| Member | Value |
+| --- | --- |
+| `bind` | IP address and port |
+| `tlsTermination` | Required. `loopback-plaintext` for a loopback address with the TLS proxy on the same host. `development-loopback` has the same rule. `operator-controlled-upstream` for a private address behind your TLS proxy. |
+| `networkExposure` | `private-address` by default. Set `container-private` to bind `0.0.0.0` or `[::]` in a private container network, with `operator-controlled-upstream`. |
+
+`adapter serve` and `adapterctl check` refuse a `bind` that does not fit with `adapter.runtime.public-bind`.
+
+{/* Evidence: crates/registry-adapter-core/src/runtime.rs, check_listener;
+    crates/registry-platform-config/src/blocks.rs, PrivateListenerConfig::is_valid;
+    crates/registry-adapterctl/tests/check.rs, a_listener_address_its_placement_allows_is_accepted;
+    crates/registry-adapter/tests/listener_placement.rs. */}
+
 ## Probe health and readiness
 
 Unauthenticated `GET` and `HEAD` probes serve `/health` (`200 {"status":"ok"}`, no DB query) and

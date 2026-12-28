@@ -7256,7 +7256,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/effective-contract.v1alpha1.schema.json",
@@ -7274,7 +7274,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/fixture.v1alpha1.schema.json",
@@ -7292,7 +7292,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
@@ -7310,7 +7310,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/job.v1alpha1.schema.json",
@@ -7328,7 +7328,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/mapping.v1alpha1.schema.json",
@@ -7346,7 +7346,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/pack.v1alpha1.schema.json",
@@ -7364,7 +7364,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/payment-provider-fixture.v1alpha1.schema.json",
@@ -7382,7 +7382,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/payment-provider-pack.v1alpha1.schema.json",
@@ -7400,7 +7400,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/payments.v1alpha1.schema.json",
@@ -7418,7 +7418,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/preview-expectations.v1alpha1.schema.json",
@@ -7436,7 +7436,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/profile.v1alpha1.schema.json",
@@ -7454,7 +7454,7 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/project.v1alpha1.schema.json",
@@ -7472,11 +7472,11 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema.",
       "source": {
         "path": "crates/registry-adapterctl/src/schemas.rs",
-        "sha256": "93d9b51b8d089ff78d5d6d8471aa4112a9655b66ad99ade4b4159fd94a906871"
+        "sha256": "8d70f2b6439677afd43495eee820250195d7a8d97978661110410928d490867d"
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
-        "sha256": "f4818f516dc456cf593615e86c0b008969adda17afa3479077b7efacdf38ef5a",
+        "sha256": "147e5a44ffc90a02607a71c0411062506fae977b538ba9f1abf6f72a0a14da63",
         "mediaType": "application/schema+json"
       }
     },
@@ -7760,7 +7760,7 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "af8e02afa8fa78c05c20e007a619069d89c7401c496b2189bcee59b6fd184f62"
+        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
@@ -7778,7 +7778,7 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "af8e02afa8fa78c05c20e007a619069d89c7401c496b2189bcee59b6fd184f62"
+        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
@@ -7868,11 +7868,11 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "af8e02afa8fa78c05c20e007a619069d89c7401c496b2189bcee59b6fd184f62"
+        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "e96bbe9d2a1b8889f8e622020b03a9f94ebdab389c5b435bbfc4ae60886a7618",
+        "sha256": "dd8fc6c8599e2f2cdae870b5dcbbc67d5921f7eddf951e31f2895f9b8141a3fe",
         "mediaType": "application/schema+json"
       }
     },
@@ -8426,11 +8426,11 @@
       "description": "Evidence OID4VCI delivery runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vci/src/schema.rs",
-        "sha256": "ed723023d2208081bf398d1c0c1ff3101b4b29ea1ed3b40b4739ca18d43dcee2"
+        "sha256": "34dfab9e648f6d1801d4f99735645d2145fbcf6a9c7244f660a84996453e9b18"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "73c75e806b04919ff9d3cce9448c39b20c1016fbd5763ea62438f287f73a5887",
+        "sha256": "aebf5d7e7fe962917f359fd357e781783b581f5a8f9e9e5234ee435b7fb328f0",
         "mediaType": "application/schema+json"
       }
     },
@@ -8444,11 +8444,11 @@
       "description": "Evidence OpenID4VP verifier runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/schema.rs",
-        "sha256": "ca1742a471e7344a3156c6de0cd908b40a7d1eab5269818d4813007aee4de68e"
+        "sha256": "9342da450921140299f96b8b0059875591331831ddb527898389e2c109d8d764"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vp-runtime/oid4vp-runtime.schema.json",
-        "sha256": "3b882a2903bca79234e6791c7012bb50808e0df03c34274ffbc2b481606b133b",
+        "sha256": "942f962f6fbc75b5d9d6944028ee87798d10feafab6ccd8c3872fce76a184cbf",
         "mediaType": "application/schema+json"
       }
     },
@@ -8556,7 +8556,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/target.schema.json",
-        "sha256": "babd0a540531d34b6baa8edcc564dede1728da6ab2225f92aa9ca244e93f4c27",
+        "sha256": "b6b74c21b3bfa756082d6f86acd15e67f5e036c8ba7a90d2c05ab20da85df056",
         "mediaType": "application/schema+json"
       }
     },

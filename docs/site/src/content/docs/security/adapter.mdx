@@ -34,9 +34,13 @@ Use a narrower source credential or a restricted source view when the client nee
 The facade, standalone payments, and job hook listeners expose unauthenticated `GET` and `HEAD`
 probes on `/health` and `/ready`. See [Probe health and readiness](../../operate/adapter/#probe-health-and-readiness)
 for the checks each listener performs.
+The facade and standalone payments listeners serve plain HTTP and refuse a public address.
+End TLS at your proxy, and keep the network private when you declare
+[`networkExposure: container-private`](../../operate/adapter/#set-the-listener-address).
 
 {/* Evidence: crates/registry-adapter/src/facade.rs, probe_routes;
     crates/registry-adapter/src/payments/http.rs, run_only;
+    crates/registry-adapter-core/src/runtime.rs, check_listener;
     crates/registry-adapter-job/src/hook_ingress.rs, HookIngressPlan::bind;
     crates/registry-adapter/tests/postgres_runtime_grants_served.rs, payments_only_probes_follow_the_payment_store;
     crates/registry-adapter-job/tests/hook_ingress_postgres.rs, hook_listener_probes_follow_the_read_only_job_store_checks. */}

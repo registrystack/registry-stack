@@ -415,7 +415,7 @@ def cmd_breg_runtime(args: argparse.Namespace) -> None:
         "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
         "kind": "BRegRuntimeConfig",
         "logLevel": "info",
-        "listener": {"bind": f"127.0.0.1:{args.port}"},
+        "listener": {"bind": f"127.0.0.1:{args.port}", "tlsTermination": "loopback-plaintext"},
         "identity": {
             "environment": "journey",
             "instanceId": "journey-composed-breg",

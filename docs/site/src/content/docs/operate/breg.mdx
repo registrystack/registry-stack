@@ -97,6 +97,7 @@ apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: facility-registry
@@ -160,6 +161,12 @@ Key operational rules beyond the
   refused). A token without that claim is not restricted by this setting. When
   `taskGrantStatus` is configured with multiple issuers, every issuer
   must share one `audience` (`platform.oidc.audiences-differ`).
+- `listener.tlsTermination` states where TLS ends. BReg serves plain HTTP, and refuses to start when
+  `listener.bind` does not fit (`breg.runtime.public-bind`):
+  - `loopback-plaintext` for a loopback address with the TLS proxy on the same host.
+    `development-loopback` has the same rule.
+  - `operator-controlled-upstream` for a private address behind your TLS proxy. To bind `0.0.0.0` or
+    `[::]` in a private container network, also set `networkExposure: container-private`.
 - `logLevel` (`error`, `warn`, `info`, default `info`) and `BREG_LOG` accept only those three
   levels (unknown values refuse startup).
 - Also configure [webhook destinations](../breg-webhooks/),
@@ -663,7 +670,8 @@ Keep it for `bregctl` even if you [choose a different serving image](../#choose-
 
 `ghcr.io/registrystack/breg:<tag>` runs `breg --runtime-config /etc/breg/runtime.yaml` as UID
 65532 on port 8080, includes matching `/usr/local/bin/bregctl`, and carries no shell or health
-check. Write a container `runtime.yaml` updating `listener.bind` (`0.0.0.0:8080`),
+check. Write a container `runtime.yaml` updating `listener.bind` (`0.0.0.0:8080`) with
+`tlsTermination: operator-controlled-upstream` and `networkExposure: container-private`,
 `secretProviders.file.root` (`/etc/breg/secrets`), `package.root` (`/var/lib/breg/package`), and
 database hostnames.
 

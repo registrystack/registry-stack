@@ -119,6 +119,7 @@ kind: EvidenceOid4vciRuntimeConfig
 credentialIssuer: https://wallet.example.org
 listener:
   bind: 127.0.0.1:8090
+  tlsTermination: loopback-plaintext
 secretProviders:
   file:
     root: /run/secrets/evidence-oid4vci
@@ -152,6 +153,10 @@ store:
 Key boundaries and posture rules:
 
 - `credentialIssuer` is the public HTTPS origin behind your TLS proxy, while `listener.bind` is a private or loopback plain-HTTP address on a non-zero port.
+- `listener.tlsTermination` states where TLS ends. Use `loopback-plaintext` when the proxy runs on the same host and `bind` is a loopback address.
+  Use `operator-controlled-upstream` for a private address behind your TLS proxy.
+  To bind `0.0.0.0` or `[::]` in a private container network, also set `listener.networkExposure: container-private`.
+  The service refuses a public address.
 - Every client in `offers.issuers.<id>.allowedClients` can create an offer for any subject selector in the request body.
   Treat listed clients as trusted issuing back offices only, never citizen-facing or self-service clients.
   Task-grant tokens cannot create offers in either posture.
@@ -172,7 +177,7 @@ with `store: oid4vci`.
     crates/registry-evidence-oid4vci/tests/offer_authorization.rs, ordinary_offer_token_posture_refuses_development_in_production,
     task_bound_and_partial_grants_cannot_create_deferred_wallet_offers;
     crates/registry-evidence-oid4vci/src/config.rs, evidence.posture.unrestricted-offer-gate,
-    evidence.oid4vci.nonce-lifetime, evidence.oid4vci.listener-port, evidence.oid4vci.metrics-address,
+    evidence.oid4vci.nonce-lifetime, evidence.oid4vci.listener-port, evidence.oid4vci.public-bind, evidence.oid4vci.metrics-address,
     evidence.oid4vci.metrics-shared-binding, evidence.oid4vci.secret-provider-disabled, evidence.oid4vci.secret-file-root;
     crates/registry-evidence-oid4vci/src/offer.rs, SelectorValueOrigin::Request;
     crates/registry-platform-config/src/secrets.rs, judge_file;
@@ -421,6 +426,7 @@ The display test found three limitations.
 | `platform.runtime-config.unavailable` | Runtime file unreadable | Confirm path and file permissions for the service user |
 | `evidence.oid4vci.https-required` | Non-HTTPS origin, issuer, or audience | Use HTTPS (or loopback HTTP for a called origin) |
 | `evidence.oid4vci.listener-port` | Listener port is zero | Bind a non-zero private port behind your TLS proxy |
+| `evidence.oid4vci.public-bind` | `listener.bind` does not fit `tlsTermination` and `networkExposure` | Use a loopback address, or a private address behind `operator-controlled-upstream`. A wildcard also needs `networkExposure: container-private` |
 | `evidence.oid4vci.nonce-lifetime` | Nonce outlives access token | Set `store.nonceLifetimeSeconds` at most `store.accessTokenLifetimeSeconds` |
 | `evidence.oid4vci.secret-file-root` | Relative secret root | Use an absolute `secretProviders.file.root` |
 | `evidence.oid4vci.secret-provider-disabled` / `audit-secret-provider-disabled` | Key references disabled provider | Enable that provider under `secretProviders` or switch reference |
@@ -437,6 +443,7 @@ The display test found three limitations.
     a_requirement_carried_by_two_definitions_is_dropped_rather_than_chosen_between;
     crates/registry-platform-config/src/loader.rs, UNAVAILABLE_CODE;
     crates/registry-evidence-oid4vci/src/config.rs, HTTPS_REQUIRED, evidence.oid4vci.listener-port,
+    evidence.oid4vci.public-bind,
     evidence.oid4vci.nonce-lifetime, evidence.oid4vci.secret-file-root,
     evidence.oid4vci.secret-provider-disabled, evidence.oid4vci.audit-secret-provider-disabled,
     evidence.oid4vci.invalid-audit, evidence.oid4vci.metrics-shared-binding,

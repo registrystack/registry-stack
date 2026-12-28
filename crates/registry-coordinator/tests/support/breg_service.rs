@@ -369,7 +369,7 @@ impl Breg {
         let runtime = |database: usize, package: &Path| {
             let mut config = json!({
                 "apiVersion":"id.registrystack.org/formats/breg/runtime/v1", "kind":"BRegRuntimeConfig",
-            "listener":{"bind":address.to_string()},
+            "listener":{"bind":address.to_string(),"tlsTermination":"loopback-plaintext"},
                 "identity":{"environment":"test", "instanceId":"coordinator-action-proof", "databaseId":"coordinator-action-proof"},
                 "secretProviders":{"file":{"root":service.root}},
                 "database":{"runtimeUrlRef":format!("secret:file/database-{database}-1"), "migrationUrlRef":format!("secret:file/database-{database}-0"), "transport": "loopback-plaintext",
