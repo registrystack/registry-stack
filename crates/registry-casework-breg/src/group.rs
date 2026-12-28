@@ -115,7 +115,9 @@ fn members<'a>(
         )?;
         list.push(current);
     }
-    require(!list.is_empty())?;
+    // A complete empty page still permits an independent file check.
+    // ReviewGroupSnapshot rejects empty findings for a decision, and
+    // membership still requires an observed member for an item answer.
     Ok(list)
 }
 
