@@ -28,7 +28,8 @@ class RenewalBindings(NamedTuple):
 
 
 # The direct BReg delivery path is configured during launch, before Flow is installed.
-_renewal = ContextVar("renewal", default=RenewalBindings())
+_DEFAULT_RENEWAL = RenewalBindings()
+_renewal = ContextVar("renewal", default=_DEFAULT_RENEWAL)
 
 
 @contextmanager

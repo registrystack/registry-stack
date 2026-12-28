@@ -80,7 +80,7 @@ class PythonQuotation(unittest.TestCase):
                         reply["rounded"] = 290
                     path.write_text(json.dumps(example))
                     result = subprocess.run([flow, "test", source, "--format", "json"],
-                                            timeout=30, capture_output=True)
+                                            timeout=30, capture_output=True, check=False)
                     self.assertEqual(result.returncode, 1)
                     self.assertFalse(json.loads(result.stdout)["ok"])
 

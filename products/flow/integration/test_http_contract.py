@@ -47,7 +47,7 @@ class RequestContract(unittest.TestCase):
         write(self.root / "flow.yaml", self.manifest)
         before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
         command = [Path(os.environ["FLOW_BIN_DIR"]) / "flow", "test", self.root, "--format", "json"]
-        result = subprocess.run(command, capture_output=True, timeout=30)
+        result = subprocess.run(command, capture_output=True, timeout=30, check=False)
         report = json.loads(result.stdout)
         self.assertEqual(result.returncode, 0 if accepted else 1, report["diagnostics"])
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})

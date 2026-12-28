@@ -120,7 +120,7 @@ class GroupOffice(unittest.TestCase):
 
         def refuses(tool, folder, code):
             result = subprocess.run([directory / tool, "check", folder, "--format", "json"],
-                                    capture_output=True, timeout=60)
+                                    capture_output=True, timeout=60, check=False)
             self.assertGreater(result.returncode, 0)
             self.assertTrue(code.encode() in result.stdout + result.stderr, code)
 

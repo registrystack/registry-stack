@@ -645,6 +645,7 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
         observed(host, admission, accepted=1, confirmed=2+len(results))
     answer(questions, "A", "revisit" if exhaust else "clear", results)
     assert len(results) == (5 if exhaust else 4)
+    return None
 
 
 def recover_receipt(channel, ledger, host, admission, stop, start):

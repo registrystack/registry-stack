@@ -81,7 +81,7 @@ def issuer(root, binaries, port):
 
 def ctl(owner, *args):
     reply = subprocess.run([owner.bin_dir / "evidencectl", *args], env=owner.env,
-                           capture_output=True, timeout=45)
+                           capture_output=True, timeout=45, check=False)
     if reply.returncode:
         raise RuntimeError(f"evidencectl {args[0]} failed ({reply.returncode})")
 

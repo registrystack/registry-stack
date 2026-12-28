@@ -85,7 +85,7 @@ def compare(expected, actual, path=()):
             for index, key in enumerate(actual):
                 require(key in expected, path + (key if key in FIELDS else f"@{index}",))
     elif isinstance(expected, list):
-        for index, (left, right) in enumerate(zip(expected, actual)):
+        for index, (left, right) in enumerate(zip(expected, actual, strict=False)):
             compare(left, right, path + (index,))
         require(len(expected) == len(actual), path + (min(len(expected), len(actual)),))
     else:

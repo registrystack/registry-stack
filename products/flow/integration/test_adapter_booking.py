@@ -73,7 +73,7 @@ class Inspection(unittest.TestCase):
                                ('from="read.licence"', 'from="start.recordId"', 'flow.mapping.origin')]:
             self.assertEqual(original.count(old), 1)
             process.write_text(original.replace(old, bad))
-            result = subprocess.run([flow, "check", source, "--format", "json"], timeout=30, capture_output=True)
+            result = subprocess.run([flow, "check", source, "--format", "json"], timeout=30, capture_output=True, check=False)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout)["diagnostics"][0]["code"], code)
 

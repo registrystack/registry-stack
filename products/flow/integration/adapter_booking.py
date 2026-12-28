@@ -133,7 +133,7 @@ def partner(office, username, password):
                 if not office.release.wait(15):
                     office.rejected += 1
                 self.close_connection = True
-                return
+                return None
             status, data = result
             payload = json.dumps(data).encode()
             self.send_response(status)
@@ -141,6 +141,7 @@ def partner(office, username, password):
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            return None
 
         do_GET = do_POST
 

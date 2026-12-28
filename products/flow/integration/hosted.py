@@ -361,7 +361,7 @@ def compare_target(root, project, binaries, env, config, command, digest):
     write(path, missing)
     other = root / "other.json"
     run(catalogue + [path, *service, other], env)
-    failed = subprocess.run(check + [other], env={}, capture_output=True, timeout=60)
+    failed = subprocess.run(check + [other], env={}, capture_output=True, timeout=60, check=False)
     assert failed.returncode == 1 and not failed.stderr
     mismatch = json.loads(failed.stdout)
     assert mismatch["projectStatus"] == "valid" and mismatch["target"]["status"] == "mismatch"

@@ -32,6 +32,7 @@ class Participant:
         self.stream.flush()
         if action != "stop":
             return json.loads(self.stream.readline(1024))
+        return None
 
     def request(self, kind, key=None):
         req = dict(self.template, kind=kind, key=key or digest(secrets.token_bytes(32)))
@@ -51,6 +52,7 @@ class Participant:
         if not denied:
             assert set(reply) == {"nonce", "receipt"} and reply["nonce"] == body["nonce"]
             return reply["receipt"]
+        return None
 
     def check_scope(self, handle):
         exchange(self.origin, "/v1/evidence-interactions", self.headers, method="POST",
@@ -169,3 +171,4 @@ def run(args, root, stack, register, revision):
     if args.owners_only:
         return controls(wallet)
     exercise(args, root, stack, register, revision, profiles, wallet, keys, filing)
+    return None

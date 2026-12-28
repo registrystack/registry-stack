@@ -9,6 +9,7 @@ import tempfile
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
@@ -622,7 +623,7 @@ def check_office(owners, record, work, requester, results):
                      signed_runs.ISSUER, staff, "licensing_reviewer", r["resultId"], r["status"])
                     for n, (r, queue, staff) in enumerate(results, 1)]
     assert set(successors) == {(prev["requestId"], prev["resultId"], prev["submissionDigest"], new["requestId"])
-                               for (prev, *_), (new, *_) in zip(results, results[1:])}
+                               for (prev, *_), (new, *_) in pairwise(results)}
     print("Casework confirmed one case and work ID,", len(results), "decisions,", len(successors),
           "verified replacements.", flush=True)
 

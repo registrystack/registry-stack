@@ -5,6 +5,7 @@ import argparse
 from contextlib import ExitStack
 from functools import partial
 import os
+from itertools import pairwise
 from pathlib import Path
 import re
 import tempfile
@@ -146,7 +147,7 @@ def office_history(owners, results, case):
             "FROM casework_review_successors"
         ).fetchall()
         assert len(successors) == len(results) - 1
-        for first, second in zip(results, results[1:]):
+        for first, second in pairwise(results):
             assert (first["requestId"], first["resultId"], first["submissionDigest"], second["requestId"]) in successors
             carried = db.execute(
                 "SELECT stage_index,actor_subject,from_request_id::text,approved_digest,carried_digest "
@@ -187,6 +188,7 @@ def exercise(args, case):
         assert ledger.pgconn.ssl_in_use and ledger.execute("SHOW transaction_read_only").fetchone() == ("on",)
         stack.enter_context(hosted.serving(host.command, host.env, host.origin))
         results, runs, notices, keys = [], set(), [], []
+        initial = None
         rounds = 3 if case == "changed" else 2
         assert rules["limit"]["maximumReturns"] == rounds
         print("Case", case, "office policy", pin["digest"])
@@ -220,6 +222,7 @@ def exercise(args, case):
             assert review.accepted["requestId"] not in {r["requestId"] for r in results}
             if number == 2:
                 assert review.accepted["subject"] == filed["subject"] and channel.key is None
+                assert initial is not None
                 # An obsolete first round arriving under a fresh key cannot replace the successor.
                 refusal = owners.request(
                     "casework", "/v1/review-submissions/work", office.WORKER, method="POST", key="late-first",

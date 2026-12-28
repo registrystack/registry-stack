@@ -153,7 +153,7 @@ def without_role(root, host, runtime, ledger):
     variant = root / "restricted.yaml"
     write(variant, dict(runtime, service=str(root / "without-role.yaml")))
     command = [variant if arg == root / "runtime.yaml" else arg for arg in host.command]
-    refused = subprocess.run([*command, "plan"], capture_output=True, env=host.env, timeout=60)
+    refused = subprocess.run([*command, "plan"], capture_output=True, env=host.env, timeout=60, check=False)
     assert refused.returncode == 1 and json.loads(refused.stderr)["code"] == "flow.access.denied"
     assert ledger.execute("SELECT count(*) FROM registry_flow.flow_packages").fetchone() == (0,)
     assert ledger.execute("SELECT count(*) FROM registry_flow.flow_runs").fetchone() == (0,)

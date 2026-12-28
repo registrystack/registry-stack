@@ -152,7 +152,7 @@ class Walkthrough:
         summary = report.get("simulation")
         self.require(case, isinstance(summary, dict) and summary.get("mode") == "synthetic"
                      and all(type(summary.get(k)) is int and summary[k] == v
-                             for k, v in zip(fields, counts)), "wrong synthetic example counts")
+                             for k, v in zip(fields, counts, strict=True)), "wrong synthetic example counts")
         return codes
 
     def copy(self, name, source="permits"):

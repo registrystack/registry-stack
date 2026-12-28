@@ -194,7 +194,7 @@ def controls(flow, root, old, new):
             edit(manifest)
             write(path / "flow.yaml", manifest)
         for command in (["check", path], ["build", path, "--output", root / (name + "-package")]):
-            result = subprocess.run([flow, *command, "--format", "json"], capture_output=True, timeout=60)
+            result = subprocess.run([flow, *command, "--format", "json"], capture_output=True, timeout=60, check=False)
             assert result.returncode == 1 and not result.stderr
             body = json.loads(result.stdout)
             assert not body["ok"] and body["status"] == "domain-refusal"
@@ -301,7 +301,7 @@ def install(args, root, stack, owners, release, *, stopping=False):
         catalogue = grant_selection.catalogue(host, without[-1])
         assert not catalogue["providers"]["offices"]["operations"]
         for phase in ("capabilities", "plan"):
-            result = subprocess.run(without + [phase], env=env, capture_output=True, timeout=60)
+            result = subprocess.run(without + [phase], env=env, capture_output=True, timeout=60, check=False)
             assert result.returncode == 1 and not result.stdout
             assert json.loads(result.stderr) == {"code": "flow.deployment.incompatible"}
         assert host.cli("plan") == plan
@@ -326,7 +326,7 @@ def replace(args, old, release, admission):
     assert plan["planDigest"] != old.plan["planDigest"]
     stale = subprocess.run(new.command + ["apply", "--operator", "supervisor", "--approved-plan",
                                           old.plan["planDigest"], "--prior", prior],
-                           env=new.env, capture_output=True, timeout=60)
+                           env=new.env, capture_output=True, timeout=60, check=False)
     assert stale.returncode == 1 and json.loads(stale.stderr) == {"code": "flow.request.conflict"}
     print("Stale approval refused with prior present", flush=True)
     with redirect_stdout(None):  # Shared helper prints activation identifiers.
@@ -371,6 +371,7 @@ def waiting(host, admission):
         assert status["occurrences"]["byState"] == {"confirmed": 1, "accepted": 1}
         assert status["receipt"] is None
         return status
+    return None
 
 
 def check_deadlines(status, receipt):

@@ -23,7 +23,7 @@ class InstalledAuthoringPaths(unittest.TestCase):
 
     def command(self, *args):
         result = subprocess.run([self.flow, *args, "--format", "json"], cwd=self.home,
-                                env={"HOME": str(self.home)}, capture_output=True, timeout=30)
+                                env={"HOME": str(self.home)}, capture_output=True, timeout=30, check=False)
         self.assertEqual(result.stderr, b"")
         report = document(result.stdout)
         self.assertEqual(result.returncode, 0, report["diagnostics"])

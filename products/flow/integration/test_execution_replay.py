@@ -26,7 +26,7 @@ class ReplayTests(unittest.TestCase):
 
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-I", "-S", SCRIPT, *args],
-                              cwd=self.root, capture_output=True, text=True, timeout=10)
+                              cwd=self.root, capture_output=True, text=True, timeout=10, check=False)
 
     def check(self, path=None, *, both=False, restarts=False):
         left = self.root / "private-expected.json"
