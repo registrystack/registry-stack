@@ -219,6 +219,9 @@
 //! `400 idempotency.key-invalid`, the `Idempotency-Key` parameter, and the inline
 //! Action availability on the operations that serve it change
 //! `generated/openapi.json` likewise. Only the compiled revisions move.
+//! Receipt observation, the `action.receipt-absent` Problem and the new
+//! filing, approval and owner binding schemas change the OpenAPI bytes of
+//! all four fixtures. DDL and Action definition fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -252,7 +255,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "27e14fd494f04f3be67087657d73ffce484e198f8ad326947e6e62a3373dff7a",
-        revision: "sha256:94c9de8f1ccc17eb58b0bc1346427f6dd40d35f13b2d872d5164aa033f8cc981",
+        revision: "sha256:5f4d201e2d0f789d04aaa752cc76a9decee39ffb2aba2bc884a0c4185bf4c72b",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -263,7 +266,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "5b0b804d39c17b6812179ff177ddba5b31bcfecfbcabb49deb983e334e6306cd",
-        revision: "sha256:03246e51d6dfca89af46a66b92072fcaf2c8590344bce6f67b4f414689d0a8d4",
+        revision: "sha256:49c703e59d8cdfaa3070e15b9855608d8b41d9a5477de4be9851d15af07c805e",
     },
     Fixture {
         name: "household-contact-actions",
@@ -274,7 +277,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "86c5f334c1235a8ec4223e5e892a3f075f324975374e9ae171db5ede37fa74d7",
-        revision: "sha256:ec407dd3ac4ad3fc5a6d0edbcd08edee39ff5c84ea77ee2c5b0aa420a068d88d",
+        revision: "sha256:2d1deb29576dec6ce6bd2b87528a4a216758a336565a0aadc37464a6694eb8dc",
     },
 ];
 

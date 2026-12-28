@@ -1972,13 +1972,13 @@
         "protocol": "id.registrystack.org/protocols/review/v1"
       }
     ],
-    "revision": "sha256:b49a77aeee39a7da23a669571068daee3254ab65e42d2a84ad0f204d28757a83",
+    "revision": "sha256:a76ae3656b202ca152cdb703f87501b7c9d4deed7c66b97c664ffdcc27f8d07d",
     "statisticalDatasets": []
   },
   "kind": "BRegCtlReport",
   "ok": true,
   "profile": "authoring",
-  "revision": "sha256:b49a77aeee39a7da23a669571068daee3254ab65e42d2a84ad0f204d28757a83",
+  "revision": "sha256:a76ae3656b202ca152cdb703f87501b7c9d4deed7c66b97c664ffdcc27f8d07d",
   "status": "complete",
   "version": "0.63.0-dev"
 }
