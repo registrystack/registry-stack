@@ -478,6 +478,37 @@
       ],
       "type": "object"
     },
+    "Column": {
+      "additionalProperties": false,
+      "properties": {
+        "codes": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "label",
+        "type",
+        "codes"
+      ],
+      "type": "object"
+    },
     "Comparison": {
       "additionalProperties": false,
       "description": "A comparison lists the operation names that need another review.\nThe provider document itself is the complete, inspectable contract.",
@@ -591,6 +622,19 @@
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
+        },
+        "scheduleRulesRevision": {
+          "type": "string"
+        },
+        "schedules": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Schedule"
+          },
+          "description": "Only root services can own a schedule. Keys are process IDs.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "required": [
@@ -598,6 +642,7 @@
         "interfaces",
         "imports",
         "deadlinesDays",
+        "schedules",
         "definitions",
         "products",
         "returns",
@@ -810,6 +855,9 @@
             "$ref": "#/$defs/Rule"
           },
           "type": "array"
+        },
+        "table": {
+          "$ref": "#/$defs/Table"
         }
       },
       "required": [
@@ -1443,6 +1491,46 @@
         "status",
         "field",
         "remedy"
+      ],
+      "type": "object"
+    },
+    "Flatten": {
+      "additionalProperties": false,
+      "properties": {
+        "child": {
+          "type": "string"
+        },
+        "columns": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "items": {
+          "type": "string"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "child",
+        "columns",
+        "maximumItems",
+        "maximumBytes"
       ],
       "type": "object"
     },
@@ -2187,6 +2275,12 @@
       ],
       "type": "object"
     },
+    "Overlap": {
+      "enum": [
+        "skip"
+      ],
+      "type": "string"
+    },
     "OwnerSummary": {
       "additionalProperties": false,
       "properties": {
@@ -2422,6 +2516,17 @@
       ],
       "type": "object"
     },
+    "Policy": {
+      "enum": [
+        "UNIQUE",
+        "ANY",
+        "FIRST",
+        "RULE ORDER",
+        "COLLECT COUNT",
+        "COLLECT SUM"
+      ],
+      "type": "string"
+    },
     "Port": {
       "additionalProperties": false,
       "properties": {
@@ -2480,6 +2585,28 @@
       "required": [
         "field",
         "equals"
+      ],
+      "type": "object"
+    },
+    "Preview": {
+      "additionalProperties": false,
+      "properties": {
+        "slots": {
+          "items": {
+            "$ref": "#/$defs/Slot"
+          },
+          "type": "array"
+        },
+        "transitions": {
+          "items": {
+            "$ref": "#/$defs/Transition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "slots",
+        "transitions"
       ],
       "type": "object"
     },
@@ -2663,6 +2790,18 @@
         },
         "end": {
           "type": "string"
+        },
+        "matchedRules": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": "array"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/OccurrencePath"
+          },
+          "type": "object"
         },
         "next": {
           "$ref": "#/$defs/Call"
@@ -3316,6 +3455,15 @@
         "label": {
           "type": "string"
         },
+        "outputs": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
         "result": {
           "type": "string"
         },
@@ -3334,6 +3482,52 @@
         "label",
         "tests",
         "result"
+      ],
+      "type": "object"
+    },
+    "Schedule": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "description": "Local time in 24-hour HH:MM form.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "lateStartMinutes": {
+          "description": "Last whole minute in which a start is permitted, counted from zero.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overlap": {
+          "$ref": "#/$defs/Overlap",
+          "default": "skip",
+          "description": "Skip a start while its predecessor is still open."
+        },
+        "timezone": {
+          "description": "An IANA name known to the installed timezone rules.",
+          "type": "string"
+        },
+        "weekdays": {
+          "items": {
+            "$ref": "#/$defs/Weekday"
+          },
+          "maxItems": 7,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "weekdays",
+        "at",
+        "timezone",
+        "lateStartMinutes"
       ],
       "type": "object"
     },
@@ -3461,6 +3655,46 @@
         "failed"
       ],
       "type": "string"
+    },
+    "Slot": {
+      "additionalProperties": false,
+      "description": "The identity is (schedule_id, local_date), including when a timezone\nchange moves a nonexistent wall time into the following local date.",
+      "properties": {
+        "cutoff": {
+          "description": "Exclusive, even if the next occurrence shortens the late window.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "instant": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "localDate": {
+          "format": "date",
+          "type": "string"
+        },
+        "offsetSeconds": {
+          "format": "int32",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "rulesRevision": {
+          "type": "string"
+        },
+        "scheduleId": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "scheduleId",
+        "localDate",
+        "instant",
+        "offsetSeconds",
+        "cutoff",
+        "rulesRevision"
+      ],
+      "type": "object"
     },
     "Source": {
       "additionalProperties": false,
@@ -3593,6 +3827,36 @@
         "inputs",
         "outgoing",
         "incoming"
+      ],
+      "type": "object"
+    },
+    "Table": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/Column"
+          },
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/Column"
+          },
+          "type": "array"
+        },
+        "policy": {
+          "$ref": "#/$defs/Policy"
+        }
+      },
+      "required": [
+        "id",
+        "policy",
+        "inputs",
+        "outputs"
       ],
       "type": "object"
     },
@@ -3732,8 +3996,47 @@
             "filter"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "flatten": {
+              "$ref": "#/$defs/Flatten"
+            }
+          },
+          "required": [
+            "flatten"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "Transition": {
+      "additionalProperties": false,
+      "properties": {
+        "afterOffsetSeconds": {
+          "format": "int32",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "beforeOffsetSeconds": {
+          "format": "int32",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "instant": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instant",
+        "beforeOffsetSeconds",
+        "afterOffsetSeconds"
+      ],
+      "type": "object"
     },
     "Trigger": {
       "additionalProperties": false,
@@ -3837,6 +4140,18 @@
         }
       ]
     },
+    "Weekday": {
+      "enum": [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday"
+      ],
+      "type": "string"
+    },
     "Work": {
       "additionalProperties": false,
       "properties": {
@@ -3938,6 +4253,15 @@
     },
     "review": {
       "$ref": "#/$defs/Review"
+    },
+    "schedulePreviews": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Preview"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "simulated": {
       "type": "boolean"

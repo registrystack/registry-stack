@@ -255,6 +255,12 @@
       ],
       "type": "object"
     },
+    "Overlap": {
+      "enum": [
+        "skip"
+      ],
+      "type": "string"
+    },
     "PrivateSource": {
       "additionalProperties": false,
       "properties": {
@@ -272,6 +278,34 @@
     },
     "ProcessV2": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "schedule"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "callers"
+                  ]
+                },
+                {
+                  "required": [
+                    "callable"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "asService"
+            ]
+          }
+        }
+      ],
       "if": {
         "required": [
           "callable"
@@ -295,6 +329,9 @@
           "maximum": 3650,
           "minimum": 1,
           "type": "integer"
+        },
+        "schedule": {
+          "$ref": "#/$defs/Schedule"
         }
       },
       "required": [
@@ -528,6 +565,52 @@
       ],
       "type": "object"
     },
+    "Schedule": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "description": "Local time in 24-hour HH:MM form.",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "lateStartMinutes": {
+          "description": "Last whole minute in which a start is permitted, counted from zero.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overlap": {
+          "$ref": "#/$defs/Overlap",
+          "default": "skip",
+          "description": "Skip a start while its predecessor is still open."
+        },
+        "timezone": {
+          "description": "An IANA name known to the installed timezone rules.",
+          "type": "string"
+        },
+        "weekdays": {
+          "items": {
+            "$ref": "#/$defs/Weekday"
+          },
+          "maxItems": 7,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "weekdays",
+        "at",
+        "timezone",
+        "lateStartMinutes"
+      ],
+      "type": "object"
+    },
     "Service": {
       "additionalProperties": false,
       "properties": {
@@ -560,6 +643,18 @@
         "instant",
         "reference",
         "collection"
+      ],
+      "type": "string"
+    },
+    "Weekday": {
+      "enum": [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday"
       ],
       "type": "string"
     }

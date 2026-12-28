@@ -97,6 +97,8 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
                     | "sourceNames"
                     | "bounds"
                     | "deadlinesDays"
+                    | "schedules"
+                    | "schedulePreviews"
             ) {
             "LocalId"
         } else {
@@ -239,6 +241,21 @@ fn document<T: JsonSchema>(
         // Use the reader's types for their definitions here as well.
         v["$defs"]["Plan"]["properties"]["composition"] =
             json!(generator.subschema_for::<crate::Composition>());
+        v["properties"]["schedulePreviews"] =
+            json!(generator.subschema_for::<Index<crate::schedule::Preview>>());
+        v["$defs"]["Decision"]["properties"]["table"] =
+            json!(generator.subschema_for::<crate::decision::Table>());
+        v["$defs"]["Rule"]["properties"]["outputs"] =
+            json!(generator.subschema_for::<Index<Value>>());
+        v["$defs"]["Progress"]["properties"]["matchedRules"] =
+            json!(generator.subschema_for::<Index<Vec<LocalId>>>());
+        v["$defs"]["Transform"]["oneOf"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "type":"object","required":["flatten"],"additionalProperties":false,
+                "properties":{"flatten":generator.subschema_for::<crate::local::Flatten>()}
+            }));
         v["$defs"]["Step"]["properties"]["wait"] = json!(generator.subschema_for::<crate::Wait>());
         v["$defs"]["Step"]["properties"]["control"] =
             json!(generator.subschema_for::<crate::Control>());
@@ -308,6 +325,8 @@ fn document<T: JsonSchema>(
         }});
         if version == V2 {
             occurrence_paths(&mut v, "Progress");
+            v["$defs"]["Progress"]["properties"]["matchedRules"]["propertyNames"] =
+                json!({"$ref":"#/$defs/OccurrencePath"});
             describe_analysis(&mut v);
             // These maps are present only when nonempty in the serialized plan.
             v["$defs"]["Step"]["required"]
@@ -374,6 +393,10 @@ fn document<T: JsonSchema>(
     }
     if version == V2 && name == "project" {
         let process = &mut v["$defs"]["ProcessV2"];
+        process["allOf"] = json!([{
+            "if":{"required":["schedule"]},
+            "then":{"required":["asService"],"not":{"anyOf":[{"required":["callers"]},{"required":["callable"]}]}}
+        }]);
         process["if"] = json!({"required":["callable"]});
         process["then"] = json!({"not":{"anyOf":[{"required":["callers"]},{"required":["asService"]},{"required":["runDeadlineDays"]}]}});
     }
