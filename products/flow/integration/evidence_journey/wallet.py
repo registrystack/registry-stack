@@ -39,6 +39,11 @@ class Participant:
             del req["credentialRef"]
         return req
 
+    def unchecked_request(self, key=None):
+        ref = self.data.get("uncheckedCredentialRef")
+        assert isinstance(ref, str) and ref and ref != self.template["credentialRef"]
+        return dict(self.request("status", key), credentialRef=ref)
+
     def operation(self, mode, request, *, denied=False, via=None):
         body = dict(mode=mode, request=request, nonce=secrets.token_urlsafe(32))
         _, reply, _ = exchange(via or self.origin, "/v1/evidence-operations", self.headers, method="POST",

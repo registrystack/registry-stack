@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regression checks for the hosted Evidence journey's acceptance criteria."""
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -14,6 +16,21 @@ from evidence_journey.journey import check_finding, check_recovery
 
 
 class EvidenceJourney(unittest.TestCase):
+    def test_unchecked_status_needs_its_own_owner_reference(self):
+        from evidence_journey.wallet import Participant
+
+        data = dict(template=dict(credentialRef="checked"), endpoint="http://127.0.0.1:8001", token="fixture")
+        for ref in (None, "", "checked", "separate"):
+            if ref is not None:
+                data["uncheckedCredentialRef"] = ref
+            owner = Participant(io.BytesIO(json.dumps(data).encode()))
+            if ref == "separate":
+                self.assertEqual(owner.unchecked_request()["credentialRef"], ref)
+                self.assertEqual(owner.request("status")["credentialRef"], "checked")
+            else:
+                with self.assertRaises(AssertionError):
+                    owner.unchecked_request()
+
     def test_scheduled_read_retry_is_not_an_exhausted_budget(self):
         from evidence_journey import site
 

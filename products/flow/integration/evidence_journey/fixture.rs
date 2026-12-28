@@ -6,10 +6,11 @@ use registry_evidence_client::operations::{PrivateCredential, StatusLists, Statu
 use tokio::sync::watch;
 
 const LIST: &str = "https://provider.example.org/status/v1/lists/AAAAAAAAAAAAAAAAAAAAAA";
+const UNCHECKED_REFERENCE: &str = "asset-2";
 type Updates = watch::Sender<Option<Arc<StatusSnapshot>>>;
 
 // Register a distinct, audience-scoped credential before the wallet ever receives an offer.
-async fn registered_status(owner: &Owner, until: i64) -> (impl Fn() -> Grant, Updates) {
+async fn registered_status(owner: &Owner, until: i64) -> (impl Fn(bool) -> Grant, Updates) {
     use registry_evidence_verifier::verifier::{
         EvidenceVerificationPolicyDocument, VerificationPolicyApiVersion,
     };
@@ -57,16 +58,23 @@ async fn registered_status(owner: &Owner, until: i64) -> (impl Fn() -> Grant, Up
     let credential = zeroize::Zeroizing::new(signer.issue(input).await.unwrap().jwt);
     let keys = owner.issuer.trusted_jwks();
     let (writer, reader) = watch::channel(None);
-    let grant = move || {
+    let grant = move |check_list: bool| {
+        let mut template = request(Kind::Status, "template");
+        let lists = if check_list {
+            StatusLists::Require(reader.clone())
+        } else {
+            template.credential_ref = Some(UNCHECKED_REFERENCE.into());
+            StatusLists::NotChecked
+        };
         let source = PrivateCredential::new(
             credential.as_bytes().to_vec(),
             policy.clone(),
             keys.clone(),
-            StatusLists::Require(reader.clone()),
+            lists,
         )
         .unwrap();
         Grant::new(
-            &request(Kind::Status, "template"),
+            &template,
             principal("operator"),
             None,
             Capability::Status(Box::new(source)),
@@ -123,14 +131,14 @@ async fn flow_participant() {
     let launch = || {
         let mut limits = store_support::bounds();
         limits.offer_lifetime_seconds = 30;
-        owner.install(vec![status()], 0, Keys::default(), limits)
+        owner.install(vec![status(true), status(false)], 0, Keys::default(), limits)
     };
     let mut server = launch().await;
     let data = json!({
         "endpoint":server.server_url("/").unwrap().as_str(), "token":bearer(&owner.auth,"operator"),
         "resource":ADOPTER_ORIGIN,"keys":owner.issuer.trusted_jwks(),"availableUntil":until,
         "generation":"test-v1","concept":CONCEPT,"evidenceType":EVIDENCE_TYPE,
-        "template":request(Kind::Status,"template")
+        "template":request(Kind::Status,"template"),"uncheckedCredentialRef":UNCHECKED_REFERENCE
     });
     writeln!(pipe, "{data}").unwrap();
     let mut access = None;
