@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: appointment, version: "1"}
+connections: {inspection: partner.inspection}
+processes:
+  booking:
+    file: processes/booking.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+    asService: {role: booking-worker, products: [inspection]}

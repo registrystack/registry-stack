@@ -1,0 +1,49 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "partner.inspection",
+  "version": "1",
+  "requests": {
+    "apply": {
+      "version": "1",
+      "fields": {
+        "applicationRef": {"type": "string", "maximumLength": 48, "basis": "confirmed"},
+        "privateTag": {"type": "code", "codes": ["local-only"], "basis": "confirmed"}
+      }
+    }
+  },
+  "operations": {
+    "book": [{
+      "activity": "call-external",
+      "recipient": "district",
+      "purpose": "check",
+      "settings": {"version": "1"},
+      "inputs": {
+        "applicationRef": {"type": "string", "maximumLength": 48, "basis": "confirmed"}
+      },
+      "origins": {
+        "applicationRef": {"field": "applicationRef", "start": true, "group": "application"}
+      },
+      "outputs": {
+        "status": {"type": "code", "codes": ["booked", "unavailable"], "basis": "proposed"},
+        "visit": {"type": "string", "maximumLength": 64, "basis": "confirmed", "on": ["booked"], "publish": true}
+      },
+      "directHttp": {
+        "destination": "fixed",
+        "method": "POST",
+        "effect": "write",
+        "path": "/visits",
+        "mediaType": "application/json",
+        "body": {"json": {"/application": {"from": "applicationRef"}, "/requestKey": {"from": "operationKey"}}},
+        "responses": {
+          "201": {"status": "booked", "fields": {"visit": {"type": "string", "maximumLength": 64, "pointer": "/id"}}},
+          "409": {"status": "unavailable", "when": {"pointer": "/code", "equals": "slot_taken"}}
+        }
+      },
+      "recovery": {
+        "method": "lookup", "protection": "business-key", "settlement": "by-key",
+        "maximumAttempts": 2, "retryDelaySeconds": 1, "windowSeconds": 90, "evidenceSeconds": 300
+      }
+    }]
+  }
+}
