@@ -30,15 +30,15 @@ fn limits() -> PackageLimits {
 // The package writer can create missing parents. Resolve the nearest existing
 // ancestor before it runs. A missing component before `..` makes this ambiguous.
 fn check_output(root: &Path, output: &Path) -> Result<(), Errors> {
-    let invalid = || {
+    let invalid = |error: std::io::Error| {
         vec![problem(
             "package.output",
             "",
-            "Cannot resolve the package destination.",
+            &format!("Cannot resolve the package destination ({}).", error.kind()),
             OUTPUT_FIX,
         )]
     };
-    let mut path = std::path::absolute(output).map_err(|_| invalid())?;
+    let mut path = std::path::absolute(output).map_err(invalid)?;
     loop {
         match path.canonicalize() {
             Ok(existing) if existing.starts_with(root) => {
@@ -53,7 +53,7 @@ fn check_output(root: &Path, output: &Path) -> Result<(), Errors> {
             Err(e) if e.kind() == ErrorKind::NotFound && path.file_name().is_some() => {
                 path.pop();
             }
-            Err(_) => return Err(invalid()),
+            Err(error) => return Err(invalid(error)),
         }
     }
 }
@@ -61,10 +61,10 @@ fn check_output(root: &Path, output: &Path) -> Result<(), Errors> {
 impl Project {
     fn files(&self) -> Result<Index<Vec<u8>>, Errors> {
         let mut files = self.sources.clone();
-        let plan = serde_json::to_value(&self.plan).map_err(|_| vec![error()])?;
+        let plan = serde_json::to_value(&self.plan).map_err(|_may_quote_plan| vec![error()])?;
         files.insert(
             "plan.json".into(),
-            canonicalize_json(&plan).map_err(|_| vec![error()])?,
+            canonicalize_json(&plan).map_err(|_may_quote_plan| vec![error()])?,
         );
         Ok(files)
     }
@@ -76,7 +76,7 @@ impl Project {
             &limits(),
             FIX,
         )
-        .map_err(|_| vec![error()])
+        .map_err(|_may_quote_package_paths| vec![error()])
     }
     pub fn build(&self, directory: impl AsRef<Path>) -> Result<String, Errors> {
         let failures = self.test().diagnostics;
@@ -112,7 +112,8 @@ impl Project {
 pub fn verify(directory: impl AsRef<Path>, approved_digest: &str) -> Result<Project, Errors> {
     let dir = directory.as_ref();
     let fail = || vec![error()];
-    let verified = verify_package(dir, &limits(), FIX).map_err(|_| fail())?;
+    let verified =
+        verify_package(dir, &limits(), FIX).map_err(|_may_quote_package_paths| fail())?;
     if verified.digest() != approved_digest {
         return Err(fail());
     }

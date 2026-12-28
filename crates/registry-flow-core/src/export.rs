@@ -407,7 +407,7 @@ pub fn export(
             depth: 128,
         },
     )
-    .map_err(|_| invalid("report"))?;
+    .map_err(|_may_quote_owner_report| invalid("report"))?;
     let api = match spec.owner.product {
         Product::Breg => "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
         Product::Casework => "id.registrystack.org/formats/casework/report/v1",
@@ -438,7 +438,8 @@ pub fn export(
     });
     contract["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha1");
     contract["kind"] = json!("FlowProvider");
-    let mut bytes = serde_json::to_vec_pretty(&contract).map_err(|_| invalid("output"))?;
+    let mut bytes =
+        serde_json::to_vec_pretty(&contract).map_err(|_may_quote_contract| invalid("output"))?;
     bytes.push(b'\n');
     let digest = sha256_uri(&bytes);
     let next = verify_provider(&bytes, provider, &digest)?;
@@ -454,7 +455,7 @@ pub fn export(
         let prior = verify_provider(&previous, provider, &prior_digest)?;
         comparison.changed = Some(digest != prior_digest);
         comparison.previous_digest =
-            Some(Digest::new(prior_digest).map_err(|_| invalid("against"))?);
+            Some(Digest::new(prior_digest).map_err(|_invalid_prior_digest| invalid("against"))?);
         comparison.changed_operations = prior
             .operations
             .keys()
@@ -467,11 +468,11 @@ pub fn export(
     }
     File::create_new(output)
         .and_then(|mut file| file.write_all(&bytes))
-        .map_err(|_| {
+        .map_err(|error| {
             vec![problem(
                 "export.destination",
                 "",
-                "Cannot create the export file.",
+                &format!("Cannot create the export file ({}).", error.kind()),
                 "Choose a new file in a writable directory.",
             )]
         })?;

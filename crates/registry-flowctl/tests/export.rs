@@ -45,7 +45,18 @@ fn an_owner_revision_and_input_domain_change_the_reviewed_export() {
         std::fs::read(root.path().join("a.json")).unwrap(),
         std::fs::read(root.path().join("b.json")).unwrap()
     );
-    assert!(!run("a.json", None).status.success());
+    let conflict = run("a.json", None);
+    assert_eq!(conflict.status.code(), Some(1));
+    assert!(conflict.stderr.is_empty());
+    let result: Value = serde_json::from_slice(&conflict.stdout).unwrap();
+    let finding = &result["diagnostics"][0];
+    assert_eq!(finding["code"], "flow.export.destination");
+    assert!(finding["message"]
+        .as_str()
+        .unwrap()
+        .contains(&std::io::ErrorKind::AlreadyExists.to_string()));
+    assert!(!result.to_string().contains(root.path().to_str().unwrap()));
+    assert!(!result.to_string().contains("sensitive test value"));
     native["reviewPolicies"][0]["binding"]["digest"] = json!(format!("sha256:{}", "2".repeat(64)));
     native["reviewPolicies"][0]["displaySchema"]["properties"]["registrationNumber"]["maxLength"] =
         json!(40);

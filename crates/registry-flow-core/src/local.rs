@@ -508,7 +508,7 @@ pub(crate) fn execute(
                     let decision = &plan.decisions[&step.reference];
                     let rule = decision
                         .evaluate(&args)
-                        .map_err(|_| bad(&format!("{}[{i}]", step.id)))?;
+                        .map_err(|_no_unique_rule| bad(&format!("{}[{i}]", step.id)))?;
                     progress
                         .rule
                         .insert(format!("{}[{i}]", step.id), rule.id.clone());

@@ -57,6 +57,19 @@ fn project_map_keys_are_closed_but_invalid_values_remain_value_errors() {
 }
 
 #[test]
+fn unresolved_package_path_reports_the_io_kind_without_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("private-destination");
+    std::fs::write(&parent, b"existing").unwrap();
+    let output = parent.join("package");
+    let kind = output.canonicalize().unwrap_err().kind();
+    let errors = load(starter("quote")).unwrap().build(&output).unwrap_err();
+    assert_eq!(errors[0].code, "flow.package.output");
+    assert!(errors[0].message.contains(&kind.to_string()));
+    assert!(!errors[0].message.contains("private-destination"));
+}
+
+#[test]
 fn project_file_errors_point_to_the_reference() {
     let check = |root: &Path| {
         let errors = load(root).unwrap_err();
