@@ -151,3 +151,27 @@ fn no_credential_status_without_a_protected_source_and_explicit_policy() {
     op["requires"][2]["code"] = json!("offered");
     assert!(!valid(op, 2));
 }
+
+#[test]
+fn the_provider_generation_comes_from_the_format() {
+    let bytes = serde_json::to_vec(&json!({
+        "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha1",
+        "kind":"FlowProvider","provider":"evidence.authority","version":"1",
+        "capabilityVersion":2,"operations":{"check":[operation("check-evidence")]}
+    }))
+    .unwrap();
+    assert!(verify_provider(&bytes, "evidence.authority", &sha256_uri(&bytes)).is_err());
+}
+
+#[test]
+fn cutoff_settlement_requires_deadline_protection_on_the_original_request() {
+    for activity in ["request-presentation", "offer-credential"] {
+        let mut op = operation(activity);
+        op["recovery"]["settlement"] = json!("after-cutoff");
+        assert!(!valid(op.clone(), 2));
+        op["recovery"]["protection"] = json!("acceptance-deadline");
+        assert!(valid(op.clone(), 2));
+        op["recovery"]["settlement"] = json!("by-key");
+        assert!(!valid(op, 2));
+    }
+}
