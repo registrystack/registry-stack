@@ -2,6 +2,8 @@
 //! The v2 business projection uses the same opaque Duroxide activity and
 //! receipt boundary as v1. A dispatch lease belongs to one effect alone.
 use super::*;
+#[cfg(test)]
+pub(crate) mod proposal;
 mod returns;
 use registry_flow_core::{Execution, Intent, Stimulus};
 use std::collections::BTreeSet;
@@ -227,11 +229,16 @@ async fn freeze(
     }
     let request_value = serde_json::to_value(&request)?;
     let kind = serde_json::to_value(binding.kind)?;
+    let (window, _) = polling(
+        op.wait.as_ref(),
+        binding.recovery_seconds,
+        binding.retry_delay_seconds,
+    );
     tx.execute("INSERT INTO flow_effects
         (run_id,step,occurrence_id,operation_key,request_digest,request,kind,phase,attempts,recovery_until,next_check)
         VALUES ($1,$2,$2,$3,$4,$5,$6,'unsent',0,clock_timestamp()+$7::bigint*interval '1 second',clock_timestamp())",
         &[&run,&key,&request.operation_key,&digest(&request_value)?,&request_value,&kind.as_str().ok_or(Error::Invalid)?,
-            &binding.recovery_seconds]).await?;
+            &window]).await?;
     audit(
         tx,
         run,
@@ -291,8 +298,13 @@ fn polling(
     window: i64,
     retry: i64,
 ) -> (i64, i64) {
-    let _ = wait;
-    (window, retry)
+    match wait {
+        Some(w) => (
+            window.min(i64::from(w.maximum_wait_seconds.get())),
+            i64::from(w.reconciliation_interval_seconds.get()),
+        ),
+        None => (window, retry),
+    }
 }
 
 #[test]
@@ -538,6 +550,16 @@ impl Flow {
                 continue;
             }
             active += 1;
+            // Cutoff is an escalation. A later authorized recheck may
+            // observe the owner, but it never grants another dispatch.
+            if !recheck
+                && e.get::<_, Option<DateTime<Utc>>>("next_check").is_some()
+                && now >= e.get::<_, DateTime<Utc>>("recovery_until")
+                && e.get::<_, Option<DateTime<Utc>>>("leased_until")
+                    .is_none_or(|t| now >= t)
+            {
+                return hold(tx, ticket, key, "recovery-expired").await;
+            }
             let Some((at, mode)) = choose(e, now, state.stopping, &state.holds, recheck) else {
                 continue;
             };
@@ -650,8 +672,14 @@ impl Flow {
                 .ok_or(Error::Incompatible)?;
             i64::from(seconds.get())
         } else {
-            binding.retry_delay_seconds
+            polling(
+                operation.wait.as_ref(),
+                binding.recovery_seconds,
+                binding.retry_delay_seconds,
+            )
+            .1
         };
+        let proposal_wait = operation.wait.is_some();
         let epoch: i64 = effect.get("lease_epoch");
         let attempts: i16 = effect.get("attempts");
         let first = attempts == 0;
@@ -812,8 +840,15 @@ impl Flow {
             storage: false,
             recovery_until: deadline,
         };
-        self.record_v2(ticket, attempt, observation, reconciliation, after_budget)
-            .await
+        self.record_v2(
+            ticket,
+            attempt,
+            observation,
+            reconciliation,
+            after_budget,
+            proposal_wait,
+        )
+        .await
     }
 
     async fn record_v2(
@@ -823,6 +858,7 @@ impl Flow {
         observation: Observation,
         reconciliation: i64,
         after_budget: Option<&str>,
+        proposal_wait: bool,
     ) -> Result<Turn> {
         let run = ticket.run;
         let key = &a.request.step;
@@ -921,7 +957,7 @@ impl Flow {
         let mut cutoff = a.recovery_until;
         let mut phase = e.get::<_, &str>("phase");
         let mut acceptance = saved_acceptance;
-        let mut delay = if acceptance.is_some() || a.mode == Mode::Close {
+        let mut delay = if proposal_wait || acceptance.is_some() || a.mode == Mode::Close {
             reconciliation
         } else {
             a.binding.retry_delay_seconds
@@ -1053,6 +1089,24 @@ impl Flow {
                 // Preserve the key for explicit reconciliation or settlement.
                 // A changed membership must never trigger automatic resubmission.
                 return hold(tx, ticket, key, "condition-refused").await;
+            }
+            Observation::Pending if proposal_wait && a.binding.kind == Kind::Read => {
+                // A read on entry and every later read concern a single
+                // submission. Neither creates a task or uses a send retry.
+                phase = "reserved";
+                let mut state = load(&tx, run).await?;
+                if let Some(reasons) = state.holds.get_mut(key) {
+                    if reasons.remove("unknown") {
+                        if reasons.is_empty() {
+                            state.holds.remove(key);
+                        }
+                        save(&tx, run, &state).await?;
+                    }
+                }
+            }
+            Observation::Unknown if proposal_wait && a.binding.kind == Kind::Read => {
+                phase = "unknown";
+                reason = Some("unknown");
             }
             Observation::Unknown | Observation::NoReceipt | Observation::ConditionRefused => {
                 let absent = matches!(observation, Observation::NoReceipt);

@@ -399,7 +399,8 @@ impl Flow {
             // shorten a retry, reset a cutoff or bypass an operator hold.
             tx.execute(
                 "UPDATE flow_effects SET next_check=clock_timestamp()
-                WHERE run_id=$1 AND occurrence_id IS NOT NULL AND phase='accepted'
+                WHERE run_id=$1 AND occurrence_id IS NOT NULL
+                AND (phase='accepted' OR (phase='reserved' AND kind='read'))
                 AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL
                 AND recovery_until>clock_timestamp() AND reason IS NULL",
                 &[&run],
