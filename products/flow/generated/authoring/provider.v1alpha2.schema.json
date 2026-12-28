@@ -12,7 +12,13 @@
         "grant-document-access",
         "send-message",
         "call-external",
-        "http-request"
+        "http-request",
+        "check-evidence",
+        "request-presentation",
+        "offer-credential",
+        "check-credential-status",
+        "proposal-operation",
+        "await-proposal"
       ],
       "type": "string"
     },
@@ -145,6 +151,101 @@
       "enum": [
         "read",
         "write"
+      ],
+      "type": "string"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "answerType": {
+          "$ref": "#/$defs/EvidenceAnswerType"
+        },
+        "applicant": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "audience": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Expected signed audience. This is separate from the token's resource."
+        },
+        "channel": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The installed authenticated delivery channel for a wallet interaction."
+        },
+        "credential": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Protected proof group supplying the credential reference, never its bytes."
+        },
+        "expirySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "filing": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "issuer": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "maximumAgeSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId",
+          "description": "One required proof group. Both references come from the same read."
+        },
+        "statusPolicy": {
+          "$ref": "#/$defs/EvidenceStatusPolicy"
+        },
+        "until": {
+          "$ref": "#/$defs/EvidenceUntil",
+          "description": "Only offers select between creation and redemption."
+        },
+        "verifier": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "profile",
+        "audience",
+        "issuer",
+        "purpose",
+        "maximumAgeSeconds",
+        "statusPolicy",
+        "source",
+        "applicant",
+        "filing",
+        "answerType",
+        "verifier"
+      ],
+      "type": "object"
+    },
+    "EvidenceAnswerType": {
+      "enum": [
+        "boolean"
+      ],
+      "type": "string"
+    },
+    "EvidenceStatusPolicy": {
+      "enum": [
+        "not-checked",
+        "required"
+      ],
+      "type": "string"
+    },
+    "EvidenceUntil": {
+      "enum": [
+        "offered",
+        "issued"
       ],
       "type": "string"
     },
@@ -842,6 +943,76 @@
     },
     "Operation": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "not": {
+              "required": [
+                "proposal"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "activity": {
+                "const": "proposal-operation"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "proposal"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "required": [
+                "wait"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "activity": {
+                "const": "await-proposal"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "wait"
+            ]
+          }
+        },
+        {
+          "else": {
+            "not": {
+              "required": [
+                "evidence"
+              ]
+            }
+          },
+          "if": {
+            "properties": {
+              "activity": {
+                "enum": [
+                  "check-evidence",
+                  "request-presentation",
+                  "offer-credential",
+                  "check-credential-status"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "evidence"
+            ]
+          }
+        }
+      ],
       "else": {
         "not": {
           "anyOf": [
@@ -902,6 +1073,9 @@
         "enforcesExpiry": {
           "default": false,
           "type": "boolean"
+        },
+        "evidence": {
+          "$ref": "#/$defs/Evidence"
         },
         "exclusiveKey": {
           "type": "string"
@@ -969,6 +1143,9 @@
           "type": "array",
           "uniqueItems": true
         },
+        "proposal": {
+          "$ref": "#/$defs/ProposalCommand"
+        },
         "purpose": {
           "$ref": "#/$defs/LocalId"
         },
@@ -995,6 +1172,9 @@
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
+        },
+        "wait": {
+          "$ref": "#/$defs/ProposalWait"
         }
       },
       "required": [
@@ -1148,6 +1328,102 @@
           "type": "object"
         }
       ]
+    },
+    "ProposalApplicationMode": {
+      "enum": [
+        "manual",
+        "automatic"
+      ],
+      "type": "string"
+    },
+    "ProposalCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/ProposalVerb"
+        },
+        "contentType": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Exact media type of the UTF-8 bytes in the content input. Add only."
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "description": "Public Action input names to typed Flow inputs. Omit for no input.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "slot": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Required only when adding supporting material to a submission."
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "ProposalUntil": {
+      "enum": [
+        "resolution",
+        "settlement",
+        "ask-or-resolution"
+      ],
+      "type": "string"
+    },
+    "ProposalVerb": {
+      "enum": [
+        "start",
+        "edit",
+        "submit",
+        "add",
+        "answer",
+        "message",
+        "revise",
+        "rebase",
+        "retry",
+        "cancel",
+        "apply"
+      ],
+      "type": "string"
+    },
+    "ProposalWait": {
+      "additionalProperties": false,
+      "properties": {
+        "applicationMode": {
+          "$ref": "#/$defs/ProposalApplicationMode"
+        },
+        "maximumWaitSeconds": {
+          "description": "Elapsed budget. Its end never implies an owner outcome.",
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reconciliationIntervalSeconds": {
+          "description": "No longer than maximumWaitSeconds. A wake always requires a fresh read.",
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "until": {
+          "$ref": "#/$defs/ProposalUntil"
+        }
+      },
+      "required": [
+        "until",
+        "applicationMode",
+        "reconciliationIntervalSeconds",
+        "maximumWaitSeconds"
+      ],
+      "type": "object"
     },
     "Protection": {
       "enum": [
