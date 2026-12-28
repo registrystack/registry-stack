@@ -835,9 +835,12 @@ export function generate(source: string, settings: Settings = {}): string {
           if (breg && operation['x-registry-routeKind'] === 'availability' && isJson(media)) {
             availabilityRequest = { schema: deref(spec.schema, at), pointer: spec.schema.$ref?.slice(1) ?? at }
           }
-          // The same POST can invoke an Action or read its receipt. Only call() takes the wrapper.
-          if (breg && operation['x-registry-routeKind'] === 'invoke' && operation['x-registry-operation'] === 'invoke'
-              && spec.schema.oneOf && isJson(media)) {
+          // Keep command-only Actions in the table so an untyped receipt request
+          // can never fall through to a fresh write. Only call() takes a wrapper.
+          const immediateAction = breg && operation['x-registry-routeKind'] === 'invoke'
+            && operation['x-registry-operation'] === 'invoke' && isJson(media)
+          if (immediateAction && !spec.schema.oneOf) actionReceipts.push([id, []])
+          if (immediateAction && spec.schema.oneOf) {
             const branches: Node[] = spec.schema.oneOf
             const index = branches.findIndex(branch => branch.$ref)
             const command = branches[index] ?? fail(at, 'receipt lookup needs an Action command reference')

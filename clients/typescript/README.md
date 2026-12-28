@@ -911,13 +911,21 @@ remains a refusal.
 Proposal Action. If an untyped caller passes a reviewed Action
 to `invoke`, it gets a fixed message pointing to proposals before dispatch.
 
-For a supported immediate Action, use `call` on its original operation with
-the same access profile, command, target conditions and `idempotencyKey`.
-Use `{ observeReceipt: command }` to observe the current receipt. An absent
-receipt leaves the original command open. Use `{ settleReceipt: command }`
-only when authorized to prevent a first write. This spends the key and returns
-either the committed receipt or `{ settlement: 'prevented' }`. If the result
-is unknown, repeat that exact settlement and keep the original key.
+For an immediate Action that supports receipt lookup, use `call` on its
+original operation with the same access profile, command, target conditions
+and `idempotencyKey`. Use `{ observeReceipt: command }` to check the current
+receipt. An absent receipt leaves the original command open.
+
+The static minimal and facility clients support `lookupReceipt` and
+`observeReceipt`. For settlement, check that the Action advertises
+`settleReceipt` in the caller's live `GET /openapi.json` for the selected
+profile. Generate the register module from that document with
+[`generate.ts --breg`](#generate-build-and-test).
+
+Use `{ settleReceipt: command }` only when authorized to prevent a first write.
+This spends the key and returns either the committed receipt or
+`{ settlement: 'prevented' }`. If the result is unknown, repeat that exact
+settlement and keep the original key.
 
 ```ts
 const input = { contactId, email: 'alice@example.org' }

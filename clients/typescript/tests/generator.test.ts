@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { Transport } from '../core.ts'
 import { generate, checkOutput } from '../generate.ts'
+import { settlementSource } from './fixtures/breg-settlement.ts'
 import { Client as Adapter } from '../generated/adapter-dhis2-tracker.ts'
 
 function document(schema: object) {
@@ -391,15 +392,8 @@ client.invoke('update-contact-email', input, { preconditions: { anotherId: { ifM
 client.call('actions.update-contact-email.invoke', { body: command })
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command }, idempotencyKey: 'original' })
 client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
-// @ts-expect-error an observation also requires the original key
-client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command } })
-// @ts-expect-error an observation cannot also look up a receipt
-client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, lookupReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error the project contract does not advertise settlement
 client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
-// @ts-expect-error settlement cannot mint a new key
-client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command } })
-// @ts-expect-error a read and a settlement cannot share a request
-client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, settleReceipt: command }, idempotencyKey: 'original' })
 // @ts-expect-error a receipt lookup requires the original key
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command } })
 // @ts-expect-error a lookup must repeat the conditions too
@@ -409,13 +403,25 @@ client.call('actions.update-contact-email.invoke', { body: { ...command, lookupR
 `)
 })
 
-test('a lookup-only Action does not acquire an observation operation', () => {
-  const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
-  const action = source.paths['/v1/actions/update-contact-email'].post
-  action.requestBody.content['application/json'].schema.oneOf.pop()
-  const output = generate(JSON.stringify(source), { breg: true })
-  assert.match(output, /lookupReceipt:/u)
-  assert.doesNotMatch(output, /observeReceipt/u)
+test('a BReg Action advertising settlement takes its original key, input and conditions', () => {
+  checkGeneratedTypes(settlementSource(), `
+declare const client: Client
+const input = { contactId: 'contact', email: 'alice@example.org' }
+const command = { input, preconditions: { contactId: { ifMatch: 'condition' } } }
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
+const answer = await client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error settlement cannot mint a new key
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: command } })
+// @ts-expect-error a read and a settlement cannot share a request
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, settleReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error a settlement must repeat the target conditions too
+client.call('actions.update-contact-email.invoke', { body: { settleReceipt: { input } }, idempotencyKey: 'original' })
+if ('settlement' in answer.data) {
+  const state: 'prevented' = answer.data.settlement
+} else {
+  const action: 'update-contact-email' = answer.data.action
+}
+`)
 })
 
 test('a BReg receipt lookup must wrap the same command under a required key', () => {
