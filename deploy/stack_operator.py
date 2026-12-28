@@ -130,9 +130,16 @@ def verify_active(report, digest, database_id):
         raise OperationError("BReg status did not verify the expected ready database, package and split-role activation.")
 
 
-def successor_job_values(deployed, target):
+def successor_job_values(deployed, target, active_runtime=None):
+    """Values of the plan and apply Jobs: the active inputs beside the candidate package.
+
+    The Jobs run the target image. `active_runtime` names the active runtime
+    file as written for that image, when the image refuses the deployed one.
+    """
     inputs = ("runtimeConfig", "runtimeSecrets", "migrationSecrets", "package", "audit", "caBundleKey", "hostAliases")
     breg = {key: deployed[key] for key in inputs if key in deployed}
+    if active_runtime:
+        breg["runtimeConfig"] = active_runtime
     breg["operation"] = {
         "candidate": {key: target[key] for key in ("existingClaim", "expectedDigest")},
     }
@@ -1730,7 +1737,8 @@ class Installation:
         if not committed:
             if current != previous:
                 raise OperationError("Helm records the candidate before its BReg activation. Inspect both before continuing.")
-            overrides = successor_job_values(deployed, target) if previous != digest else None
+            active_runtime = self.target["breg"].get("operation", {}).get("activeRuntimeConfig")
+            overrides = successor_job_values(deployed, target, active_runtime) if previous != digest else None
             plan, _ = self.job("plan", digest, overrides)
             action = activation_action(plan, digest, "upgrade")
             if plan.get("activePackageDigest") != previous:

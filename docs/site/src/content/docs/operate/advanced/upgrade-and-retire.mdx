@@ -336,6 +336,7 @@ BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again w
    To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `networkExposure: container-private`.
    Confirm with the new `bregctl check PROJECT --runtime-config FILE`. It reports `breg.runtime.public-bind` for an address that does not fit.
    Use the copy in every step below. Keep the old file with v0.62.0.
+   With the reference Helm chart, name the active runtime file with this member in `breg.operation.activeRuntimeConfig`, as [Upgrade a release](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#upgrade-a-release) shows.
 3. With the v0.63.0 tools, [build a successor](../../breg-changes/#test-and-package-the-successor) from the same project. Name the active package as `--baseline-package`.
    Build a package that already waits again too. `plan` and `apply` refuse one that v0.62.0 built with `apply.package.build-mismatch`, and change nothing.
    `plan` says that a person decides, for every project, because v0.63.0 writes other files and adds a table. `apply --unattended` refuses. Read the reasons and run `apply` without that option.

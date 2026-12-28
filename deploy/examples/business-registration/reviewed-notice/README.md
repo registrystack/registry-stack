@@ -1671,7 +1671,13 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    `the fixture credential failed token verification`. The block replaces the
    tokens and their key set in `breg/rehearsal`. Only the schema test reads them,
    no running product. Before you repeat this block, drop the test database again
-   and move `NEW_WORK` aside:
+   and move `NEW_WORK` aside.
+
+   BReg requires `listener.tlsTermination` in its runtime file from v0.63.0 on,
+   and v0.62.0 refuses it. So the block writes copies of the two BReg runtime
+   files with that line into `NEW_WORK`. The new `bregctl` reads the copies, and
+   the running release keeps its own files. Step 4 adds the line to the file of
+   the instance. A file that has the line keeps its value:
 
    <!-- upgrade: build -->
    ```bash
@@ -1685,8 +1691,13 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
        "$running/reviewed-notice" "$WORK/projects/"
      node "$REPO/deploy/examples/business-registration/schema-test-credentials.mjs" \
        "$REFERENCE_CONFIG/breg/rehearsal" "$YAML_MODULE" "$WORK/projects/breg"
+     node "$REPO/deploy/examples/business-registration/state-tls-termination.mjs" "$YAML_MODULE" \
+       "$REFERENCE_CONFIG/breg/admin/runtime.yaml" "$WORK/breg-runtime.yaml"
+     node "$REPO/deploy/examples/business-registration/state-tls-termination.mjs" "$YAML_MODULE" \
+       "$REFERENCE_CONFIG/breg/rehearsal/runtime.yaml" "$WORK/breg-rehearsal-runtime.yaml"
      rehearse=("${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro"
        --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro"
+       --volume "$WORK/breg-rehearsal-runtime.yaml:/run/breg/runtime.yaml:ro"
        --volume "$REFERENCE_CONFIG/breg/admin/package:/run/active:ro"
        --volume "$WORK/rehearsal:/run/rehearsal" --volume "$WORK/projects/breg:/run/project:ro" breg-admin)
      "${rehearse[@]}" provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
@@ -1766,6 +1777,7 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    <!-- upgrade: breg-check -->
    ```bash
    "${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro" \
+     --volume "$NEW_WORK/breg-runtime.yaml:/run/breg/runtime.yaml:ro" \
      --volume "$NEW_WORK/rehearsal/build/package:/run/successor:ro" \
      breg-admin plan --posture production --runtime-config /run/breg/runtime.yaml --package /run/successor
    ```
@@ -1801,6 +1813,7 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    <!-- upgrade: roles -->
    ```bash
    "${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro" \
+     --volume "$NEW_WORK/breg-runtime.yaml:/run/breg/runtime.yaml:ro" \
      --volume "$NEW_WORK/rehearsal/build/package:/run/breg/package:ro" \
      breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
      --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
@@ -1885,6 +1898,7 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
    this moves the old package aside. For BReg, `breg/admin/package` stays as it
    is, because `bregctl` compares it with the active package. The new one goes
    beside it, as `successor`. Run this as the operator and not as root. It also
+   adds `listener.tlsTermination` to the BReg runtime file, if it lacks it, and
    sets the new workflow digest and, if you chose one, the new namespace:
 
    <!-- upgrade: packages -->
@@ -1901,6 +1915,8 @@ its database. Then the check in step 1 prints a plan, and open cases continue.
        cp -R "$WORK/$product-package" "$REFERENCE_CONFIG/$product/admin/package"
      done
      cp -R "$WORK/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/successor"
+     node "$RECIPE/state-tls-termination.mjs" "$YAML_MODULE" \
+       "$REFERENCE_CONFIG/breg/admin/runtime.yaml" "$REFERENCE_CONFIG/breg/admin/runtime.yaml"
      coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$WORK/coordinator-package.json")
      node --input-type=module - "$YAML_MODULE" "$REFERENCE_CONFIG/coordinator/admin/runtime.yaml" \
        "$coordinator_digest" "$NEW_COORDINATOR_NAMESPACE" <<'JS'

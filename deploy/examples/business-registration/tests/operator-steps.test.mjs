@@ -751,6 +751,16 @@ test('the reviewed-notice upgrade gives BReg a package beside the active one', (
   assert.ok(names.indexOf('apply') < names.indexOf('activate'), 'The folders change after the activation.')
 })
 
+test('the reviewed-notice upgrade changes the BReg runtime file only after the stop', () => {
+  const blocks = upgradeBlocks()
+  // The running release refuses the new member, so until the stop the new bregctl reads a copy.
+  for (const name of ['breg-check', 'roles']) {
+    assert.match(blocks.get(name), /--volume "\$NEW_WORK\/breg-runtime\.yaml:\/run\/breg\/runtime\.yaml:ro"/u, name)
+  }
+  const changes = [...blocks].filter(([, block]) => /state-tls-termination\.mjs" "\$YAML_MODULE" \\\n *"\$REFERENCE_CONFIG\/breg\/admin\/runtime\.yaml" "\$REFERENCE_CONFIG\/breg\/admin\/runtime\.yaml"/u.test(block))
+  assert.deepEqual(changes.map(([name]) => name), ['packages'])
+})
+
 test('the reviewed-notice upgrade asks the new Coordinator before anything stops', () => {
   const names = [...upgradeBlocks().keys()]
   assert.deepEqual(names, ['env-lines', 'open-cases', 'schema-test', 'build', 'coordinator-check', 'retain-check', 'retain', 'breg-check', 'roles', 'stop', 'dump', 'switch', 'packages',

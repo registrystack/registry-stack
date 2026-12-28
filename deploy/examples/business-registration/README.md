@@ -1698,6 +1698,21 @@ before BReg starts.
    rehearsal=$(mktemp -d)
    ```
 
+   BReg requires `listener.tlsTermination` in its runtime file from v0.63.0 on,
+   and v0.62.0 refuses it. First add the line to the two BReg runtime files. You
+   can repeat this block, and a file that has the line keeps its value. The backup
+   from step 2 holds the files of the old release:
+
+   <!-- upgrade: base-listener -->
+   ```bash
+   for name in admin rehearsal; do
+     node "$RECIPE/state-tls-termination.mjs" "$PREVIEW/node_modules/yaml/dist/index.js" \
+       "$REFERENCE_CONFIG/breg/$name/runtime.yaml" "$REFERENCE_CONFIG/breg/$name/runtime.yaml"
+   done
+   ```
+
+   Then build the package:
+
    <!-- upgrade: base-package -->
    ```bash
    (

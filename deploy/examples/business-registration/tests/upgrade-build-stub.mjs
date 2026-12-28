@@ -1,7 +1,7 @@
 // Stands in for the containers of the upgrade's build step. For the schema
 // test it checks what bregctl checks first: the test database is new, and each
 // journey step of the project has a token that the key set verifies and whose
-// life has not ended. The file STUB_TEST_DATABASE stands for the database and
+// life has not ended, and the runtime file says where TLS ends. The file STUB_TEST_DATABASE stands for the database and
 // says `new` or `used`.
 //
 //   upgrade-build-stub.mjs YAML_MODULE compose exec ... --command SQL
@@ -33,6 +33,11 @@ while (args[0] === '--volume') {
   mounts[target] = source
 }
 const command = args[1]
+if (['provision', 'test'].includes(command)) {
+  // bregctl refuses a runtime file that does not say where TLS ends.
+  const runtime = parse(readFileSync(mounts['/run/breg/runtime.yaml'] ?? join(mounts['/run/breg'], 'runtime.yaml'), 'utf8'))
+  if (!runtime.listener.tlsTermination) throw new Error('The required member `tlsTermination` is missing.')
+}
 if (command === 'provision') {
   // An existing database stays as it is.
   try {

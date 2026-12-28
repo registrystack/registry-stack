@@ -78,7 +78,10 @@ package in a relative directory and set `breg.package.subPath` to that
 directory. Use a real directory with the package ownership and permissions
 BReg requires. The serving Pod and lifecycle Jobs mount it read-only at
 `/var/lib/breg/package`. The operator carries a successor's own subdirectory
-to the candidate mount during upgrade. The single-server `prepare_local.py`
+to the candidate mount during upgrade. The plan and apply Jobs of an upgrade read
+the deployed `breg.runtimeConfig` with the target image. If the target release
+refuses that file, name a ConfigMap with the file as written for the target
+release in `breg.operation.activeRuntimeConfig`. The single-server `prepare_local.py`
 recipe stages the package at the claim root and refuses `breg.package.subPath`.
 
 ## Tested scope

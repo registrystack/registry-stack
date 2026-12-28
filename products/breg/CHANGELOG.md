@@ -19,6 +19,11 @@
   5. If you generate the chart's file with `deploy/one_host_config.py`, state
      both `tlsTermination` and `networkExposure` in the source file. The tool
      writes the values for the chart.
+  6. In a Helm upgrade, the plan and apply Jobs run the new image with the
+     active runtime file. Name that file, as written for the new release, in
+     `breg.operation.activeRuntimeConfig`. `deploy/OPERATIONS.md` has the
+     commands.
+  7. The upgrade steps of the reference host recipes add the line for you.
 
   Confirm with `bregctl check PROJECT --runtime-config FILE` of the new
   release.

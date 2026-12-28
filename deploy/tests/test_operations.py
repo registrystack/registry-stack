@@ -195,6 +195,18 @@ class ActivationTest(unittest.TestCase):
         self.assertEqual(overrides["breg"]["operation"]["candidate"], target)
         self.assertNotIn("image", overrides["breg"])
 
+    def test_successor_can_read_the_active_config_as_written_for_the_new_release(self):
+        deployed = {
+            "runtimeConfig": {"configMapName": "old-config", "key": "runtime.yaml"},
+            "package": {"existingClaim": "old-package", "expectedDigest": OTHER_DIGEST},
+        }
+        target = {"existingClaim": "new-package", "expectedDigest": DIGEST}
+        written = {"configMapName": "old-config-for-new-release", "key": "runtime.yaml"}
+        overrides = successor_job_values(deployed, target, written)
+        self.assertEqual(overrides["breg"]["runtimeConfig"], written)
+        self.assertEqual(overrides["breg"]["package"], deployed["package"])
+        self.assertEqual(successor_job_values(deployed, target, None), successor_job_values(deployed, target))
+
     def test_backup_receipt_is_bound_to_the_previous_activation(self):
         receipt = {
             "namespace": "pilot", "release": "directory", "databaseId": "registry-test-db",
@@ -2286,6 +2298,21 @@ class UpgradeRetryTest(unittest.TestCase):
         self.assertEqual(status["activePackageDigest"], OTHER_DIGEST)
         self.assertEqual(len(self.status["ledger"]), 1)
         self.assertIsNone(self.record)
+
+    def test_the_successor_jobs_alone_read_the_active_runtime_written_for_the_new_release(self):
+        self.fail_helm = False
+        self.deployed["breg"]["runtimeConfig"] = {"configMapName": "active"}
+        self.target["breg"]["runtimeConfig"] = {"configMapName": "successor"}
+        written = {"configMapName": "active-for-new-release"}
+        self.target["breg"]["operation"] = {"activeRuntimeConfig": written}
+        installation = self.installation()
+        installation.apply()
+        overrides = {call.args[0]: call.args[2] for call in installation.job.call_args_list if len(call.args) > 2 and call.args[2]}
+        self.assertEqual(set(overrides), {"plan", "apply-successor"})
+        for kind, override in overrides.items():
+            self.assertEqual(override["breg"]["runtimeConfig"], written, kind)
+            self.assertEqual(override["breg"]["package"], {"existingClaim": "previous", "expectedDigest": OTHER_DIGEST}, kind)
+        self.assertEqual(self.deployed["breg"]["runtimeConfig"], {"configMapName": "successor"})
 
     def test_ordinary_upgrade_accepts_enabled_coordinator_held_stopped(self):
         coordinator = {"enabled": True, "serve": False}
