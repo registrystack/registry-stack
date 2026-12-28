@@ -7511,8 +7511,10 @@ async fn a_case_reference_reaches_only_the_operators_of_its_workflow() {
         &[b"AP 17"],
         &["Zoé".as_bytes()],
     ] {
-        let (status, refusal) = answer(&operator, "/v1/runs", search).await;
+        let (status, mut refusal) = answer(&operator, "/v1/runs", search).await;
         assert_eq!((status, &refusal["code"]), (400, &json!("request.invalid")));
+        // It is random, so it can hold the digits of a value.
+        refusal.as_object_mut().unwrap().remove("traceId").unwrap();
         let text = refusal.to_string();
         assert!(text.contains(HEADER) && text.contains("1 to 64"), "{text}");
         for value in [REFERENCE, "AP-2", "AP 17", "Zo", "999"] {
