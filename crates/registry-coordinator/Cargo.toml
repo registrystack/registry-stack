@@ -282,7 +282,7 @@ zeroize.workspace = true
 registry-coordinator-client.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 registry-platform-provision = { workspace = true, features = ["test-support"] }
-registry-platform-testing = { workspace = true, features = ["test-utils", "test-authorization-server", "migration-pins", "token-fixtures"] }
+registry-platform-testing = { workspace = true, features = ["test-utils", "test-authorization-server", "migration-pins", "refusal-parity", "token-fixtures"] }
 tempfile.workspace = true
 tower.workspace = true
 wiremock.workspace = true

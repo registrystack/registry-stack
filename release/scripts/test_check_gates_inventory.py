@@ -1905,7 +1905,7 @@ class GateInventoryTest(unittest.TestCase):
 
     def test_missing_config_conformance_corpus_runner_tests_are_reported(self) -> None:
         text = self.workflow.replace(
-            "run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py",
+            "run: uv run --no-project --with jsonschema==4.25.1 --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py",
             "run: true # Configuration conformance corpus runner tests disabled",
         )
         self.assertIn(

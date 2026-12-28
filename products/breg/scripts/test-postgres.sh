@@ -59,6 +59,7 @@ runtime_targets=(
   runtime_config
   startup_http
   startup_ordering
+  check_matches_startup
   fixture_tooling
 )
 # Each database target carries its rough seconds on a CI runner. Shards balance

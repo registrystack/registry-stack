@@ -118,6 +118,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test runtime_config",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test startup_http",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test startup_ordering",
+    "cargo test --locked -p registry-breg --features runtime,tooling,schema --test check_matches_startup",
     "cargo test --locked -p registry-breg --features runtime,tooling,schema --test fixture_tooling",
     "cargo test --locked -p registry-breg --features postgres-test,tooling --test database_records",
     "cargo test --locked -p registry-breg --features postgres-test,tooling --test database_proposals",

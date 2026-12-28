@@ -9,6 +9,8 @@ pub mod breg_action;
 mod breg_proposal;
 pub mod calendar_trigger;
 pub mod case_reference;
+#[cfg(test)]
+mod check_matches_startup_tests;
 pub mod compare;
 pub mod completion;
 pub mod contracts;

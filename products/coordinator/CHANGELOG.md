@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: `coordinatorctl check PROJECT --runtime-config` refuses what
+  Coordinator refuses for that workflow at startup: a profile list, such as
+  `recoveryProfiles`, that lets nobody do work the workflow leaves to a person,
+  and a delivery key under `eventSources` for a trigger the workflow does not
+  bind to that source.
+- Fixed: `coordinatorctl check --runtime-config` accepts a file whose
+  `actsAs` of an access profile is a `${...}` expression that the check does not
+  fill. Before, it reported that the role is wrong.
 - Fixed: the OpenAPI document gives the form of `workflowRevision`,
   `operationRevision`, `completionRevision` and `failurePath` in every answer,
   and says that a run that can be retried has no `nextAction`. The answers do

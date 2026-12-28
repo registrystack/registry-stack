@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Fixed: `bregctl check PROJECT --runtime-config` refuses a runtime file that
+  does not fit the project, where only `breg` refused it before: a missing or
+  unused `destinations.hooks` binding, a delivery or classification ceiling
+  outside what the hook declares, an `evidenceProviders` entry no Action asks, a
+  task grant issuer without a `taskGrantStatus` entry, a GIS collection without
+  `listener.publicOrigin`, an indexed external projection with one database
+  role, and an encrypted field without `fieldEncryption`.
+- Fixed: `bregctl check --runtime-config` refuses invalid values of an
+  `evidenceProviders` entry, a `reviewAuthorities` endpoint that is not https
+  or loopback http, and two review authorities with one
+  `completion.recipientBinding`. Before, only `breg` refused them, and it did
+  not name the first two. It now names the member too.
+- Fixed: the language server finds the slot that `additions` of a Proposal
+  Action declares. Before, it reported `readableAttachments` and
+  `writableAttachments` that name it as unknown.
 - Fixed: the Node.js client refuses a statistics release version or limit, a
   record revision, a Proposal submission version and a Proposal message limit
   that is not a whole number in range, as `invalid-request` before any request.

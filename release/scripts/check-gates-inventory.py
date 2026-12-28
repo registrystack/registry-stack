@@ -220,7 +220,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ),
     (
         "Configuration conformance corpus runner tests",
-        "run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py",
+        "run: uv run --no-project --with jsonschema==4.25.1 --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py",
     ),
     (
         "BReg citizen service runtime schema drift",

@@ -232,16 +232,9 @@ impl ActivatedEventDestinationRegistry {
         other_keys: Vec<(String, &DeliveryKey)>,
         peer_policy: registry_platform_httputil::PeerPolicy,
     ) -> Result<Self> {
-        let compiled_ids = compiled
-            .event_deliveries()
-            .deliveries
-            .iter()
-            .filter_map(|delivery| delivery.destination_id.as_deref())
-            .collect::<BTreeSet<_>>();
-        let configured_ids = configured.bindings.keys().map(String::as_str).collect();
-        if compiled_ids != configured_ids {
-            return Err(EventDestinationActivationError::InventoryMismatch);
-        }
+        configured
+            .check_against(compiled)
+            .map_err(|refusal| *refusal.error)?;
 
         let mut policies = configured
             .bindings
@@ -288,28 +281,6 @@ impl ActivatedEventDestinationRegistry {
                 .iter()
                 .filter(|delivery| delivery.destination_id.as_deref() == Some(logical_id.as_str()))
                 .collect::<Vec<_>>();
-            if deliveries.is_empty() {
-                return Err(EventDestinationActivationError::InventoryMismatch);
-            }
-            if deliveries.iter().any(|delivery| {
-                config.delivery_ceilings.attempt_timeout_milliseconds > delivery.attempt_timeout_ms
-                    || config.delivery_ceilings.maximum_attempts > delivery.maximum_attempts
-            }) {
-                return Err(EventDestinationActivationError::DeliveryCeilingWidening);
-            }
-            if let Some(delivery) = deliveries
-                .iter()
-                .find(|delivery| delivery.classification_ceiling > config.classification_ceiling)
-            {
-                return Err(
-                    EventDestinationActivationError::ClassificationAboveCeiling {
-                        destination: logical_id.clone(),
-                        ceiling: config.classification_ceiling.as_str(),
-                        hook: delivery.event_id.clone(),
-                        required: delivery.classification_ceiling.as_str(),
-                    },
-                );
-            }
             let maximum_payload_bytes = deliveries
                 .iter()
                 .map(|delivery| delivery.maximum_payload_bytes)
@@ -402,6 +373,14 @@ impl fmt::Debug for ActivatedEventDestinationRegistry {
     }
 }
 
+/// A destination binding that does not fit the compiled hooks.
+pub(crate) struct EventDestinationBindingRefusal {
+    /// The RFC 6901 pointer into the runtime file.
+    pub(crate) pointer: String,
+    pub(crate) error: Box<EventDestinationActivationError>,
+    pub(crate) reason: String,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct EventDestinationConfigs {
     bindings: BTreeMap<String, EventDestinationConfig>,
@@ -423,6 +402,74 @@ impl EventDestinationConfigs {
             }
         }
         Ok(Self { bindings })
+    }
+
+    /// Hold the destinations to the hooks of the compiled Registry: each
+    /// logical destination a hook names is bound, no other one is, and no
+    /// binding widens what the hook declares. Activation refuses the same.
+    pub(crate) fn check_against(
+        &self,
+        compiled: &CompiledRegistry,
+    ) -> std::result::Result<(), EventDestinationBindingRefusal> {
+        let deliveries = &compiled.event_deliveries().deliveries;
+        let compiled_ids = deliveries
+            .iter()
+            .filter_map(|delivery| delivery.destination_id.as_deref())
+            .collect::<BTreeSet<_>>();
+        if let Some(id) = compiled_ids
+            .iter()
+            .find(|id| !self.bindings.contains_key(**id))
+        {
+            return Err(EventDestinationBindingRefusal {
+                pointer: "/destinations/hooks".to_owned(),
+                error: Box::new(EventDestinationActivationError::InventoryMismatch),
+                reason: format!(
+                    "A hook of the package names the destination {id}, which destinations.hooks does not bind."
+                ),
+            });
+        }
+        for (id, config) in &self.bindings {
+            let pointer = format!("/destinations/hooks/{id}");
+            if !compiled_ids.contains(id.as_str()) {
+                return Err(EventDestinationBindingRefusal {
+                    pointer,
+                    error: Box::new(EventDestinationActivationError::InventoryMismatch),
+                    reason: format!("No hook of the package names the destination {id}."),
+                });
+            }
+            let ceilings = &config.delivery_ceilings;
+            for delivery in deliveries
+                .iter()
+                .filter(|delivery| delivery.destination_id.as_deref() == Some(id.as_str()))
+            {
+                if ceilings.attempt_timeout_milliseconds > delivery.attempt_timeout_ms
+                    || ceilings.maximum_attempts > delivery.maximum_attempts
+                {
+                    return Err(EventDestinationBindingRefusal {
+                        pointer: format!("{pointer}/deliveryCeilings"),
+                        error: Box::new(EventDestinationActivationError::DeliveryCeilingWidening),
+                        reason: format!(
+                            "The delivery ceilings are above those of hook {}: an attempt timeout of {} milliseconds and {} attempts.",
+                            delivery.event_id, delivery.attempt_timeout_ms, delivery.maximum_attempts
+                        ),
+                    });
+                }
+                if delivery.classification_ceiling > config.classification_ceiling {
+                    let error = EventDestinationActivationError::ClassificationAboveCeiling {
+                        destination: id.clone(),
+                        ceiling: config.classification_ceiling.as_str(),
+                        hook: delivery.event_id.clone(),
+                        required: delivery.classification_ceiling.as_str(),
+                    };
+                    return Err(EventDestinationBindingRefusal {
+                        pointer: format!("{pointer}/classificationCeiling"),
+                        reason: error.to_string(),
+                        error: Box::new(error),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The attempt limit of each destination, and how long its last attempt

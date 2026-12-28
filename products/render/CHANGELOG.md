@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed: the local Node.js binding `registry-render-client-node` has the version
+  of the workspace again. It said 0.49.0.
+
 ## 0.61.0
 
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
