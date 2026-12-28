@@ -342,6 +342,51 @@
       ],
       "type": "object"
     },
+    "AnswerSource": {
+      "additionalProperties": false,
+      "description": "With a source, the key is an independent role rather than the policy\nname. Only named source fields are disclosed, under their display names.",
+      "properties": {
+        "policy": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "question": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "result": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "untimed": {
+          "default": false,
+          "description": "Explicitly require an untimed answer, instead of an elapsed interval.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "policy",
+        "procedure",
+        "step",
+        "untimed"
+      ],
+      "type": "object"
+    },
     "BlockedCompletionDeliveries": {
       "additionalProperties": false,
       "description": "Blocked deliveries to one destination.",
@@ -1747,7 +1792,7 @@
     },
     "RequiredReviewAnswer": {
       "additionalProperties": false,
-      "description": "The map key is the answer policy ID. The version and digest pin its\ncomplete closure, including the trusted producer and deciding team.",
+      "description": "Legacy keys name the answer policy. An explicit source allows multiple\nordered steps under the same policy. Both pin the complete closure.",
       "properties": {
         "digest": {
           "$ref": "#/$defs/Digest"
@@ -1765,6 +1810,16 @@
           "type": "array",
           "uniqueItems": true
         },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnswerSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "outcome": {
           "$ref": "#/$defs/LocalId"
         },
@@ -1775,8 +1830,7 @@
       "required": [
         "version",
         "digest",
-        "outcome",
-        "expiresAfterSeconds"
+        "outcome"
       ],
       "type": "object"
     },

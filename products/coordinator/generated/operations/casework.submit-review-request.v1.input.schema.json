@@ -97,7 +97,7 @@
     },
     "ReviewWork": {
       "additionalProperties": false,
-      "description": "The piece of a producer's work a request is for: one step of one procedure,\nasked in one round. Procedures that share a policy ask about the same\nsubject without replacing each other's requests. A provider compares the\nparts and gives them no other meaning.",
+      "description": "The piece of a producer's work a request is for: one step of one procedure,\nasked in one round. Procedures that share a policy ask about the same\nsubject without replacing each other's requests. On an unchanged version\nand digest, only a higher round can replace a request. To replace work on\na different version, use an increasing, positive u64 revision in canonical\ndecimal. Arrival time does not establish order. Recovery is unaffected.",
       "properties": {
         "procedure": {
           "maxLength": 128,

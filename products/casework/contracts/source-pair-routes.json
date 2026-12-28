@@ -266,6 +266,7 @@
         "accessProfile"
       ],
       "headers": [
+        "registry-review-file-version",
         "traceparent"
       ],
       "jsonBody": false
@@ -346,6 +347,8 @@
         "accessProfile"
       ],
       "headers": [
+        "registry-review-file-field",
+        "registry-review-file-index",
         "traceparent"
       ],
       "jsonBody": false
@@ -358,6 +361,8 @@
         "accessProfile"
       ],
       "headers": [
+        "registry-review-file-field",
+        "registry-review-file-index",
         "traceparent"
       ],
       "jsonBody": false
@@ -371,6 +376,8 @@
       ],
       "headers": [
         "registry-content-digest",
+        "registry-review-file-field",
+        "registry-review-file-index",
         "traceparent"
       ],
       "jsonBody": false
@@ -383,6 +390,7 @@
         "accessProfile"
       ],
       "headers": [
+        "registry-review-file-version",
         "traceparent"
       ],
       "jsonBody": false
