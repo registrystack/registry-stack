@@ -359,3 +359,27 @@ fn a_service_label_cannot_promote_a_party_to_staff_or_staff_to_filer() {
         Err(Error::Denied)
     ));
 }
+#[test]
+fn ambiguous_problems_never_become_a_business_result() {
+    use registry_breg_client::BRegProblemCode::*;
+    for code in [
+        IdempotencyConflict,
+        IdempotencyExpired,
+        ActionReceiptAbsent,
+        ResourceNotFound,
+        ProfileNotAuthorized,
+        AuthenticationRefused,
+        ProposalSubmissionExpired,
+        ServiceUnavailable,
+    ] {
+        assert!(receipt::Refusal::candidate(code).is_none());
+    }
+    assert!(matches!(
+        receipt::Refusal::candidate(PreconditionFailed),
+        Some(receipt::Refusal::Conflict)
+    ));
+    assert!(matches!(
+        receipt::Refusal::candidate(ProposalRejected),
+        Some(receipt::Refusal::Refused)
+    ));
+}

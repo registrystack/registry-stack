@@ -228,22 +228,26 @@ async fn observe_late_application() {
         Verb::Apply,
     );
     let get = apply.grant(&active).unwrap();
-    let app_req = invocation(&apply, &before);
+    let mut app_req = invocation(&apply, &before);
     let held = apply.check(&app_req).unwrap();
-    // 698914a69 exposes immediate Action settlement only.
-    assert!(matches!(apply.preflight().await, Err(Error::Incompatible)));
+    apply.preflight().await.unwrap();
+    assert!(matches!(
+        apply.observe(&app_req, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+    app_req.protected["prepared"] = apply.prepare(&app_req).await.unwrap().unwrap();
     assert!(apply.prepare(&app_req).await.is_err());
-    for mode in [
-        Mode::Close,
-        Mode::Lookup,
-        Mode::Dispatch,
-        Mode::ResumeUpload,
-    ] {
-        assert!(matches!(
-            apply.observe(&app_req, mode, None).await,
-            Observation::Invalid
-        ));
-    }
+    assert!(matches!(
+        apply.observe(&app_req, Mode::Lookup, None).await,
+        Observation::NoReceipt
+    ));
+    let mut mismatched = app_req.clone();
+    mismatched.operation_key.push('x');
+    assert!(!apply.permits(&mismatched).await);
+    assert!(matches!(
+        apply.observe(&mismatched, Mode::Close, None).await,
+        Observation::Invalid
+    ));
     native_draft(&fixture, &active, &before).await;
     native_submit(&fixture, &active, &before).await;
     let reviewed = apply
@@ -251,15 +255,29 @@ async fn observe_late_application() {
         .await
         .unwrap();
     verify_scope(&apply, &app_req, held.as_ref(), &reviewed).await;
-    let applied = reviewed.send(&apply.client).await.unwrap();
     let Observation::Confirmed {
         output, evidence, ..
-    } = apply
-        .committed(&app_req, held.as_ref(), Some(before.state()), &applied)
-        .unwrap()
+    } = apply.observe(&app_req, Mode::Dispatch, None).await
     else {
         panic!("missing manual receipt")
     };
+    for mode in [Mode::Lookup, Mode::Close] {
+        let Observation::Confirmed {
+            output: replay,
+            evidence: proof,
+            ..
+        } = apply.observe(&app_req, mode, None).await
+        else {
+            panic!("missing saved receipt")
+        };
+        assert!(output == replay && evidence == proof);
+    }
+    let applied = apply
+        .client
+        .get_proposal(&get, &fixture.id)
+        .await
+        .unwrap()
+        .value;
     assert_eq!(output["status"], "committed");
     assert_eq!(output.as_object().unwrap().len(), 4);
     assert!(evidence.get("input").is_none());
@@ -327,8 +345,7 @@ fn command(mut owner: Commands, verb: Verb) -> Commands {
     owner
 }
 
-/// Direct native sends exercise the public BReg client and the adapter's
-/// authorisation and projection separately from Flow activation.
+/// Check prevention, the original Start receipt, and native draft links.
 async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposal) {
     let owner = |verb| command(observer(meta, seed, fixture, "clerk", selection()), verb);
     let start = owner(Verb::Start);
@@ -337,15 +354,28 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
     req.call["values"] = json!({"applicantName":"Synthetic local draft","nationalityStatus":"national","jurisdiction":"zone-a"});
     assert!(start.check(&req).unwrap().is_none());
     let get = start.grant(meta).unwrap();
-    let review = start
-        .review(&req, &start.client, meta, &get, None)
+    let mut stopped = req.clone();
+    stopped.run = Uuid::new_v4();
+    stopped.operation_key = Uuid::new_v4().to_string();
+    stopped.call["values"]["applicantName"] = json!("Synthetic stopped draft");
+    stopped.protected["prepared"] = start.prepare(&stopped).await.unwrap().unwrap();
+    let Observation::Closed { evidence } = start.observe(&stopped, Mode::Close, None).await else {
+        panic!("missing key prevention")
+    };
+    assert!(evidence["prevented"] == true && evidence["key"] == stopped.operation_key);
+
+    req.protected["prepared"] = start.prepare(&req).await.unwrap().unwrap();
+    let Observation::Confirmed { output, .. } = start.observe(&req, Mode::Dispatch, None).await
+    else {
+        panic!("missing start receipt")
+    };
+    let first = start
+        .client
+        .get_proposal(&get, output["proposalId"].as_str().unwrap())
         .await
-        .unwrap();
-    let first = review.send(&start.client).await.unwrap();
-    assert!(matches!(
-        start.committed(&req, None, None, &first).unwrap(),
-        Observation::Confirmed { .. }
-    ));
+        .unwrap()
+        .value;
+    let original = req;
     assert_eq!(first.state(), BRegProposalState::Draft);
     assert_eq!(first.revision(), 1);
     assert_eq!(first.submission_version(), 1);
@@ -390,6 +420,14 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
         .committed(&req, held.as_ref(), Some(second.state()), &cancelled)
         .unwrap();
     assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
+    // Even after the later edit and cancellation, only the original draft
+    // receipt can settle the Start.
+    let Observation::Confirmed { output: replay, .. } =
+        start.observe(&original, Mode::Lookup, None).await
+    else {
+        panic!("missing original draft receipt")
+    };
+    assert!(replay == output);
 }
 
 async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposal) {
