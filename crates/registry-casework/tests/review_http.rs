@@ -10883,6 +10883,11 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
                     "registry-content-digest",
                     ContentDigest::for_bytes(b"{}").as_str().to_owned(),
                 )),
+                FILE_FIELD_HEADER => headers.push((FILE_FIELD_HEADER, "report".into())),
+                FILE_INDEX_HEADER => headers.push((FILE_INDEX_HEADER, "0".into())),
+                FILE_VERSION_HEADER => {
+                    headers.push((FILE_VERSION_HEADER, Uuid::new_v4().to_string()))
+                }
                 "if-match" => {
                     let revision: i64 = database
                         .query_one(
@@ -10899,9 +10904,19 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         }
         let (status, response) =
             pair_call(&app, &shape.method, &route, &headers, body.as_ref()).await;
-        // This approval policy takes no file, so past the source read there is
-        // none to attach or open.
+        // The policy has no named file slot. Removing the legacy single
+        // file without a selector is still an idempotent no-op.
         match operation {
+            "removeReviewTaskFile" => {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(response["code"], "review.file-not-accepted");
+                headers.retain(|(name, _)| !matches!(*name, FILE_FIELD_HEADER | FILE_INDEX_HEADER));
+                let (status, _) = pair_call(&app, &shape.method, &route, &headers, None).await;
+                assert!(
+                    status.is_success(),
+                    "{operation} without selector: {status}"
+                );
+            }
             "attachReviewTaskFile" => {
                 assert_eq!(response["code"], "review.file-not-accepted", "{operation}")
             }
@@ -10926,6 +10941,9 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             for header in [
                 SOURCE_AUTHORIZATION_HEADER,
                 SOURCE_PROFILE_HEADER,
+                FILE_FIELD_HEADER,
+                FILE_INDEX_HEADER,
+                FILE_VERSION_HEADER,
                 "cookie",
                 "registry-call-pass",
             ] {
