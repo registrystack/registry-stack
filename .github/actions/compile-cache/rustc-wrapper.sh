@@ -1,4 +1,4 @@
-
+# shellcheck shell=sh
 # start.sh writes the lines above. Cargo runs this file in place of rustc.
 export SCCACHE_CACHE_SIZE=10G SCCACHE_IDLE_TIMEOUT=0 SCCACHE_IGNORE_SERVER_IO_ERROR=1
 # Preprocess C sources on every run: the shortcut can miss a header that appears later.

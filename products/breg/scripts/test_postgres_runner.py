@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections import Counter
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -434,7 +435,7 @@ class PostgresRunnerTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             targets = {
                 target for call in calls if "--ignored" not in call and call[0] == "test"
-                for flag, target in zip(call, call[1:]) if flag == "--test" and target in seconds
+                for flag, target in itertools.pairwise(call) if flag == "--test" and target in seconds
             }
             load = sum(seconds[target] + setting["program_seconds"] for target in targets)
             load += setting["first_shard_seconds"] if index == 1 else 0

@@ -1,4 +1,5 @@
-
+# shellcheck shell=sh
+# shellcheck disable=SC2154 # The lines above assign real and objects.
 # rustc-wrapper.sh writes the lines above and puts this file in place of the
 # build script of a large C library. Cargo then runs it. It stores what the real
 # build script wrote and printed, and gives that back to the next job that
@@ -19,7 +20,6 @@ inputs() {
   done
 }
 
-# shellcheck disable=SC2154 # The lines above assign real and objects.
 [ -n "${OUT_DIR:-}" ] || exec "$real" "$@"
 key=$(inputs | sha256sum | cut -c1-64)
 entry=$objects/$(printf %.1s "$key")/$(printf %.1s "${key#?}")/$key

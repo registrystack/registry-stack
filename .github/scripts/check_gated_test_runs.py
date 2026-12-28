@@ -21,6 +21,8 @@ Limits, beyond those of `check_test_runs.py` and `cargo_features.py`:
 - A shard is read as a run of all its packages. A pull request that affects
   only some of them can enable fewer features; the merge queue runs them all.
 - A test that its conditions leave out of every Linux build is out of scope.
+- A shell variable is read when the file gives it one literal value. Any other
+  variable stays as written, so what it names counts as not run.
 """
 
 from __future__ import annotations
@@ -40,6 +42,26 @@ from rust_tests import RustTest, SourceError, cfg_holds
 OTHER_GATE = {"registry-breg": "check_breg_gated_tests.py"}
 # A script beside the one that calls it, such as "$script_dir/check.sh".
 SIBLING = re.compile(r"\$\{?\w+\}?/([\w-]+\.(?:sh|py))\b")
+
+ASSIGNMENT = re.compile(
+    r"""(?m)^[ \t]*(?:(?:local|readonly|export)[ \t]+)?(?P<name>\w+)="""
+    r"""(?:\((?P<array>[^()$`#]*)\)|"(?P<quoted>[^"$`\n]*)"|'(?P<single>[^'\n]*)'|(?P<bare>[^\s"'$`();&|#]+))[ \t]*$"""
+)
+
+
+def expand(text: str) -> str:
+    """Write out each shell variable that the text gives one literal value."""
+    for found in list(ASSIGNMENT.finditer(text)):
+        name = found["name"]
+        values = rf"(?<![\w-]){name}\+?=|\bfor[ \t]+{name}\b|\bread\b[^\n;|&]*\b{name}\b"
+        if len(re.findall(values, text)) != 1:
+            continue
+        if found["array"] is not None:
+            text = text.replace(f'"${{{name}[@]}}"', " ".join(found["array"].split()))
+        else:
+            value = found["quoted"] or found["single"] or found["bare"] or ""
+            text = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _, value=value: value, text)
+    return text
 
 
 class Builds:
@@ -107,8 +129,9 @@ def ci_commands(root: Path) -> list[Command]:
         source = pending.pop()
         text = (root / source).read_text(encoding="utf-8")
         if source.endswith((".sh", ".py", ".yml")):
-            commands += read_commands(source, text, ignored=False)
-            commands += read_commands(source, text)
+            written = text if source.endswith(".py") else expand(text)
+            commands += read_commands(source, written, ignored=False)
+            commands += read_commands(source, written)
         code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
         siblings = {str(Path(source).parent / name) for name in SIBLING.findall(code)}
         for name in sorted({*SCRIPT.findall(code), *siblings}):

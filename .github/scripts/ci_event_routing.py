@@ -136,7 +136,7 @@ def tree_change(repo: Path, base: str, head: str) -> TreeChange | None:
     """Compare two commits or trees, or return None when Git cannot."""
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", base, head],
-        cwd=repo, capture_output=True, text=True,
+        cwd=repo, capture_output=True, text=True, check=False,
     )
     if result.returncode != 0:
         return None
