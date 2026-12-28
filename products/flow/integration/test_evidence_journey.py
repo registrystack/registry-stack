@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Regression checks for the hosted Evidence journey's acceptance criteria."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from evidence_journey.journey import check_finding, check_recovery
+
+
+class EvidenceJourney(unittest.TestCase):
+    def test_a_negative_finding_is_not_absence_or_unavailability(self):
+        now = datetime.now(timezone.utc)
+        finding = dict(status="verified", answer=False, verifiedAt=now.isoformat(),
+                       usableUntil=(now + timedelta(seconds=45)).isoformat())
+        check_finding(finding, False)
+        check_finding({"status": "not-established"}, None)
+        for result, expected in (
+            (finding, True),
+            (dict(finding, answer=0), False),
+            (dict(finding, usableUntil=finding["verifiedAt"]), False),
+            (dict(finding, verifiedAt=(now - timedelta(seconds=50)).isoformat(),
+                  usableUntil=(now - timedelta(seconds=5)).isoformat()), False),
+            (dict(finding, selector="private"), False),
+            ({"status": "not-established"}, False),
+            ({"status": "not-established", "answer": False}, None),
+            ({"status": "unavailable"}, None),
+        ):
+            with self.assertRaises(AssertionError):
+                check_finding(result, expected)
+
+    def test_recovery_requires_the_original_key_and_receipt_after_loss(self):
+        original = {"handle": "first", "outcome": "verified-true", "verifiedAt": 10, "usableUntil": 30}
+        key = "sha256:" + "1" * 64
+        check_recovery(key, original, [(key, original)])
+        pending = {"handle": "first", "outcome": "pending"}
+        with self.assertRaises(AssertionError):
+            check_recovery(key, pending, [(key, pending)])
+        for observations in ([], [(key + "0", original)], [(key, dict(original, handle="second"))],
+                             [(key, dict(original, usableUntil=60))], [(key, None)]):
+            with self.assertRaises(AssertionError):
+                check_recovery(key, original, observations)
+
+
+class Installed(unittest.TestCase):
+    """Run the same command developers use. Missing registration must fail the hosted tests."""
+
+    def run_driver(self, case, *, controls=False):
+        driver = Path(__file__).resolve().with_name("evidence_journey.py")
+        binaries = os.environ["FLOW_BIN_DIR"]
+        command = [sys.executable, "-B", driver, "--case", case, "--bin-dir", binaries,
+                   "--flow-bin-dir", os.environ.get("FLOW_HOST_BIN_DIR", binaries),
+                   "--postgres-bin-dir", os.environ["FLOW_PG_BIN"]]
+        if controls:
+            command.append("--owners-only")
+        result = subprocess.run(command, timeout=300, capture_output=True)
+        if result.returncode:
+            self.fail(result.stderr.decode().splitlines()[-1] if result.stderr else "driver failed")
+        if controls:
+            self.assertIn(b"Hosted acceptance was not run", result.stdout)
+        elif case == "filing":
+            self.assertIn(b"1 hosted BReg read", result.stdout)
+        else:
+            self.assertIn(b"Hosted", result.stdout)
+            self.assertNotIn(b"Owner controls only", result.stdout)
+
+    def test_source_owner(self):
+        self.run_driver("check", controls=True)
+
+    def test_wallet_owner(self):
+        self.run_driver("wallet", controls=True)
+
+    def test_confirmed_filing(self):
+        self.run_driver("filing")
+
+    def test_hosted_checked_boolean(self):
+        self.run_driver("check")
+
+    def test_hosted_consent_and_recovery(self):
+        self.run_driver("wallet")
