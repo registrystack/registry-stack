@@ -1,0 +1,27 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "adapter.inspection",
+  "version": "1",
+  "operations": {
+    "book": [{
+      "activity": "call-external",
+      "recipient": "inspections",
+      "purpose": "booking",
+      "settings": {"operationName": "inspection.book", "version": "1"},
+      "inputs": {"applicationRef": {"type": "reference", "basis": "confirmed"}},
+      "origins": {
+        "applicationRef": {"provider": "breg.licensing", "operation": "read",
+                           "settings": {"projection": "renewal"}, "field": "licence", "group": "application"}
+      },
+      "outputs": {
+        "status": {"type": "code", "codes": ["booked", "unavailable"], "basis": "confirmed"},
+        "bookingId": {"type": "reference", "basis": "confirmed", "on": ["booked"]}
+      },
+      "recovery": {
+        "method": "lookup", "protection": "business-key", "settlement": "by-key",
+        "maximumAttempts": 2, "retryDelaySeconds": 2, "windowSeconds": 90, "evidenceSeconds": 300
+      }
+    }]
+  }
+}

@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: appointment, version: "1"}
+connections: {register: breg.licensing, inspection: adapter.inspection}
+processes:
+  enquiry:
+    file: processes/enquiry.bpmn
+    asService: {role: licensing-worker, products: [register, inspection]}
