@@ -831,7 +831,7 @@ class BuildStep(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([path.read_bytes() for path in runtimes], before, "The running release still reads these files.")
-        for source, name in zip(runtimes, ("breg-runtime.yaml", "breg-rehearsal-runtime.yaml")):
+        for source, name in zip(runtimes, ("breg-runtime.yaml", "breg-rehearsal-runtime.yaml"), strict=True):
             copy = self.root / "new-work" / name
             self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
             self.assertEqual(self.listener(copy), {**self.listener(source), "tlsTermination": "loopback-plaintext"})
