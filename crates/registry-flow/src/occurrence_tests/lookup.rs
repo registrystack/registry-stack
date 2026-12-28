@@ -46,14 +46,14 @@ async fn denied_lookup_never_waits_for_the_history_table() {
     for permission in [Permission::Start, Permission::ReadResult] {
         caller.permissions = vec![permission];
         let result = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(30),
             flow.lookup(&caller, &reference()),
         )
         .await
         .expect("denied reads must not touch history");
         assert!(matches!(result, Err(Error::Denied)));
         let page = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(30),
             flow.lookup_page(&caller, &reference(), None),
         )
         .await

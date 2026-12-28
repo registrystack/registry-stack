@@ -201,7 +201,15 @@ pub(super) struct Operations {
 
 fn generation_pin(generation: &CatalogGeneration) -> Result<String, InvalidGrant> {
     let bytes = registry_platform_crypto::canonicalize_json(&json!(generation.as_str()))
-        .map_err(|_| InvalidGrant)?;
+        .map_err(|cause| {
+            // Report the failed step without logging the label or serializer input.
+            let fault = match cause {
+                registry_platform_crypto::JcsError::Json(_) => "JSON serialization",
+                _ => "JSON canonicalization",
+            };
+            tracing::error!(fault, "could not fingerprint the private operation generation");
+            InvalidGrant
+        })?;
     Ok(registry_platform_config::sha256_uri(&bytes))
 }
 
