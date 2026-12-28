@@ -664,12 +664,9 @@
       },
       "required": [
         "requirements",
-        "scripts",
-        "scriptPins",
         "interfaces",
         "imports",
         "deadlinesDays",
-        "schedules",
         "definitions",
         "products",
         "returns",

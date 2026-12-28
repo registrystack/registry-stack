@@ -194,8 +194,10 @@ impl ExampleV2 {
 #[serde(rename_all = "camelCase")]
 pub struct Composition {
     pub requirements: Index<crate::Requirements>,
+    #[cfg_attr(feature = "schema", schemars(default))]
     #[serde(skip_serializing_if = "Index::is_empty")]
     pub scripts: Index<crate::script::Script>,
+    #[cfg_attr(feature = "schema", schemars(default))]
     #[serde(skip_serializing_if = "Index::is_empty")]
     pub script_pins: Index<crate::script::Pins>,
     // Rebuilt only from the reviewed package bytes, never from serialized code.
@@ -208,6 +210,7 @@ pub struct Composition {
     pub imports: Index<Import>,
     pub deadlines_days: Index<u32>,
     /// Only root services can own a schedule. Keys are process IDs.
+    #[cfg_attr(feature = "schema", schemars(default))]
     #[serde(skip_serializing_if = "Index::is_empty")]
     pub schedules: Index<Schedule>,
     #[serde(skip_serializing_if = "Option::is_none")]
