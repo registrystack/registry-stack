@@ -601,6 +601,53 @@ mod tests {
     }
 
     #[test]
+    fn a_formal_review_compares_the_authenticated_display_and_keeps_the_original_digest() {
+        let wire = json!({
+            "workId":Uuid::from_u128(88),
+            "request":{
+                "subject":{"source":"source","type":"item","id":"one","version":"9","digest":ContentDigest::for_bytes(b"item")},
+                "policy":{"id":"decide","version":"2","digest":ContentDigest::for_bytes(b"decision")},"requesterReference":"file",
+                "work":{"procedure":"checks","step":"decide","round":1},
+                "firstSubmittedAt":"2026-01-05T09:00:00+01:00",
+                "initiator":{"issuer":"https://issuer.example.test","principalClaim":"sub","subject":"clerk"},
+                "context":{"mode":"submitted","snapshot":{"display":{"label":"file"},"returnReview":{"version":1}}}
+            }
+        });
+        let (request, original, _) = submission(
+            &serde_json::to_vec(&wire).unwrap(),
+            "sender",
+            "source",
+            false,
+        )
+        .unwrap();
+        let fields = json!({"label":"file"});
+        assert!(approved_display(&request, &fields, &BTreeSet::new()));
+        assert!(!approved_display(
+            &request,
+            &json!({"label":"changed"}),
+            &BTreeSet::new()
+        ));
+        assert!(!approved_display(
+            &request,
+            &fields,
+            &BTreeSet::from(["inspection".into()])
+        ));
+        let mut plain = wire.clone();
+        plain["request"]["context"]["snapshot"] = fields;
+        assert_ne!(
+            original,
+            submission(
+                &serde_json::to_vec(&plain).unwrap(),
+                "sender",
+                "source",
+                false
+            )
+            .unwrap()
+            .1
+        );
+    }
+
+    #[test]
     fn grouped_approval_preserves_the_whole_work_submission() {
         use registry_review_protocol::{work_submission_digest, ReviewWorkSubmission};
         let policy =
