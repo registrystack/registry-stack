@@ -204,7 +204,8 @@ def install(args, root, stack, name, origin):
     assert result.returncode == 0 and report["ok"], report["diagnostics"]
     assert report["simulation"]["passed"] == (2 if name == "search" else 1)
     assert report["simulation"]["liveCalls"] == 0
-    step = report["objects"][name + ".send"]
+    procedure = "dispatch_parcel" if name == "submit" else name
+    step = report["objects"][procedure + ".send"]
     assert step["reference"] == "web.request"
     assert step["settings"] == {"request": name, "version": "1"}
     assert {field["basis"] for field in step["outputs"].values()} == {"proposed"}
@@ -241,7 +242,9 @@ def install(args, root, stack, name, origin):
         print("Prior HTTP grant refused after method change", flush=True)
     plan = host.cli("plan")
     assert plan["packageDigest"] == package and plan["operations"] == ["web.request"]
-    installed = plan["processes"][name]["steps"]["send"]
+    installed = plan["processes"][procedure]["steps"]["send"]
+    if name == "submit":
+        assert plan["definitions"][procedure] == report["plan"]["composition"]["definitions"][procedure]
     assert installed["activity"] == "http-request" and installed["settings"] == step["settings"]
     assert installed["providerDigest"] == report["plan"]["providerDigests"]["web"] == config["providers"]["web"]["expectedDigest"]
     assert installed["outputFields"] == step["outputs"] and installed["recovery"] == step["recovery"]
@@ -261,17 +264,30 @@ def admit(host, name, key, values, *, caller="INTAKE", expected=202):
 def effect(ledger, plan, admission, name, values, attempts):
     row, = ledger.execute("""
         SELECT a.package_digest, p.binding_revision, r.admission_receipt::text,
-               e.operation_key, e.attempts, e.request, e.disposition, e.output, e.evidence
+               e.operation_key, e.attempts, e.request, e.disposition, e.output, e.evidence,
+               x.state->'completed', x.state #>> '{progress,end}'
         FROM registry_flow.flow_runs r JOIN registry_flow.flow_activations a USING (activation_id)
         JOIN registry_flow.flow_packages p USING (activation_id)
+        JOIN registry_flow.flow_execution x USING (run_id)
         JOIN registry_flow.flow_effects e USING (run_id) WHERE r.run_id=%s
     """, (admission["run"],)).fetchall()
-    package, binding, receipt, key, count, request, disposition, output, evidence = row
+    package, binding, receipt, key, count, request, disposition, output, evidence, completed, end = row
     assert (package, binding, receipt) == (plan["packageDigest"], plan["bindingRevision"], admission["receipt"])
     assert count == attempts and request["bindingRevision"] == binding
     assert request["serviceRole"] == "http-worker" and request["destination"] == "http.public"
     assert request["call"] == dict(step="send", operation="web.request", version="1", request=name, values=values)
-    occurrence = dict(run=admission["run"], scope=[], step="send")
+    scope = []
+    if name == "submit":
+        scope = [dict(kind="call", site="dispatch", target="dispatch_parcel",
+                      digest=plan["definitions"]["dispatch_parcel"])]
+        parent = {c["occurrence"]["step"] for c in completed.values() if not c["occurrence"]["scope"]}
+        if disposition == "committed":
+            assert parent == {"start", "dispatch", "received"} and end == "received"
+        else:
+            # An unresolved or unverified send cannot return from the child.
+            assert disposition in (None, "unverified")
+            assert parent == {"start"} and end is None
+    occurrence = dict(run=admission["run"], scope=scope, step="send")
     assert request["protected"]["occurrence"] == occurrence
     project_id = "directory" if name == "search" else "dispatch"
     identity = ["flow.effect/2", "town", project_id, occurrence, "web.request", "http.public", "business"]

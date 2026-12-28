@@ -5,18 +5,16 @@
     <startEvent id="start">
       <extensionElements><flow:request ref="web.parcel"/></extensionElements>
     </startEvent>
-    <serviceTask id="send" name="Send parcel details">
+    <callActivity id="dispatch" calledElement="dispatch_parcel">
       <extensionElements>
-        <flow:call ref="web.request" request="submit" version="1">
-          <flow:input name="target" from="start.target"/>
-          <flow:input name="verb" from="start.verb"/>
-          <flow:input name="item" from="start.item"/>
-          <flow:input name="count" from="start.count"/>
-        </flow:call>
+        <flow:input name="target" from="start.target"/>
+        <flow:input name="verb" from="start.verb"/>
+        <flow:input name="item" from="start.item"/>
+        <flow:input name="count" from="start.count"/>
       </extensionElements>
-    </serviceTask>
+    </callActivity>
     <endEvent id="received"/>
-    <sequenceFlow id="entry" sourceRef="start" targetRef="send"/>
-    <sequenceFlow id="reply" sourceRef="send" targetRef="received"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="dispatch"/>
+    <sequenceFlow id="reply" sourceRef="dispatch" targetRef="received"/>
   </process>
 </definitions>

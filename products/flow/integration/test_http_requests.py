@@ -220,7 +220,8 @@ class NativeRequests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, report["diagnostics"])
                 self.assertEqual(report["simulation"]["passed"], count)
                 self.assertEqual(report["simulation"]["liveCalls"], 0)
-                step = report["objects"][name + ".send"]
+                procedure = "dispatch_parcel" if name == "submit" else name
+                step = report["objects"][procedure + ".send"]
                 self.assertEqual(step["reference"], "web.request")
                 self.assertEqual(step["settings"], {"request": name, "version": "1"})
                 self.assertEqual({f["basis"] for f in step["outputs"].values()}, {"proposed"})

@@ -8,6 +8,15 @@ processes:
     file: processes/submit.bpmn
     callers: {machine: {roles: [counter-intake]}}
     asService: {role: http-worker, products: [web]}
+  dispatch_parcel:
+    file: processes/dispatch_parcel.bpmn
+    callable:
+      inputs:
+        target: {type: string, maximumLength: 256, basis: confirmed}
+        verb: {type: string, maximumLength: 16, basis: confirmed}
+        item: {type: string, maximumLength: 48, basis: confirmed}
+        count: {type: integer, minimum: 1, maximum: 10, basis: confirmed}
+      returns: {received: {}}
 httpRequests:
   submit:
     connection: web
