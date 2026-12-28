@@ -551,7 +551,10 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
                         held_request=file.accepted["requestId"])
         assert visit.accepted["policy"] == pins["visit"] and visit.snapshot == previous.snapshot
         assert visit.accepted["requestId"] != previous.accepted["requestId"]
-        assert file.producer("/acceptance") == acceptance
+        # Once the file settles, Casework adds the result's availability
+        # window to the unchanged reservation and acceptance.
+        expected = dict(acceptance, availableUntil=results[-1][1]["availableUntil"]) if loss else acceptance
+        assert file.producer("/acceptance") == expected
         assert questions["B"].producer("/result") == results[0][1]
         if loss:
             observed(host, admission, accepted=1, confirmed=number+3)
