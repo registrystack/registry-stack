@@ -233,6 +233,9 @@ fn project(
                 unresolved.push(json!({"requirement":"handler","scope":"operation","provider":alias,"operation":name}));
             }
             grants[name.as_str()] = json!({"role":grant.role,"attemptTimeoutMilliseconds":grant.attempt_timeout_milliseconds,"variants":variants});
+            if let Some(limit) = grant.maximum_concurrent {
+                grants[name.as_str()]["maximumConcurrent"] = json!(limit);
+            }
         }
         providers[alias.as_str()] = json!({"provider":export.provider,"expectedDigest":p.expected_digest,"operations":grants});
     }

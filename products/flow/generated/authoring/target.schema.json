@@ -171,6 +171,15 @@
           "minimum": 1,
           "type": "integer"
         },
+        "maximumConcurrent": {
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "role": {
           "$ref": "#/$defs/LocalId"
         },

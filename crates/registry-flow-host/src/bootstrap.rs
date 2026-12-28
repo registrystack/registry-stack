@@ -188,7 +188,9 @@ impl Site {
         for provider in loaded.config.providers.values() {
             for grant in provider.operations.values() {
                 let external = grant.external();
-                if grant.token_ref.is_some() == external || external && envelope != ENVELOPE_V2 {
+                if grant.token_ref.is_some() == external
+                    || (external || grant.maximum_concurrent.is_some()) && envelope != ENVELOPE_V2
+                {
                     return Err(Error::Incompatible);
                 }
                 if let Some(token) = &grant.token_ref {

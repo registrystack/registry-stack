@@ -258,6 +258,28 @@ impl Comparison {
                 continue;
             }
             roots += 1;
+            // Each root owns one run. Compare its checked peak only once,
+            // including uses in different children that can wait together.
+            if let Some(peaks) = plan.operation_peaks(&process.id) {
+                for (reference, &required) in peaks {
+                    let Some((alias, name)) = reference.split_once('.') else {
+                        continue;
+                    };
+                    let ceiling = providers
+                        .get(alias)
+                        .and_then(|p| p.operations.get(&LocalId::new(name).ok()?))
+                        .and_then(|g| g.maximum_concurrent);
+                    if let Some(max) = ceiling.filter(|m| required > u64::from(m.get())) {
+                        let f = self.mismatch(Requirement::Execution, Some(&process.id), None,
+                            &format!("providers.{alias}.operations.{name}.maximumConcurrent"),
+                            "Reduce simultaneous calls to this operation or ask the operator to review the limit.");
+                        f.limit = BoundedU32::new(max.get()).ok();
+                        f.required_limit = u32::try_from(required)
+                            .ok()
+                            .and_then(|v| BoundedU32::new(v).ok());
+                    }
+                }
+            }
             if let Some(callers) = &process.definition.callers {
                 for role in &callers.machine.roles {
                     if !target.caller_roles.contains(role) {

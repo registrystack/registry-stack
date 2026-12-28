@@ -542,6 +542,13 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
             ));
         }
     }
+    if let Some(peaks) = plan.operation_peaks(&p.id) {
+        for (reference, peak) in peaks.iter().filter(|(_, count)| **count > 1) {
+            out.push(format!(
+                "Up to {peak} requests to {reference} may be open at the same time."
+            ));
+        }
+    }
     if let Some(work) = &p.work {
         out.push(format!("Local work is limited to {} rows, {} tests, {} table evaluations and {} bytes per run.",work.rows,work.predicates,work.tables,work.bytes));
     }

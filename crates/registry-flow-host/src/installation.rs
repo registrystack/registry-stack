@@ -94,6 +94,9 @@ pub struct Grant {
     #[cfg_attr(feature = "schema", schemars(required))]
     pub token_ref: Option<cfg::SecretReference>,
     pub attempt_timeout_milliseconds: BoundedU32<1, 60000>,
+    /// Optional per-run ceiling, never a promise of service capacity.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub maximum_concurrent: Option<BoundedU32<1, 256>>,
 }
 
 #[derive(Deserialize)]
@@ -595,6 +598,8 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
             .push(json!("capabilityVersion"));
         doc["properties"]["capabilityVersion"] = json!({"const":2,"type":"integer"});
         let grant = &mut doc["$defs"]["Grant"];
+        grant["properties"]["maximumConcurrent"] =
+            json!({"type":"integer","minimum":1,"maximum":256});
         grant["required"]
             .as_array_mut()
             .unwrap()

@@ -235,6 +235,8 @@ struct Provider {
 struct Grant {
     role: LocalId,
     attempt_timeout_milliseconds: BoundedU32<1, 60000>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum_concurrent: Option<BoundedU32<1, 256>>,
     variants: Vec<Variant>,
 }
 

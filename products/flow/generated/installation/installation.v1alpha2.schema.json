@@ -412,6 +412,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "maximumConcurrent": {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
         "profile": {
           "$ref": "#/$defs/LocalId"
         },
