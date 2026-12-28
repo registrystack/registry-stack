@@ -122,6 +122,49 @@ fn payment_examples_pass_authoring_checks() {
     }
 }
 
+/// The facility example writes the trimmed text it checked.
+#[test]
+fn the_facility_address_plan_writes_the_postal_code_it_checked() {
+    let temporary = tempfile::tempdir().unwrap();
+    let input = temporary.path().join("input.json");
+    let expected = temporary.path().join("expected.json");
+    std::fs::write(
+        &input,
+        serde_json::json!({
+            "facility": "00000000-0000-4000-8000-000000000001",
+            "address-line": "2 Market Street", "city": "Example city", "postal-code": " 1234 ",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &expected,
+        serde_json::json!({"effects": [{"id": "facility-address", "set": {
+            "address-line": "2 Market Street", "city": "Example city", "postal-code": "1234",
+        }}]})
+        .to_string(),
+    )
+    .unwrap();
+    let output = run(&[
+        "--format",
+        "json",
+        "project",
+        "action-test",
+        "--action",
+        "correct-address",
+        "--input",
+        input.to_str().unwrap(),
+        "--expect",
+        expected.to_str().unwrap(),
+        fixture().to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 #[test]
 fn model_and_actions_share_the_compiled_definition_inspector() {
     let registry = compiled();
