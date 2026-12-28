@@ -211,7 +211,7 @@ def install(args, root, stack, office):
     import issuance_runs
     import licensing
     import upgrade
-    from projects import read, write
+    from projects import write
 
     flow = args.flow_bin_dir / "flow"
     report = licensing.report(flow, "test", SOURCE)
@@ -232,14 +232,21 @@ def install(args, root, stack, office):
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
              "booking-worker": hosted.role(partner=["direct"])}
     host = issuance_runs.create_host(args, root, env, address, origin, None, roles, digest)
+    return activate(host, root, digest, ["inspection.book"])
+
+
+def activate(host, root, digest, operations):
+    from projects import read, write
+
     runtime = read(root / "runtime.yaml")
     runtime["clients"]["supervisor"]["scopes"]["flow:withdraw"] = "withdraw"
-    runtime["clients"]["counter-intake"] = dict(
-        role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
+    if not host.hook:
+        runtime["clients"]["counter-intake"] = dict(
+            role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
     write(root / "runtime.yaml", runtime)
     host.cli("migrate")
     plan = host.cli("plan")
-    assert plan["packageDigest"] == digest and plan["operations"] == ["inspection.book"]
+    assert plan["packageDigest"] == digest and sorted(plan["operations"]) == sorted(operations)
     host.cli("apply", "--operator", "supervisor", "--approved-plan", plan["planDigest"])
     print("Approved booking package", digest, "binding", plan["bindingRevision"], flush=True)
     return host, plan
@@ -253,7 +260,7 @@ def admit(host, name, application):
                     body=dict(applicationRef=application, privateTag="local-only"), expected=(202,))[1]
 
 
-def verify(host, ledger, office, admission, application, outcome, statuses):
+def terminal_run(host, admission, outcome, statuses):
     terminal = "cancelled" if outcome == "withdrawn" else "completed"
     if statuses[0] == ("send", None):
         # A recoverable unknown may be visible as blocked until its pinned lookup.
@@ -266,7 +273,11 @@ def verify(host, ledger, office, admission, application, outcome, statuses):
                 return True
             return False
         wait_for(settled, 100)
-    final = host.completed(admission, outcome, None, terminal=terminal)
+    return host.completed(admission, outcome, None, terminal=terminal)
+
+
+def verify(host, ledger, office, admission, application, outcome, statuses):
+    final = terminal_run(host, admission, outcome, statuses)
     row, = ledger.execute(
         "SELECT operation_key, attempts, request->'call', request #>> '{protected,prepared,requestDigest}', "
         "disposition, output, evidence FROM registry_flow.flow_effects WHERE run_id=%s AND kind='other'",
@@ -301,16 +312,13 @@ def verify(host, ledger, office, admission, application, outcome, statuses):
     return final["receipt"]
 
 
-def stop(host, ledger, office, name, committed):
+def withdraw_at_handoff(host, office, submit):
     from permit_loss import withdraw
 
-    office.drop.add(name)
-    if not committed:
-        office.defer.add(name)
     office.handed.clear()
     office.release.clear()
     try:
-        admission = admit(host, name, name)
+        admission = submit()
         assert office.handed.wait(30)
         # This helper also proves refusal for an inspector without withdrawal rights.
         pending = withdraw(host, admission)
@@ -318,12 +326,46 @@ def stop(host, ledger, office, name, committed):
         print("Inspector refused 403, authorized withdrawal pending", admission["run"], flush=True)
     finally:
         office.release.set()
+    return admission
+
+
+def stop(host, ledger, office, name, committed):
+    office.drop.add(name)
+    if not committed:
+        office.defer.add(name)
+    admission = withdraw_at_handoff(host, office, lambda: admit(host, name, name))
     verify(host, ledger, office, admission, name, "withdrawn",
            [("send", None), ("settle", 200 if committed else 410)])
 
 
-def exercise(args):
+def observer(root, host, stack):
     import psycopg
+
+    return stack.enter_context(psycopg.connect(
+        host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
+        autocommit=True, options="-c default_transaction_read_only=on"))
+
+
+def unknown(ledger, admission):
+    return wait_for(lambda: ledger.execute(
+        "SELECT operation_key, request #> '{protected,prepared}' "
+        "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='other' AND phase='unknown' "
+        "AND attempts=1 AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL",
+        (admission["run"],)).fetchone(), 30)
+
+
+def check_counts(office, keys, requests, bookings):
+    assert office.rejected == 0 and len(office.events) == keys
+    counts = [sum(action == name for events in office.events.values() for action, _, _ in events)
+              for name in ("send", "lookup", "settle")]
+    assert counts == requests
+    with closing(sqlite3.connect(office.path)) as db:
+        totals = db.execute("SELECT (SELECT count(*) FROM bookings), (SELECT count(*) FROM retired)").fetchone()
+    assert totals == bookings
+    print("Sends, lookups, settlements", counts, "booked, retired", totals, "invalid", office.rejected, flush=True)
+
+
+def exercise(args):
     import upgrade
 
     if not __debug__:
@@ -332,9 +374,7 @@ def exercise(args):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="flow-booking-")))
         office = Partner(root / "office.sqlite")
         host, plan = install(args, root, stack, office)
-        ledger = stack.enter_context(psycopg.connect(
-            host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
-            autocommit=True, options="-c default_transaction_read_only=on"))
+        ledger = observer(root, host, stack)
         with upgrade.worker(host, plan):
             first = admit(host, "first", "case")
             receipt = verify(host, ledger, office, first, "case", "booked", [("send", 201)])
@@ -344,11 +384,8 @@ def exercise(args):
                 verify(host, ledger, office, second, "case", "unavailable", [("send", 409)])
                 office.drop.add("lost")
                 lost = admit(host, "lost", "lost")
-                key, digest = wait_for(lambda: ledger.execute(
-                    "SELECT operation_key, request #>> '{protected,prepared,requestDigest}' "
-                    "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='other' AND phase='unknown' "
-                    "AND attempts=1 AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL",
-                    (lost["run"],)).fetchone(), 30)
+                key, prepared = unknown(ledger, lost)
+                digest = prepared["requestDigest"]
         if not args.booked_only:
             assert office.events[key] == [("send", digest, None)]
             assert Partner(office.path).record(key)[:2] == (digest, "lost")
@@ -366,14 +403,10 @@ def exercise(args):
                        [("send", None), ("lookup", 404), ("send", 409), ("lookup", 200)])
                 stop(host, ledger, office, "before", False)
                 stop(host, ledger, office, "after", True)
-        assert office.rejected == 0 and len(office.events) == (1 if args.booked_only else 6)
-        counts = [sum(action == name for events in office.events.values() for action, _, _ in events)
-                  for name in ("send", "lookup", "settle")]
-        assert counts == ([1, 0, 0] if args.booked_only else [7, 3, 2])
-        with closing(sqlite3.connect(office.path)) as db:
-            totals = db.execute("SELECT (SELECT count(*) FROM bookings), (SELECT count(*) FROM retired)").fetchone()
-        assert totals == ((1, 0) if args.booked_only else (4, 1))
-        print("Sends, lookups, settlements", counts, "booked, retired", totals, "invalid", office.rejected, flush=True)
+        if args.booked_only:
+            check_counts(office, 1, [1, 0, 0], (1, 0))
+        else:
+            check_counts(office, 6, [7, 3, 2], (4, 1))
 
 
 if __name__ == "__main__":
