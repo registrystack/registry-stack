@@ -57,24 +57,26 @@ runner scheduling time. Record reruns from the original event as well as the
 latest attempt; a fast retry does not erase a failed or slow first attempt.
 Use the longest job and total job minutes to distinguish serial work from
 runner contention. The maintainers own this budget alongside the CI workflow.
-Short Rust test shards share a job, and the longest ones are split, so each Rust
-test job takes about ten minutes and all of them start at once. `RUST_TEST_JOBS`
-in `.github/scripts/ci_changes.py` holds the grouping. A job runs only the
-packages the change selects, reports each shard apart, and runs the shards that
-follow a failed one.
+Every job repeats a checkout, the cache downloads and the build of the crates
+its tests share, and overlapping runs wait for the same 60 runners. So work that
+builds the same crates shares a job, up to about ten minutes, and is split only
+beyond that. `RUST_TEST_JOBS` in `.github/scripts/ci_changes.py` holds the
+grouping of the Rust test jobs. Such a job runs only the packages the change
+selects, reports each shard apart, and runs the shards that follow a failed one.
 
-The workflow tests hold immediate fanout at 59 slots, below the 60 concurrent
+The workflow tests hold immediate fanout at 53 slots, below the 60 concurrent
 jobs the plan allows. The longest jobs decide when a run finishes, so they
 start as soon as change classification does. Shorter and later-stage jobs wait
 for the existing Rust policy check, which leaves the first runners to the
 longer jobs. The Base Registry Engine contracts matrix uses up to
-13 slots. Review runs validation, schema checks, client checks, adopter
-journeys and two provisioning lanes in parallel. The integration tier adds
-seven PostgreSQL lanes, balanced by the measured seconds that
+10 slots. Review runs the contract and client checks, the adopter journeys and
+the provisioning journeys as three lanes. The integration tier adds
+seven PostgreSQL lanes, balanced by the rough seconds that
 `products/breg/scripts/test-postgres.sh` lists beside each test program. Each
 of those lanes tests `registry-breg` with one feature set, because another one
-takes minutes to build. Each job retains its path selector. For jobs waiting on
-the Rust policy check, an explicit [`!cancelled()` status check](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)
+takes minutes to build. The TLS proof shares the build of the PostgreSQL 18
+job, which every change that selects a lane selects too. Each job retains its
+path selector. For jobs waiting on the Rust policy check, an explicit [`!cancelled()` status check](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)
 lets selected jobs run after a Rust policy failure or skip while still honoring
 workflow cancellation. The same guard requires successful change
 classification, so a classifier failure cannot release downstream jobs. This
@@ -164,11 +166,10 @@ register journeys and the action and event journeys against a built Base
 Registry Engine, and the recovery scripts, which need PostgreSQL programs of
 the server's version. The Casework PostgreSQL job leaves the schema checks to
 the Casework package tests whenever CI selects them. The Base Registry Engine
-schema lane leaves most server targets to the package tests whenever CI selects
-them, and the package tests leave the library to that lane, which runs every
-library test with the schema feature on. Name every feature that gates an
-integration test in the `required-features` of its target, so jobs without the
-feature skip it instead of linking an empty program.
+contracts lane likewise leaves the test targets of its contract check to the
+package tests, which run every target with the schema feature on. Name every
+feature that gates an integration test in the `required-features` of its target,
+so jobs without the feature skip it instead of linking an empty program.
 
 A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
 no database, server or process state joins `tests/contract/main.rs`, where one

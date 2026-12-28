@@ -59,7 +59,7 @@ Limits, stated so nobody trusts this for more than it reads:
 - The manifest shapes that change which targets a command builds stop the gate
   with an error instead of being modelled: `test = false` on a target,
   a `[[bin]]` whose `path` is outside `src/`, and a rust-tests part that
-  leaves out anything but the library.
+  names or leaves out targets.
 - A file under `src/` belongs to a binary target when it is that target's root
   file or lies in its `src/bin/<name>/` directory, and to the library
   otherwise; the `mod` declarations that decide it for the compiler are not
@@ -69,8 +69,9 @@ Limits, stated so nobody trusts this for more than it reads:
   the one module at that path. Other shell variables, other test-name filters, `--ignored`, `--skip`, and
   unknown flags select nothing here because the gate cannot enumerate what
   those commands run.
-- The rust-tests part is read from RUST_TEST_PARTS: the crate alone, with its
-  default features and those the part names. Whether CI still runs that part,
+- The rust-tests part is read from RUST_TEST_PARTS: the crate with its default
+  features and those the part names. The part's other packages may turn on more
+  features of the crate; the gate does not count them. Whether CI still runs that part,
   or a listed script, is held by the workflow and its own gates, not by this
   one.
 - A `#[cfg(...)]` or the end of a block comment that shares its line with
@@ -349,17 +350,21 @@ def crate_part(parts: Mapping[str, RustTestPart]) -> RustTestPart:
 
 
 def part_invocation(part: RustTestPart, table: Mapping[str, Iterable[str]]) -> Invocation:
-    """Model the rust-tests part: every target but those it skips."""
-    if part.packages != (CRATE,) or part.only or set(part.skip) - {"lib"}:
-        raise GateError(f"the gate reads a rust-tests part of {CRATE} alone, less its library")
-    requested = [feature.removeprefix(f"{CRATE}/") for feature in part.features]
+    """Model the rust-tests part, which runs every target of its packages."""
+    if part.only or part.skip:
+        raise GateError(f"the gate reads a rust-tests part that runs every target of {CRATE}")
+    requested = [
+        feature.removeprefix(f"{CRATE}/")
+        for feature in part.features
+        if feature.startswith(f"{CRATE}/")
+    ]
     unknown = sorted(set(requested) - set(table))
     if unknown:
         raise GateError(f"the rust-tests part of {CRATE} names unknown features {unknown}")
     return Invocation(
         source="Rust test job",
         features=feature_closure(table, requested, default_features=True),
-        lib="lib" not in part.skip,
+        lib=True,
         tests=None,
         bins=None,
     )

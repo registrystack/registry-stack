@@ -827,9 +827,9 @@ class GateInventoryTest(unittest.TestCase):
                 "BReg client contract consistency",
             ),
             (
-                "--features runtime,tooling,schema --lib --test action_evidence_compiler",
-                "--lib",
-                "Base Registry Engine schema-gated tests",
+                "\n          products/breg/scripts/test-postgres-tls.sh\n",
+                "\n          BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh\n",
+                "Base Registry Engine PostgreSQL TLS proof",
             ),
             (
                 "run: python3 .github/scripts/check_breg_gated_tests.py",

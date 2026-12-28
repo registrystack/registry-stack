@@ -35,7 +35,6 @@ from ci_changes import (
     CI_BINARY_PACKAGES,
     RSTACK_DEV_HOST_PACKAGES,
     BREG_CONTRACTS_LANES,
-    BREG_LIBRARY_LANE,
     BREG_POSTGRES_SHARDS,
     JOURNEY_BINARY_CONSUMERS,
     BREG_REVIEW_LANES,
@@ -125,7 +124,7 @@ def rust_shards(outputs: dict[str, Any]) -> list[dict[str, Any]]:
 
 # The features a plain test run of the named package builds with, beyond its
 # defaults. bregctl turns these on for registry-breg in a run of the shard.
-RUST_TEST_FEATURES = {"registry-breg": {"runtime", "tooling"}}
+RUST_TEST_FEATURES = {"registry-breg": {"runtime", "tooling", "schema"}}
 
 
 def plain_test_targets(entry: dict[str, Any], features: set[str]) -> list[str]:
@@ -201,8 +200,6 @@ JOURNEY_SCRIPTS = {
 
 # The provisioning suite owns its PostgreSQL service and TLS setup.
 PROVISION_POSTGRES_LANE = "provisioning"
-# The registry tools share one large build, so their journeys have a lane.
-PROVISION_REGISTRY_LANE = "provisioning-registries"
 
 # The steps that give a coverage job the provisioning suite's two TLS
 # servers, in their order before the coverage run, and the step after it
@@ -994,8 +991,8 @@ class CiChangesTest(unittest.TestCase):
 
         self.assertEqual(expected, direct)
         slots = sum(self.static_matrix_slots(self.workflow_jobs[name]) for name in direct)
-        # The BReg lanes and the Rust jobs are split so that each one takes about
-        # ten minutes, and they all start at once within the budget.
+        # The BReg lanes and the Rust jobs share builds up to about ten minutes
+        # each, and they all start at once within the budget.
         # Evidence doctor waits for Rust policy so the longer schema checks
         # can start alongside contract validation.
         # The longest jobs decide when a run finishes, so they start as soon as
@@ -1005,7 +1002,7 @@ class CiChangesTest(unittest.TestCase):
         # journeys and the Casework development runs await the shared binaries
         # before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(59, slots)
+        self.assertEqual(53, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -1147,22 +1144,67 @@ class CiChangesTest(unittest.TestCase):
         checkout = self.workflow_jobs["config-schemas"]["steps"][0]
         self.assertEqual(0, checkout["with"]["fetch-depth"])
 
-    def test_breg_shards_skip_server_targets_only_beside_the_breg_test_job(self) -> None:
-        lane = next(
+    def test_the_breg_tls_proof_runs_once_with_the_same_selection(self) -> None:
+        script = "products/breg/scripts/test-postgres-tls.sh"
+        proofs = [
+            (name, step["name"])
+            for name, job in self.workflow_jobs.items()
+            for step in job.get("steps", ())
+            if script in step.get("run", "") and "BREG_TEST_TLS_SETUP_ONLY=1" not in step["run"]
+        ]
+        self.assertEqual(
+            [("breg-postgres-18", "Base Registry Engine PostgreSQL TLS proof")], proofs
+        )
+        # The job starts for every change that starts a breg-contracts lane.
+        for path in (
+            script,
+            "crates/registry-breg/src/postgres/config.rs",
+            "crates/registry-casework/src/lib.rs",
+            "crates/registry-platform-provision/src/lib.rs",
+            "docs/site/src/content/docs/index.mdx",
+            "README.md",
+        ):
+            for review in (True, False):
+                with self.subTest(path=path, review=review):
+                    outputs = classify(self.workspace, (path,), pull_request=review)
+                    self.assertEqual(outputs["breg_contracts"], outputs["breg_postgres_18"])
+
+    def test_breg_contract_targets_are_left_only_to_the_breg_test_job(self) -> None:
+        packages = ("registry-breg", "registry-bregctl")
+        step = next(
             step for step in self.workflow_jobs["breg-contracts"]["steps"]
-            if step.get("name") == "Base Registry Engine server targets"
+            if step.get("name") == "Base Registry Engine contract consistency"
         )
-        self.assertEqual("matrix.lane == 'schema'", lane["if"])
-        self.assertEqual("products/breg/scripts/test-postgres.sh --lane runtime", lane["run"])
+        selected = " && ".join(
+            f"contains(fromJSON(needs.changes.outputs.rust_packages), '{package}')"
+            for package in packages
+        )
         self.assertEqual(
-            "${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-breg') }}",
-            lane["env"]["BREG_RUNTIME_TARGETS_RUN_SEPARATELY"],
+            "${{ " + selected + " }}", step["env"]["BREG_CONTRACT_TARGETS_RUN_SEPARATELY"]
         )
-        # That job names the features the server targets need.
-        self.assertEqual(
-            {"registry-breg/runtime", "registry-breg/tooling"},
-            set(RUST_TEST_PARTS["breg"].features),
-        )
+        # The script leaves out this one command, and the job runs its targets.
+        script = Path("products/breg/scripts/check-contracts.sh").read_text().replace("\\\n", " ")
+        guard = 'if [[ "${BREG_CONTRACT_TARGETS_RUN_SEPARATELY:-false}" != true ]]; then\n'
+        self.assertEqual(1, script.count(guard))
+        guarded = script.split(guard)[1].split("\nfi\n")[0]
+        (command,) = [
+            shlex.split(line) for line in guarded.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(1, script.count("cargo test"))
+        ran = cargo_test_targets(command, self.metadata)
+        self.assertEqual(set(packages), set(ran))
+        (row,) = rust_test_matrix(packages)
+        (part_command,) = test_commands(row["runs"][0], False, self.metadata)
+        in_the_job = cargo_test_targets(part_command, self.metadata)
+        for package in packages:
+            self.assertLessEqual(set(ran[package]), set(in_the_job[package]))
+        features = set(command[command.index("--features") + 1].split(","))
+        self.assertEqual({"registry-bregctl/schema"}, features - set(RUST_TEST_PARTS["breg"].features))
+        # So no test of bregctl among them may need its schema feature.
+        for target in ran["registry-bregctl"]:
+            source = Path(f"crates/registry-bregctl/tests/{target.removeprefix('test:')}.rs").read_text()
+            self.assertNotIn('feature = "schema"', source, target)
 
     def test_coordinator_database_filters_name_every_gated_test(self) -> None:
         """The database job runs only the gated tests of two shared targets."""
@@ -1951,14 +1993,14 @@ class CiChangesTest(unittest.TestCase):
                     set(packages),
                     {package for part in parts.values() for package in part.packages},
                 )
-        rows = rust_test_matrix(self.workspace.package_names, BREG_REVIEW_LANES)
+        rows = rust_test_matrix(self.workspace.package_names)
         self.assertEqual([list(job) for job in RUST_TEST_JOBS], [row["shards"] for row in rows])
 
     def test_a_rust_job_runs_only_the_selected_packages(self) -> None:
-        self.assertEqual([], rust_test_matrix((), BREG_REVIEW_LANES))
+        self.assertEqual([], rust_test_matrix(()))
         for package in sorted(self.workspace.package_names):
             with self.subTest(package=package):
-                rows = rust_test_matrix((package,), BREG_REVIEW_LANES)
+                rows = rust_test_matrix((package,))
                 expected = [name for job in RUST_TEST_JOBS for name in job if package in RUST_TEST_PARTS[name].packages]
                 self.assertEqual(expected, [run["name"] for row in rows for run in row["runs"]])
                 for row in rows:
@@ -1968,7 +2010,7 @@ class CiChangesTest(unittest.TestCase):
 
     def test_split_shards_run_every_cargo_target_of_a_plain_test_run(self) -> None:
         ran: dict[str, list[str]] = {}
-        for row in rust_test_matrix(self.workspace.package_names, BREG_REVIEW_LANES):
+        for row in rust_test_matrix(self.workspace.package_names):
             for run in row["runs"]:
                 for command in test_commands(run, False, self.metadata):
                     named = cargo_test_targets(command, self.metadata)
@@ -1977,83 +2019,39 @@ class CiChangesTest(unittest.TestCase):
         for entry in self.metadata["packages"]:
             with self.subTest(package=entry["name"]):
                 expected = plain_test_targets(entry, RUST_TEST_FEATURES.get(entry["name"], set()))
-                if entry["name"] == "registry-breg":
-                    # The schema lane runs the library, with one more feature.
-                    expected.remove("lib")
                 self.assertCountEqual(expected, ran[entry["name"]])
 
-    def test_the_breg_library_runs_in_the_schema_lane_of_the_same_selection(self) -> None:
-        self.assertEqual(("lib",), RUST_TEST_PARTS["breg"].skip)
-        skipped = {name for name, part in RUST_TEST_PARTS.items() if "lib" in part.skip}
-        self.assertEqual({"breg"}, skipped)
-        step = next(
-            step for step in self.workflow_jobs["breg-contracts"]["steps"]
-            if step.get("name") == "Base Registry Engine schema-gated tests"
-        )
-        self.assertEqual(f"matrix.lane == '{BREG_LIBRARY_LANE}'", step["if"])
-        command = shlex.split(step["run"])
-        self.assertIn("--lib", command)
-        self.assertNotIn("--", command)
-        self.assertLessEqual(
-            {feature.split("/")[1] for feature in RUST_TEST_PARTS["breg"].features},
-            set(command[command.index("--features") + 1].split(",")),
-        )
-        self.assertIn("schema", BREG_REVIEW_LANES)
-        self.assertIn("schema", BREG_CONTRACTS_LANES)
-        # A change that selects the package selects the lane.
-        reached = 0
-        for package in self.workspace.package_names:
-            for pull_request in (True, False):
-                outputs = classify(
-                    self.workspace, (f"crates/{package}/src/lib.rs",), pull_request=pull_request
-                )
-                if "registry-breg" in outputs["rust_packages"]:
-                    reached += 1
-                    self.assertTrue(outputs["breg_contracts"], package)
-                    self.assertIn(BREG_LIBRARY_LANE, outputs["breg_contracts_lanes"])
-        self.assertGreater(reached, 2)
-
-    def test_the_rust_job_runs_the_breg_library_when_its_lane_is_not_selected(self) -> None:
-        def library_owner(lanes: tuple[str, ...]) -> dict[str, Any]:
-            (row,) = rust_test_matrix(("registry-breg",), lanes)
+    def test_one_build_runs_every_registry_breg_target_with_its_schema_tests(self) -> None:
+        def run_of(packages: tuple[str, ...]) -> dict[str, Any]:
+            (row,) = rust_test_matrix(packages)
             (run,) = row["runs"]
             return run
 
-        self.assertEqual(["lib"], library_owner((BREG_LIBRARY_LANE,))["skip"])
-        for lanes in (
-            (),
-            tuple(lane for lane in BREG_CONTRACTS_LANES if lane != BREG_LIBRARY_LANE),
-        ):
-            with self.subTest(lanes=lanes):
-                run = library_owner(lanes)
-                self.assertEqual([], run["skip"])
+        # A command that names no target builds the library, each program and
+        # each target whose features are on.
+        features = "registry-breg/runtime,registry-breg/tooling,registry-breg/schema"
+        for packages in (("registry-breg",), SHARDS["breg"]):
+            with self.subTest(packages=packages):
+                run = run_of(packages)
+                self.assertEqual(([], []), (run["only"], run["skip"]))
                 (command,) = test_commands(run, False, self.metadata)
-                # A plain command builds every target, so it runs the library
-                # and each target the lane would have run.
+                named = [word for package in sorted(packages) for word in ("-p", package)]
                 self.assertEqual(
-                    [
-                        "cargo", "test", "--locked", "-p", "registry-breg", "--features",
-                        "registry-breg/runtime,registry-breg/tooling,registry-breg/schema",
-                    ],
-                    command,
+                    ["cargo", "test", "--locked", *named, "--features", features], command
                 )
-        # classify passes the lanes it selects. Whatever a change selects, the
-        # library has exactly one owner.
-        for path in ("crates/registry-breg/src/lib.rs", "Cargo.lock", ".github/workflows/ci.yml"):
+        # Cargo refuses a feature of a package that the command does not name.
+        dependents = tuple(package for package in SHARDS["breg"] if package != "registry-breg")
+        self.assertEqual([], run_of(dependents)["features"])
+        for path in ("crates/registry-breg/src/lib.rs", "products/breg/README.md", "Cargo.lock"):
             for pull_request in (True, False):
-                outputs = classify(self.workspace, (path,), pull_request=pull_request)
-                runs = [
-                    run for row in outputs["rust_matrix"]["include"] for run in row["runs"]
-                    if run["name"] == "breg"
-                ]
-                if not runs:
-                    continue
                 with self.subTest(path=path, pull_request=pull_request):
-                    lane = (
-                        outputs["breg_contracts"]
-                        and BREG_LIBRARY_LANE in outputs["breg_contracts_lanes"]
-                    )
-                    self.assertEqual(lane, runs[0]["skip"] == ["lib"])
+                    outputs = classify(self.workspace, (path,), pull_request=pull_request)
+                    self.assertTrue(outputs["rust"])
+                    owners = [
+                        run["features"] for row in outputs["rust_matrix"]["include"]
+                        for run in row["runs"] if "registry-breg" in run["packages"]
+                    ]
+                    self.assertEqual([features.split(",")], owners)
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
@@ -2074,8 +2072,8 @@ class CiChangesTest(unittest.TestCase):
                 ]
                 self.assertEqual(sorted(set(order)), order)
                 first = [
-                    name for name in ("developer-tools", "casework", "breg-tools", "breg")
-                    if any(name in row["shards"] for row in rows)
+                    job[0] for job in RUST_TEST_JOBS[:4]
+                    if any(row["shards"][0] == job[0] for row in rows)
                 ]
                 self.assertEqual(first, [row["shards"][0] for row in rows[:len(first)]])
                 self.assertEqual(expected_shards, {row["name"] for row in rust_shards(outputs)})
@@ -4843,13 +4841,13 @@ class CiChangesTest(unittest.TestCase):
             rust_shards(runtime),
             [
                 {
-                    "name": "developer-tools",
-                    "packages": ["registry-cli-docs"],
+                    "name": "mcp",
+                    "packages": ["registry-mcp"],
                     "all_features": False,
                 },
                 {
-                    "name": "mcp",
-                    "packages": ["registry-mcp"],
+                    "name": "developer-tools",
+                    "packages": ["registry-cli-docs"],
                     "all_features": False,
                 },
             ],
@@ -7396,7 +7394,6 @@ on:
     def test_provisioning_changes_select_the_tls_postgres_lane(self) -> None:
         # Review must keep the provisioning lane.
         self.assertIn(PROVISION_POSTGRES_LANE, BREG_REVIEW_LANES)
-        self.assertIn(PROVISION_REGISTRY_LANE, BREG_REVIEW_LANES)
         # Without dependency edges the provisioning crate reaches nothing
         # else, so its own mapping has to select the lane, not a dependent
         # that happens to link it.
@@ -7413,7 +7410,7 @@ on:
                     with self.subTest(graph=graph, path=path, event=event):
                         self.assertTrue(outputs["breg_contracts"])
                         self.assertLessEqual(
-                            {PROVISION_POSTGRES_LANE, PROVISION_REGISTRY_LANE},
+                            {PROVISION_POSTGRES_LANE},
                             set(outputs["breg_contracts_lanes"]),
                         )
         # The suite needs no other PostgreSQL job, so the provisioning crate on
@@ -7444,11 +7441,9 @@ on:
         self.assertLess(secure, suite)
         self.assertLess(suite, stop)
         lane = f"matrix.lane == '{PROVISION_POSTGRES_LANE}'"
-        for index in (plain, start, secure, suite):
+        for index in (plain, tls, start, secure, suite):
             with self.subTest(step=names[index]):
                 self.assertEqual(lane, steps[index]["if"])
-        # Both provisioning lanes need the TLS server.
-        self.assertEqual("startsWith(matrix.lane, 'provisioning')", steps[tls]["if"])
         self.assertEqual("provision-postgres-16", steps[start]["id"])
         self.assertEqual(
             f"always() && {lane} && "
@@ -7552,7 +7547,7 @@ on:
                     with self.subTest(graph=graph, path=path, event=event):
                         self.assertTrue(outputs["breg_contracts"])
                         self.assertLessEqual(
-                            {PROVISION_POSTGRES_LANE, PROVISION_REGISTRY_LANE},
+                            {PROVISION_POSTGRES_LANE},
                             set(outputs["breg_contracts_lanes"]),
                         )
 
@@ -7590,8 +7585,7 @@ on:
         self.assertLess(suite, journey)
         self.assertLess(journey, stop)
         step = steps[journey]
-        self.assertEqual("startsWith(matrix.lane, 'provisioning')", step["if"])
-        self.assertEqual("${{ matrix.lane }}", step["env"]["PROVISIONING_LANE"])
+        self.assertEqual(f"matrix.lane == '{PROVISION_POSTGRES_LANE}'", step["if"])
 
         # The journeys read the two variables of the shared test helper, and
         # the URL verifies the server certificate and its host name.
@@ -7605,27 +7599,16 @@ on:
 
         journeys = provision_journeys()
         command = folded_command(step)
-        # Each lane runs its own arm and any other value fails, so every
-        # journey runs in exactly one lane.
-        lanes = re.search(
-            r'case "\$\{PROVISIONING_LANE\}" in provisioning\) (.*?) ;; '
-            r"provisioning-registries\) (.*?) ;; \*\) (.*?) ;; esac",
-            command,
-        )
-        self.assertIsNotNone(lanes)
-        self.assertIn("exit 1", lanes.group(3))
         registry_tools = ("registry-bregctl", "registry-caseworkctl", "registry-evidencectl")
         # One package set and feature set for each command builds the tools once.
         self.assertIn(
             f"registry_tools=( -p {' -p '.join(registry_tools)} "
             f"--features \"{','.join(f'{tool}/postgres-test' for tool in registry_tools)}\" )",
-            lanes.group(2),
+            command,
         )
-        packages = {
-            lane: re.search(r"packages=\((.*?)\)", lanes.group(lane)).group(1).split()
-            for lane in (1, 2)
-        }
-        self.assertEqual(sorted(journeys), sorted(packages[1] + packages[2]))
+        # The packages whose logs are checked below are all of the journeys.
+        (packages,) = re.findall(r"packages=\((.*?)\)", command)
+        self.assertEqual(sorted(journeys), sorted(packages.split()))
         for package, (target, _) in journeys.items():
             with self.subTest(package=package):
                 selection = (
@@ -7637,8 +7620,6 @@ on:
                     f'--test {target} | tee "${{RUNNER_TEMP}}/provision-journey-{package}.log"'
                 )
                 self.assertEqual(1, command.count(journey_command))
-                arm = 1 if package in packages[1] else 2
-                self.assertIn(journey_command, lanes.group(arm))
         self.assertIn("cargo build --locked -p registry-adapter-job --bin adapter-job", command)
         self.assertIn('job_log="${RUNNER_TEMP}/provision-journey-adapter-job.log"', command)
         self.assertIn(
@@ -8809,11 +8790,8 @@ class EventScopedSelectionTest(unittest.TestCase):
         self.assertEqual(
             [
                 "contracts",
-                "schema",
-                "clients",
                 "contracts-journeys",
                 "provisioning",
-                "provisioning-registries",
             ],
             reviewed["breg_contracts_lanes"],
         )
@@ -8830,11 +8808,8 @@ class EventScopedSelectionTest(unittest.TestCase):
             self.assertEqual(
                 [
                     "contracts",
-                    "schema",
-                    "clients",
                     "contracts-journeys",
                     "provisioning",
-                    "provisioning-registries",
                     *(f"postgres:{shard}/7" for shard in range(1, 8)),
                 ],
                 outputs["breg_contracts_lanes"],

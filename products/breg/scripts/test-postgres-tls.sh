@@ -181,13 +181,15 @@ export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
 export RUSTC_WRAPPER=
 
-# The feature adds one library module. The schema lane runs every other library
-# test, and check_breg_gated_tests.py refuses a new one that neither selects.
+# postgres-tls-test adds one library module. The breg Rust test job runs every
+# other library test, and check_breg_gated_tests.py refuses a new one that
+# neither selects. postgres-test adds test helpers and takes no connection code
+# out, so this proof shares its build with the other PostgreSQL 18 job steps.
 cancellation_log="$tls_dir/cancellation-tests.log"
-cargo test --locked -p registry-breg --features postgres-tls-test --lib postgres::cancellation::tests:: | tee "$cancellation_log"
+cargo test --locked -p registry-breg --features postgres-test,tooling,postgres-tls-test --lib postgres::cancellation::tests:: | tee "$cancellation_log"
 # A filter that selects no test still exits 0.
 grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "$cancellation_log" || {
   printf '%s\n' 'Expected the PostgreSQL TLS cancellation tests to run and pass.' >&2
   exit 1
 }
-cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls
+cargo test --locked -p registry-breg --features postgres-test,tooling,postgres-tls-test --test postgres_tls

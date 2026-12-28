@@ -461,13 +461,8 @@ def split_unit(unit: str) -> tuple[str, str | None, str | None]:
 
 
 def rebuild_rust_matrix(outputs: Outputs) -> None:
-    """Build the Rust test jobs again from the packages and lanes that remain.
-
-    One lane of the engine runs the library tests of registry-breg. Its Rust
-    job runs them when this selection does not start that lane.
-    """
-    lanes = outputs["breg_contracts_lanes"] if outputs["breg_contracts"] else ()
-    outputs["rust_matrix"] = {"include": rust_test_matrix(outputs["rust_packages"], lanes)}
+    """Build the Rust test jobs again from the packages that remain."""
+    outputs["rust_matrix"] = {"include": rust_test_matrix(outputs["rust_packages"])}
 
 
 def remaining_outputs(

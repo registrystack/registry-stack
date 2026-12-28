@@ -30,7 +30,7 @@ ACTION_EXAMPLES_RUNNER = SCRIPT_DIR / "test-immediate-action-examples.sh"
 
 
 class PostgresRunnerTests(unittest.TestCase):
-    def run_lane(self, *arguments: str, database: bool = True, fail: bool = False, fail_build: bool = False, fail_on: str | None = None, preexisting_python: bool = False, cargo_target_dir: bool = True, runtime_separate: str | None = None, runner: Path = RUNNER, shell: Path | None = None):
+    def run_lane(self, *arguments: str, database: bool = True, fail: bool = False, fail_build: bool = False, fail_on: str | None = None, preexisting_python: bool = False, cargo_target_dir: bool = True, runner: Path = RUNNER, shell: Path | None = None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             log = root / "cargo.jsonl"
@@ -127,9 +127,6 @@ class PostgresRunnerTests(unittest.TestCase):
             )
             if not cargo_target_dir:
                 environment.pop("CARGO_TARGET_DIR")
-            environment.pop("BREG_RUNTIME_TARGETS_RUN_SEPARATELY", None)
-            if runtime_separate is not None:
-                environment["BREG_RUNTIME_TARGETS_RUN_SEPARATELY"] = runtime_separate
             environment.pop("BREG_TEST_DATABASE_URL", None)
             environment.pop("BREG_TEST_BREGCTL_BINARY", None)
             if database:
@@ -460,20 +457,36 @@ class PostgresRunnerTests(unittest.TestCase):
                     self.assertIn("postgres_mutation needs its measured seconds", result.stderr)
                     self.assertEqual([], calls)
 
-    def test_server_targets_run_here_unless_the_breg_test_job_owns_them(self):
-        default_result, default = self.run_lane("--lane", "runtime")
-        self.assertEqual(0, default_result.returncode, default_result.stderr)
-        self.assertEqual(1, len(default))
-        # One test of runtime_config needs the schema feature, which the other
-        # job leaves off, so that target always runs here.
-        separate = [shlex.split(
-            "test --locked -p registry-breg --features runtime,tooling,schema --test runtime_config"
-        )]
-        for value, expected in (("false", default), ("", default), ("true", separate)):
-            with self.subTest(value=value):
-                result, calls = self.run_lane("--lane", "runtime", runtime_separate=value)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(expected, calls)
+    def test_the_breg_rust_job_runs_the_server_targets_with_their_features(self):
+        result, calls = self.run_lane("--lane", "runtime")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(1, len(calls))
+        features = calls[0][calls[0].index("--features") + 1].split(",")
+        ci_changes = self.load_ci_changes()
+        part = ci_changes.RUST_TEST_PARTS["breg"]
+        self.assertIn("registry-breg", part.packages)
+        self.assertEqual(((), ()), (part.only, part.skip))
+        self.assertLessEqual({f"registry-breg/{feature}" for feature in features}, set(part.features))
+        # No lane repeats them.
+        for lane in ci_changes.BREG_CONTRACTS_LANES:
+            self.assertNotEqual("runtime", lane)
+
+    def test_the_tls_proof_and_the_postgresql_18_steps_share_one_build(self):
+        workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
+        commands = "\n".join((
+            *(step.get("run", "") for step in workflow["jobs"]["breg-postgres-18"]["steps"]),
+            ACTION_EXAMPLES_RUNNER.read_text(encoding="utf-8"),
+            (SCRIPT_DIR / "test-postgres-tls.sh").read_text(encoding="utf-8"),
+        ))
+        features = re.findall(r"cargo test --locked -p registry-breg --features (\S+)", commands)
+        self.assertEqual(5, len(features))
+        self.assertEqual({"postgres-test,tooling,postgres-tls-test"}, set(features))
+        # postgres-test only adds to the code that opens and checks a
+        # connection. A branch that it takes out would leave the proof testing
+        # something other than the shipped engine.
+        for module in ("config", "cancellation"):
+            source = (SCRIPT_DIR.parents[2] / f"crates/registry-breg/src/postgres/{module}.rs").read_text(encoding="utf-8")
+            self.assertNotRegex(source, r'not\((?:any\(|all\()?[^\n]*feature = "postgres-test"')
 
     def test_ci_feature_gate_models_the_real_postgres_shards(self):
         with patch.object(sys, "path", [str(SCRIPT_DIR.parents[2] / ".github/scripts"), *sys.path]):
@@ -561,7 +574,7 @@ class PostgresRunnerTests(unittest.TestCase):
         result, calls = self.run_lane(runner=ACTION_EXAMPLES_RUNNER)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([shlex.split(
-            "test --locked -p registry-breg --features postgres-test,tooling "
+            "test --locked -p registry-breg --features postgres-test,tooling,postgres-tls-test "
             "--test postgres_refactor "
             "facility_action_is_atomic_checks_references_and_recovers_exactly_once "
             "-- --exact --test-threads=1"
@@ -666,11 +679,8 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(
             (
                 "contracts",
-                "schema",
-                "clients",
                 "contracts-journeys",
                 "provisioning",
-                "provisioning-registries",
                 *self.shard_lanes(7),
             ),
             ci_changes.BREG_CONTRACTS_LANES,
@@ -684,8 +694,6 @@ class PostgresRunnerTests(unittest.TestCase):
         steps = {step["name"]: step for step in job["steps"]}
         first, second = self.shard_lanes()[:2]
         for name, lane in (
-            ("Base Registry Engine schema-gated tests", "schema"),
-            ("Base Registry Engine server targets", "schema"),
             ("Public bregctl schema-test lifecycles", "contracts"),
             ("Native citizen gateway and review authority journey", first),
             ("Native delegated staff MCP authority journey", first),
@@ -699,15 +707,9 @@ class PostgresRunnerTests(unittest.TestCase):
         lane_commands = (
             ("contracts", (
                 "uv run --no-project --with PyYAML==6.0.2 products/breg/scripts/check-contracts.sh",
-            )),
-            ("schema", (
-                "products/breg/scripts/test-postgres.sh --lane runtime",
-            )),
-            ("clients", (
                 "products/breg/scripts/check-client-contract.sh",
                 "products/breg/scripts/check-mcp-gateway-boundary.sh",
                 "products/breg/scripts/check-service-dependencies.sh",
-                "products/breg/scripts/test-postgres-tls.sh",
             )),
             ("contracts-journeys", (
                 "products/breg/scripts/test-statistics-workflow.sh",
@@ -813,6 +815,7 @@ class PostgresRunnerTests(unittest.TestCase):
         workflow = yaml.safe_load((SCRIPT_DIR.parents[2] / ".github/workflows/ci.yml").read_text())
         job = workflow["jobs"]["breg-postgres-18"]
         self.assertEqual("needs.changes.outputs.breg_postgres_18 == 'true'", job["if"])
+        # GitHub pulls service images before any step, so before the login below.
         self.assertNotIn("services", job)
         steps = {step["name"]: step for step in job["steps"]}
         trusted_event = (
@@ -875,11 +878,27 @@ class PostgresRunnerTests(unittest.TestCase):
         )
         self.assertIn("schema_fingerprint_rehearsal", verify["run"])
         self.assertIn("-- --test-threads=1", verify["run"])
-        cleanup = steps["Stop PostgreSQL 18"]
-        self.assertEqual("always() && steps.postgres.outputs.container_id != ''", cleanup["if"])
-        self.assertEqual("${{ steps.postgres.outputs.container_id }}", cleanup["env"]["CONTAINER_ID"])
-        self.assertIn("org.registrystack.ci.postgres-service", cleanup["run"])
-        self.assertIn('docker rm --force "${CONTAINER_ID}"', cleanup["run"])
+        # The TLS proof turns its server TLS-only, so it has one of its own, on
+        # the release that the breg-contracts lanes use.
+        tls_start = steps["Start PostgreSQL 17 for the TLS proof"]
+        self.assertEqual("postgres-tls", tls_start["id"])
+        self.assertIn(workflow["jobs"]["breg-contracts"]["services"]["postgres"]["image"], tls_start["run"])
+        self.assertIn("--label org.registrystack.ci.postgres-service=true", tls_start["run"])
+        self.assertIn("--publish 127.0.0.1::5432", tls_start["run"])
+        proof = steps["Base Registry Engine PostgreSQL TLS proof"]
+        self.assertNotIn("if", proof)
+        self.assertEqual(
+            "${{ steps.postgres-tls.outputs.container_id }}",
+            proof["env"]["BREG_TEST_TLS_POSTGRES_CONTAINER_ID"],
+        )
+        self.assertEqual("products/breg/scripts/test-postgres-tls.sh", proof["run"].splitlines()[-1])
+        self.assertNotIn("SETUP_ONLY", proof["run"])
+        for name, server in (("Stop PostgreSQL 18", "postgres"), ("Stop PostgreSQL 17", "postgres-tls")):
+            cleanup = steps[name]
+            self.assertEqual(f"always() && steps.{server}.outputs.container_id != ''", cleanup["if"])
+            self.assertEqual(f"${{{{ steps.{server}.outputs.container_id }}}}", cleanup["env"]["CONTAINER_ID"])
+            self.assertIn("org.registrystack.ci.postgres-service", cleanup["run"])
+            self.assertIn('docker rm --force "${CONTAINER_ID}"', cleanup["run"])
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ usage() {
   printf '%s\n' 'A postgres:I/N lane runs shard I of N (N >= 2) of the database targets.' >&2
 }
 
-# Local runs keep the full suite. CI runs the runtime lane beside its other
-# schema-enabled tests and splits the database targets across postgres:I/N.
+# Local runs keep the full suite. CI splits the database targets across
+# postgres:I/N, and its breg Rust test job runs the server targets.
 lane=all
 if [[ $# -ne 0 ]]; then
   if [[ $# -ne 2 || $1 != --lane ]]; then
@@ -61,29 +61,30 @@ runtime_targets=(
   startup_ordering
   fixture_tooling
 )
-# Each database target carries its measured seconds on a CI runner. Shards
-# balance on them; a new target needs a rough figure, not an exact one.
+# Each database target carries its rough seconds on a CI runner. Shards balance
+# on them. The longest ones are scaled from local runs made after Cargo.toml
+# optimised the JSON crates for tests; the next CI timings can correct them.
 postgres_targets=(
-  database_records:168
-  database_proposals:297
-  database_packages:351
+  database_records:112
+  database_proposals:260
+  database_packages:340
   postgres_unauthenticated_refusals:1
   postgres_history_commit:2
   postgres_history_erasure:14
   postgres_history_rebaseline:8
   postgres_mutation:8
-  postgres_membership_access:273
+  postgres_membership_access:242
   postgres_webhook_outbox:1
-  postgres_webhook_delivery:30
-  postgres_hook_changes:53
+  postgres_webhook_delivery:29
+  postgres_hook_changes:50
   postgres_record_timers:82
   postgres_record_timer_native:133
   postgres_record_timer_metrics:21
   postgres_refactor:3
-  postgres_proposal:254
+  postgres_proposal:167
   postgres_proposal_open_work:29
   postgres_native_retention:18
-  postgres_proposal_review_delivery:169
+  postgres_proposal_review_delivery:120
   postgres_proposal_messages:10
   postgres_proposal_security:25
   postgres_startup:45
@@ -102,9 +103,9 @@ program_seconds=12
 #   first: the bregctl proofs, and the native citizen and staff journeys
 #   second: the library tests, the test-only startup variants and real S3
 #   last: the Evidence proof
-first_shard_seconds=480
-second_shard_seconds=360
-last_shard_seconds=140
+first_shard_seconds=420
+second_shard_seconds=260
+last_shard_seconds=120
 library_shard=$((shard_count < 2 ? 1 : 2))
 
 # Give each target, longest first, to the least loaded shard, and keep the
@@ -171,14 +172,10 @@ run_postgres_targets() {
 # registry-breg takes minutes to build for each feature set, so each lane
 # keeps to one. The runtime lane needs its own: runtime_config and
 # startup_http select different tests when postgres-test is on, and a test of
-# runtime_config needs schema. No database target has a test behind schema;
-# check_breg_gated_tests.py refuses one that no CI command selects.
+# runtime_config needs schema. The breg Rust test job of CI builds with these
+# features and runs every target here. No database target has a test behind
+# schema; check_breg_gated_tests.py refuses one that no CI command selects.
 if [[ "$lane" == all || "$lane" == runtime ]]; then
-  # The breg package test job runs these targets without schema, and CI names
-  # it here when it is selected. runtime_config still runs for its schema test.
-  if [[ "${BREG_RUNTIME_TARGETS_RUN_SEPARATELY:-false}" == true ]]; then
-    runtime_targets=(runtime_config)
-  fi
   runtime_flags=()
   for target in "${runtime_targets[@]}"; do
     runtime_flags+=("--test" "$target")

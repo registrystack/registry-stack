@@ -15,10 +15,6 @@ from ci_changes import RUST_TEST_PARTS, RustTestPart
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-SCHEMA_STEP = (
-    "run: cargo test --locked -p registry-breg --features runtime,tooling,schema "
-    "--lib --test action_evidence_compiler"
-)
 
 FEATURES = {
     "default": ["baseline"],
@@ -258,13 +254,20 @@ class InvocationTests(unittest.TestCase):
         self.assertTrue(invocation.lib)
         self.assertIsNone(invocation.tests)
         self.assertIsNone(invocation.bins)
-        without_library = gate.part_invocation(replace(PART, skip=("lib",)), FEATURES)
-        self.assertFalse(without_library.lib)
-        self.assertIsNone(without_library.tests)
+        # Another package of the job neither adds features nor hides a target.
+        beside = gate.part_invocation(
+            replace(
+                PART,
+                packages=("registry-breg", "registry-bregctl"),
+                features=(*PART.features, "registry-bregctl/schema"),
+            ),
+            FEATURES,
+        )
+        self.assertEqual(invocation, beside)
 
     def test_rust_job_part_the_gate_cannot_read_is_refused(self) -> None:
         for part in (
-            replace(PART, packages=("registry-breg", "registry-bregctl")),
+            replace(PART, skip=("lib",)),
             replace(PART, only=("test:fixtures",)),
             replace(PART, skip=("test:fixtures",)),
             replace(PART, features=("registry-breg/renamed",)),
@@ -1143,11 +1146,18 @@ class RepositoryTests(unittest.TestCase):
         with self.assertRaises(gate.GateError):
             gate.crate_part({})
 
-    def test_workflow_runs_the_gate_its_tests_and_the_schema_step(self) -> None:
+    def test_workflow_runs_the_gate_its_tests_and_the_schema_part(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("run: python3 .github/scripts/test_check_breg_gated_tests.py", workflow)
         self.assertIn("run: python3 .github/scripts/check_breg_gated_tests.py", workflow)
-        self.assertIn(SCHEMA_STEP, workflow)
+        # The Rust job builds the crate with schema, so it selects the tests of
+        # the library and of action_evidence_compiler that need the feature.
+        invocation = gate.part_invocation(
+            gate.crate_part(RUST_TEST_PARTS), gate.feature_table(ROOT / "crates/registry-breg")
+        )
+        self.assertLessEqual({"runtime", "tooling", "schema"}, invocation.features)
+        self.assertTrue(invocation.lib)
+        self.assertIsNone(invocation.tests)
 
     def test_every_invocation_source_exists(self) -> None:
         for source in gate.INVOCATION_SOURCES:

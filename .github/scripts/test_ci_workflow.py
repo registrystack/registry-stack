@@ -13,7 +13,7 @@ import unittest
 import yaml
 
 from ci_changes import (
-    BREG_CONTRACTS_LANES, BREG_LIBRARY_LANE, BREG_REVIEW_LANES, Workspace, classify,
+    BREG_CONTRACTS_LANES, BREG_REVIEW_LANES, Workspace, classify,
 )
 from ci_event_routing import BREG_SHAPE_JOBS, BREG_SHAPE_LANE, DOCS_SHAPE_JOBS, complete_outputs
 from ci_workflow import (
@@ -183,18 +183,6 @@ class WorkflowReaderTest(unittest.TestCase):
         self.assertLessEqual(DOCS_SHAPE_JOBS, JOBS.keys())
 
 
-def library_owners(outputs: dict) -> list[str]:
-    """Name what runs the library tests of registry-breg in one selection."""
-    owners = []
-    if outputs["breg_contracts"] and BREG_LIBRARY_LANE in outputs["breg_contracts_lanes"]:
-        owners.append("lane")
-    for row in outputs["rust_matrix"]["include"]:
-        for run in row["runs"]:
-            if "registry-breg" in run["packages"] and "lib" not in run["skip"]:
-                owners.append("rust job")
-    return owners
-
-
 class SelectionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -281,8 +269,13 @@ class SelectionTest(unittest.TestCase):
                     }
                     self.assertEqual(set(outputs["rust_packages"]), packages)
                     self.assertEqual(outputs["rust"], bool(packages))
+                    # Each package runs once, in the job of its shard.
+                    owners = [
+                        name for row in outputs["rust_matrix"]["include"]
+                        for run in row["runs"] for name in run["packages"]
+                    ]
                     if "registry-breg" in packages:
-                        self.assertEqual(1, len(library_owners(outputs)))
+                        self.assertEqual(1, owners.count("registry-breg"))
 
     def test_a_job_and_its_dependency_may_share_a_selector(self) -> None:
         # Main uploads coverage with the output that measures it. Reuse on main
@@ -317,32 +310,33 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(frozenset(), WORKFLOW.units(outputs, "merge_group"))
         self.assertEqual([], outputs["breg_contracts_lanes"])
 
-    def test_the_engine_library_tests_follow_the_remaining_lanes(self) -> None:
-        # The Rust job of registry-breg skips the library only while the lane
-        # that owns it starts in the same run.
+    def test_the_engine_tests_follow_the_rust_job_and_no_lane(self) -> None:
+        def features(outputs: dict) -> list[list[str]]:
+            return [
+                run["features"] for row in outputs["rust_matrix"]["include"]
+                for run in row["runs"] if "registry-breg" in run["packages"]
+            ]
+
         selected = classify(self.workspace, ("crates/registry-breg/src/lib.rs",))
-        self.assertEqual(["lane"], library_owners(selected))
+        complete = features(selected)
+        self.assertEqual(1, len(complete))
+        self.assertIn("registry-breg/schema", complete[0])
         done = WORKFLOW.units(selected, "merge_group")
-        lane = f"breg-contracts[{BREG_LIBRARY_LANE}]"
         rust = {"rust-tests[registry-breg]", "rust-quality[registry-breg]"}
         lanes = {unit for unit in done if unit.startswith("breg-contracts[")}
-        self.assertLessEqual({lane, *rust}, done)
+        self.assertLessEqual(rust, done)
         for reason, proven, owners in (
-            ("lane kept, Rust run needed", done - {lane} - rust, ["lane"]),
-            ("lane kept, Rust run proven", done - {lane}, ["lane"]),
-            ("lane proven, Rust run needed", done - rust, ["rust job"]),
-            ("lane proven beside another, Rust run needed",
-             done - rust - (lanes - {lane}), ["rust job"]),
-            ("both proven", done, []),
+            ("Rust run needed, lanes proven", done - rust, complete),
+            ("Rust run and lanes needed", done - rust - lanes, complete),
+            ("Rust run proven, lanes needed", done - lanes, []),
         ):
             with self.subTest(reason=reason):
                 outputs = remaining_outputs(WORKFLOW, selected, proven, "merge_group")
-                self.assertEqual(owners, library_owners(outputs))
-                self.assertEqual(not rust <= proven, "registry-breg" in outputs["rust_packages"])
+                self.assertEqual(owners, features(outputs))
         # An edit of the Rust job starts no lane of the engine.
         nothing = classify(self.workspace, (), pull_request=True)
         outputs = select_jobs(WORKFLOW, nothing, ["rust-tests"], "pull_request", self.complete)
-        self.assertEqual(["rust job"], library_owners(outputs))
+        self.assertEqual(complete, features(outputs))
 
     def test_a_later_change_brings_back_what_it_selects(self) -> None:
         selected = classify(self.workspace, (

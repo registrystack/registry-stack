@@ -158,10 +158,10 @@ POSTGRES_TEST_COMMANDS = (
 POSTGRES_TLS_ENTRYPOINT = PRODUCT_ROOT / "scripts/test-postgres-tls.sh"
 POSTGRES_TLS_TEST_COMMANDS = [
     (
-        "cargo test --locked -p registry-breg --features postgres-tls-test --lib postgres::cancellation::tests:: "
+        "cargo test --locked -p registry-breg --features postgres-test,tooling,postgres-tls-test --lib postgres::cancellation::tests:: "
         '| tee "$cancellation_log"'
     ),
-    "cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,postgres-tls-test --test postgres_tls",
 ]
 CI_WORKFLOW = REPOSITORY_ROOT / ".github/workflows/ci.yml"
 
@@ -650,7 +650,11 @@ def validate_postgres_tls_entrypoint(errors: list[str]) -> None:
         "BREG_TEST_TLS_HOSTNAME_MISMATCH_DATABASE_URL=postgresql://breg:breg_test@127.0.0.1:${DATABASE_PORT}/breg",
         "POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}",
         "TLS_CA_PEM_PATH: ${{ runner.temp }}/breg-postgres-trusted-ca.pem",
-        "run: products/breg/scripts/test-postgres-tls.sh",
+        # The breg-postgres-18 job starts this server and runs the full proof.
+        "BREG_TEST_TLS_POSTGRES_CONTAINER_ID: ${{ steps.postgres-tls.outputs.container_id }}",
+        'export BREG_TEST_TLS_DATABASE_URL="postgresql://breg:breg_test@localhost:${port}/breg"',
+        'export BREG_TEST_TLS_HOSTNAME_MISMATCH_DATABASE_URL="postgresql://breg:breg_test@127.0.0.1:${port}/breg"\n'
+        "          products/breg/scripts/test-postgres-tls.sh\n",
     )
     for fragment in required_workflow_fragments:
         if fragment not in workflow:

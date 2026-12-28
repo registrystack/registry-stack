@@ -291,8 +291,8 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "run: products/breg/scripts/check-client-contract.sh",
     ),
     (
-        "Base Registry Engine schema-gated tests",
-        "run: cargo test --locked -p registry-breg --features runtime,tooling,schema --lib --test action_evidence_compiler",
+        "Base Registry Engine PostgreSQL TLS proof",
+        '@127.0.0.1:${port}/breg"\n          products/breg/scripts/test-postgres-tls.sh\n',
     ),
     (
         "Base Registry Engine gated test selection",
