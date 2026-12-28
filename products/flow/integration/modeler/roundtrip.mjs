@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { edit, summary } from './edit.mjs';
+import { edit, projectDir, summary } from './edit.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'flow-modeler-'));
 const quote = join(root, 'quote');
@@ -74,6 +74,9 @@ async function checkQuote({ process, decision }) {
 }
 
 const routes = {
+  fees: {
+    fees: 'start fee second second/begin second/fee second/classified pause others done',
+  },
   renewal: {
     success: 'start read review review_route renew done',
     declined: 'start read review review_route review_rejected',
@@ -122,12 +125,29 @@ async function exercise(project, directory) {
     await writeFile(file, JSON.stringify(doc));
   }
   run('test', asserted);
+  if (project === 'fees') {
+    // All five item outcomes, the parent band and the child's explanation
+    // are already asserted in the checked, unchanged fees.json.
+    const simulation = result.examples['examples/fees.json'];
+    assert.deepEqual(simulation.rule, {});
+    assert.deepEqual(simulation.matchedRules, {
+      fee: ['ordinary'], 'second/fee': ['ordinary'],
+      'others[0]': ['ask'], 'others[1]': ['before'], 'others[2]': ['discount'],
+      'others[3]': ['ordinary'], 'others[4]': ['after'],
+    });
+    assert.deepEqual(simulation.values, {});
+  }
   return result;
 }
 
-async function roundtrip(project, diagrams) {
+async function roundtrip(project, diagrams, fees) {
   const directory = join(root, project);
-  await cp(new URL('../../examples/' + project + '/', import.meta.url), directory, { recursive: true });
+  await cp(projectDir(project), directory, { recursive: true });
+  const table = join(directory, 'decisions/levels.dmn');
+  if (fees) {
+    await mkdir(join(directory, 'decisions'));
+    await writeFile(table, fees.xml);
+  }
   const original = await exercise(project, directory);
   if (project === 'renewal-findings') {
     assert.equal(original.plan.processes.renewal_findings.timers.verify.seconds, 172800);
@@ -138,6 +158,8 @@ async function roundtrip(project, diagrams) {
   const stages = { original: original.digest };
   for (const stage of ['xml', 'saved', 'edited', 'reopened']) {
     for (const diagram of diagrams) await writeFile(join(directory, diagram.relative), diagram[stage]);
+    // During the geometry edit, keep the exact saved DMN bytes pinned.
+    if (fees && stage !== 'edited') await writeFile(table, fees[stage]);
     const next = await exercise(project, directory);
     unchanged(original, next, ['edited', 'reopened'].includes(stage) ? diagrams : []);
     stages[stage] = next.digest;
@@ -145,10 +167,26 @@ async function roundtrip(project, diagrams) {
   assert.notEqual(stages.original, stages.xml);
   assert.notEqual(stages.xml, stages.saved);
   assert.notEqual(stages.saved, stages.edited);
-  return {
+  const review = {
     project, diagrams: diagrams.length, examples: Object.keys(routes[project]).length,
     normalizedPlanDigest: hash(JSON.stringify(original.plan)), stages,
   };
+  if (fees) {
+    // Changing only the second output keeps the fee band but must invalidate
+    // both the child's explanation and the affected row of the mapped list.
+    await writeFile(table, fees.changed);
+    const changed = run('test', directory, 1);
+    const failed = ['second/fee.reason', 'others.fees'];
+    for (const field of failed) {
+      const pointer = '/expect/values/' + field.replaceAll('/', '~1');
+      assert.ok(changed.diagnostics.some(d => d.code === 'flow.example.mismatch' &&
+        (d.field === field || d.path === pointer)), 'Expected a mismatch for ' + field);
+    }
+    assert.equal(changed.diagnostics.length, failed.length);
+    review.matchedRules = original.examples['examples/fees.json'].matchedRules;
+    review.rejectedEdit = changed.diagnostics.map(({ code, path }) => ({ code, path }));
+  }
+  return review;
 }
 
 function placed(problem, id, file) {
@@ -215,7 +253,7 @@ try {
   for (const project of Object.keys(routes)) {
     const diagrams = projects.filter(d => d.project === project);
     assert.ok(diagrams.length > 0);
-    checkedProjects.push(await roundtrip(project, diagrams));
+    checkedProjects.push(await roundtrip(project, diagrams, project === 'fees' ? result.fees : undefined));
   }
   console.log(JSON.stringify({
     ...summary(result), reportFormat: before.reportFormat,

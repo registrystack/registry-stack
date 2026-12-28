@@ -28,7 +28,6 @@ const drawings = [
 async function loadDrawing(spec) {
   const relative = `processes/${spec.file}.bpmn`;
   const source = await readFile(new URL(relative, projectDir(spec.project)), 'utf8');
-  if (spec.project === 'fees') return { ...spec, relative, xml: source };
   const layout = await readFile(path(`./${spec.file === 'service' ? spec.project : spec.file}-di.xml`), 'utf8');
   // The checked examples contain no DI. Supply presentation only before
   // import. The checker compares this to the untouched source separately.
