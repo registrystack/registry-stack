@@ -105,6 +105,7 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.request.malformed": 400,
             "idempotency.key-invalid": 400,
             "flow.request.invalid": 422,
+            "flow.lookup.page-required": 422,
             "flow.access.unauthenticated": 401,
             "flow.access.denied": 403,
             "flow.run.not-visible": 404,

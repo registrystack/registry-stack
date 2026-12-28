@@ -15,6 +15,8 @@ use std::{
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+pub(crate) mod lookup;
+
 const SCHEMA: &str = "registry.flow.audit/v1";
 
 #[derive(Clone)]
@@ -385,28 +387,6 @@ impl Flow {
             }
         }
         Ok(summary)
-    }
-
-    pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
-        let actor = self.pseudonym("principal", &caller.subject)?;
-        self.before("lookup", &actor).await?;
-        let rows = self
-            .db
-            .client()
-            .await?
-            .query(
-                &format!(
-                    "{} WHERE r.reference_key=$1 ORDER BY r.admitted_at",
-                    select(false)
-                ),
-                &[&self.reference_key(reference)?],
-            )
-            .await?;
-        Ok(rows
-            .iter()
-            .filter(|row| self.visible(caller, &actor, row).is_ok())
-            .map(|row| visible_status(row, caller))
-            .collect())
     }
 
     /// A verified completion hint grants no authority. The next activity

@@ -18,6 +18,8 @@ pub enum Error {
     IdempotencyKeyInvalid,
     #[error("flow.request.invalid")]
     Invalid,
+    #[error("flow.lookup.page-required")]
+    PageRequired,
     #[error("flow.access.unauthenticated")]
     Unauthenticated,
     #[error("flow.access.denied")]
@@ -66,8 +68,13 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+pub(crate) const MAX_JSON_BYTES: usize = 1_048_576;
+pub(crate) const MAX_LOOKUP_CURSOR: usize = 256;
+pub(crate) const LOOKUP_REMEDY: &str =
+    r#"Add "page": {} to the request to list runs. Open a run for its result."#;
+
 pub fn decode(bytes: &[u8]) -> Result<Value> {
-    if bytes.len() > 1_048_576 {
+    if bytes.len() > MAX_JSON_BYTES {
         return Err(Error::Malformed);
     }
     parse_json_strict(bytes).map_err(|_may_quote_request_json| Error::Malformed)
@@ -181,6 +188,51 @@ pub struct Reference {
     pub source: String,
     pub object_type: String,
     pub reference: String,
+}
+
+// Distinguish an omitted member from a supplied null.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+// Keep pagination out of Reference and its digest. Only an object selects
+// the page route, and only omission selects a complete result read.
+pub(crate) fn lookup_request(mut input: Value) -> Result<(Reference, Option<LookupOptions>)> {
+    let fields = input.as_object_mut().ok_or(Error::Invalid)?;
+    let page = match fields.remove("page") {
+        None => None,
+        Some(object @ Value::Object(_)) => Some(serde_json::from_value(object)?),
+        Some(_) => return Err(Error::Invalid),
+    };
+    Ok((serde_json::from_value(input)?, page))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LookupOptions {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cursor: Option<String>,
+}
+
+/// One live page in admission order. Open an item's status link to read a result.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LookupPage {
+    pub items: Vec<Status>,
+    /// Continue with the same caller, visibility and reference.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub next_cursor: Option<String>,
 }
 
 pub struct Call {

@@ -350,11 +350,182 @@
         "title": "LocalId",
         "type": "string"
       },
+      "LookupPage": {
+        "additionalProperties": false,
+        "description": "One live page in admission order. Open an item's status link to read a result.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LookupSummary"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "Opaque continuation for this caller, visibility and reference.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "LookupPage",
+        "type": "object"
+      },
+      "LookupRequest": {
+        "additionalProperties": false,
+        "description": "Producer-supplied reference, only after it has been resolved under current access.",
+        "properties": {
+          "objectType": {
+            "type": "string"
+          },
+          "page": {
+            "additionalProperties": false,
+            "description": "Supply an empty object for the first page. Omit page for the complete array.",
+            "properties": {
+              "cursor": {
+                "description": "Opaque continuation for this caller, visibility and reference.",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "objectType",
+          "reference"
+        ],
+        "title": "LookupRequest",
+        "type": "object"
+      },
+      "LookupResponse": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/LookupResult"
+          },
+          {
+            "$ref": "#/components/schemas/LookupPage"
+          }
+        ]
+      },
       "LookupResult": {
         "items": {
           "$ref": "#/components/schemas/Status"
         },
+        "maxItems": 64,
         "type": "array"
+      },
+      "LookupSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "admittedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "checkExpectedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checkedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dueAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastConfirmedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastConfirmedStep": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nextAction": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "statusLink": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "waitingFor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "statusLink",
+          "run",
+          "revision",
+          "version",
+          "state",
+          "admittedAt"
+        ],
+        "title": "LookupSummary",
+        "type": "object"
       },
       "OccurrenceAction": {
         "enum": [
@@ -1129,12 +1300,13 @@
     },
     "/v1/runs/lookup": {
       "post": {
+        "description": "Requires read-own or read-all. Without page, returns the complete array with permitted results, up to 64 visible runs and 1048576 JSON bytes. With page, returns live summaries ordered by admission time then run ID. Continue with nextCursor until absent. Open statusLink for a permitted result.",
         "operationId": "lookupRuns",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reference"
+                "$ref": "#/components/schemas/LookupRequest"
               }
             }
           },
@@ -1145,11 +1317,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LookupResult"
+                  "$ref": "#/components/schemas/LookupResponse"
                 }
               }
             },
-            "description": "Current permitted result"
+            "description": "Current permitted result",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -1159,7 +1339,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -1169,7 +1357,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "403": {
             "content": {
@@ -1179,7 +1375,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "404": {
             "content": {
@@ -1189,7 +1393,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "409": {
             "content": {
@@ -1199,7 +1411,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {
@@ -1209,7 +1429,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Invalid reference or cursor, or flow.lookup.page-required for an oversized array. Add \"page\": {} to the request to list runs. Open a run for its result.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "503": {
             "content": {
@@ -1219,7 +1447,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
@@ -1247,7 +1483,15 @@
                 }
               }
             },
-            "description": "Current permitted result"
+            "description": "Current permitted result",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -1257,7 +1501,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -1267,7 +1519,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "403": {
             "content": {
@@ -1277,7 +1537,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "404": {
             "content": {
@@ -1287,7 +1555,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "409": {
             "content": {
@@ -1297,7 +1573,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {
@@ -1307,7 +1591,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           },
           "503": {
             "content": {
@@ -1317,7 +1609,15 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }

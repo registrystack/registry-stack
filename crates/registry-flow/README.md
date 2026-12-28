@@ -85,6 +85,40 @@ An authenticated receipt can change the reason to `delivery-accounted`.
 The original cancellation receipt remains and no new send occurs.
 This exception applies only to notifications.
 
+### List runs for a reference
+
+Use `call lookup` with the exact source, object type and reference on standard
+input. `read-own` lists the caller's runs. `read-all` lists all matching runs.
+Results also require `read-result`. The usual response is a complete JSON
+array up to 64 visible runs and 1,048,576 bytes, including any results.
+
+For longer histories, or after HTTP 422 with `flow.lookup.page-required`
+(`Error::PageRequired` in Rust), add `"page": {}`. The same
+`POST /v1/runs/lookup` returns `items` in admission order, using run ID to
+break ties. Each item has a `statusLink`. Use `call status RUN_ID` to open
+one run with your current permissions.
+
+```sh
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN lookup <<'JSON'
+{"source":"desk","objectType":"service","reference":"request-7","page":{}}
+JSON
+```
+
+If the response includes `nextCursor`, copy that value into `cursor` in the
+next request. Keep the same caller and reference. Stop when `nextCursor`
+is absent.
+
+```sh
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN lookup <<'JSON'
+{"source":"desk","objectType":"service","reference":"request-7","page":{"cursor":"paste-nextCursor-here"}}
+JSON
+```
+
+The Rust client reads one page per `lookup_page(&token, &reference, cursor)`
+call. Start with `None`, then use `page.next_cursor.as_deref()` while
+present. The list is live. Later admissions may appear and erased references
+disappear. If visibility changes, start again with an empty page object.
+
 ### Delivery after document access ended
 
 A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
@@ -116,6 +150,8 @@ recorded runtime role before changing the schema or adding an extension.
 This includes idle connection pools. Close them cleanly and retry if
 migration is refused. The check cannot stop a supervisor from starting a
 new worker. Keep the deployment fenced until verification is complete.
+The reference lookup migration builds two ordered indexes. Allow space and
+time for both builds on a large ledger. Existing references need no backfill.
 Running `migrate` again verifies the installed migration identifiers and
 digests. Version 5 retains earlier scope and event identities and adds the
 business identity ledger. Do not start an older binary on an upgraded ledger.
@@ -181,5 +217,6 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
+| Reference lookup | Each request requires run visibility. Scope the query before paging. Summaries omit results and occurrence details. Mark status and lookup responses `no-store`. | `occurrence_tests::lookup` covers denial, byte and row limits, both index plans and typed page traversal. `tests/contracts.rs` checks the wire contract. |
 | Recovery | Recovery keeps the original identities, retry limits and cutoffs. A failed execution cannot authorize more dispatches. Each explicit recheck settles once or remains leased. | Provider poison, overdue wait, snapshot, `occurrence_tests::{fair_lookup,independent,external}` and `notification` tests |
 | Cancellation | A confirmed register write stands. An unknown write requires reconciliation. Only an authorised operator may retire an unresolved notification after a final lookup at the recovery limit. | Interrupted stop, late acceptance and hosted issuance with revoked access |

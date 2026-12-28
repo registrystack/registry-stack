@@ -337,17 +337,18 @@ impl Api {
 
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
+            .route(LOOKUP, post(lookup))
+            .route(STATUS, get(status))
+            .route_layer(axum::middleware::map_response(no_store))
             .route(START, post(start))
             .route(EVENT, post(event))
             .route(HOOK, post(hook))
-            .route(LOOKUP, post(lookup))
-            .route(STATUS, get(status))
             .route(COMMAND, post(command))
             .route(WAKE, post(wake))
             .route(SCHEDULE_HISTORY, post(schedule_history))
             .route(METRICS, get(metrics))
             .route(CAPABILITIES, get(capabilities))
-            .layer(DefaultBodyLimit::max(1_048_576))
+            .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
             .layer(http::security_headers(
                 http::CspBuilder::deny_by_default(),
                 Posture::Development,
@@ -471,6 +472,14 @@ async fn event(
     Ok((StatusCode::ACCEPTED, Json(result)))
 }
 
+async fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 async fn status(
     State(api): State<Arc<Api>>,
     Path(run): Path<String>,
@@ -510,14 +519,18 @@ async fn schedule_history(
     ))
 }
 
-async fn lookup(
-    State(api): State<Arc<Api>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<Vec<Status>>> {
+async fn lookup(State(api): State<Arc<Api>>, headers: HeaderMap, body: Bytes) -> Result<Response> {
     let caller = api.caller(&headers).await?;
-    let reference: Reference = serde_json::from_value(decode(&body)?)?;
-    Ok(Json(api.flow.lookup(&caller, &reference).await?))
+    let (reference, page) = lookup_request(decode(&body)?)?;
+    Ok(match page {
+        None => Json(api.flow.lookup(&caller, &reference).await?).into_response(),
+        Some(page) => Json(
+            api.flow
+                .lookup_page(&caller, &reference, page.cursor.as_deref())
+                .await?,
+        )
+        .into_response(),
+    })
 }
 
 /// A hint identifies a delivery, never its result. The authenticated
@@ -623,7 +636,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
             Error::Malformed | Error::IdempotencyKeyInvalid => StatusCode::BAD_REQUEST,
-            Error::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::Invalid | Error::PageRequired => StatusCode::UNPROCESSABLE_ENTITY,
             Error::Unauthenticated => StatusCode::UNAUTHORIZED,
             Error::Denied => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
@@ -639,6 +652,8 @@ impl IntoResponse for Error {
         )
         .detail(if self == Error::IdempotencyKeyInvalid {
             "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces."
+        } else if self == Error::PageRequired {
+            LOOKUP_REMEDY
         } else if status == StatusCode::SERVICE_UNAVAILABLE {
             "Retry with the same request identity."
         } else {

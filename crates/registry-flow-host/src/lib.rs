@@ -79,6 +79,7 @@ fn failed_attempt(error: Error) -> Observation {
         Error::Malformed
         | Error::IdempotencyKeyInvalid
         | Error::Invalid
+        | Error::PageRequired
         | Error::Missing
         | Error::Conflict
         | Error::Incompatible => Observation::Invalid,

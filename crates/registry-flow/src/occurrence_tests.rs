@@ -738,4 +738,5 @@ async fn v2_refuses_conflicting_bound_completion_field() {
 mod external;
 mod fair_lookup;
 mod independent;
+mod lookup;
 mod status;

@@ -181,6 +181,33 @@ fn authenticated_wake_only_accepts_a_delivery_identifier() {
 }
 
 #[test]
+fn lookup_offers_complete_arrays_or_bounded_pages_of_status_links() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let op = &api["paths"]["/v1/runs/lookup"]["post"];
+    let schemas = &api["components"]["schemas"];
+    assert!(schemas["Reference"]["properties"].get("page").is_none());
+    assert_eq!(schemas["LookupResult"]["maxItems"], 64);
+    assert_eq!(schemas["LookupPage"]["properties"]["items"]["maxItems"], 64);
+    assert!(schemas["LookupPage"]["properties"]["nextCursor"]["maxLength"].is_number());
+    for field in ["output", "occurrences"] {
+        assert!(schemas["LookupSummary"]["properties"].get(field).is_none());
+    }
+    assert!(schemas["LookupSummary"]["properties"]["statusLink"].is_object());
+    assert!(op["responses"]["422"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("flow.lookup.page-required"));
+    for op in [op, &api["paths"]["/v1/runs/{run}"]["get"]] {
+        assert_eq!(
+            op["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"],
+            "no-store"
+        );
+    }
+}
+
+#[test]
 fn operator_calendar_history_has_a_bounded_date_cursor_and_no_run_payload() {
     let docs = registry_flow::schema::documents().unwrap();
     let api: serde_json::Value =

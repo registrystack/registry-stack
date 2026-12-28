@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `call lookup` and `POST /v1/runs/lookup` require `read-own` or `read-all`.
+  Complete arrays are limited to 64 visible runs and 1,048,576 bytes. For
+  `flow.lookup.page-required`, [request a page of status links](../../crates/registry-flow/README.md#list-runs-for-a-reference).
+  Run the existing migration command before serving to build both lookup indexes.
 - `POST /v1/flows/{flow}/runs` now returns HTTP 400 with
   `idempotency.key-invalid` for a missing or invalid `Idempotency-Key`.
   Send the header once with 1 to 256 visible ASCII characters and no spaces.
