@@ -6,9 +6,11 @@ import json
 import os
 import re
 import tempfile
+import threading
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 
@@ -23,9 +25,11 @@ import register_runs as register
 import rich_reviews as reviews
 import signed_runs
 from delivery import reject_leaks
+from permit_expiry import shift
 from projects import PRODUCTS, read, write
 from receiver import wait_for
-from services import launch
+from services import exchange, launch
+from test_owner_deadline import freeze
 
 SOURCE = PRODUCTS / "flow/examples/renewal-sites"
 
@@ -109,8 +113,13 @@ def check_plan(plan, tested, config, pins):
     assert roles["file"]["policy"] == pins["check_file"] and roles["sites"]["policy"] == pins["visit"]
 
 
-def install(args, root, stack, channel):
-    address, origin, env = issuance_runs.host_environment(args, root, stack)
+def install(args, root, stack, channel, stamp):
+    if stamp:
+        address, origin, env = issuance_runs.host_environment(args, root, stack,
+                                                             test_clock=(args.expiry_clock, stamp))
+        env.update(hosted.operator(wake=True))
+    else:
+        address, origin, env = issuance_runs.host_environment(args, root, stack)
     owners = stack.enter_context(launch("grouped", args.bin_dir, args.postgres_bin_dir, hook_origin=origin))
     flow = args.flow_bin_dir / "flow"
     project = licensing.authored(root, SOURCE, owners, flow)
@@ -138,6 +147,13 @@ def install(args, root, stack, channel):
         config["providers"]["register"]["endpoint"] = endpoint
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
+    if stamp:
+        runtime = read(root / "runtime.yaml")
+        runtime["clients"]["supervisor"]["scopes"]["flow:wake"] = "wake"
+        # The file task is still polling throughout the two-day wait. Advance
+        # the disposable clock in two one-day steps, within the supported margin.
+        runtime["maximumDelaySeconds"] = 86400
+        write(root / "runtime.yaml", runtime)
     host.cli("migrate")
     plan = host.cli("plan")
     check_plan(plan, tested, config, pins)
@@ -166,11 +182,11 @@ def opening(held, number, pins):
     return questions
 
 
-def claim(host, admission, owners, pins, subject, count, person):
+def claim(host, admission, owners, pins, subject, count, person, *, held_request=None):
     def ready():
         status = host.status(admission)
         assert status["state"] not in ("failed", "blocked", "completed", "cancelled"), status["reason"]
-        tasks = reviews.pending(owners, person)
+        tasks = [t for t in reviews.pending(owners, person) if t["requestId"] != held_request]
         assert len(tasks) <= count
         return tasks if len(tasks) == count else None
 
@@ -191,19 +207,28 @@ def claim(host, admission, owners, pins, subject, count, person):
 class Renewal:
     """Observe the guarded Action at the existing loopback transport boundary."""
 
-    def __init__(self):
+    def __init__(self, *, lose=False):
         self.key = None
         self.command = None
         self.replies = []
+        self.lose = lose
+        self.lost = threading.Event()
 
     def before(self, key, raw):
         payload = json.loads(raw)
-        assert self.key is None and key and "input" in payload and "preconditions" in payload
-        self.key, self.command = key, payload
+        if self.key is None:
+            assert key and "input" in payload and "preconditions" in payload
+            self.key, self.command = key, payload
+        else:
+            assert self.lost.is_set() and self.key == key and payload == {"observeReceipt": self.command}
         return False
 
     def after(self, raw, status, reply):
         self.replies.append((status, json.loads(reply)))
+        if self.lose and len(self.replies) == 1:
+            assert status == 200 and self.replies[0][1]["action"] == "renew_licence"
+            self.lost.set()
+            return True
         return False
 
 
@@ -337,7 +362,9 @@ def check_register(owners, ledger, run, filing, before, decision, channel, chang
         assert absent["code"] == "action.receipt-absent"
         print("BReg HTTP 412 for changed membership. No receipt or licence write.", flush=True)
     else:
-        [(status, receipt)] = channel.replies
+        status, receipt = channel.replies[0]
+        assert len(channel.replies) == 1 + int(channel.lose)
+        assert all(reply == (status, receipt) for reply in channel.replies)
         assert status == 200 and receipt["action"] == "renew_licence"
         assert evidence["applicationId"] == receipt["applicationId"]
         assert rows == [(receipt["applicationId"], filing.record, 3, "patch", 1)]
@@ -363,14 +390,153 @@ def answer(questions, name, outcome, results):
     print("Casework", name, outcome, flush=True)
 
 
+def hint(host, admission, *, duplicate=False):
+    headers = {"Authorization": "Bearer " + host.env["WAKER"]}
+    event = dict(eventId=str(uuid4()))
+    for _ in range(2 if duplicate else 1):
+        exchange(host.origin, admission["statusLink"] + "/wake", headers, method="POST",
+                 body=event, expected=(204,))
+
+
+def revisit_due(state, site, number):
+    [timer] = [w["pass"] for scope in state["scopes"] if isinstance(w := scope["waiting"], dict)
+               and "pass" in w and w["pass"]["due"] is not None]
+    prior = state["completed"][timer["prior"]]
+    assert prior["receipt"] and prior["output"]["finding"] == "revisit"
+    assert prior["occurrence"]["step"] == "ask"
+    assert [f["key"] for f in prior["occurrence"]["scope"] if f["kind"] == "item"] == [site]
+    assert timer["pass"] == number and timer["due"] - prior["at"] == 172800000
+    return datetime.fromtimestamp(timer["due"] / 1000, timezone.utc)
+
+
+def check_windows(acceptance, results, due):
+    assert "dueAt" not in acceptance and datetime.fromisoformat(acceptance["recoveryDeadline"]) > due
+    for result in results:
+        assert datetime.fromisoformat(result["availableUntil"]) > due
+
+
+def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart, *, exhaust):
+    """Keep the original file open across a restart. No owner or process clock is shifted."""
+    run = admission["run"]
+    [site] = [s for s in filing.sites if s.name == "A"]
+    file = questions["file"]
+    acceptance = file.producer("/acceptance")
+
+    def at(instant):
+        freeze(stamp, instant)
+        assert ledger.execute("SELECT clock_timestamp()").fetchone() == (instant,)
+
+    def waiting():
+        status = host.status(admission)
+        assert status["state"] not in ("blocked", "cancelled", "completed", "failed"), status["reason"]
+        return status if status["state"] == "waiting" else None
+
+    def signals():
+        return ledger.execute("SELECT count(*) FROM registry_flow.flow_signals WHERE run_id=%s", (run,)).fetchone()[0]
+
+    answer(questions, "B", "clear", results)
+    observed(host, admission, accepted=2, confirmed=3)
+    wait_for(waiting, 45)
+    now = ledger.execute("SELECT clock_timestamp()").fetchone()[0].astimezone(timezone.utc)
+    instant = now.replace(microsecond=0) + timedelta(seconds=2)
+    at(instant)
+    for number in range(2, 4 if exhaust else 3):
+        previous = questions["A"]
+        answer(questions, "A", "revisit", results)
+        hint(host, admission)
+        observed(host, admission, accepted=1, confirmed=number+2)
+        wait_for(waiting, 45)
+        state = ledger.execute("SELECT state FROM registry_flow.flow_execution WHERE run_id=%s",
+                               (run,)).fetchone()[0]
+        due = revisit_due(state, site.key, number)
+        assert due == instant + timedelta(days=2)
+        assert state["deadline"] > int(due.timestamp()) * 1000
+        check_windows(acceptance, [result for _, result in results], due)
+        halfway = instant + timedelta(days=1)
+        at(halfway)
+        hint(host, admission)
+
+        def rechecked():
+            status = waiting()
+            return status and datetime.fromisoformat(status["checkedAt"]) == halfway
+
+        wait_for(rechecked, 45)
+        restart()
+        at(due - timedelta(seconds=1))
+        hint(host, admission)
+
+        def still_waiting():
+            status = waiting()
+            return status and datetime.fromisoformat(status["checkExpectedAt"]) == due
+
+        wait_for(still_waiting, 45)
+        observed(host, admission, accepted=1, confirmed=number+2)
+        file.producer("/result", expected=(202,))
+        assert not [task for task in reviews.pending(owners, "staff")
+                    if task["requestId"] != file.accepted["requestId"]]
+        print("Restarted. Original file pending and no new visit one second before due.", flush=True)
+        count = signals()
+        at(due)
+        hint(host, admission, duplicate=True)
+        assert signals() == count + 1
+        [visit] = claim(host, admission, owners, pins, file.subject, 1, "staff",
+                        held_request=file.accepted["requestId"])
+        assert visit.accepted["policy"] == pins["visit"] and visit.snapshot == previous.snapshot
+        assert visit.accepted["requestId"] != previous.accepted["requestId"]
+        assert file.producer("/acceptance") == acceptance
+        assert previous.producer("/result") == results[-1][1]
+        assert questions["B"].producer("/result") == results[0][1]
+        file.producer("/result", expected=(202,))
+        observed(host, admission, accepted=2, confirmed=number+2)
+        assert ledger.execute(
+            "SELECT reserved_at FROM registry_flow.flow_effects WHERE run_id=%s "
+            "AND acceptance #>> '{binding,receipt,accepted,requestId}'=%s",
+            (run, visit.accepted["requestId"])).fetchall() == [(due,)]
+        questions["A"] = visit
+        instant = due
+        print("Duplicate wake at exactly two days. One new A visit, pass", number, flush=True)
+
+    # Resume the same running database clock for human settlement and recovery.
+    shift(stamp, int((instant - datetime.now(timezone.utc)).total_seconds()) + 2)
+    answer(questions, "file", "clear", results)
+    observed(host, admission, accepted=1, confirmed=2+len(results))
+    answer(questions, "A", "revisit" if exhaust else "clear", results)
+    assert len(results) == (5 if exhaust else 4)
+
+
+def recover_receipt(channel, ledger, host, admission, stop, start):
+    """Only the live BReg reply was lost. Demand recovery by lookup after a real restart."""
+    assert channel.lost.wait(75), host.status(admission)["reason"]
+    stop()
+    assert len(channel.replies) == 1
+    [(phase, attempts, missing)] = ledger.execute(
+        "SELECT phase,attempts,evidence IS NULL FROM registry_flow.flow_effects "
+        "WHERE run_id=%s AND operation_key=%s", (admission["run"], channel.key)).fetchall()
+    assert phase in ("unknown", "reserved") and attempts == 1 and missing
+    print("BReg committed, reply lost. Flow stopped before recording a receipt.", flush=True)
+    start()
+
+    def recovered():
+        status = host.status(admission)
+        assert status["state"] not in ("cancelled", "failed")
+        if status["state"] == "blocked":
+            assert status["reason"] == "unknown", status["reason"]
+        return status["state"] == "completed"
+
+    wait_for(recovered, 90)
+    assert len(channel.replies) == 2 and channel.replies[0] == channel.replies[1]
+    print("Original command and key observed once after restart. No second dispatch.", flush=True)
+
+
 def exercise(args):
     scenario = args.scenario
     changed = scenario == "changed"
-    channel = None if scenario == "initial" else Renewal()
+    channel = None if scenario == "initial" else Renewal(lose=scenario == "revisit")
     number, category, proposed = register.CASES[0]
     with tempfile.TemporaryDirectory(prefix="flow-sites-") as private, ExitStack() as stack:
         root = Path(private)
-        host, owners, pins = install(args, root, stack, channel)
+        stamp = root / "flow-clock" if scenario in ("revisit", "exhausted") else None
+        host, owners, pins = install(args, root, stack, channel, stamp)
         ledger = stack.enter_context(psycopg.connect(
             host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
             autocommit=True, options="-c default_transaction_read_only=on"))
@@ -379,6 +545,10 @@ def exercise(args):
 
         def start():
             running.enter_context(hosted.serving(host.command, host.env, host.origin))
+
+        def restart():
+            running.close()
+            start()
 
         start()
         filing = group_register.file_renewal(owners, number, category, proposed)
@@ -395,20 +565,24 @@ def exercise(args):
         if scenario == "initial":
             return
 
-        order = ["file", "A", "B"] if scenario == "approve" else ["B", "A", "file"]
         results, decision = [], None
-        ready = scenario not in ("blocked", "unavailable", "file-blocked", "file-unavailable")
-        for i, name in enumerate(order):
-            target = "file" if scenario.startswith("file-") else "A"
-            outcome = scenario.removeprefix("file-") if not ready and name == target else "clear"
-            answer(questions, name, outcome, results)
-            if i < 2:
-                observed(host, admission, accepted=2-i, confirmed=3+i)
+        ready = scenario in ("approve", "reverse", "changed", "decline", "revisit")
+        if stamp:
+            revisit(host, admission, owners, pins, filing, ledger, stamp, questions, results, restart,
+                    exhaust=scenario == "exhausted")
+        else:
+            order = ["file", "A", "B"] if scenario == "approve" else ["B", "A", "file"]
+            for i, name in enumerate(order):
+                target = "file" if scenario.startswith("file-") else "A"
+                outcome = scenario.removeprefix("file-") if not ready and name == target else "clear"
+                answer(questions, name, outcome, results)
+                if i < 2:
+                    observed(host, admission, accepted=2-i, confirmed=3+i)
         if ready:
             [review] = claim(host, admission, owners, pins, identity["subject"], 1, "relief")
             display = dict(registrationNumber=number, currentExpiry=register.CURRENT, newExpiry=proposed)
             check_review(review, filing, display, pins)
-            observed(host, admission, accepted=1, confirmed=5)
+            observed(host, admission, accepted=1, confirmed=2+len(results))
             if changed:
                 running.close()
             if scenario == "decline":
@@ -424,6 +598,8 @@ def exercise(args):
                 group_register.add_site(owners, filing)
                 print("Clerk added site C after approval. Licence remains at revision two.", flush=True)
                 start()
+            if channel.lose:
+                recover_receipt(channel, ledger, host, admission, running.close, start)
         if changed:
             def refused():
                 status = host.status(admission)
@@ -434,7 +610,7 @@ def exercise(args):
             assert final["reason"] == "condition-refused" and not final["receipt"], final["reason"]
         else:
             outcome = ("review_rejected" if scenario == "decline" else "done" if ready else
-                       "refer" if scenario.endswith("blocked") else "incomplete")
+                       "refer" if scenario.endswith("blocked") or scenario == "exhausted" else "incomplete")
             final = host.completed(admission, outcome, reference)
             assert host.output(final) == {}
             assert final["occurrences"]["byDisposition"] == {"committed": 2 + len(results) + int(outcome == "done")}
@@ -453,9 +629,13 @@ if __name__ == "__main__":
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--expected-digest")
+    parser.add_argument("--expiry-clock", type=Path, help="Trusted libfaketime for the disposable Flow database")
     parser.add_argument("--scenario", choices=("initial", "approve", "reverse", "decline", "changed",
-                                                "blocked", "unavailable", "file-blocked", "file-unavailable"),
+                                                "blocked", "unavailable", "file-blocked", "file-unavailable",
+                                                "revisit", "exhausted"),
                         required=True)
     args = parser.parse_args()
+    if args.scenario in ("revisit", "exhausted") and not args.expiry_clock:
+        parser.error("revisit and exhausted require --expiry-clock")
     args.flow_bin_dir = args.flow_bin_dir or args.bin_dir
     exercise(args)

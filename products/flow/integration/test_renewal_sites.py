@@ -168,6 +168,21 @@ class Settlement(unittest.TestCase):
 
 
 class Revisit(unittest.TestCase):
+    def test_owner_recovery_and_result_windows_must_cover_the_second_visit(self):
+        import renewal_sites as journey
+
+        due = datetime(2026, 12, 27, tzinfo=timezone.utc)
+        before = "2026-12-26T23:59:59Z"
+        after = "2027-01-03T00:00:00Z"
+        held = dict(recoveryDeadline=after)
+        result = dict(availableUntil=after)
+        journey.check_windows(held, [result], due)
+        for key, value in (("recoveryDeadline", before), ("dueAt", before)):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                journey.check_windows(dict(held, **{key: value}), [result], due)
+        with self.assertRaises(AssertionError):
+            journey.check_windows(held, [result, dict(availableUntil=before)], due)
+
     def test_wait_requires_exact_original_visit_completion_and_two_elapsed_days(self):
         import renewal_sites as journey
 
