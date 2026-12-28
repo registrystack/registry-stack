@@ -549,6 +549,15 @@ def revisit(host, admission, owners, pins, filing, ledger, stamp, questions, res
             hint(host, admission)
 
             def reconciled():
+                if loss.lookups:
+                    rows = ledger.execute(
+                        "SELECT x.state->'holds'->e.step FROM registry_flow.flow_effects e "
+                        "JOIN registry_flow.flow_execution x USING (run_id) WHERE e.run_id=%s "
+                        "AND e.acceptance #>> '{binding,receipt,accepted,requestId}'=%s",
+                        (run, loss.receipt["requestId"])).fetchall()
+                    if rows:
+                        assert len(rows) == 1 and "unknown" not in (rows[0][0] or []), (
+                            "original acceptance recovered but its unknown hold remained")
                 status = host.status(admission)
                 assert status["state"] not in ("failed", "cancelled", "completed")
                 if status["state"] == "blocked":
