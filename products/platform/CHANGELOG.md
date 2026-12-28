@@ -9,6 +9,12 @@
 - On Linux, `rstack dev` keeps each loopback port it chose reserved until the
   product or application on it has stopped. Before, another program could take
   the port just before the start, which then failed with `EADDRINUSE`.
+- The generated schemas refuse a URL whose port is no port, a listener `bind`
+  that is no address and port, a query or fragment in a hook destination URL and
+  a CIDR prefix above the address length. The commands already refused them, but
+  an editor accepted them.
+- `rstack dev` refuses an `issuer` with a space before or after it, or with a
+  backslash, as its schema states.
 - `registry-compact` lets Coordinator finish its longest call before it stops:
   21 seconds with the default time of a call to an outside service, before 15,
   and up to 131. `stopSeconds` in the answer of `--inspect` follows it.

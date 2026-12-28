@@ -1363,6 +1363,7 @@ pub(crate) fn load_serve_configuration(
                 issuers.check_one_audience("/oidc/issuers", "published effective contract"),
             );
             diagnostics.extend(loaded.config.check_call_context_provider(&runtime));
+            diagnostics.extend(loaded.config.check_database_references(&runtime));
             diagnostics
         })
         .unwrap_or_default();

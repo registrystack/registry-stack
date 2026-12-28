@@ -1,0 +1,6 @@
+id: item-count-sweep
+rules: [CFG-SCHEMA-10]
+summary: Each distinct list of the example is set to no items, to the most its schema accepts and to one more; the check refuses what the schema refuses, and the shared reader accepts what it accepts.
+mutation:
+  limits: {kind: itemCount}
+expect: {exit: 1, report: false}

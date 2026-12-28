@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 8957dea34071df3a303e333807e6206fea5a0318107805c356f2ab26ac96c5d2
+// Source SHA-256 f5ba0571785bc64210f83a3ff308095c41e146ae34393b146d760841d681a686
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
 // Unconstrained JSON /components/schemas/ReviewPolicyClosure/properties/resultSchema
@@ -642,7 +642,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/TimedReviewCreateRequest", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"expiresAfterSeconds\":{\"maximum\":4294967295,\"minimum\":1,\"type\":\"integer\"},\"request\":{\"$ref\":\"/components/schemas/ReviewCreateRequest\"}},\"required\":[\"request\",\"expiresAfterSeconds\"],\"type\":\"object\"}")],
   ["/components/schemas/TimedReviewRequestAccepted", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"accepted\":{\"$ref\":\"/components/schemas/InputReviewRequestAccepted\"},\"createdAt\":{\"type\":\"string\"},\"dueAt\":{\"type\":\"string\"}},\"required\":[\"accepted\",\"createdAt\",\"dueAt\"],\"type\":\"object\"}")],
   ["/components/schemas/TimedReviewResultStatus", JSON.parse("{\"anyOf\":[{\"enum\":[\"expired\"],\"type\":\"string\"},{\"$ref\":\"/components/schemas/ReviewResultStatus\"}]}")],
-  ["/components/schemas/Url", JSON.parse("{\"maxLength\":2048,\"pattern\":\"^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\\\u005C\\\\u0000-\\\\u0020\\\\u007F-\\\\u00A0\\\\u1680\\\\u2000-\\\\u200A\\\\u2028\\\\u2029\\\\u202F\\\\u205F\\\\u3000]+([/?#][^\\\\u005C\\\\u0000-\\\\u0020\\\\u007F-\\\\u00A0\\\\u1680\\\\u2000-\\\\u200A\\\\u2028\\\\u2029\\\\u202F\\\\u205F\\\\u3000]*)?$\",\"type\":\"string\"}")],
+  ["/components/schemas/Url", JSON.parse("{\"maxLength\":2048,\"pattern\":\"^[Hh][Tt][Tt][Pp][Ss]?://(?:\\\\[[0-9A-Fa-f:.]+\\\\]|[^/?#@:\\\\[\\\\]\\\\u005C\\\\u0000-\\\\u0020\\\\u007F-\\\\u00A0\\\\u1680\\\\u2000-\\\\u200A\\\\u2028\\\\u2029\\\\u202F\\\\u205F\\\\u3000]+)(?::(?:0*(?:[0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?)?([/?#][^\\\\u005C\\\\u0000-\\\\u0020\\\\u007F-\\\\u00A0\\\\u1680\\\\u2000-\\\\u200A\\\\u2028\\\\u2029\\\\u202F\\\\u205F\\\\u3000]*)?$\",\"type\":\"string\"}")],
   ["/components/schemas/WorkingDays", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"workingDays\":{\"maximum\":3650,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"workingDays\"],\"type\":\"object\"}")],
   ["/components/schemas/WorkingDaysBefore", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"before\":{\"$ref\":\"/components/schemas/WorkingDays\"}},\"required\":[\"before\"],\"type\":\"object\"}")],
   ["/components/schemas/WorkingWeekday", JSON.parse("{\"enum\":[\"monday\",\"tuesday\",\"wednesday\",\"thursday\",\"friday\",\"saturday\",\"sunday\"],\"type\":\"string\"}")],

@@ -5109,12 +5109,6 @@ fn install_schema_constraints(schema: &mut Value) {
             SQL_IDENTIFIER_SCHEMA_PATTERN,
         ),
         (
-            "/$defs/RawPackageConfig/properties/root",
-            1,
-            MAX_PATH_BYTES,
-            "",
-        ),
-        (
             "/$defs/RawOidcVerifierConfig/properties/issuer",
             1,
             MAX_OIDC_VALUE_BYTES,

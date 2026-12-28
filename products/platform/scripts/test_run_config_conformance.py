@@ -8,9 +8,9 @@ directory, with a format registry, a corpus, and a fake check command, and run
 the runner over it. The corpus tests load the committed corpus and harness.
 Test names cite the rule they prove.
 
-Run with PyYAML available:
+Run with PyYAML and jsonschema available:
 
-    uv run --no-project --with PyYAML==6.0.2 python -m unittest \
+    uv run --no-project --with PyYAML==6.0.2 --with jsonschema==4.25.1 python -m unittest \
         products/platform/scripts/test_run_config_conformance.py
 """
 
@@ -30,6 +30,7 @@ import textwrap
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -756,6 +757,189 @@ stamped:
                 runner.mutate("labels: {owner: team}\n", self.UNKNOWN_KEY, fmt)
             with self.assertRaises(runner.HarnessError):
                 runner.mutate(self.NESTED, {"unknownKey": {"value": "x"}}, fmt)
+
+
+LIMIT_EXAMPLE = """\
+name: alpha
+mode: fast
+tags: [one]
+rooms:
+  main: {size: 3}
+"""
+
+
+def limit_rules(**changes) -> dict[str, Any]:
+    """The limits of the demo document, which both of its verdicts start from."""
+    rules = {"most": 8, "pattern": "[a-z]+", "modes": ["fast", "slow"], "items": 3, "entries": 2, "key": "[a-z]+"}
+    return {**rules, **changes}
+
+
+class LimitSweepTest(unittest.TestCase):
+    """The schema and the reader state the same limits twice, as in a product."""
+
+    def sweep(self, kind: str, schema: dict[str, Any], reader: dict[str, Any], text: str = LIMIT_EXAMPLE, **answers):
+        """Run one kind of sweep: `answers` maps a pattern to the exit status and code of a product rule."""
+        document = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "name": {"type": "string", "minLength": 1, "maxLength": schema["most"],
+                         "pattern": f"^{schema['pattern']}$"},
+                "mode": {"enum": schema["modes"]},
+                "tags": {"type": "array", "minItems": 1, "maxItems": schema["items"], "items": {"type": "string"}},
+                "rooms": {"type": "object", "minProperties": 1, "maxProperties": schema["entries"],
+                          "propertyNames": {"pattern": f"^{schema['key']}$"},
+                          "additionalProperties": {"type": "object", "properties": {"size": {"type": "integer"}}}},
+            },
+        }
+        self.reads: list[dict[str, Any]] = []
+
+        def read(changed: str) -> tuple[int, list[dict[str, str]], str]:
+            value = runner.resolved(yaml.compose(changed))
+            self.reads.append(value)
+            found = []
+            if not (1 <= len(value["name"]) <= reader["most"] and re.fullmatch(reader["pattern"], value["name"])):
+                found.append("/name")
+            if value["mode"] not in reader["modes"]:
+                found.append("/mode")
+            if not 1 <= len(value["tags"]) <= reader["items"]:
+                found.append("/tags")
+            if not 1 <= len(value["rooms"]) <= reader["entries"]:
+                found.append("/rooms")
+            found += [f"/rooms/{key}" for key in value["rooms"] if not re.fullmatch(reader["key"], key)]
+            if found:
+                # As the shared reader does, stop at the first error.
+                return 1, [{"code": "config.invalid-value", "path": found[0]}], ""
+            for pattern, (status, code) in answers.get("product", {}).items():
+                if re.search(pattern, value["name"]):
+                    return status, [{"code": code, "path": "/name"}] if status == 1 else [], ""
+            return 0, [], ""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "schema.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            return runner.LimitSweep(demo_format(schema=str(path)), kind, text, read).run()
+
+    def test_cfg_schema_10_equal_limits_pass_every_sweep(self) -> None:
+        for kind in runner.LIMIT_KINDS:
+            with self.subTest(kind=kind):
+                sweep = self.sweep(kind, limit_rules(), limit_rules())
+                self.assertEqual((sweep.problems, sweep.unstated), ([], []))
+                self.assertGreater(len(self.reads), 1)
+
+    def test_cfg_schema_10_each_sweep_finds_a_limit_the_check_does_not_enforce(self) -> None:
+        for kind, loose, place, label in [
+            ("textLength", {"most": 9}, "/name", "9 characters"),
+            ("textPattern", {"pattern": "[a-z ]+"}, "/name", "a space inside"),
+            ("enumeration", {"modes": ["fast", "slow", "fastx"]}, "/mode", "a value it does not list"),
+            ("itemCount", {"items": 4}, "/tags", "4 items"),
+            ("entryCount", {"entries": 3}, "/rooms", "3 entries"),
+            ("entryCount", {"key": "[a-z_]+"}, "/rooms", "a key with `_` last"),
+        ]:
+            with self.subTest(kind=kind, loose=loose):
+                problems = self.sweep(kind, limit_rules(), limit_rules(**loose)).problems
+                self.assertIn(
+                    f"{place}: the schema refuses {label} and the check accepts it;"
+                    " enforce the schema's rule in the reader, or correct the schema",
+                    problems,
+                )
+
+    def test_cfg_schema_10_each_sweep_finds_a_limit_the_schema_does_not_state(self) -> None:
+        for kind, loose, place, label in [
+            ("textLength", {"most": 9}, "/name", "9 characters"),
+            ("textPattern", {"pattern": "[a-z ]+"}, "/name", "a space inside"),
+            ("enumeration", {"modes": ["fast", "slow", "idle"]}, "/mode", "the listed value `idle`"),
+            ("itemCount", {"items": 4}, "/tags", "4 items"),
+            ("entryCount", {"entries": 3}, "/rooms", "3 entries"),
+            ("entryCount", {"key": "[a-z_]+"}, "/rooms", "a key with `_` last"),
+        ]:
+            with self.subTest(kind=kind, loose=loose):
+                problems = self.sweep(kind, limit_rules(**loose), limit_rules()).problems
+                self.assertIn(
+                    f"{place}: the schema accepts {label} and the reader refuses it with config.invalid-value;"
+                    " state the rule in the schema, or correct the reader",
+                    problems,
+                )
+
+    def test_a_schema_with_no_maximum_is_tried_far_above_the_example(self) -> None:
+        sweep = self.sweep("textLength", limit_rules(most=10**9), limit_rules())
+        self.assertIn(f"/name: the schema accepts {runner.MANY_CHARACTERS} characters", sweep.problems[0])
+
+    def test_a_product_rule_the_schema_does_not_state_is_listed_and_not_a_problem(self) -> None:
+        product = {"^.{8}$": (1, "demo.name-too-long")}
+        sweep = self.sweep("textLength", limit_rules(), limit_rules(), product=product)
+        self.assertEqual(sweep.problems, [])
+        self.assertEqual(sweep.unstated, ["/name: 8 characters: demo.name-too-long"])
+
+    def test_status_3_accepts_a_read_value_and_leaves_a_refused_one_undecided(self) -> None:
+        unfinished = {".": (3, "")}
+        sweep = self.sweep("textLength", limit_rules(), limit_rules(), product=unfinished)
+        self.assertEqual(sweep.problems, [])
+        sweep = self.sweep("textLength", limit_rules(), limit_rules(most=9), product=unfinished)
+        self.assertEqual(sweep.problems, [])
+        self.assertEqual(sweep.unstated, ["/name: 9 characters: not decided, exit status 3"])
+
+    def test_another_exit_status_is_a_problem(self) -> None:
+        sweep = self.sweep("textLength", limit_rules(), limit_rules(), product={".": (101, "")})
+        self.assertEqual(sweep.problems, [
+            "/name: 8 characters: exit status 101, expected 1",
+            "/tags/0: 5000 characters: exit status 101, expected 1",
+        ])
+
+    def test_values_the_schema_accepts_share_a_read_and_a_mismatch_does_not_hide_the_next(self) -> None:
+        text = "name: alpha\nmode: fast\ntags: [one]\nrooms: {main: {size: 3}}\n"
+        sweep = self.sweep("enumeration", limit_rules(modes=["fast", "a", "b"]), limit_rules(modes=["fast"]), text)
+        self.assertEqual([problem.split(" and ")[0] for problem in sweep.problems], [
+            "/mode: the schema accepts the listed value `a`",
+            "/mode: the schema accepts the listed value `b`",
+        ])
+        first = runner.Probe("/a", "x", "", (0, 0, ""))
+        inside = runner.Probe("/a/b", "x", "", (0, 0, ""))
+        beside = runner.Probe("/c", "x", "", (0, 0, ""))
+        self.assertEqual(runner.apart([first, inside, beside]), [[first, beside], [inside]])
+
+    def test_places_with_one_constraint_take_turns_and_each_probe_runs(self) -> None:
+        def place(pointer: str, rule: dict[str, Any]):
+            probes = [runner.Probe(pointer, label, "", (0, 0, "")) for label in ("p", "q", "r")]
+            return runner.Spot(pointer, None, yaml.ScalarNode("", ""), "", (rule,)), probes
+
+        same = [place(f"/{index}", {"pattern": "x", "description": str(index)}) for index in range(2)]
+        chosen = runner.spread([*same, place("/other", {"pattern": "y"})])
+        self.assertEqual(
+            [(probe.pointer, probe.label) for probe in chosen],
+            [("/0", "p"), ("/1", "q"), ("/0", "r"), ("/other", "p"), ("/other", "q"), ("/other", "r")],
+        )
+
+    def test_a_value_only_the_format_keyword_refuses_is_not_tried(self) -> None:
+        schema = {"properties": {"at": {"type": "string", "format": "date"}}}
+        spot = runner.Spot("/at", None, yaml.ScalarNode("", ""), "2026-01-01", (schema["properties"]["at"],))
+        self.assertTrue(runner.only_format_refuses(schema, spot, "2026-01-01x"))
+        self.assertFalse(runner.only_format_refuses(schema, spot, "2026-01-02"))
+
+    def test_edits_replace_flow_and_block_values_in_place(self) -> None:
+        text = "rooms:\n  main:\n    size: 3\nlist: [a]\ntext: |\n  one\n  two\nend: 1\n"
+        root = yaml.compose(text)
+        edits = [
+            runner.Probe(f"/{key.value}", "x", None, runner.value_span(text, key, node, value))
+            for (key, node), value in zip(root.value, [{"b": 1}, [], "x", 2], strict=True)
+        ]
+        self.assertEqual(runner.with_spans(text, edits), 'rooms: {"b": 1}\nlist: []\ntext: "x"\nend: 2\n')
+
+    def test_a_limits_case_states_its_kind_and_the_one_expectation(self) -> None:
+        document = {
+            "id": "x", "rules": ["CFG-SCHEMA-10"], "summary": "s",
+            "mutation": {"limits": {"kind": "itemCount"}}, "expect": {"exit": 1, "report": False},
+        }
+        runner.Case.from_document(document, "x")
+        with self.assertRaisesRegex(runner.HarnessError, "a `limits` case expects"):
+            runner.Case.from_document({**document, "expect": {"exit": 1, "diagnostics": []}}, "x")
+        with self.assertRaisesRegex(runner.HarnessError, "takes no `args`"):
+            runner.Case.from_document({**document, "args": ["--strict"]}, "x")
+        with self.assertRaisesRegex(runner.HarnessError, "`limits` needs a `kind`"):
+            runner.mutate(EXAMPLE, {"limits": {"kind": "other"}}, demo_format())
+        with self.assertRaises(runner.NotApplicable):
+            runner.mutate(EXAMPLE, {"limits": {"kind": "itemCount"}}, demo_format())
 
 
 class EncodingTest(unittest.TestCase):
@@ -2329,7 +2513,7 @@ class CommittedCorpusTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, unittest.mock.patch.object(tempfile, "mkdtemp", return_value=work):
             staged = runner.stage(ROOT, fmt.with_harness(harness[fmt.id]))
             args = [runner.expand(part, staged.values) for part in shlex.split(fmt.check)]
-            inputs = [Path(value) for flag, value in zip(args, args[1:], strict=False) if flag == "--input"]
+            inputs = [Path(value) for flag, value in pairwise(args) if flag == "--input"]
             self.assertTrue(inputs)
             for sample in inputs:
                 self.assertTrue(sample.is_file(), sample)
@@ -2579,11 +2763,11 @@ class WrapperRefusalTest(unittest.TestCase):
     def run_wrapper(self, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(self.wrapper), *args],
-            check=False,
             env=env,
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
 
     def environment_without_binaries(self) -> dict[str, str]:

@@ -436,6 +436,24 @@ pub fn check_runtime_file(
             .flatten()
     });
 
+    // Startup refuses these when it binds the sources.
+    for (name, connection) in bundle.config.source_connections.iter() {
+        for (index, endpoint) in connection.endpoints.iter().enumerate() {
+            if crate::config::validate_source_url(&endpoint.base_url, true).is_err() {
+                check.push_bundle_member(
+                    Severity::Error,
+                    "evidence.bundle.invalid-source",
+                    &format!(
+                        "/sourceConnections/{}/endpoints/{index}/baseUrl",
+                        registry_platform_yaml::escape_pointer_segment(name)
+                    ),
+                    "the source connection baseUrl is not a plain origin and path",
+                    "Write a normalized base URL with no credentials, query or fragment, then rebuild the package.",
+                );
+            }
+        }
+    }
+
     push_binding_findings(&mut check, &layout, &bundle, &config, !environment);
     check.bundle = Some(bundle);
     check

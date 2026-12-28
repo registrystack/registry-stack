@@ -319,7 +319,7 @@ impl schemars::JsonSchema for PrivateRanges {
             "type": "array",
             "items": {
                 "type": "string",
-                "pattern": "^[0-9a-fA-F.:]+/(0|[1-9][0-9]{0,2})$",
+                "pattern": "^(?:[0-9.]+/(?:3[0-2]|[12]?[0-9])|[0-9a-fA-F.]*:[0-9a-fA-F.:]*/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))$",
                 "description": "A private network address and prefix length, such as 172.16.0.0/12. The address has no host bits set and lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. A single cloud metadata address is not a range.",
             },
             "maxItems": MAX_PRIVATE_RANGES,

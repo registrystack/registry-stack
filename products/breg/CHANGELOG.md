@@ -30,7 +30,8 @@
   prepared body without submitting a write. `409 action.receipt-absent`
   reports absence only at observation time. An in-flight write may still
   commit. Existing `lookupReceipt` requests keep their original response.
-
+- The runtime schema no longer limits `package.root` to 512 characters. `breg`
+  never had that limit.
 - Fixed: a registry restored with `pg_dump` and `pg_restore` can be adopted
   when the restore changed how PostgreSQL writes some of its definitions. The
   row policies of many Proposal Actions and of `disclosureConditions` with
