@@ -408,8 +408,15 @@ impl Flow {
             ]
             .iter()
             .any(|k| request.protected.get(k).is_some())
-            || producer
-                .is_some_and(|origin| origin.protect(&input, &mut request.protected).is_err())
+            || producer.is_some_and(|origin| {
+                origin
+                    .protect(
+                        &input,
+                        &mut request.protected,
+                        plan.uses_legacy_document_start(),
+                    )
+                    .is_err()
+            })
         {
             return block(tx, ticket, "invalid-protection").await;
         }
@@ -461,6 +468,37 @@ impl Flow {
                 return block(tx, ticket, "evidence-expired").await;
             }
             let phase: String = e.get("phase");
+            let read = binding.kind == Kind::Read;
+            if read {
+                if a.acceptance.is_some()
+                    || e.get::<_, String>("kind") != "read"
+                    || e.get::<_, String>("operation_key") != a.request.operation_key
+                {
+                    return block(tx, ticket, "evidence-mismatch").await;
+                }
+                // A read has no mutation to settle. Close it locally on stop,
+                // without claiming that the original request never arrived.
+                if stopping.is_some() {
+                    tx.execute(
+                        "UPDATE flow_effects SET phase='closed',evidence=$3 WHERE run_id=$1 AND step=$2",
+                        &[&run, &a.request.step, &json!({"condition":"read-stopped"})],
+                    )
+                    .await?;
+                    audit(
+                        &tx,
+                        run,
+                        "read-stopped",
+                        "worker",
+                        json!({"step":a.request.step}),
+                    )
+                    .await?;
+                    return commit(tx, ticket, Turn::Finalize).await;
+                }
+                // Even reconciliation cannot look up a receipt for a read.
+                if now >= a.recovery_until {
+                    return block(tx, ticket, "recovery-expired").await;
+                }
+            }
             a.mode = if stopping.is_some()
                 && a.acceptance.is_some()
                 && matches!(binding.kind, Kind::Review | Kind::Answer)
@@ -470,7 +508,11 @@ impl Flow {
                 // In the one-attempt store policy the only permissible
                 // continuation is the first upload under a prior reservation.
                 Mode::ResumeUpload
-            } else if matches!(phase.as_str(), "unsent" | "retryable") && stopping.is_none() {
+            } else if (read || matches!(phase.as_str(), "unsent" | "retryable"))
+                && stopping.is_none()
+            {
+                // A reserved read may already have reached the owner. Charge
+                // the next read against the same budget as any other retry.
                 if a.attempts >= policy.maximum_attempts {
                     return block(tx, ticket, "attempts-exhausted").await;
                 }
@@ -626,9 +668,13 @@ impl Flow {
             return Ok(t);
         }
         let stopping = row.get::<_, Option<String>>("stopping").is_some();
-        if row.get::<_, i64>("revision") != a.revision + 1 && !stopping {
+        if row.get::<_, i64>("revision") != a.revision + 1
+            && (!stopping || a.binding.kind == Kind::Read)
+        {
             // A newer command superseded this observation. Recovery must
             // read the original reservation; it cannot clear a newer wait.
+            // Stopping still needs evidence of possible writes, but a late
+            // read result or error must not displace the stop.
             return commit(tx, ticket, Turn::Continue).await;
         }
         let now: DateTime<Utc> = row.get("observed");

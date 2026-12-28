@@ -51,11 +51,32 @@ async fn start(mut cmd: Command, url: &str, client: &Client) -> Service {
 #[tokio::test]
 async fn standalone_quote_via_machine_http_after_restart() {
     registry_platform_crypto::tls::install_default_provider().unwrap();
+    // Finish each activation before starting another on this test's ledger.
+    // Keep the optional database restore on the original quote case.
+    run_quote(true).await;
+    run_quote(false).await;
+}
+
+async fn run_quote(versioned: bool) {
     let database =
         std::env::var("FLOW_TEST_DATABASE_URL").expect("dedicated PostgreSQL 17 database");
     let dir = tempfile::tempdir().unwrap();
     let pkg = dir.path().join("package");
-    let source = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
+    let mut source = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
+    if versioned {
+        let mut files = source.sources().clone();
+        files
+            .get_mut("flow.yaml")
+            .unwrap()
+            .extend_from_slice(b"\ncapabilityVersion: 2\n");
+        let schema = "contracts/requests/quote.schema.json";
+        let mut contract: Value = serde_json::from_slice(&files[schema]).unwrap();
+        for field in ["application", "name", "recipient", "contact"] {
+            contract["properties"][field] = json!({"type":"string","maxLength":80});
+        }
+        files.insert(schema.to_owned(), serde_json::to_vec(&contract).unwrap());
+        source = registry_flow_core::load_sources(files).unwrap();
+    }
     let digest = source.build(&pkg).unwrap();
     let service = dir.path().join("service.yaml");
     std::fs::write(&service, "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  counter-intake:\n    actorKind: service\n    accessProfiles: {flow: [intake]}\n").unwrap();
@@ -142,7 +163,14 @@ async fn standalone_quote_via_machine_http_after_restart() {
         client
             .post(format!("{root}/v1/flows/quote/runs"))
             .bearer_auth(access(&key, scope))
-            .header("Idempotency-Key", "quote-example")
+            .header(
+                "Idempotency-Key",
+                if versioned {
+                    "quote-v2"
+                } else {
+                    "quote-example"
+                },
+            )
             .json(&input)
             .send()
     };
@@ -159,7 +187,12 @@ async fn standalone_quote_via_machine_http_after_restart() {
             .await,
         Err(registry_flow::Error::Denied)
     ));
-    let level = json!({"level":3});
+    let level = if versioned {
+        // These ordinary request fields do not select a legacy document owner.
+        json!({"level":3,"application":"quote","name":"Example","recipient":"office","contact":"front desk"})
+    } else {
+        json!({"level":3})
+    };
     assert_eq!(request("read", level.clone()).await.unwrap().status(), 403);
     assert_eq!(
         request("start", json!({"level":"3"}))
@@ -190,7 +223,10 @@ async fn standalone_quote_via_machine_http_after_restart() {
         json!({"kind":"machine","caller":{"issuer":"https://issuer.example/flow","subject":"counter"}})
     );
     let mut resume = command();
-    if let Ok(target) = std::env::var("FLOW_TEST_RESTORE_URL") {
+    if let Some(target) = std::env::var("FLOW_TEST_RESTORE_URL")
+        .ok()
+        .filter(|_| !versioned)
+    {
         // Explicit, empty test database. Snapshot both schemas together
         // after the old process has stopped. No SQL repair in recovery.
         assert_ne!(target, database);

@@ -624,11 +624,34 @@ async fn cancel_pending_withdrawal(
     assert_eq!(done.reason.as_deref(), Some("delivery-unknown"));
     assert_eq!(done.outcome.as_deref(), Some("cancelled"));
     assert!(done.receipt.is_some());
+    let current = if late_acceptance {
+        done.clone()
+    } else {
+        // The first successful status read can arrive after cancellation.
+        // Replaying the same command must not fetch another status.
+        owner.0.lock().unwrap().send_window = Some(TimeDelta::zero());
+        let lookup = command(&done, Action::Reconcile);
+        let queued = flow.command(operator, run, &lookup).await.unwrap();
+        assert_eq!(queued.state, "cancelled");
+        assert_eq!(queued.reason, done.reason);
+        assert_eq!(queued.receipt, done.receipt);
+        assert_eq!(queued.revision, done.revision + 1);
+        let replay = flow.command(operator, run, &lookup).await.unwrap();
+        assert_eq!(replay.revision, queued.revision);
+        assert!(matches!(
+            flow.command(operator, run, &command(&done, Action::Reconcile))
+                .await,
+            Err(Error::Conflict)
+        ));
+        assert_eq!(owner.0.lock().unwrap().lookups, lookups + 2);
+        queued
+    };
     owner.0.lock().unwrap().receipt = true;
     let resolved = flow
-        .command(operator, run, &command(&done, Action::Reconcile))
+        .command(operator, run, &command(&current, Action::Reconcile))
         .await
         .unwrap();
+    assert_eq!(resolved.state, "cancelled");
     assert_eq!(resolved.reason.as_deref(), Some("delivery-accounted"));
     assert_eq!(resolved.receipt, done.receipt);
 }

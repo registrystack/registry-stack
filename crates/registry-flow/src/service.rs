@@ -203,7 +203,7 @@ impl Flow {
             return Err(Error::Conflict);
         }
         if let Some(origin) = &producer {
-            origin.protect(&input, &mut json!({}))?;
+            origin.protect(&input, &mut json!({}), current.uses_legacy_document_start())?;
         }
         let producer = producer.map(serde_json::to_value).transpose()?;
         let input_digest = admission::protected_digest(&input, producer.as_ref())?;

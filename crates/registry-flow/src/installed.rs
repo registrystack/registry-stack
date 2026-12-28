@@ -322,6 +322,10 @@ impl Plan for InstalledPlan {
         &self.package
     }
 
+    fn uses_legacy_document_start(&self) -> bool {
+        self.checked.capability_version.is_none()
+    }
+
     fn authorize(&self, trigger: &str, role: &str) -> Result<()> {
         let p = self.checked.processes.get(trigger).ok_or(Error::Denied)?;
         let granted = match p.steps[&p.start].kind {

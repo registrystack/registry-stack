@@ -110,6 +110,17 @@ impl Lookup {
         .await
         .unwrap_or(Observation::Unknown);
         let outcome = match result {
+            Observation::Accepted(ack)
+                if ack.binding.is_object()
+                    && ack.due_at.is_none()
+                    && ack.created_at < ack.available_until =>
+            {
+                match &self.accepted {
+                    None => Some(Receipt::Accepted(ack)),
+                    Some(prior) if *prior == ack => None,
+                    Some(_) => return Err(Error::Incompatible),
+                }
+            }
             Observation::Confirmed {
                 evidence, output, ..
             } if evidence.is_object() && output.is_object() => {
@@ -132,6 +143,7 @@ impl Lookup {
 }
 
 enum Receipt {
+    Accepted(Acceptance),
     Confirmed(Value, Value),
     Inactive(Value),
     NotDispatched,
@@ -148,24 +160,47 @@ impl LateEvidence {
         let Some(receipt) = self.outcome else {
             return Ok(());
         };
-        let (phase, evidence, output, reason) = match receipt {
-            Receipt::Confirmed(evidence, output) => {
-                ("confirmed", evidence, Some(output), "delivery-accounted")
-            }
-            Receipt::Inactive(proof) => ("closed", proof, None, INACTIVE_DELIVERY),
+        let (phase, evidence, output, reason, acceptance) = match receipt {
+            // The first status read may succeed only after cancellation.
+            // Pin the acceptance without treating it as terminal evidence.
+            Receipt::Accepted(ack) => (
+                "unknown",
+                None,
+                None,
+                "delivery-unknown",
+                Some(serde_json::to_value(ack)?),
+            ),
+            Receipt::Confirmed(evidence, output) => (
+                "confirmed",
+                Some(evidence),
+                Some(output),
+                "delivery-accounted",
+                None,
+            ),
+            Receipt::Inactive(proof) => ("closed", Some(proof), None, INACTIVE_DELIVERY, None),
             Receipt::NotDispatched => (
                 "closed",
-                json!({"dispatched":false}),
+                Some(json!({"dispatched":false})),
                 Some(json!({})),
                 "delivery-accounted",
+                None,
             ),
         };
         if tx
             .execute(
                 "UPDATE flow_effects SET phase=$3,evidence=$4,output=$5,
-            confirmed_at=CASE WHEN $5::jsonb IS NOT NULL THEN clock_timestamp() END
-            WHERE run_id=$1 AND request_digest=$2 AND kind='notification' AND phase='unknown'",
-                &[&self.run, &self.hash, &phase, &evidence, &output],
+            confirmed_at=CASE WHEN $5::jsonb IS NOT NULL THEN clock_timestamp() END,
+            acceptance=COALESCE(acceptance,$6)
+            WHERE run_id=$1 AND request_digest=$2 AND kind='notification' AND phase='unknown'
+            AND ($6::jsonb IS NULL OR acceptance IS NULL)",
+                &[
+                    &self.run,
+                    &self.hash,
+                    &phase,
+                    &evidence,
+                    &output,
+                    &acceptance,
+                ],
             )
             .await?
             != 1
@@ -182,7 +217,7 @@ impl LateEvidence {
             self.run,
             "late-notification-evidence",
             actor,
-            json!({"result":phase,"reason":reason}),
+            json!({"result":if acceptance.is_some() { "accepted" } else { phase },"reason":reason}),
         )
         .await
     }
