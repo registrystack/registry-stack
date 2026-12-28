@@ -1498,10 +1498,10 @@ SECURITY_WORKFLOW_GATES: dict[str, frozenset[str]] = {
         {"release_source_proof", "release_tool"}
     ),
     ".github/workflows/nightly-security.yml": frozenset(
-        {"evidence_assurance", "platform", "release_tool"}
+        {"evidence_assurance", "platform_assurance", "release_tool"}
     ),
     ".github/workflows/nightly-rust-coverage.yml": frozenset(
-        {"platform", "release_tool"}
+        {"platform_assurance", "release_tool"}
     ),
     ".github/workflows/release.yml": frozenset(
         {"docs", "release_source_proof", "release_tool"}
@@ -2277,14 +2277,14 @@ def classify(
         and bool(affected & identifier_catalog_packages(workspace))
     )
 
-    platform = complete or "platform" in security_workflow_gates or any(
+    platform = complete or "platform_assurance" in security_workflow_gates or any(
         matches(path, "crates/registry-platform-*", *PLATFORM_FUZZ_INPUTS)
         or path in ROOT_RUST_INPUTS
         or platform_crate_input(path)
         for path in paths
     ) or (bool(routed) and bool(affected & PLATFORM_PACKAGES))
     # Fuzz smoke is broad assurance for the merge queue and the nightly sweep,
-    # while review keeps platform-quality. Line coverage runs on main and in
+    # while review keeps Clippy. Line coverage runs on main and in
     # the nightly sweep only, outside the merge verdict.
     platform_assurance = platform and (full_sweep or not pull_request)
     platform_coverage = platform and (full_sweep or main_push)
@@ -2763,7 +2763,6 @@ def classify(
         "rust_policy": bool(affected),
         "rust_matrix": {"include": matrix},
         "rust_packages": sorted(rust_packages),
-        "platform": platform,
         "platform_assurance": platform_assurance,
         "platform_coverage": platform_coverage,
         "platform_hygiene": platform_hygiene,

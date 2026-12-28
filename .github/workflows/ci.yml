@@ -120,7 +120,6 @@ jobs:
       rust_policy: ${{ steps.filter.outputs.rust_policy }}
       rust_matrix: ${{ steps.filter.outputs.rust_matrix }}
       rust_packages: ${{ steps.filter.outputs.rust_packages }}
-      platform: ${{ steps.filter.outputs.platform }}
       platform_assurance: ${{ steps.filter.outputs.platform_assurance }}
       platform_coverage: ${{ steps.filter.outputs.platform_coverage }}
       platform_hygiene: ${{ steps.filter.outputs.platform_hygiene }}
