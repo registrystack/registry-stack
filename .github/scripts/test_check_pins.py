@@ -70,10 +70,14 @@ class CheckPinsTest(unittest.TestCase):
         }))
 
     def test_a_python_tool_has_one_version(self) -> None:
-        self.assertEqual(["Python tool pyyaml has 2 values. Write the intended one everywhere:"], names({
-            WORKFLOW: "run: uv run --no-project --with PyYAML==6.0.2 python a.py\n",
-            "products/x/README.md": "uv run --with 'pyyaml==6.0.3' python a.py\n",
-        }))
+        # The check reads this file too, so no version stands beside the name.
+        workflow = {WORKFLOW: "run: uv run --no-project --with PyYAML==%s python a.py\n" % "6.0.2"}
+        old = "uv run --with 'pyyaml==%s' python a.py\n" % "5.4"
+        self.assertEqual(
+            ["Python tool pyyaml has 2 values. Write the intended one everywhere:"],
+            names(workflow | {"products/x/README.md": old}),
+        )
+        self.assertEqual([], names(workflow | {"release/notes/v0.1.0.md": old}))
 
     def test_the_repository_is_read(self) -> None:
         files = gate.tracked_files(gate.ROOT)

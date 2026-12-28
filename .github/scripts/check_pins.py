@@ -41,7 +41,8 @@ def is_record(path: str) -> bool:
 
     Release preparation renews the records in `release/security`.
     """
-    return "/fixtures/" in path or path.endswith("CHANGELOG.md") or path.startswith(("release/manifests/", "release/security/"))
+    records = ("release/manifests/", "release/notes/", "release/security/")
+    return "/fixtures/" in path or path.endswith("CHANGELOG.md") or path.startswith(records)
 
 
 def pins(path: str, text: str) -> list[tuple[Pin, int]]:

@@ -2057,7 +2057,8 @@ def check_environment(bin_dir: Path) -> dict[str, str]:
 def run_command(argv: list[str], work: Path, env: dict[str, str]) -> tuple[int | None, bytes, bytes]:
     try:
         process = subprocess.run(
-            argv, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT_SECONDS
+            argv, cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT_SECONDS,
+            check=False,
         )
     except subprocess.TimeoutExpired as error:
         return None, error.stdout or b"", error.stderr or b""
