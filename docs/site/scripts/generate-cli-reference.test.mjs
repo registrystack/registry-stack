@@ -110,8 +110,11 @@ test('keeps Flow authoring draft and source-only without listing retired Coordin
     assert.match(pages.get(path), /no numbered-release asset/u);
   }
   assert.doesNotMatch(pages.get('index.mdx'), /\.\/(?:flow|coordinator(?:ctl)?)\//u);
-  assert.ok(!pages.has('coordinator.mdx'));
-  assert.ok(!pages.has('coordinatorctl.mdx'));
+  for (const name of ['coordinator', 'coordinatorctl']) {
+    assert.ok(catalog.binaries.some((binary) => binary.name === name), name);
+    assert.ok(!pages.has(`${name}.mdx`));
+    assert.ok(![...pages.keys()].some((path) => path.startsWith(`${name}/`)));
+  }
 });
 
 test('keeps the offline transformation commands draft and source-only', async () => {

@@ -199,6 +199,24 @@ fn manifest_help_rewrites_the_command_without_rewriting_product_prose() {
 }
 
 #[test]
+fn coordinator_identity_facts_help_remains_available_offline() {
+    let output = run(&[
+        "coordinator",
+        "generate",
+        "identity-facts",
+        "--help",
+        "--format",
+        "json",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["command"]["invocation"],
+        "rstack coordinator generate identity-facts"
+    );
+}
+
+#[test]
 fn documents_help_is_offline_and_names_the_operator_tool_actions() {
     let output = run(&["help", "documents", "--format", "json"]);
     assert!(output.status.success(), "{output:?}");
