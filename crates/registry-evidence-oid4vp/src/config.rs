@@ -22,9 +22,10 @@ use registry_platform_audit::{
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
     CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, ConfigBlockErrorKind,
-    DeclaredPosture, DevelopmentWitness, JwksSource, ListenerNetworkExposure, MetricsBindError,
-    OidcIssuerConfig, PostureReport, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope,
-    RuntimeFileCheck, SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
+    DeclaredPosture, DevelopmentWitness, JwksSource, ListenerBind, ListenerNetworkExposure,
+    MetricsBindError, OidcIssuerConfig, PostureReport, PrivateListenerConfig, RemovedKey,
+    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
+    DEFAULT_STAND_IN,
 };
 use registry_platform_oidc::AccessTokenAlgorithm;
 use registry_platform_yaml::{
@@ -273,6 +274,10 @@ fn issuer_file_diagnostics<C: ClientRule>(
 #[derive(Debug, Eq, PartialEq)]
 pub struct ListenerConfig {
     pub bind: SocketAddr,
+    /// Where TLS ends, which decides the addresses `bind` may name.
+    pub tls_termination: registry_platform_config::TlsTermination,
+    /// `container-private` additionally permits the wildcard address.
+    pub network_exposure: registry_platform_config::ListenerNetworkExposure,
     pub maximum_request_bytes: u32,
     pub request_timeout_milliseconds: u64,
 }
@@ -493,7 +498,11 @@ impl Oid4vpConfig {
     pub fn binding_fault(&self) -> Option<&'static str> {
         let mut findings = Vec::new();
         binding_findings(
-            self.listener.bind,
+            PrivateListenerConfig {
+                bind: ListenerBind(self.listener.bind),
+                tls_termination: self.listener.tls_termination,
+                network_exposure: self.listener.network_exposure,
+            },
             self.metrics_listener
                 .as_ref()
                 .map(|metrics| (metrics.bind, metrics.network_exposure)),
@@ -764,10 +773,11 @@ impl AuditDocument {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListenerDocument {
-    /// `bind`: the socket address the listener binds.
+    /// `bind`: the socket address the listener binds. `tlsTermination` and
+    /// `networkExposure` decide which addresses it may name.
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/listener"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
-    pub address: registry_platform_config::ListenerConfig,
+    pub address: PrivateListenerConfig,
     /// The largest request body accepted, in bytes.
     #[serde(default = "default_maximum_request_bytes")]
     pub maximum_request_bytes: BoundedU32<1_024, 1_048_576>,
@@ -1231,7 +1241,7 @@ impl VerifierDocument {
         let mut findings = Vec::new();
         self.public_url_findings(&mut findings);
         binding_findings(
-            self.listener.address.bind.socket_addr(),
+            self.listener.address,
             self.metrics_listener
                 .map(|metrics| (metrics.bind.socket_addr(), metrics.network_exposure)),
             &mut findings,
@@ -1619,6 +1629,8 @@ impl VerifierDocument {
             public_host,
             listener: ListenerConfig {
                 bind: self.listener.address.bind.socket_addr(),
+                tls_termination: self.listener.address.tls_termination,
+                network_exposure: self.listener.address.network_exposure,
                 maximum_request_bytes: self.listener.maximum_request_bytes.get(),
                 request_timeout_milliseconds: self.listener.request_timeout_milliseconds.get(),
             },
@@ -1759,10 +1771,21 @@ const METRICS_NETWORK_EXPOSURE_KEY: &str = "metricsListener.networkExposure";
 
 /// The rules the service and metrics listener bindings follow.
 fn binding_findings(
-    listener: SocketAddr,
+    listener: PrivateListenerConfig,
     metrics: Option<(SocketAddr, ListenerNetworkExposure)>,
     findings: &mut Vec<Finding>,
 ) {
+    if !listener.is_valid() {
+        findings.push(
+            Finding::error(
+                "evidence.oid4vp.public-bind",
+                "/listener/bind",
+                "listener.bind is not allowed for its tlsTermination and networkExposure",
+                "Bind a loopback address for loopback-plaintext or development-loopback, or a private address behind operator-controlled-upstream. A wildcard address also needs networkExposure: container-private.",
+            )
+            .reading(&["/listener/tlsTermination", "/listener/networkExposure"]),
+        );
+    }
     let Some((metrics, exposure)) = metrics else {
         return;
     };
@@ -1787,7 +1810,10 @@ fn binding_findings(
             .reading(&["/metricsListener/networkExposure"]),
         ),
     }
-    if let Err(cause) = check_metrics_bind_apart(metrics, &[("service listener", listener)]) {
+    if let Err(cause) = check_metrics_bind_apart(
+        metrics,
+        &[("service listener", listener.bind.socket_addr())],
+    ) {
         findings.push(
             Finding::error(
                 "evidence.oid4vp.metrics-shared-binding",
@@ -1867,6 +1893,8 @@ fn stand_in_for(pointer: &str) -> &'static str {
             "https://deferred.invalid"
         }
         ["listener", "bind"] => "127.0.0.1:8095",
+        ["listener", "tlsTermination"] => "operator-controlled-upstream",
+        ["listener", "networkExposure"] => "private-address",
         ["metricsListener", "bind"] => "127.0.0.1:9095",
         ["metricsListener", "networkExposure"] => "private-address",
         ["applicantTokens" | "evidenceCredentials", "issuers", _, "algorithms", index] => {

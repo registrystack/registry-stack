@@ -298,9 +298,9 @@ fn deployed(project: &Path, target_path: &Path, issuer_id: Option<&str>) -> Resu
         )),
     };
     // The gates serialize as the keyword `unrestricted` or a list.
-    let allowed_clients = match issuer.allowed_clients.as_ref().map(listed).transpose()? {
-        Some(Some(clients)) => Admission::Clients(clients),
-        Some(None) | None => Admission::Unrestricted,
+    let allowed_clients = match listed(&issuer.allowed_clients)? {
+        Some(clients) => Admission::Clients(clients),
+        None => Admission::Unrestricted,
     };
     let Some(required_scopes) = listed(&oidc.required_scopes)? else {
         return Err(refuse(

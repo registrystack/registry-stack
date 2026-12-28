@@ -218,8 +218,11 @@ pub struct TargetCallerIssuer {
     pub maximum_token_lifetime_seconds: BoundedU64<1, 86_400>,
     #[serde(default, skip_serializing_if = "unique_list_is_empty")]
     pub revoked_key_ids: UniqueList<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_clients: Option<TargetAdmissionGate>,
+    /// The OAuth clients whose access tokens this issuer entry admits.
+    /// Required: a list of client identifiers, or `unrestricted`.
+    /// `unrestricted` admits every client the issuer signs for and is reported
+    /// as an explicit production setting.
+    pub allowed_clients: TargetAdmissionGate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "read_assertion_issuers")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "assertion_issuers_schema"))]
@@ -354,9 +357,11 @@ impl<'de> Deserialize<'de> for TargetListedValues {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let values = UniqueList::<String>::deserialize(deserializer)?;
         if values.is_empty() {
-            Err(serde::de::Error::custom(
-                "expected unrestricted or a non-empty list of admitted values",
-            ))
+            Err(registry_platform_yaml::Invalid::expected(
+                "unrestricted or a non-empty list of admitted values",
+                "List at least one admitted value, or write unrestricted.",
+            )
+            .into_error())
         } else {
             Ok(Self(values))
         }
@@ -837,9 +842,6 @@ impl TargetAuthentication {
                 .as_object_mut()
                 .expect("a typed target issuer serializes as an object");
             entry
-                .entry("allowedClients")
-                .or_insert(serde_json::json!("unrestricted"));
-            entry
                 .entry("revokedKeyIds")
                 .or_insert(serde_json::json!([]));
         }
@@ -1227,6 +1229,7 @@ mod tests {
             "audience": "evidence-fixture",
             "jwksSource": {"type": "uri", "uri": "https://identity.invalid/jwks.json"},
             "algorithms": [algorithm],
+            "allowedClients": "unrestricted",
             "maximumTokenLifetimeSeconds": 900
         }))
     }

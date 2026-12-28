@@ -969,7 +969,7 @@ mod postgres_only {
 apiVersion: id.registrystack.org/formats/evidence/oid4vci-runtime/v1alpha1
 kind: EvidenceOid4vciRuntimeConfig
 credentialIssuer: https://wallet.example.org
-listener: {bind: "127.0.0.1:8090"}
+listener: {bind: "127.0.0.1:8090", tlsTermination: loopback-plaintext}
 secretProviders:
   file:
     root: /run/secrets/evidence-oid4vci

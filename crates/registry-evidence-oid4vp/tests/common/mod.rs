@@ -321,6 +321,7 @@ kind: EvidenceOid4vpRuntimeConfig
 publicBaseUrl: https://{HOST}
 listener:
   bind: 127.0.0.1:8095
+  tlsTermination: loopback-plaintext
 secretProviders:
   file:
     root: {secrets}

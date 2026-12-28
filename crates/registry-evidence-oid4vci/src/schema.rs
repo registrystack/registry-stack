@@ -167,7 +167,7 @@ mod tests {
             "apiVersion": OID4VCI_RUNTIME_API_VERSION,
             "kind": OID4VCI_RUNTIME_KIND,
             "credentialIssuer": "https://wallet.example.org",
-            "listener": {"bind": "127.0.0.1:8090"},
+            "listener": {"bind": "127.0.0.1:8090", "tlsTermination": "loopback-plaintext"},
             "secretProviders": {"file": {"root": "/run/secrets/evidence-oid4vci"}},
             "audit": {
                 "destination": "file",
@@ -241,6 +241,12 @@ mod tests {
             !schema.is_valid(&document)
         };
         assert!(refused(&|document| document["version"] = Value::from(1)));
+        assert!(refused(&|document| {
+            document["listener"]
+                .as_object_mut()
+                .unwrap()
+                .remove("tlsTermination");
+        }));
         // The Evidence key rule refuses the Compose mount policy, so the
         // published contract does not offer it.
         assert!(refused(&|document| {

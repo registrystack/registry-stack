@@ -256,8 +256,13 @@ def local_project(
     canonical_origin = "    origin: http://127.0.0.1:8081\n"
     if target.count(canonical_origin) != 1:
         raise LoadtestError("canonical local target must name its source origin exactly once")
+    target = target.replace(canonical_origin, f"    origin: http://127.0.0.1:{mock_port}\n", 1)
+    canonical_clients = "        allowedClients:\n        - example-caller\n"
+    if target.count(canonical_clients) != 1:
+        raise LoadtestError("canonical local target must admit exactly its one example client")
+    load_clients = "".join(f"        - {client}\n" for client in client_ids(clients))
     target_path.write_text(
-        target.replace(canonical_origin, f"    origin: http://127.0.0.1:{mock_port}\n", 1),
+        target.replace(canonical_clients, f"        allowedClients:\n{load_clients}", 1),
         encoding="utf-8",
     )
     shutil.copyfile(source_openapi, project / "source.openapi.yaml")

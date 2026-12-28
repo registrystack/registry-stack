@@ -91,6 +91,8 @@ fn canonical_and_flat_target_diagnostics_match_the_owning_reader() {
                 .replace("publicOrigin:", "publicOriginTypo:"),
             include_str!("../../../products/evidence/examples/standalone/local-target.yaml")
                 .replace("kind: EvidenceTarget", "kind: EvidenceTargetSettings"),
+            include_str!("../../../products/evidence/examples/standalone/local-target.yaml")
+                .replace("        allowedClients:\n        - example-caller\n", ""),
         ] {
             let p = Project::new(SOURCE);
             p.write(file, &source);

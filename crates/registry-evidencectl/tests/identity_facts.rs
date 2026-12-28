@@ -330,6 +330,11 @@ fn task_grant_project(project: &Path, bootstrap_resource: Option<&str>) {
     authority["accessProfiles"] = serde_json::json!({"age-checks": profile});
     fs::write(authority_path, serde_norway::to_string(&authority).unwrap()).unwrap();
 
+    write_allowed_clients(
+        &project.join("local-target.yaml"),
+        Some(serde_json::json!(["task-checker"])),
+    );
+
     let mut client: Value = serde_norway::from_slice(&caller).unwrap();
     client["clientId"] = serde_json::json!("task-checker");
     client["principal"] = serde_json::json!("urn:registrystack:evidence:local:client:task-checker");
@@ -598,6 +603,7 @@ fn a_refused_target_check_lists_explicit_settings_after_posture() {
     let project = tempfile::tempdir().unwrap();
     copy_project(project.path());
     let target = project.path().join("local-target.yaml");
+    write_allowed_clients(&target, Some(serde_json::json!("unrestricted")));
     let text = fs::read_to_string(&target).unwrap();
     assert!(text.contains("        accessTokenType: at+jwt"));
     fs::write(
@@ -760,35 +766,101 @@ fn uncompiled_target_check_refuses_allow_insecure_http_in_production() {
     );
 }
 
-#[test]
-fn target_check_lists_the_compiled_unrestricted_client_default() {
+/// Checks the example with `allowedClients` of its one issuer entry replaced,
+/// or removed for `None`.
+fn check_with_allowed_clients(allowed_clients: Option<Value>) -> (Value, Output) {
     let project = tempfile::tempdir().unwrap();
     copy_project(project.path());
     let target = project.path().join("local-target.yaml");
-    let mut document: Value = serde_norway::from_slice(&fs::read(&target).unwrap()).unwrap();
-    document["authentication"]["oidc"]["issuers"]["primary"]
+    write_allowed_clients(&target, allowed_clients);
+    let arguments = |format| {
+        evidencectl(&[
+            "--format",
+            format,
+            "check",
+            "--posture",
+            "development",
+            &project.path().to_string_lossy(),
+            "--target",
+            &target.to_string_lossy(),
+        ])
+    };
+    let report = serde_json::from_slice(&arguments("json").stdout).unwrap();
+    (report, arguments("human"))
+}
+
+fn write_allowed_clients(target: &Path, allowed_clients: Option<Value>) {
+    let mut document: Value = serde_norway::from_slice(&fs::read(target).unwrap()).unwrap();
+    let entry = document["authentication"]["oidc"]["issuers"]["primary"]
         .as_object_mut()
-        .unwrap()
-        .remove("allowedClients");
-    fs::write(&target, serde_norway::to_string(&document).unwrap()).unwrap();
-    let output = evidencectl(&[
-        "--format",
-        "json",
-        "check",
-        "--posture",
-        "development",
-        &project.path().to_string_lossy(),
-        "--target",
-        &target.to_string_lossy(),
-    ]);
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(report["explicitProductionSettings"]
+        .unwrap();
+    entry.remove("allowedClients");
+    if let Some(allowed_clients) = allowed_clients {
+        entry.insert("allowedClients".to_owned(), allowed_clients);
+    }
+    fs::write(target, serde_norway::to_string(&document).unwrap()).unwrap();
+}
+
+fn unrestricted_client_settings(report: &Value) -> Vec<&Value> {
+    report["explicitProductionSettings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|setting| setting["code"] == "platform.posture.unrestricted-clients")
+        .collect()
+}
+
+#[test]
+fn target_check_refuses_an_issuer_without_allowed_clients() {
+    let (report, human) = check_with_allowed_clients(None);
+    let refusal = report["diagnostics"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|setting| {
-            setting["pointer"] == "/authentication/oidc/issuers/primary/allowedClients"
-        }));
+        .find(|diagnostic| diagnostic["code"] == "config.missing-key")
+        .unwrap_or_else(|| panic!("the omission is refused: {report}"));
+    assert_eq!(refusal["path"], "/authentication/oidc/issuers/primary");
+    assert!(refusal["message"]
+        .as_str()
+        .unwrap()
+        .contains("`allowedClients`"));
+    // An omission is a refusal, not a report of open admission.
+    assert_eq!(unrestricted_client_settings(&report), Vec::<&Value>::new());
+    assert!(!human.status.success());
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        human.contains("list the OAuth clients") && human.contains("write unrestricted"),
+        "{human}"
+    );
+}
+
+#[test]
+fn target_check_refuses_an_empty_client_list() {
+    let (report, human) = check_with_allowed_clients(Some(serde_json::json!([])));
+    assert!(!human.status.success());
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| {
+                diagnostic["severity"] == "error"
+                    && diagnostic["path"] == "/authentication/oidc/issuers/primary/allowedClients"
+            }),
+        "{report}"
+    );
+}
+
+#[test]
+fn target_check_reports_stated_unrestricted_clients_once() {
+    let (report, human) = check_with_allowed_clients(Some(serde_json::json!("unrestricted")));
+    assert!(human.status.success(), "{report}");
+    let settings = unrestricted_client_settings(&report);
+    assert_eq!(settings.len(), 1, "{report}");
+    assert_eq!(
+        settings[0]["pointer"],
+        "/authentication/oidc/issuers/primary/allowedClients"
+    );
 }
 
 #[test]

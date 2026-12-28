@@ -25,6 +25,10 @@ authentication:
         jwksSource:
           type: uri
           uri: http://127.0.0.1:8082/oauth2/jwks
+        # `stranger` is admitted here, so its unlisted requester tag is what refuses it.
+        allowedClients:
+        - fhir-client
+        - stranger
         maximumTokenLifetimeSeconds: 300
     principalClaim: sub
     requesterTagsClaim: evidence_tags

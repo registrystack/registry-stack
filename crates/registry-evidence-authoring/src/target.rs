@@ -219,7 +219,8 @@ pub struct EvidenceTarget {
 }
 
 pub fn read_target(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceTarget>, Report> {
-    let decoded = decode_authored::<EvidenceTarget>(file, bytes, &TARGET)?;
+    let decoded =
+        decode_authored::<EvidenceTarget>(file, bytes, &TARGET).map_err(name_the_client_choices)?;
     let document = &decoded.document;
     let mut diagnostics = target_id_collision_diagnostics(&decoded);
     if let Some(display) = &decoded.value.service.issuer_display {
@@ -253,6 +254,32 @@ pub fn read_target(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceTarget>, 
         Ok(decoded)
     }
 }
+
+/// A caller issuer entry without `allowedClients` leaves a decision open, so
+/// the fix names both answers rather than the bare member.
+fn name_the_client_choices(report: Report) -> Report {
+    let files_checked = report.files_checked();
+    let mut named = Report::new(
+        report
+            .into_diagnostics()
+            .into_iter()
+            .map(|mut diagnostic| {
+                if diagnostic.code == "config.missing-key"
+                    && diagnostic.path.starts_with("/authentication/oidc/issuers/")
+                    && diagnostic.message.contains("`allowedClients`")
+                {
+                    diagnostic.suggested_action = "Add `allowedClients`: list the OAuth clients whose access tokens are admitted, or write unrestricted to admit every client the issuer signs for.".to_owned();
+                }
+                diagnostic
+            })
+            .collect(),
+    );
+    if let Some(files_checked) = files_checked {
+        named.set_files_checked(files_checked);
+    }
+    named
+}
+
 pub fn read_authority(
     file: &str,
     bytes: &[u8],

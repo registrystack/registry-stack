@@ -2,6 +2,95 @@
 
 ## Unreleased
 
+- BREAKING: `listener.tlsTermination` is now required in the runtime files of
+  `evidence-oid4vci` and `evidence-oid4vp`, and both services refuse a
+  `listener.bind` that it does not allow, with `evidence.oid4vci.public-bind`
+  or `evidence.oid4vp.public-bind`. The files now state where the unencrypted
+  listener sits. v0.62.0 refuses the new member, so change each binary and its
+  runtime file together, including on rollback.
+
+  1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
+  2. For a private address behind your TLS proxy, add
+     `tlsTermination: operator-controlled-upstream`.
+  3. For `0.0.0.0` or `[::]` in a private container network, add
+     `tlsTermination: operator-controlled-upstream` and
+     `networkExposure: container-private`.
+  4. Move a public address to one of these layouts.
+
+  Confirm with `evidence-oid4vci check --runtime-config FILE` and
+  `evidence-oid4vp check --runtime-config FILE` of the new release.
+
+  `evidence-oid4vci`, before:
+
+  ```yaml
+  listener:
+    bind: 127.0.0.1:8090
+  ```
+
+  After:
+
+  ```yaml
+  listener:
+    bind: 127.0.0.1:8090
+    tlsTermination: loopback-plaintext
+  ```
+
+  `evidence-oid4vp` in a container, before:
+
+  ```yaml
+  listener:
+    bind: 0.0.0.0:8095
+  ```
+
+  After:
+
+  ```yaml
+  listener:
+    bind: 0.0.0.0:8095
+    tlsTermination: operator-controlled-upstream
+    networkExposure: container-private
+  ```
+
+- BREAKING: `allowedClients` is now required in every entry of
+  `authentication.oidc.issuers` in an `EvidenceTarget`. Before, an omitted
+  member admitted every client the issuer signs for. `evidencectl` now refuses
+  the target with `config.missing-key`. A package that is already built is not
+  affected, because its bundle states the decision. v0.62.0 also reads the
+  member, so you can add it before you upgrade.
+
+  1. In each `target.yaml` and `local-target.yaml`, list the client identifiers
+     that each issuer entry admits. Include every client named in
+     `requesterClients` of the target's authority file.
+  2. To keep admitting every client, write `allowedClients: unrestricted`. The
+     package is then the same as before. `check` reports the setting as
+     `platform.posture.unrestricted-clients`.
+  3. A project from `evidencectl init` without `--transport` or `--openapi`
+     now lists `example-caller`. Add the client of each person you add to
+     `dev.yaml`.
+
+  Confirm with `evidencectl check PROJECT --target FILE`.
+
+  Before:
+
+  ```yaml
+  authentication:
+    oidc:
+      issuers:
+        primary:
+          issuer: https://issuer.example.org
+  ```
+
+  After:
+
+  ```yaml
+  authentication:
+    oidc:
+      issuers:
+        primary:
+          issuer: https://issuer.example.org
+          allowedClients: [records-reader]
+  ```
+
 - Fixed: `credentialForHolderKey` in the Node.js client refuses a position that
   is not a whole number, as a `configuration` error. Before, `1.5` and
   `2 ** 32 + 1` read as 1 and answered another holder key's credential.

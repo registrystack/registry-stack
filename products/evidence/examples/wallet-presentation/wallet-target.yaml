@@ -25,6 +25,8 @@ authentication:
         jwksSource:
           type: uri
           uri: http://127.0.0.1:8082/jwks.json
+        allowedClients:
+        - relying
         maximumTokenLifetimeSeconds: 3600
     principalClaim: sub
     requesterTagsClaim: evidence_tags
