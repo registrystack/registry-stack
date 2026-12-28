@@ -1266,7 +1266,7 @@ def route_inventory(
     busy_source: str = "",
 ) -> dict[tuple[str, str], str]:
     """The (method, path) -> handler table, read back out of the axum router."""
-    signature, body = rust_function(http_source, "router")
+    signature, body = rust_function(http_source, "unbound_router")
     # The probe paths are the shared constants the router names from the HTTP
     # helper crate, so their source is read from the repository itself.
     probe_source = production_source(_root(), PROBE_SOURCE)
