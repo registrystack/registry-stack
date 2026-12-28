@@ -4559,7 +4559,7 @@ formats:
     files: [workflow.yaml]
     syntax: yaml
     audience: authored
-    stability: promised
+    stability: unpromised
     topLevel: project
     current:
       apiVersion: id.registrystack.org/formats/coordinator/project/v1
@@ -4598,7 +4598,7 @@ formats:
     files: [runtime.yaml, runtime.example.yaml, "*-runtime.yaml"]
     syntax: yaml
     audience: operator
-    stability: promised
+    stability: unpromised
     current:
       apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
       kind: CoordinatorRuntimeConfig
@@ -4862,7 +4862,7 @@ formats:
     files: [fixtures/*.yaml, fixtures/*.yml]
     syntax: yaml
     audience: authored
-    stability: promised
+    stability: unpromised
     current:
       apiVersion: id.registrystack.org/formats/coordinator/fixture/v1
       kind: CoordinatorFixture

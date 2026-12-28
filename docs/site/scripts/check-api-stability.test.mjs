@@ -65,7 +65,7 @@ const EXACT_EXPERIMENTAL_LABELS = {
   'rstack/function-caller': '`RStackFunctionCaller`',
 };
 
-const COORDINATOR_PROMISED_PRODUCTS = new Set(['breg', 'casework', 'external-http', 'evaluation']);
+const COORDINATOR_CORE_PRODUCTS = new Set(['breg', 'casework', 'external-http', 'evaluation']);
 const COORDINATOR_EXPERIMENTAL_PRODUCTS = new Set([
   'evidence',
   'messaging',
@@ -99,6 +99,7 @@ test('Coordinator operations in catalog.json match the Experimental surfaces lis
     .flatMap((item) => item.split(' - '))
     .find((item) => item.startsWith('Coordinator operations'));
   assert.ok(coordinatorBullet, 'Experimental surfaces must include a Coordinator operations bullet');
+  assert.doesNotMatch(coordinatorBullet, /are promised/);
 
   const expectedExperimental = [];
   const unknownProducts = [];
@@ -106,7 +107,7 @@ test('Coordinator operations in catalog.json match the Experimental surfaces lis
     const product = spec?.host?.identity?.product;
     assert.ok(product, `${opId} is missing host.identity.product in catalog.json`);
     if (COORDINATOR_EXPERIMENTAL_PRODUCTS.has(product)) expectedExperimental.push(opId);
-    else if (!COORDINATOR_PROMISED_PRODUCTS.has(product)) {
+    else if (!COORDINATOR_CORE_PRODUCTS.has(product)) {
       unknownProducts.push(`${opId} (${product})`);
     }
   }
@@ -128,21 +129,31 @@ test('Coordinator operations in catalog.json match the Experimental surfaces lis
   assert.deepEqual(listed.sort(), expectedExperimental.sort());
 });
 
-test('preserves promised products, Document Store Beta status, and unpromised format boundaries', () => {
+test('1.0 covers six products including Flow, whose current interfaces remain experimental', () => {
   const promised = visibleSection('Promised products');
-  const experimentalBullets = bulletItems(visibleSection('Experimental surfaces')).join('\n');
-
-  for (const product of [
+  const rows = [...promised.matchAll(/^\| ([^|]+?) \|/gm)].slice(2);
+  assert.deepEqual(rows.map((row) => row[1]).sort(), [
     'Base Registry Engine',
-    'Registry Evidence',
     'Registry Casework',
-    'Registry Coordinator',
     'Registry Discovery',
+    'Registry Evidence',
+    'Registry Flow',
     'Registry Manifest',
-  ]) {
-    assert.ok(promised.includes(product), `Promised products must retain ${product}`);
-  }
+  ]);
+  assert.match(promised, /Flow[^.\n]*undecided/);
+  const flow = visibleSection('Experimental surfaces').split('\n').find((line) => line.includes('Registry Flow'));
+  assert.match(flow, /configuration formats.*HTTP API.*clients/);
+});
 
+test('Coordinator users get pre-1.0 removal and upgrade guidance', () => {
+  const coordinator = visibleSection('If you run Registry Coordinator');
+  assert.match(coordinator, /remove Registry Coordinator before 1\.0/);
+  assert.match(coordinator, /start\/flow\/#moving-from-coordinator/);
+  assert.match(coordinator, /upgrade-and-retire\/#protect-open-coordinator-cases-before-upgrading/);
+});
+
+test('preserves Document Store Beta status and unpromised format boundaries', () => {
+  const experimentalBullets = bulletItems(visibleSection('Experimental surfaces')).join('\n');
   assert.match(experimentalBullets, /Registry Document Store \(Beta from `v0\.57\.0`\)/);
 
   const leakedUnpromised = configFormats
