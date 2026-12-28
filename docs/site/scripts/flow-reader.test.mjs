@@ -7,6 +7,14 @@ import test from 'node:test';
 const page = new URL('../src/content/docs/start/flow.mdx', import.meta.url);
 const permit = new URL('../../../products/flow/examples/permit/', import.meta.url);
 
+test('the repository points new service authors to a runnable Flow example', async () => {
+  const root = new URL('../../../', import.meta.url);
+  const readme = await readFile(new URL('README.md', root), 'utf8');
+  assert.ok(!readme.includes('/dev/start/coordinator/'), 'retired Coordinator overview');
+  assert.ok(readme.includes('(products/flow/owner-exports.md)'));
+  await access(new URL('products/flow/owner-exports.md', root));
+});
+
 test('links from retired procedures lead to the transition guidance', async () => {
   const guide = await readFile(page, 'utf8');
   const links = coordinatorRetirementRedirects({ products: { 'registry-flow': {} } }, (route) => route);

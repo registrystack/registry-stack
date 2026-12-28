@@ -61,6 +61,8 @@ python3 hosted.py submission
 python3 hosted.py move --replay
 python3 hosted.py submission --replay
 python3 hosted.py permits
+python3 hosted.py renewal
+python3 hosted.py enquiry
 python3 hosted.py offices
 python3 hosted.py offices --review-recovery
 ```

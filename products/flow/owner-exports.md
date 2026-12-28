@@ -47,6 +47,13 @@ provider documents to the process author.
 "$BIN/flow" export "$D/mappings/casework.json" --owner-report "$D/office.json" --output "$D/first.json"
 ```
 
+`bregctl check` warns about registry-wide access in the sample. The clerk,
+inspector, read and write profiles have no row restrictions for some
+operations. This enquiry grants Flow only `licensing_read` on the register.
+The `licensing_write` profile belongs to a separate renewal example.
+Before using real records, have the register owner restrict each profile
+to the rows its callers may access or confirm that they may access all rows.
+
 Review the register fields and their classification with the owner. This
 read includes a proposed expiry. Keep `proposedExpiry` on the proposed
 list. It must not be used as evidence of the current expiry. The officer
