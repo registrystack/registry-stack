@@ -5,10 +5,9 @@ use chrono::{TimeDelta, Utc};
 use registry_casework::*;
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{
-    DatabasePoolConfig, DatabaseTransport, Gated, SecretProvider, SecretResolver,
-};
+use registry_platform_config::DatabasePoolConfig;
 use serde_json::{json, Value};
+use split_database::SplitDatabase;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -16,7 +15,6 @@ use std::{
         Arc, Mutex,
     },
 };
-use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 fn project_value(source: bool, routing: bool) -> Value {
@@ -212,6 +210,7 @@ struct Fixture {
     service: CaseworkService,
     store: PostgresStore,
     db: tokio_postgres::Client,
+    split: SplitDatabase,
     project: CaseworkProject,
     state: Arc<ProviderState>,
     audit: AuditCapture,
@@ -224,34 +223,10 @@ impl Fixture {
     }
 
     async fn at_database(value: Value, base: &str) -> Self {
-        let schema = format!("acceptance_{}", Uuid::new_v4().simple());
-        let (admin, connection) = tokio_postgres::connect(base, NoTls).await.unwrap();
-        tokio::spawn(async move { connection.await.unwrap() });
-        admin
-            .batch_execute(&format!("CREATE SCHEMA {schema}"))
-            .await
-            .unwrap();
-        let separator = if base.contains('?') { '&' } else { '?' };
-        let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
-        let variable = format!("CASEWORK_ACCEPTANCE_{}", Uuid::new_v4().simple()).to_uppercase();
-        std::env::set_var(&variable, &scoped);
-        let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
-        let config = DatabaseConfig {
-            runtime_url_ref: format!("secret:env/{variable}"),
-            migration_url_ref: format!("secret:env/{variable}"),
-            ca_bundle_ref: None,
-            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-        };
+        let split = SplitDatabase::create(base, "acceptance").await;
         let (audit, capture) = CaseworkAudit::capture();
-        let migration = PostgresStore::connect_migration(&config, &secrets, None)
-            .unwrap()
-            .with_audit(audit.clone());
-        migration.migrate().await.unwrap();
-        let store = PostgresStore::connect_runtime(&config, &secrets, None)
-            .unwrap()
-            .with_audit(audit);
-        let (db, connection) = tokio_postgres::connect(&scoped, NoTls).await.unwrap();
-        tokio::spawn(async move { connection.await.unwrap() });
+        let store = split.runtime_store().with_audit(audit);
+        let db = split.connect_admin().await;
         db.batch_execute("INSERT INTO casework_teams(team_id,revision) VALUES('review-team',1); INSERT INTO casework_queue_service(queue_id,team_id,revision) VALUES('reviews','review-team',1),('north','review-team',1); INSERT INTO casework_memberships(team_id,issuer,subject,membership_kind) VALUES('review-team','https://issuer.test','a','staff'),('review-team','https://issuer.test','b','staff'),('review-team','https://issuer.test','supervisor','supervisor');").await.unwrap();
         let project = decode(&value);
         let state = Arc::new(ProviderState::default());
@@ -265,6 +240,7 @@ impl Fixture {
             service,
             store,
             db,
+            split,
             project,
             state,
             audit: capture,
@@ -1819,6 +1795,8 @@ mod commit_audit_regressions;
 mod creation_audit_regressions;
 #[path = "support/maintenance_audit_regressions.rs"]
 mod maintenance_audit_regressions;
+#[path = "support/split_database.rs"]
+mod split_database;
 
 #[path = "support/clock_progress_regressions.rs"]
 mod clock_progress_regressions;

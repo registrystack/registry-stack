@@ -40,6 +40,9 @@ pub use migration_pins::{assert_migration_pins, verify_migration_pins, MIGRATION
 #[cfg(feature = "postgres-catalog")]
 mod postgres_catalog;
 
+#[cfg(feature = "postgres-logins")]
+mod postgres_logins;
+
 #[cfg(feature = "refusal-parity")]
 mod refusal_parity;
 #[cfg(feature = "refusal-parity")]
@@ -62,6 +65,9 @@ pub use token_fixtures::{
 
 #[cfg(feature = "postgres-catalog")]
 pub use postgres_catalog::verify_postgres_schema_equivalence;
+
+#[cfg(feature = "postgres-logins")]
+pub use postgres_logins::SplitLogins;
 
 #[cfg(feature = "test-authorization-server")]
 pub use authorization_server::{

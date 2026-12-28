@@ -45,6 +45,9 @@ product.
 - PostgreSQL verification requires a separate disposable database and the
   `postgres-test` feature. A test binary that skips because its database URL
   is absent is not database verification.
+  In `postgres_commitments`, `store` is the runtime login with only the grants
+  an activation issues, and `owner` is the migration login: use `owner` only
+  for what `schedulingctl` does.
   The `provision_postgres` target of `registry-schedulingctl` needs
   `PROVISION_TEST_DATABASE_URL`, a disposable superuser URL (`sslmode=verify-full`
   on a server that offers verified TLS), and

@@ -118,7 +118,9 @@ async fn apply(
 ) -> Result<OpenWork, ActivationError> {
     let runtime_user = fixture.store.current_user().await.unwrap();
     fixture
-        .store
+        .split
+        .migration_store()
+        .with_audit(registry_casework::CaseworkAudit::capture().0)
         .apply_activation(
             &runtime_user,
             candidate,

@@ -132,7 +132,7 @@ async fn suspend(test: &TestLedger, reference: &StatusReference) {
 
 #[tokio::test]
 async fn a_runtime_login_apart_from_the_migration_login_issues_and_publishes() {
-    let (test, runtime_role) = status_support::split_login_ledger().await;
+    let test = ledger().await;
     let issued = allocate_for(
         &test,
         &subject("person-one"),
@@ -157,7 +157,7 @@ async fn a_runtime_login_apart_from_the_migration_login_issues_and_publishes() {
     // The runtime login can never remove an issued entry.
     let client = inspector().await;
     client
-        .batch_execute(&format!("SET ROLE \"{runtime_role}\""))
+        .batch_execute(&format!("SET ROLE \"{}\"", test.runtime.0.role))
         .await
         .unwrap();
     let refused = client
@@ -798,7 +798,7 @@ mod periodic_publication {
         ) -> Self {
             let publisher = Arc::new(publisher_with(
                 test,
-                ReservedPool::new(status_support::pool(4, None)),
+                ReservedPool::new(test.runtime.pool(4, None)),
                 interval,
                 lifetime,
             ));
@@ -1125,7 +1125,7 @@ mod periodic_publication {
             TestSigner::new([SignAction::Hold(hold_pass1_first.clone())], Duration::ZERO).await;
         let pub_handle = Arc::new(publisher_with(
             &writer,
-            ReservedPool::new(status_support::pool(4, None)),
+            ReservedPool::new(writer.runtime.pool(4, None)),
             Duration::from_secs(60),
             Duration::from_secs(600),
         ));
@@ -1457,7 +1457,7 @@ mod periodic_publication {
             // Restarted publisher starts Unavailable and republishes committed state.
             let restarted_pub = Arc::new(publisher_with(
                 &writer,
-                ReservedPool::new(status_support::pool(4, None)),
+                ReservedPool::new(writer.runtime.pool(4, None)),
                 interval,
                 lifetime,
             ));

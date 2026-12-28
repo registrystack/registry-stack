@@ -60,17 +60,7 @@ fn claim_pair(entries: &[Value], committed: bool) {
     }
 }
 async fn scoped_connection(f: &Fixture) -> tokio_postgres::Client {
-    let schema: String =
-        f.db.query_one("SELECT current_schema()", &[])
-            .await
-            .unwrap()
-            .get(0);
-    let base = std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL").unwrap();
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let (db, connection) = tokio_postgres::connect(&scoped, NoTls).await.unwrap();
-    tokio::spawn(async move { connection.await.unwrap() });
-    db
+    f.split.connect_admin().await
 }
 /// The lock every commit that updates `table` waits for, held by the
 /// fixture's own session until `abort_during_commit` releases it.
