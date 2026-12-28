@@ -402,7 +402,11 @@ impl Generator<'_> {
         }
         if schema["additionalProperties"].is_object() {
             members.push(("example", self.examples(&schema["additionalProperties"])));
-        } else if members.is_empty() && schema["minProperties"].is_u64() {
+        } else if members.is_empty()
+            && (schema["minProperties"].is_u64() || schema["additionalProperties"] == true)
+        {
+            // A free-form map needs a populated example as well as the empty
+            // one so omission of an empty default cannot mask a dropped map.
             members.push(("example", vec![json!("example")]));
         }
         for (pattern, member) in schema["patternProperties"]
@@ -528,6 +532,18 @@ mod tests {
         assert!(has("/state", json!("open")) && has("/state", json!("closed")));
         assert!(has("/part/count", json!(3)) && has("/part", Value::Null));
         assert!(has("/digest", Value::Null) && has("/digest", json!(TEXTS[3])));
+    }
+
+    #[test]
+    fn free_form_maps_include_an_entry_to_round_trip() {
+        let mut api = document();
+        api["components"]["schemas"]["Thing"]["properties"]["result"] =
+            json!({"type": "object", "additionalProperties": true});
+        let examples = &openapi_response_examples(&api)["Thing"];
+        assert!(examples.iter().any(|answer| answer["result"] == json!({})));
+        assert!(examples
+            .iter()
+            .any(|answer| answer["result"]["example"] == "example"));
     }
 
     const OPEN: [(&str, ClientReads); 1] = [("Thing", ClientReads::Open(decodes::<Thing>))];

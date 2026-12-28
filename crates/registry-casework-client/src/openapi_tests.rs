@@ -96,6 +96,7 @@ fn the_client_reads_every_published_answer() {
             ("TaskAuthorityJwks", ClientReads::Never),
             // The review client reads these, and holds them in its own test.
             ("ReviewAcceptance", ClientReads::Never),
+            ("ReviewSubmissionClosure", ClientReads::Never),
             ("ReviewAsk", ClientReads::Never),
             ("ReviewAskFeedPage", ClientReads::Never),
             ("ReviewCancelResponse", ClientReads::Never),
