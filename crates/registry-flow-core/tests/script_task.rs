@@ -421,3 +421,147 @@ fn checkpoint_keeps_a_single_private_result_and_rejects_missing_or_damaged_recor
         assert!(wake(bad).is_err(), "accepted damaged record {damage}");
     }
 }
+
+#[test]
+fn concurrent_children_use_full_item_and_call_keys_without_sibling_results() {
+    let source = project();
+    let mut files = source.sources().clone();
+    files.remove("examples/credit.json");
+    files.remove(CONTRACT);
+    let scripts = std::str::from_utf8(&files[ROOT])
+        .unwrap()
+        .split_once("scripts:\n")
+        .unwrap()
+        .1;
+    let manifest = format!(
+        r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {{id: register_days, version: "1"}}
+processes:
+  register_days:
+    file: processes/parent.bpmn
+    callable:
+      inputs:
+        members:
+          type: collection
+          basis: confirmed
+          maximumItems: 2
+          maximumBytes: 2048
+          identity: person
+          items:
+            person: {{type: reference, basis: confirmed}}
+            days: {{type: integer, minimum: 0, maximum: 31, basis: confirmed}}
+            excused: {{type: integer, minimum: 0, maximum: 31, basis: confirmed}}
+      returns: {{finished: {{}}}}
+  account:
+    file: processes/account.bpmn
+    callable:
+      inputs:
+        days: {{type: integer, minimum: 0, maximum: 31, basis: confirmed}}
+        excused: {{type: integer, minimum: 0, maximum: 31, basis: confirmed}}
+      returns:
+        done:
+          fields:
+            total: {{type: integer, minimum: 0, maximum: 31, from: record.days}}
+scripts:
+{scripts}"#
+    );
+    files.insert(ROOT.into(), manifest.into_bytes());
+    replace(
+        &mut files,
+        XML,
+        r#"<extensionElements><flow:request ref="office.report"/></extensionElements>"#,
+        "",
+    );
+    replace(&mut files, XML, "attendance.", "start.");
+    files.insert("processes/parent.bpmn".into(),br#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:parent">
+    <process id="register_days" isExecutable="true">
+      <startEvent id="begin"/>
+      <parallelGateway id="fork"/>
+      <callActivity id="assess" calledElement="account">
+        <extensionElements>
+          <flow:items from="start.members" item="member" output="credits" concurrency="2"/>
+          <flow:input name="days" from="member.days"/>
+          <flow:input name="excused" from="member.excused"/>
+        </extensionElements>
+        <multiInstanceLoopCharacteristics/>
+      </callActivity>
+      <intermediateCatchEvent id="sibling"><timerEventDefinition><timeDuration>PT2S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+      <parallelGateway id="join"/>
+      <endEvent id="finished"/>
+      <sequenceFlow id="entry" sourceRef="begin" targetRef="fork"/>
+      <sequenceFlow id="accounting" sourceRef="fork" targetRef="assess"/>
+      <sequenceFlow id="other" sourceRef="fork" targetRef="sibling"/>
+      <sequenceFlow id="result" sourceRef="assess" targetRef="join"/>
+      <sequenceFlow id="time" sourceRef="sibling" targetRef="join"/>
+      <sequenceFlow id="end" sourceRef="join" targetRef="finished"/>
+    </process></definitions>"#.to_vec());
+    let p = load_sources(files).unwrap();
+    let start = p
+        .plan
+        .begin(
+            "parallel",
+            "register_days",
+            &json!({"members":[
+                {"person":"A","days":9,"excused":1},{"person":"B","days":12,"excused":2}
+            ]}),
+            0,
+        )
+        .unwrap();
+    let wait = p.plan.decide(&start, 0, Stimulus::Wake).unwrap();
+    let records = wait
+        .state
+        .completed
+        .iter()
+        .filter(|(_, r)| r.occurrence.step == "credit")
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 2);
+    let saved = json!(wait.state);
+    for (key, done) in &records {
+        assert_eq!(done.occurrence.scope.len(), 3);
+        assert_eq!(done.occurrence.key().unwrap(), key.as_str());
+        assert!(saved["completed"][key.as_str()]["script"]["record"]["inputDigest"].is_string());
+    }
+    let mut swapped = saved.clone();
+    let a = records[0].0.as_str();
+    let b = records[1].0.as_str();
+    swapped["completed"][a]["script"] = saved["completed"][b]["script"].clone();
+    let resume = |state: Value| {
+        p.plan.decide(
+            &serde_json::from_value(state).unwrap(),
+            1000,
+            Stimulus::Wake,
+        )
+    };
+    assert!(resume(swapped).is_err());
+    let scopes = saved["scopes"].as_array().unwrap();
+    for scope in scopes.iter().filter(|s| s["process"] != "account") {
+        assert!(scope.get("scriptRefs").is_none());
+        assert!(!scope.to_string().contains("credit.credited"));
+    }
+    let resumed = resume(saved).unwrap();
+    let result = resumed
+        .state
+        .completed
+        .values()
+        .find(|r| r.occurrence.step == "assess")
+        .unwrap();
+    assert_eq!(
+        result.output["credits"],
+        json!([{"total":10,"outcome":"done"},{"total":14,"outcome":"done"}])
+    );
+    let done = p.plan.decide(&resumed.state, 2000, Stimulus::Wake).unwrap();
+    assert_eq!(done.state.progress.end.as_deref(), Some("finished"));
+    // Finished child frames have been dropped. Their exact records remain pinned.
+    let mut retired = json!(done.state);
+    retired["completed"][a]["script"]["record"]["output"]["credited"] = json!(11);
+    assert!(p
+        .plan
+        .decide(
+            &serde_json::from_value(retired).unwrap(),
+            2000,
+            Stimulus::Wake
+        )
+        .is_err());
+}
