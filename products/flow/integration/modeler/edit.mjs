@@ -8,7 +8,17 @@ import pkg from './package.json' with { type: 'json' };
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 
+// The native call-site tests keep the table beside the project, so that
+// the decision reader and both editors use exactly the same reviewed source.
+const rules = new URL('../../../../crates/registry-flow-core/tests/fixtures/rules/', import.meta.url);
+
+export function projectDir(project) {
+  return project === 'fees' ? new URL('calls/', rules) : new URL(`../../examples/${project}/`, import.meta.url);
+}
+
 const drawings = [
+  { project: 'fees', file: 'quote', process: 'quote', step: 'others' },
+  { project: 'fees', file: 'assess', process: 'assess', step: 'fee' },
   { project: 'renewal', file: 'service', process: 'renewal', step: 'review', label: 'Review licence renewal' },
   { project: 'renewal-findings', file: 'service', process: 'renewal_findings', step: 'decide', label: 'Decide licence renewal' },
   { project: 'waiting-room', file: 'accept', process: 'accept', step: 'assess', label: 'Review the filing' },
@@ -17,7 +27,8 @@ const drawings = [
 
 async function loadDrawing(spec) {
   const relative = `processes/${spec.file}.bpmn`;
-  const source = await readFile(path(`../../examples/${spec.project}/${relative}`), 'utf8');
+  const source = await readFile(new URL(relative, projectDir(spec.project)), 'utf8');
+  if (spec.project === 'fees') return { ...spec, relative, xml: source };
   const layout = await readFile(path(`./${spec.file === 'service' ? spec.project : spec.file}-di.xml`), 'utf8');
   // The checked examples contain no DI. Supply presentation only before
   // import. The checker compares this to the untouched source separately.
@@ -44,9 +55,10 @@ export async function edit() {
     const original = {
       process: await readFile(path('./quote.bpmn'), 'utf8'),
       decision: await readFile(path('../../examples/quote/decisions/fee_band.dmn'), 'utf8'),
+      levels: await readFile(new URL('levels.dmn', rules), 'utf8'),
     };
     const diagrams = await Promise.all(drawings.map(loadDrawing));
-    const result = await page.evaluate(async ({ process, decision, diagrams }) => {
+    const result = await page.evaluate(async ({ process, decision, levels, diagrams }) => {
       async function open(editor, xml) {
         const { warnings } = await editor.importXML(xml);
         if (warnings.length) throw Error(warnings.map(w => w.message).join('\n'));
@@ -134,11 +146,35 @@ export async function edit() {
       model.editCell(row.outputEntry[0], '"lower"');
       const changedRule = await save(dmn);
       await open(dmn, changedRule);
+
+      // Reopen the two-column table before changing the explanation only.
+      // Compare both cells again after the stock editor saves the edit.
+      await open(dmn, levels);
+      const fees = { xml: levels, saved: await save(dmn) };
+      await open(dmn, fees.saved);
+      fees.reopened = await save(dmn);
+      function ordinary() {
+        const table = dmn.getActiveViewer().get('sheet').getRoot().businessObject;
+        if (table.id !== 'levels' || table.output.map(c => c.name).join(',') !== 'band,reason') {
+          throw Error('The saved schedule changed the output columns');
+        }
+        return table.rule.find(r => r.id === 'ordinary').outputEntry;
+      }
+      const cells = ordinary();
+      if (cells[0].text !== '"higher"' || cells[1].text !== '"standard_rate"') {
+        throw Error('The stock editor changed the fee rule while saving');
+      }
+      dmn.getActiveViewer().get('modeling').editCell(cells[1], '"concession"');
+      fees.changed = await save(dmn);
+      await open(dmn, fees.changed);
+      if (ordinary()[0].text !== '"higher"' || ordinary()[1].text !== '"concession"') {
+        throw Error('The stock editor did not retain the single-column edit');
+      }
       dmn.destroy();
       return {
         saved: { process: savedProcess, decision: savedDecision },
         edited: { process: editedProcess, decision: editedDecision },
-        changedRule, projects, unknown, retained,
+        changedRule, projects, fees, unknown, retained,
       };
     }, { ...original, diagrams });
     assert.deepEqual(errors, []);
@@ -161,11 +197,12 @@ export async function edit() {
   }
 }
 
-export function summary({ chromium, saved, projects, retained }) {
+export function summary({ chromium, saved, projects, fees, retained }) {
   const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
   return {
     chromium, packages: pkg.devDependencies,
     savedBpmnDigest: hash(saved.process), savedDmnDigest: hash(saved.decision),
+    reopenedFeesDigest: hash(fees.reopened), changedFeesDigest: hash(fees.changed),
     reopenedDiagrams: projects.length, unsupportedExtensionDigest: hash(retained),
   };
 }
