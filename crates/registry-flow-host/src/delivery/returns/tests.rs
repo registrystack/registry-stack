@@ -216,3 +216,30 @@ fn stale_or_ambiguous_evidence_is_never_an_instruction() {
         assert!(send(&notice, &bad, json!([entry])).is_err(), "{field}");
     }
 }
+
+#[test]
+fn settlement_notice_requires_two_confirmed_fields_from_one_handle() {
+    let (mut config, mut op) = config();
+    config["data"] = json!({"revision":"revision"});
+    op["purpose"] = json!("review");
+    op["recipient"] = json!("resident");
+    op["settings"]["selector"] = json!("resident");
+    op["inputs"] = json!({"application":{"type":"reference","basis":"confirmed"},
+        "revision":{"type":"integer","basis":"confirmed","minimum":1,"maximum":9007199254740991_i64}});
+    op["origins"] = json!({"application":{"provider":"breg.stock","operation":"wait","group":"same","field":"proposalId"},
+        "revision":{"provider":"breg.stock","operation":"wait","group":"same","field":"revision"}});
+    let cfg = serde_json::from_value(config).unwrap();
+    let check = |op: Value| check_message(&cfg, &serde_json::from_value(op).unwrap());
+    check(op.clone()).unwrap();
+    for (path, value) in [
+        ("/origins/revision/group", json!("other")),
+        ("/origins/application/field", json!("id")),
+        ("/origins/revision/operation", json!("another")),
+        ("/settings/selector", json!("applicant")),
+        ("/recovery/maximumAttempts", json!(2)),
+    ] {
+        let mut other = op.clone();
+        *other.pointer_mut(path).unwrap() = value;
+        assert!(check(other).is_err());
+    }
+}
