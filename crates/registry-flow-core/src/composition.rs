@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod exclusive;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -212,6 +214,8 @@ pub struct Composition {
     // Computed with the bounds of each checked procedure, including imports.
     #[serde(skip)]
     pub(crate) operation_peaks: Index<Index<u64>>,
+    #[serde(skip)]
+    exclusive: Index<exclusive::Summary>,
     // Rebuilt from checked operations, including transitive calls. A
     // service cannot discharge these constraints with its own literals.
     #[serde(skip)]
@@ -961,6 +965,7 @@ impl Plan {
                 }
             }
             let (bounds, peaks) = self.bounds_for(&p).map_err(|d| d.at(&file))?;
+            let exclusive = self.exclusive_for(&p).map_err(|d| d.at(&file))?;
             let requirements = self.requirements_for(&p)?;
             let start_inputs = self.start_inputs(&p).map_err(|d| d.at(&file))?;
             let c = self.composition.as_mut().unwrap();
@@ -968,6 +973,7 @@ impl Plan {
             c.requirements.insert(key.clone(), requirements);
             c.bounds.insert(key.clone(), bounds);
             c.operation_peaks.insert(key.clone(), peaks);
+            c.exclusive.insert(key.clone(), exclusive);
             c.products.insert(key.clone(), products);
             c.returns.insert(key.clone(), outputs);
             self.processes.insert(key, p);
