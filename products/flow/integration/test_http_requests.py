@@ -80,16 +80,20 @@ class Fixtures(unittest.TestCase):
     def test_only_a_stale_reconcile_for_the_same_held_write_can_be_renewed(self):
         run = str(uuid.uuid4())
         admission = dict(run=run, statusLink="/v1/runs/" + run)
-        detail = dict(step="send", state="unknown", cutoff="2026-01-01T00:00:15Z")
-        blocked = dict(run=run, state="blocked", reason="unknown", revision=7, receipt=None, outcome=None,
-                       nextAction="operator-reconcile", checkExpectedAt=None,
+        detail = dict(step="send", state="unknown", cutoff="2026-01-01T00:00:15Z", nextAction="await-operator")
+        blocked = dict(run=run, state="blocked", reason="recovery-expired", revision=7, receipt=None, outcome=None,
+                       nextAction="operator-reconcile", checkExpectedAt="2026-01-02T00:00:00Z",
                        occurrences=dict(details={"opaque": detail}, byState={"unknown": 1}, byDisposition={}))
         conflict = (409, dict(code="flow.request.conflict"), {})
         accepted = (200, dict(run=run, reason="reconciling", receipt=None), {})
         denied = (403, {}, {})
+        lookup = dict(detail, nextAction="await-lookup")
+        polling = dict(blocked, revision=5, reason="unknown", checkExpectedAt=detail["cutoff"],
+                       occurrences=dict(blocked["occurrences"], details={"opaque": lookup}))
+        tick = dict(polling, revision=6, checkExpectedAt=None)
         current = dict(blocked, revision=8)
         host = SimpleNamespace(origin="unused", env=dict(RECONCILER="officer"), headers=dict(view="only"),
-                               status=Mock(side_effect=[blocked, current, current]))
+                               status=Mock(side_effect=[polling, tick, blocked, current, current]))
         replies = iter([denied, conflict, denied, accepted, accepted])
 
         def respond(*args, expected=(200,), **kwargs):
@@ -108,7 +112,9 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(calls[index].kwargs["expected"], (403,))
             self.assertEqual(calls[index + 1].kwargs["expected"], (200, 409))
         other = dict(current, occurrences=dict(current["occurrences"], details={"other": detail}))
-        for fresh in (blocked, other):
+        changed = dict(current, occurrences=dict(current["occurrences"],
+                                               details={"opaque": dict(detail, cutoff="2026-01-01T00:00:30Z")}))
+        for fresh in (blocked, other, changed):
             host.status = Mock(side_effect=[blocked, fresh])
             with patch.object(journey, "exchange", side_effect=[denied, conflict]) as send:
                 with self.assertRaises(AssertionError):

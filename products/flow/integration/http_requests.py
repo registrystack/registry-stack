@@ -308,31 +308,61 @@ def held(host, admission, *, lost=False, settled=False):
         assert status["occurrences"]["byDisposition"] == {}
         if lost:
             assert status["occurrences"]["byState"] == {"unknown": 1}
-        if settled and status["checkExpectedAt"]:
-            return None
+        if settled:
+            # A null appointment is transient during a tick. Once the write is
+            # held for the officer, the run still has its own deadline wake.
+            detail, = status["occurrences"]["details"].values()
+            if detail["nextAction"] != "await-operator" or not status["checkExpectedAt"]:
+                return None
         return status
 
     return wait_for(poll, 45)
 
 
+def officer_command(host, admission, *, close=False):
+    # A worker tick can advance the revision while the negative role probes run.
+    # Only a definitive stale rejection for the same held write permits a fresh command.
+    path = admission["statusLink"] + "/commands"
+    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
+    blocked = held(host, admission, lost=True, settled=True)
+    for _ in range(10):
+        command = unverified_command(blocked) if close else dict(
+            action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
+            expectedRevision=blocked["revision"])
+        exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
+        if close:
+            intake = {"Authorization": "Bearer " + host.env["INTAKE"]}
+            exchange(host.origin, path, intake, method="POST", body=command, expected=(403,))
+        code, result, _ = exchange(host.origin, path, headers, method="POST", body=command, expected=(200, 409))
+        if code == 200:
+            assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
+            return command, result
+        assert result["code"] == "flow.request.conflict"
+        fresh = held(host, admission, lost=True, settled=True)
+        assert fresh["revision"] > blocked["revision"]
+        # The next action can change when the cutoff passes. The reservation cannot.
+        assert held_write(fresh) == held_write(blocked)
+        print("Stale officer revision", blocked["revision"], "now", fresh["revision"], flush=True)
+        blocked = fresh
+    raise AssertionError("officer command never acquired the current revision")
+
+
 def reconcile(host, admission):
     # Rechecking a key cannot supply the owner's missing proof.
-    blocked = held(host, admission, lost=True, settled=True)
-    command = dict(action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
-                   expectedRevision=blocked["revision"])
-    path = admission["statusLink"] + "/commands"
-    exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
-    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
-    result = exchange(host.origin, path, headers, method="POST", body=command)[1]
+    _, result = officer_command(host, admission)
     assert result["run"] == admission["run"] and result["reason"] == "reconciling" and not result["receipt"]
-    assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
     return held(host, admission, lost=True, settled=True)
 
 
-def unverified_command(blocked):
+def held_write(blocked):
     (occurrence, detail), = blocked["occurrences"]["details"].items()
     assert blocked["state"] == "blocked" and occurrence and detail["step"] == "send"
     assert detail["state"] == "unknown" and "disposition" not in detail
+    return blocked["run"], occurrence, detail["cutoff"]
+
+
+def unverified_command(blocked):
+    _, occurrence, _ = held_write(blocked)
     # Synthetic officer record. Only its digest goes into the command.
     record = (f"Run {blocked['run']}\nOccurrence {occurrence}\n"
               "No authenticated dispatch receipt. Owner outcome unknown.\n").encode()
@@ -353,15 +383,8 @@ def remaining(ledger, blocked):
 
 def close_unverified(host, ledger, admission, blocked):
     wait_for(lambda: remaining(ledger, blocked) <= 0, 30)
-    command = unverified_command(held(host, admission, lost=True, settled=True))
-    path = admission["statusLink"] + "/commands"
-    for client in ("OPERATOR", "INTAKE"):
-        headers = {"Authorization": "Bearer " + host.env[client]}
-        exchange(host.origin, path, headers, method="POST", body=command, expected=(403,))
-    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
-    result = exchange(host.origin, path, headers, method="POST", body=command)[1]
+    command, result = officer_command(host, admission, close=True)
     assert result["run"] == admission["run"] and result["state"] != "completed" and "output" not in result
-    assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
     final = host.completed(admission, "closed-unverified", None, terminal="cancelled")
     assert host.output(final) == {}
     assert final["occurrences"]["byDisposition"] == {"unverified": 1}
@@ -411,6 +434,11 @@ def submit(args, root, stack, partner, first):
             assert host.status(admission)["receipt"] == receipt
         assert admit(host, "submit", "lost", lost) == pending
         blocked = reconcile(host, pending)
+        assert ledger.execute("""
+            SELECT r.check_expected_at=x.deadline AND e.next_check IS NULL AND e.leased_until IS NULL
+            FROM registry_flow.flow_runs r JOIN registry_flow.flow_execution x USING(run_id)
+            JOIN registry_flow.flow_effects e USING(run_id) WHERE r.run_id=%s
+        """, (pending["run"],)).fetchall() == [(True,)]
         assert effect(ledger, plan, pending, "submit", lost, 1) == before
         close_unverified(host, ledger, pending, blocked)
         after = effect(ledger, plan, pending, "submit", lost, 1)
