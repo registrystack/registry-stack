@@ -19,7 +19,7 @@ OFFLINE = {CORE, "registry-flowctl"}
 CLI_SUPPORT = {"registry-cli-reference", "registry-cli-report"}
 CLIENTS = {
     "registry-breg-client", "registry-casework-client", "registry-documents-client",
-    "registry-render-client", "registry-messaging-client",
+    "registry-render-client", "registry-messaging-client", "registry-evidence-client",
 }
 # Runtime-free support below a maintained client must not become a direct API.
 SUPPORT = {
@@ -27,6 +27,7 @@ SUPPORT = {
     "registry-review-client": "registry-casework-client",
     "registry-documents-core": "registry-documents-client",
     "registry-messaging-core": "registry-messaging-client",
+    "registry-evidence-verifier": "registry-evidence-client",
 }
 # Also inspect external packages. A library hidden behind a feature or an
 # intermediate package is still linked into an offline build.
@@ -87,6 +88,9 @@ def violations(metadata: dict) -> list[str]:
             if dep.startswith("registry-platform-") or dep in CLI_SUPPORT or dep == CORE:
                 continue
             if name not in OFFLINE:
+                if dep == "registry-evidence-client" and name != "registry-flow-host":
+                    failures.append(f"{name} reaches unsupported dependency {dep}")
+                    continue
                 if dep in CLIENTS or dep in {"registry-record", "registry-review-protocol"}:
                     continue
                 if dep in SUPPORT and target not in closure(key, every, linked, support_paths[dep]):
