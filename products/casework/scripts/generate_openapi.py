@@ -394,6 +394,10 @@ def document(contract: dict, wire: dict) -> dict:
                 "description":"Present for a grouped decision or one of its answer policies when the owner has a membership reader for that decision.",
                 "schema":{"const":"registry.review.group.v1"},
             }
+            responses["200"]["headers"]["Registry-Review-Return"] = {
+                "description":"Present when the policy enables formal returns and its filing reader matches the configured procedure and step.",
+                "schema":{"const":"registry.review.return.v1"},
+            }
             responses["200"]["headers"]["Registry-Review-Work"] = {
                 "description":"Present for a policy that accepts independent initial work with a pinned policy, an opaque work ID and an optional elapsed deadline.",
                 "schema":{"const":"registry.review.work.v1"},

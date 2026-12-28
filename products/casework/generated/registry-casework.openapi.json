@@ -576,6 +576,49 @@
         "pattern": "^sha256:[0-9a-f]{64}$",
         "type": "string"
       },
+      "CorrectionInput": {
+        "enum": [
+          "field",
+          "file"
+        ],
+        "type": "string"
+      },
+      "CorrectionRecipient": {
+        "enum": [
+          "initiator"
+        ],
+        "type": "string"
+      },
+      "CorrectionRule": {
+        "additionalProperties": false,
+        "properties": {
+          "example": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisplayText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "input": {
+            "$ref": "#/components/schemas/ExternalId"
+          },
+          "instruction": {
+            "$ref": "#/components/schemas/DisplayText"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CorrectionInput"
+          }
+        },
+        "required": [
+          "input",
+          "kind",
+          "instruction"
+        ],
+        "type": "object"
+      },
       "Decision": {
         "additionalProperties": false,
         "properties": {
@@ -1225,6 +1268,45 @@
         ],
         "type": "object"
       },
+      "FormalReturnPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "codes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CorrectionRule"
+            },
+            "maxProperties": 16,
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "type": "object"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReturnLimit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/CorrectionRecipient"
+          },
+          "replacementField": {
+            "$ref": "#/components/schemas/ExternalId",
+            "description": "Record-owned previous revision, null on the initial filing."
+          }
+        },
+        "required": [
+          "recipient",
+          "replacementField",
+          "codes"
+        ],
+        "type": "object"
+      },
       "HealthStatus": {
         "description": "Probe answer. Members beside status may be added.",
         "properties": {
@@ -1732,6 +1814,40 @@
         ],
         "type": "object"
       },
+      "InputReviewAnswerProof": {
+        "additionalProperties": false,
+        "properties": {
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "resultId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "round": {
+            "format": "uint32",
+            "maximum": 1,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "submissionDigest": {
+            "$ref": "#/components/schemas/InputContentDigest"
+          },
+          "workId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workId",
+          "round",
+          "requestId",
+          "resultId",
+          "submissionDigest"
+        ],
+        "type": "object"
+      },
       "InputReviewAskWant": {
         "description": "What a reviewer's ask requests from the subject's owner.",
         "oneOf": [
@@ -1781,6 +1897,28 @@
           }
         ]
       },
+      "InputReviewBoundAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputReviewMember"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proof": {
+            "$ref": "#/components/schemas/InputReviewAnswerProof"
+          }
+        },
+        "required": [
+          "proof"
+        ],
+        "type": "object"
+      },
       "InputReviewContext": {
         "oneOf": [
           {
@@ -1823,12 +1961,93 @@
           }
         ]
       },
+      "InputReviewGroupWork": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/InputReviewMember"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "previous": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/InputReviewAnswerProof"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": {
+                "type": "string"
+              },
+              "type": {
+                "const": "answer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "role"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "answers": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/InputReviewRoleAnswers"
+                },
+                "type": "object"
+              },
+              "type": {
+                "const": "decision",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "answers"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "InputReviewHistoryAudience": {
         "enum": [
           "reviewers",
           "requester"
         ],
         "type": "string"
+      },
+      "InputReviewMember": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "version": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "version"
+        ],
+        "type": "object"
       },
       "InputReviewRequestAccepted": {
         "additionalProperties": false,
@@ -1892,6 +2111,28 @@
           "digest",
           "mediaType",
           "byteSize"
+        ],
+        "type": "object"
+      },
+      "InputReviewRoleAnswers": {
+        "additionalProperties": false,
+        "description": "A single finding has no relationship. For an each role, entries in\ncanonical member order carry the independently checked membership\nsnapshot and the exact final answer for each item together.",
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/InputReviewBoundAnswer"
+            },
+            "type": "array"
+          },
+          "relationship": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "entries"
         ],
         "type": "object"
       },
@@ -2020,6 +2261,17 @@
         "properties": {
           "corrections": {
             "type": "boolean"
+          },
+          "formalReturn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormalReturnPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Omit for legacy independent work and ordinary office exchanges."
           },
           "procedure": {
             "$ref": "#/components/schemas/LocalId"
@@ -3923,6 +4175,25 @@
         ],
         "type": "object"
       },
+      "ReturnLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "escalationQueue": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "maximumReturns": {
+            "format": "uint32",
+            "maximum": 64,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "maximumReturns",
+          "escalationQueue"
+        ],
+        "type": "object"
+      },
       "ReviewAcceptance": {
         "additionalProperties": false,
         "description": "Admission metadata for either submission route. The recovery deadline\nbelongs to the creation receipt. Terminal retention starts at settlement.",
@@ -4150,6 +4421,89 @@
           "requestId",
           "resultId",
           "submissionDigest"
+        ],
+        "type": "object"
+      },
+      "ReviewAnswerRole": {
+        "additionalProperties": false,
+        "properties": {
+          "cardinality": {
+            "$ref": "#/components/schemas/ReviewCardinality"
+          },
+          "maximumItems": {
+            "format": "uint32",
+            "maximum": 64,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "policy": {
+            "$ref": "#/components/schemas/ReviewPolicyIdentity"
+          },
+          "procedure": {
+            "$ref": "#/components/schemas/LocalId"
+          },
+          "question": {
+            "additionalProperties": false,
+            "description": "Answer question fields that must match the decision display.",
+            "patternProperties": {
+              "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+                "$ref": "#/components/schemas/ExternalId"
+              }
+            },
+            "type": "object"
+          },
+          "relationship": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "additionalProperties": false,
+            "description": "Required answer result fields disclosed in this role's findings.",
+            "patternProperties": {
+              "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+                "$ref": "#/components/schemas/ExternalId"
+              }
+            },
+            "type": "object"
+          },
+          "revisit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewRevisit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step": {
+            "$ref": "#/components/schemas/LocalId"
+          }
+        },
+        "required": [
+          "policy",
+          "procedure",
+          "step",
+          "cardinality",
+          "outcomes"
         ],
         "type": "object"
       },
@@ -4408,6 +4762,13 @@
             "type": "object"
           }
         ]
+      },
+      "ReviewCardinality": {
+        "enum": [
+          "one",
+          "each"
+        ],
+        "type": "string"
       },
       "ReviewCaseloadApplyRequest": {
         "additionalProperties": false,
@@ -5192,6 +5553,33 @@
         ],
         "type": "string"
       },
+      "ReviewFinding": {
+        "additionalProperties": false,
+        "description": "A signer can see the reviewed outcome and selected result values. The\nunderlying work, producer receipts and private reasons are never disclosed.",
+        "properties": {
+          "item": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewMember"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "result": {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "type": "object"
+      },
       "ReviewFollowUp": {
         "additionalProperties": false,
         "properties": {
@@ -5264,6 +5652,25 @@
         ],
         "type": "object"
       },
+      "ReviewGroupSnapshot": {
+        "additionalProperties": false,
+        "description": "Only the display belongs in ordinary task views. Commit the entire\nsnapshot through work_submission_digest, including the filing binding\non the enclosing request.",
+        "properties": {
+          "decisionPolicy": {
+            "$ref": "#/components/schemas/InputPolicyBinding"
+          },
+          "display": true,
+          "work": {
+            "$ref": "#/components/schemas/InputReviewGroupWork"
+          }
+        },
+        "required": [
+          "display",
+          "decisionPolicy",
+          "work"
+        ],
+        "type": "object"
+      },
       "ReviewHistoryEntry": {
         "additionalProperties": false,
         "properties": {
@@ -5327,6 +5734,26 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "ReviewMember": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "version": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "version"
         ],
         "type": "object"
       },
@@ -5411,6 +5838,18 @@
       "ReviewPolicy": {
         "additionalProperties": false,
         "properties": {
+          "answerRoles": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReviewAnswerRole"
+            },
+            "description": "Independently checked singleton or complete relationship findings.",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "type": "object"
+          },
           "clocks": {
             "items": {
               "type": "string"
@@ -5512,6 +5951,18 @@
       "ReviewPolicyClosure": {
         "additionalProperties": false,
         "properties": {
+          "answerRoles": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReviewAnswerRole"
+            },
+            "description": "Independently checked singleton or complete relationship findings.",
+            "maxProperties": 16,
+            "minProperties": 1,
+            "propertyNames": {
+              "$ref": "#/components/schemas/LocalId"
+            },
+            "type": "object"
+          },
           "clocks": {
             "items": {
               "type": "string"
@@ -5632,6 +6083,11 @@
           {
             "const": "registry-casework-review-policy/v5",
             "description": "Opt-in follow-ups and exact material correction succession.",
+            "type": "string"
+          },
+          {
+            "const": "registry-casework-review-policy/v6",
+            "description": "Group decisions over owner-verified answer sets.",
             "type": "string"
           }
         ]
@@ -6137,6 +6593,26 @@
         "required": [
           "terminalRetentionDays",
           "accountabilityRetentionDays"
+        ],
+        "type": "object"
+      },
+      "ReviewRevisit": {
+        "additionalProperties": false,
+        "properties": {
+          "maximumPasses": {
+            "description": "Includes the first answer. A producer never selects the pass number.",
+            "format": "uint32",
+            "maximum": 64,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/LocalId"
+          }
+        },
+        "required": [
+          "outcome",
+          "maximumPasses"
         ],
         "type": "object"
       },
@@ -6699,6 +7175,16 @@
           "context": {
             "$ref": "#/components/schemas/ReviewTaskContextData"
           },
+          "findings": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ReviewFinding"
+              },
+              "type": "array"
+            },
+            "description": "Owner-checked findings by role, only for the current decision holder.",
+            "type": "object"
+          },
           "messages": {
             "anyOf": [
               {
@@ -6998,7 +7484,7 @@
       },
       "ReviewWorkSubmission": {
         "additionalProperties": false,
-        "description": "Supply a fresh opaque ID for each independent piece of work, retaining\nthe real subject and the original procedure, step and first round.",
+        "description": "Supply a fresh opaque ID for each independent piece of work. Only an\nexplicitly supported formal return permits another round of the same ID.",
         "properties": {
           "expiresAfterSeconds": {
             "format": "uint32",
@@ -17386,6 +17872,18 @@
                   "const": "registry.review.expiry.v1"
                 }
               },
+              "Registry-Review-Group": {
+                "description": "Present for a grouped decision or one of its answer policies when the owner has a membership reader for that decision.",
+                "schema": {
+                  "const": "registry.review.group.v1"
+                }
+              },
+              "Registry-Review-Return": {
+                "description": "Present when the policy enables formal returns and its filing reader matches the configured procedure and step.",
+                "schema": {
+                  "const": "registry.review.return.v1"
+                }
+              },
               "Registry-Review-Work": {
                 "description": "Present for a policy that accepts independent initial work with a pinned policy, an opaque work ID and an optional elapsed deadline.",
                 "schema": {
@@ -24983,7 +25481,7 @@
     },
     "/v1/review-submissions/work": {
       "post": {
-        "description": "Use a fresh non-nil UUID and the actual filing subject. Pin the policy and supply the procedure, step and round 1 without a comparison, correction or answer proofs. The submission digest binds the complete envelope. Keep the original creation key for recovery.",
+        "description": "Use a fresh non-nil UUID and the actual filing subject. Pin the policy and supply the procedure, step and round 1 without a comparison or correction. For a grouped policy, submit a ReviewGroupSnapshot in request.context.snapshot. An authorized revisit supplies the exact previous answer and uses a fresh work ID. The submission digest binds the complete envelope. Keep the original creation key for recovery.",
         "operationId": "createOrRecoverReviewWork",
         "parameters": [
           {
