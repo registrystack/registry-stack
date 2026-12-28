@@ -56,6 +56,8 @@ impl Work {
                     self.rows += rows;
                     self.descendants(field, &step.id)?;
                     match local {
+                        // The pinned Rhai engine enforces its own evaluation budget.
+                        Local::Script(_) => {}
                         Local::Prepare(ops) => {
                             for (name, op) in ops {
                                 if matches!(op.selection(), Some((_, Some(_)))) {

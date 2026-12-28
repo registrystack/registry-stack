@@ -194,6 +194,7 @@ pub(crate) fn resolve(
         }
         let mut open = vec![selected.to_owned()];
         let mut included = BTreeSet::new();
+        let mut scripts = BTreeSet::new();
         let rename = |id: &str| {
             if id == selected {
                 alias.clone()
@@ -220,6 +221,23 @@ pub(crate) fn resolve(
                 if s.kind == Kind::Call {
                     open.push(s.reference.clone());
                     s.reference = rename(&s.reference);
+                } else if let Some(crate::local::Local::Script(id)) = &mut s.local {
+                    let name = format!("{alias}__{id}");
+                    if scripts.insert(id.clone()) {
+                        let target = plan.composition.as_mut().unwrap();
+                        if LocalId::new(&name).is_err() || target.scripts.contains_key(&name) {
+                            return Err(fail());
+                        }
+                        let mut script = c.scripts[id.as_str()].clone();
+                        script.file = format!("{file}#{}", script.file);
+                        let compiled = c.compiled_scripts[id.as_str()].imported(&script.file);
+                        target.scripts.insert(name.clone(), script);
+                        target
+                            .script_pins
+                            .insert(name.clone(), c.script_pins[id.as_str()].clone());
+                        target.compiled_scripts.insert(name.clone(), compiled);
+                    }
+                    *id = name;
                 } else if s.kind == Kind::Decide || s.kind == Kind::Local && !s.reference.is_empty()
                 {
                     let mut d = from.decisions[&s.reference].clone();

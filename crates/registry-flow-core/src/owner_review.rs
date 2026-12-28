@@ -618,6 +618,10 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
                 };
                 let operation = match s.local.as_ref().expect("checked calculation") {
                     Local::Prepare(ops) => list(ops.iter().map(describe)),
+                    Local::Script(name) => format!(
+                        "calculate {} using the packaged script {name}",
+                        list(s.local_outputs.keys())
+                    ),
                     Local::Each {
                         maximum_items,
                         calculations,

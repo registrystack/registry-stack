@@ -107,6 +107,8 @@ enum Control {
     OwnerExpiry,
     Prepare,
     EachLocal,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    LocalScript,
     Parallel,
     Items,
     Repeat,
@@ -132,6 +134,7 @@ impl Control {
             Kind::Local => match step.local.as_ref()? {
                 crate::local::Local::Prepare(_) => Some(Self::Prepare),
                 crate::local::Local::Each { .. } => Some(Self::EachLocal),
+                crate::local::Local::Script(_) => Some(Self::LocalScript),
             },
             Kind::Callable
             | Kind::Request

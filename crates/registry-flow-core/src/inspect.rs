@@ -103,6 +103,15 @@ impl Project {
                 "events":c.events.keys().collect::<Vec<_>>(),"requests":c.requests.keys().collect::<Vec<_>>()
             }));
         }
+        if let Some(c) = &self.plan.composition {
+            for (name, script) in &c.scripts {
+                objects.insert(format!("script/{name}"),json!({
+                    "type":"script","file":script.file,"runtime":script.runtime,"entry":script.entry,
+                    "capabilities":["local-script"],"inputs":script.inputs,"outputs":script.outputs,
+                    "pins":c.script_pins[name],
+                }));
+            }
+        }
         for (name, d) in &self.plan.decisions {
             objects.insert(
                 format!("decision/{name}"),
@@ -175,6 +184,13 @@ impl Project {
                     item["local"] = json!(local);
                     item["capabilities"] = match local {
                         crate::local::Local::Prepare(_) => json!(["prepare"]),
+                        crate::local::Local::Script(name) => {
+                            dependencies.insert(format!("script/{name}"));
+                            item["reference"] = json!(name);
+                            item["inputTypes"] =
+                                json!(self.plan.composition.as_ref().unwrap().scripts[name].inputs);
+                            json!(["local-script"])
+                        }
                         crate::local::Local::Each { .. }
                             if step.decision_dependency().is_some() =>
                         {

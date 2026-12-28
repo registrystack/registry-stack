@@ -145,6 +145,10 @@ impl Plan {
                             calculations
                         }
                         Local::Prepare(ops) => ops,
+                        Local::Script(_) => {
+                            r.features.insert("local-script".into());
+                            continue;
+                        }
                     };
                     for op in ops.values() {
                         let name = match op {
