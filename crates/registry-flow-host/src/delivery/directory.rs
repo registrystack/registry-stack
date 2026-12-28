@@ -86,14 +86,15 @@ impl Directory {
     fn read(&self, resolver: &SecretResolver) -> Result<Value> {
         let raw = resolver
             .resolve_binary_reference(&self.entries_ref)
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(crate::unavailable_reference)?;
         let bytes = raw.expose_secret();
         if bytes.len() > 1_048_576
             || registry_platform_config::sha256_uri(bytes) != self.entries_digest.as_str()
         {
             return Err(Error::Denied);
         }
-        registry_platform_canonical_json::parse_json_strict(bytes).map_err(|_| Error::Invalid)
+        registry_platform_canonical_json::parse_json_strict(bytes)
+            .map_err(|_may_quote_directory_entry| Error::Invalid)
     }
 
     pub(super) fn check(

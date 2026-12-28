@@ -25,7 +25,7 @@ impl Office {
             CaseworkClientConfig::new(connection.endpoint.clone(), ctx.peer)
                 .with_maximum_mutation_retries(0),
         )
-        .map_err(|_| Error::Incompatible)?;
+        .map_err(|_invalid_casework_connection| Error::Incompatible)?;
         Ok(Self {
             connection,
             client,
@@ -41,7 +41,7 @@ impl Office {
     ) -> Result<(ContentRef, uuid::Uuid, ReviewResultFile)> {
         let accepted: ReviewAcceptance =
             serde_json::from_value(entry["acceptance"]["binding"]["receipt"].clone())?;
-        accepted.check().map_err(|_| Error::Invalid)?;
+        accepted.check().map_err(crate::invalid_review)?;
         let result: ReviewResult = serde_json::from_value(entry["evidence"]["result"].clone())?;
         let id = &accepted.accepted;
         // The human owner checks the original policy, approval form and

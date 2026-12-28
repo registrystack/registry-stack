@@ -35,7 +35,7 @@ impl PermitOwner {
             .map_or(&self.config.office_token, |pin| &pin.token)
             .bearer_token()
             .await
-            .map_err(|_| Error::Denied)
+            .map_err(|_no_authorizing_token| Error::Denied)
     }
 
     fn auth<'a>(&'a self, token: &'a BearerToken) -> CaseworkAuth<'a> {
@@ -126,7 +126,7 @@ impl PermitOwner {
             work: None,
             result_constraints: None,
         };
-        request.check().map_err(|_| Error::Invalid)?;
+        request.check().map_err(crate::invalid_review)?;
         Ok(request)
     }
 

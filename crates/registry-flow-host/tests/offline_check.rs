@@ -15,11 +15,11 @@ fn check(file: &Path, code: i32) -> serde_json::Value {
 }
 
 fn check_source(source: &str, code: i32) -> serde_json::Value {
-    let root = std::env::temp_dir().canonicalize().unwrap();
-    let file = root.join(format!("installation-{}.yaml", uuid::Uuid::new_v4()));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().canonicalize().unwrap().join("installation.yaml");
     std::fs::write(&file, source).unwrap();
     let report = check(&file, code);
-    std::fs::remove_file(file).unwrap();
+    dir.close().unwrap();
     report
 }
 

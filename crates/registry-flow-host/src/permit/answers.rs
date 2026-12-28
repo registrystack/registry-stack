@@ -275,7 +275,7 @@ impl PermitOwner {
             work,
             result_constraints: None,
         };
-        request.check().map_err(|_| Error::Invalid)?;
+        request.check().map_err(crate::invalid_review)?;
         Ok(request)
     }
 }

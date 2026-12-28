@@ -86,7 +86,7 @@ impl Flow {
                 &format!("{}/{}", active.institution, active.project),
                 value,
             )
-            .map_err(|_| Error::Invalid)
+            .map_err(|_invalid_pseudonym_input| Error::Invalid)
     }
 
     pub(crate) async fn before(&self, action: &str, actor: &str) -> Result<()> {
@@ -97,7 +97,7 @@ impl Flow {
                 json!({"action":action,"principal":actor}),
             ))
             .await
-            .map_err(|_| Error::Unavailable)
+            .map_err(Error::audit_unavailable)
     }
 
     /// The post-commit exporter can be replayed independently of product I/O.
@@ -117,7 +117,7 @@ impl Flow {
             self.journal.append(AuditEntry::response(SCHEMA,id.to_string(),json!({
                 "action":row.get::<_,String>("action"), "actor":row.get::<_,String>("actor_key"),
                 "run":self.pseudonym("run",&run.to_string())?, "detail":row.get::<_,Value>("detail")
-            }))).await.map_err(|_|Error::Unavailable)?;
+            }))).await.map_err(Error::audit_unavailable)?;
             client
                 .execute(
                     "UPDATE flow_audit_intents SET exported_at=clock_timestamp()

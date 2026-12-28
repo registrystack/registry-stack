@@ -53,6 +53,15 @@ pub struct InstalledPlan {
     event_sources: BTreeMap<String, String>,
 }
 
+// Offline diagnostics can contain project paths and example witnesses.
+fn incompatible_project(_private_diagnostics: Vec<core::Diagnostic>) -> Error {
+    Error::Incompatible
+}
+
+fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
+    Error::Invalid
+}
+
 fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
     use core::Activity::*;
     let kind = match op.activity {
@@ -90,7 +99,7 @@ impl InstalledPlan {
         approved_digest: &str,
         deployment: Deployment,
     ) -> Result<Self> {
-        let project = core::verify(directory, approved_digest).map_err(|_| Error::Incompatible)?;
+        let project = core::verify(directory, approved_digest).map_err(incompatible_project)?;
         Self::assemble(project, approved_digest, deployment)
     }
 
@@ -114,15 +123,15 @@ impl InstalledPlan {
     /// Rebuild from the exact byte inventory before reserving responsibility.
     /// A freshly computed binding hash alone cannot attest to a changed plan.
     pub(crate) fn restore(package: &Package) -> Result<Self> {
-        let archive: Artifact =
-            serde_json::from_slice(&package.bytes).map_err(|_| Error::Incompatible)?;
+        let archive: Artifact = serde_json::from_slice(&package.bytes)
+            .map_err(|_may_quote_package_bytes| Error::Incompatible)?;
         let files = archive
             .sources
             .into_iter()
             .map(|(name, source)| (name, source.into_bytes()))
             .collect();
-        let project = core::load_sources(files).map_err(|_| Error::Incompatible)?;
-        if project.digest().map_err(|_| Error::Incompatible)? != package.package_digest
+        let project = core::load_sources(files).map_err(incompatible_project)?;
+        if project.digest().map_err(incompatible_project)? != package.package_digest
             || !project.test().diagnostics.is_empty()
         {
             return Err(Error::Incompatible);
@@ -141,7 +150,7 @@ impl InstalledPlan {
     ) -> Result<Self> {
         let plan = &project.plan;
         plan.check_installation(&deployment.roles, &deployment.providers)
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_private_installation_diagnostic| Error::Denied)?;
         if deployment.institution.is_empty()
             || deployment.policy_revision.is_empty()
             || deployment.providers.len() != plan.provider_digests.len()
@@ -230,10 +239,15 @@ impl InstalledPlan {
         let sources = project
             .sources()
             .iter()
-            .map(|(k, v)| Ok((k, std::str::from_utf8(v).map_err(|_| Error::Invalid)?)))
+            .map(|(k, v)| {
+                Ok((
+                    k,
+                    std::str::from_utf8(v).map_err(|_source_not_utf8| Error::Invalid)?,
+                ))
+            })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let bytes = canonicalize_json(&json!({"deployment":deployment,"sources":sources}))
-            .map_err(|_| Error::Invalid)?;
+            .map_err(Error::invalid_canonical_input)?;
         Ok(Self {
             exclusive,
             package: Package {
@@ -346,7 +360,7 @@ impl Plan for InstalledPlan {
         self.authorize(trigger, role)?;
         self.checked
             .advance(trigger, input, &BTreeMap::new())
-            .map_err(|_| Error::Invalid)?;
+            .map_err(invalid_projection)?;
         Ok(())
     }
 
@@ -359,13 +373,13 @@ impl Plan for InstalledPlan {
         let progress = self
             .checked
             .advance(trigger, input, replies)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(invalid_projection)?;
         match (progress.next, progress.end) {
             (Some(c), None) => {
                 let call = self
                     .checked
                     .invocation(trigger, &c)
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(invalid_projection)?;
                 let mut protected = json!({});
                 if self.checked.capability_version.is_some() {
                     let step = &self.checked.processes[trigger].steps[&c.step];
@@ -410,7 +424,7 @@ impl Plan for InstalledPlan {
                         .deadline_seconds
                         .map(i64::try_from)
                         .transpose()
-                        .map_err(|_| Error::Invalid)?,
+                        .map_err(|_deadline_overflow| Error::Invalid)?,
                 }))
             }
             (None, Some(outcome)) => Ok(Advance::End {

@@ -4,6 +4,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as BASE64, Engine};
 use registry_flow::{Admission, Status};
 use registry_platform_crypto::{generate_private_jwk, sign, GeneratedKeyAlgorithm, PrivateJwk};
+use registry_platform_testing::ReservedPort;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
@@ -81,17 +82,14 @@ async fn run_quote(versioned: bool) {
     let service = dir.path().join("service.yaml");
     std::fs::write(&service, "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  counter-intake:\n    actorKind: service\n    accessProfiles: {flow: [intake]}\n").unwrap();
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let port = ReservedPort::new();
     let path = dir.path().join("runtime.yaml");
     let mut config = json!({
         "apiVersion":"id.registrystack.org/formats/flow/runtime/v1alpha1","kind":"FlowRuntimeConfig",
         "secretProviders":{"environment":{}},
         "database":{"runtimeUrlRef":"secret:env/DATABASE","migrationUrlRef":"secret:env/DATABASE","transport":"loopback-plaintext"},
         "databaseId":"quote-demo","institution":"town","package":{"root":pkg,"expectedDigest":digest},
-        "service":service, "listener":{"bind":address.to_string(),"tlsTermination":"development-loopback"},
+        "service":service, "listener":{"bind":port.address().to_string(),"tlsTermination":"development-loopback"},
         "authentication":{"issuer":"https://issuer.example/flow","audience":"registry-flow","jwksSource":{"type":"static","documentRef":"secret:env/JWKS"}},
         "clients":{"counter":{"role":"counter-intake","scopes":{"start":"start","read":"read-own","result":"read-result","operator":"read-all"}}},
         "audit":{"hashKeyRef":"secret:env/AUDIT_KEY"},"auditFile":dir.path().join("audit.jsonl"),
@@ -151,12 +149,12 @@ async fn run_quote(versioned: bool) {
         "--operator",
         "clerk",
     ]);
-    let client = Client::builder()
+    let client = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    let root = format!("http://{address}");
+    let root = port.origin();
     let capability = format!("{root}/v1/capabilities");
     let service = start(command(), &capability, &client).await;
     let request = |scope: &str, input: Value| {

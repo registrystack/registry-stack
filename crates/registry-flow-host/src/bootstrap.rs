@@ -47,9 +47,10 @@ impl TokenProvider for Credential {
         let secret = self
             .resolver
             .resolve_reference(&self.reference)
-            .map_err(|_| TokenError::Unavailable)?;
+            .map_err(|_no_resolved_credential| TokenError::Unavailable)?;
         BearerToken::new(
-            std::str::from_utf8(secret.expose_secret()).map_err(|_| TokenError::Unavailable)?,
+            std::str::from_utf8(secret.expose_secret())
+                .map_err(|_non_utf8_credential| TokenError::Unavailable)?,
         )
     }
 }
@@ -57,8 +58,8 @@ impl TokenProvider for Credential {
 fn key(resolver: &SecretResolver, reference: &SecretReference) -> Result<DeliveryKey> {
     let value = resolver
         .resolve_binary_reference(reference)
-        .map_err(|_| Error::Unavailable)?;
-    DeliveryKey::new(value.expose_secret()).map_err(|_| Error::Invalid)
+        .map_err(crate::unavailable_reference)?;
+    DeliveryKey::new(value.expose_secret()).map_err(|_private_key_details| Error::Invalid)
 }
 
 impl Hook {
@@ -70,7 +71,7 @@ impl Hook {
                 .map(|r| key(resolver, r))
                 .transpose()?,
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_private_rotation_details| Error::Invalid)?;
         if self.predecessor_field.is_some() && (!versioned || self.action_id.is_some()) {
             return Err(Error::Incompatible);
         }
@@ -140,14 +141,16 @@ impl Site {
         let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
             .require_trusted_ownership()
             .load::<Installation>(path)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_private_installation_diagnostics| Error::Invalid)?;
         let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let providers = &loaded.config.secret_providers;
-        providers.check().map_err(|_| Error::Invalid)?;
+        providers
+            .check()
+            .map_err(|_invalid_secret_providers| Error::Invalid)?;
         let resolver = Arc::new(
             providers
                 .resolver(Some(witness))
-                .map_err(|_| Error::Invalid)?,
+                .map_err(|_invalid_secret_root| Error::Invalid)?,
         );
         Ok(Self {
             path: path.to_owned(),
@@ -166,7 +169,7 @@ impl Site {
             let raw = self
                 .resolver
                 .resolve_public_document_reference(&provider.contract_ref)
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(crate::unavailable_reference)?;
             let export = decode_export(
                 raw.expose_secret(),
                 provider.provider.as_str(),
@@ -186,7 +189,7 @@ impl Site {
                 self.config
                     .secret_providers
                     .check_reference("tokenRef", grant.token_ref.as_str())
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_invalid_token_reference| Error::Invalid)?;
                 let binding = provider.binding(name.as_str(), &export)?;
                 bindings.insert(format!("{alias}.{name}"), binding);
             }
@@ -209,7 +212,7 @@ impl Site {
     fn provider(&self, alias: &str) -> Result<&Provider> {
         self.config
             .providers
-            .get(&LocalId::new(alias).map_err(|_| Error::Invalid)?)
+            .get(&LocalId::new(alias).map_err(|_invalid_provider_id| Error::Invalid)?)
             .ok_or(Error::Incompatible)
     }
 
@@ -217,7 +220,7 @@ impl Site {
         let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
         self.provider(alias)?
             .operations
-            .get(&LocalId::new(name).map_err(|_| Error::Invalid)?)
+            .get(&LocalId::new(name).map_err(|_invalid_operation_id| Error::Invalid)?)
             .ok_or(Error::Denied)
     }
 
@@ -272,7 +275,10 @@ impl Site {
                     NotificationInstallation {
                         endpoint: self.endpoint(alias)?,
                         destination: binding.destination.clone(),
-                        version: contract.version.parse().map_err(|_| Error::Invalid)?,
+                        version: contract
+                            .version
+                            .parse()
+                            .map_err(|_invalid_contract_version| Error::Invalid)?,
                         business_uniqueness: binding.business_uniqueness,
                         token: self.token(operation)?,
                     },
@@ -465,7 +471,7 @@ impl Site {
         let bytes = self
             .resolver
             .resolve_public_document_reference(&provider.contract_ref)
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(crate::unavailable_reference)?;
         if cfg::sha256_uri(bytes.expose_secret()) != provider.expected_digest.as_str() {
             return Err(Error::Denied);
         }
@@ -531,7 +537,7 @@ impl Owner for Dispatch {
     async fn permits(&self, request: &Invocation) -> bool {
         match self.owner(request) {
             Ok((owner, selected)) => owner.permits(&selected).await,
-            Err(_) => false,
+            Err(_no_verified_owner) => false,
         }
     }
 
@@ -549,7 +555,7 @@ impl Owner for Dispatch {
         match self.owner(request) {
             Ok((owner, selected)) => owner.observe(&selected, mode, accepted).await,
             Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Denied,
+            Err(_no_authorized_route) => Observation::Denied,
         }
     }
 }
@@ -557,9 +563,11 @@ impl Owner for Dispatch {
 /// Export authoring choices before a process exists. Never serialize the
 /// installation itself or open a connection to an owner on the editor's behalf.
 pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> Result<Value> {
-    let posture = declared(posture).map_err(|_| Error::Invalid)?;
-    cfg::require_trusted_runtime_path(service, posture.posture).map_err(|_| Error::Invalid)?;
-    let roles = cfg::service_roles::read_service_roles(service).map_err(|_| Error::Invalid)?;
+    let posture = declared(posture).map_err(|_invalid_posture| Error::Invalid)?;
+    cfg::require_trusted_runtime_path(service, posture.posture)
+        .map_err(|_untrusted_service_path| Error::Invalid)?;
+    let roles = cfg::service_roles::read_service_roles(service)
+        .map_err(|_private_role_diagnostics| Error::Invalid)?;
     let site = Site::load(installation, posture)?;
     for (alias, provider) in &site.config.providers {
         if provider.endpoint.is_some() {
@@ -569,7 +577,7 @@ pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> 
             site.config
                 .secret_providers
                 .check_reference("tokenRef", grant.token_ref.as_str())
-                .map_err(|_| Error::Invalid)?;
+                .map_err(|_invalid_token_reference| Error::Invalid)?;
         }
     }
     for hook in site.config.hooks.values() {
@@ -580,19 +588,19 @@ pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> 
             site.config
                 .secret_providers
                 .check_reference("hmacSha256KeyRef", reference.as_str())
-                .map_err(|_| Error::Invalid)?;
+                .map_err(|_invalid_key_reference| Error::Invalid)?;
         }
     }
     site.config.catalogue(&roles, |provider| {
         site.resolver
             .resolve_public_document_reference(&provider.contract_ref)
             .map(|v| v.expose_secret().to_vec())
-            .map_err(|_| Error::Unavailable)
+            .map_err(crate::unavailable_reference)
     })
 }
 
 pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
-    let posture = declared(cli.posture.as_deref()).map_err(|_| Error::Invalid)?;
+    let posture = declared(cli.posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
         site: Site::load(installation, posture)?,
         by_revision: OnceLock::new(),
@@ -665,7 +673,7 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
     dispatch
         .by_revision
         .set(owners)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_already_installed| Error::Invalid)?;
     if let (Operation::Serve { .. }, Some(database)) = (&cli.command, database) {
         database.verify_migrations(runtime.migrations()).await?;
         runtime.serve(database, previous).await?;

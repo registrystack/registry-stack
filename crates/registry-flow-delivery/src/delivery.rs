@@ -38,7 +38,7 @@ impl Origin {
             provider: identifier(provider)?,
             policy: local(policy)?,
             request: identifier(request)?,
-            submission_digest: Digest::new(submission_digest).map_err(|_| Failure::Binding)?,
+            submission_digest: binding_digest(submission_digest)?,
         })
     }
 }
@@ -127,7 +127,7 @@ impl BoundReview {
 
     /// Load only from the host's protected record of the accepted request.
     pub fn from_record(value: &str) -> Result<Self, Failure> {
-        Digest::new(value).map_err(|_| Failure::Binding)?;
+        binding_digest(value)?;
         Ok(Self(value.to_owned()))
     }
 }
@@ -251,16 +251,22 @@ pub enum ResultKind {
     Refusal,
 }
 
+pub(crate) fn binding_digest(value: &str) -> Result<Digest, Failure> {
+    Digest::new(value).map_err(|_invalid_digest| Failure::Binding)
+}
+
 pub(crate) fn identifier(value: &str) -> Result<ExternalId, Failure> {
-    ExternalId::new(value).map_err(|_| Failure::Binding)
+    ExternalId::new(value).map_err(|_invalid_external_id| Failure::Binding)
 }
 
 pub(crate) fn local(value: &str) -> Result<LocalId, Failure> {
-    LocalId::new(value).map_err(|_| Failure::Binding)
+    LocalId::new(value).map_err(|_invalid_local_id| Failure::Binding)
 }
 
 pub(crate) fn instant(value: &str) -> Result<DateTime<Utc>, Failure> {
-    value.parse().map_err(|_| Failure::InvalidEvidence)
+    value
+        .parse()
+        .map_err(|_invalid_owner_timestamp| Failure::InvalidEvidence)
 }
 
 pub(crate) fn valid_id(value: &str) -> bool {

@@ -27,7 +27,7 @@ struct Registration {
 
 fn id(v: &Value) -> Result<Uuid> {
     let raw = v.as_str().ok_or(Error::Invalid)?;
-    let id = Uuid::parse_str(raw).map_err(|_| Error::Invalid)?;
+    let id = Uuid::parse_str(raw).map_err(|_invalid_receipt_id| Error::Invalid)?;
     require(!id.is_nil() && id.to_string() == raw)?;
     Ok(id)
 }
@@ -63,7 +63,7 @@ impl Registration {
                 .creation
                 .created_at()
                 .parse()
-                .map_err(|_| Error::Invalid)?,
+                .map_err(|_invalid_creation_time| Error::Invalid)?,
             capacity,
             conditions: self.fields["conditions"]
                 .as_str()
@@ -95,7 +95,7 @@ impl PermitOwner {
         let permit = output["permit"].as_str().ok_or(Error::Invalid)?;
         let options = BRegRecordOptions::default()
             .access_profile("permit_readback")
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(|_invalid_readback_profile| Error::Incompatible)?;
         let document = self
             .read
             .get_record_revision("permits", permit, 1, &options)
@@ -103,7 +103,7 @@ impl PermitOwner {
             .map_err(breg_error)?
             .value;
         let revision = registry_platform_canonical_json::parse_json_strict(document.as_bytes())
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_may_quote_revision_data| Error::Invalid)?;
         self.creation(r, command, &evidence, &revision)
     }
 
@@ -116,7 +116,7 @@ impl PermitOwner {
     ) -> Result<Observation> {
         let permit = id(&receipt["results"]["permit"]["recordId"])?;
         let creation = BRegCreationRevision::from_document(&permit.to_string(), doc)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_unverified_creation_revision| Error::Invalid)?;
         require(
             doc["meta"]["registryId"] == self.config.source
                 && doc["meta"]["datasetId"] == self.config.source,

@@ -69,7 +69,7 @@ impl PermitOwner {
                     .with_token_provider(token)
                     .with_maximum_mutation_retries(0),
             )
-            .map_err(|_| Error::Incompatible)
+            .map_err(|_invalid_register_connection| Error::Incompatible)
         };
         Ok(Self {
             read: register(config.read_token.clone())?,
@@ -78,7 +78,7 @@ impl PermitOwner {
                 CaseworkClientConfig::new(config.office_url.clone(), peer)
                     .with_maximum_mutation_retries(0),
             )
-            .map_err(|_| Error::Incompatible)?,
+            .map_err(|_invalid_casework_connection| Error::Incompatible)?,
             answers: Default::default(),
             config,
         })
@@ -165,10 +165,8 @@ impl Owner for PermitOwner {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observation) => observation,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
             Err(Error::Unavailable) if mode == Mode::Lookup => Observation::Pending,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
+            Err(error) => crate::failed_attempt(error),
         }
     }
 }

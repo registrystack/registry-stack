@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 use crate::{
-    delivery::{identifier, instant, local, valid_id, Approval},
+    delivery::{binding_digest, identifier, instant, local, valid_id, Approval},
     digest, Effect, Failure,
 };
 
@@ -90,7 +90,7 @@ impl DocumentTemplate {
         Ok(Self {
             name: local(name)?,
             version,
-            package: Digest::new(package).map_err(|_| Failure::Binding)?,
+            package: binding_digest(package)?,
             locale: identifier(locale)?,
             fields: projection,
         })
@@ -153,7 +153,7 @@ impl DocumentTemplate {
         issued_at: DateTime<Utc>,
         data: &Value,
     ) -> Result<Render<'a>, Failure> {
-        Digest::new(subject).map_err(|_| Failure::Binding)?;
+        binding_digest(subject)?;
         let object = data.as_object().ok_or(Failure::Binding)?;
         if object.len() != self.fields.len()
             || !self.fields.iter().all(|k| object.contains_key(k.as_str()))
@@ -162,7 +162,7 @@ impl DocumentTemplate {
         }
         let request = json!({"locale":self.locale,"issuedAt":issued_at,"data":data});
         RenderClient::validate_request(self.name.as_str(), &request)
-            .map_err(|_| Failure::Binding)?;
+            .map_err(|_invalid_render_request| Failure::Binding)?;
         let key = effect.key("render")?;
         let binding = digest(&(&key, self, &request, subject))?;
         Ok(Render {
@@ -219,12 +219,13 @@ impl Render<'_> {
         let bytes = Zeroizing::new(
             STANDARD
                 .decode(&document.pdf_base64)
-                .map_err(|_| Failure::InvalidEvidence)?,
+                .map_err(|_may_quote_pdf_byte| Failure::InvalidEvidence)?,
         );
         let reference = ContentRef {
             subject: self.subject.clone(),
             render: self.binding.clone(),
-            digest: Digest::new(document.pdf_digest).map_err(|_| Failure::InvalidEvidence)?,
+            digest: Digest::new(document.pdf_digest)
+                .map_err(|_invalid_owner_digest| Failure::InvalidEvidence)?,
             length: bytes.len() as u64,
             media_type: None,
         };
@@ -271,16 +272,17 @@ impl ContentRef {
         length: u64,
         media_type: &str,
     ) -> Result<Self, Failure> {
-        Digest::new(subject).map_err(|_| Failure::Binding)?;
-        Digest::new(source).map_err(|_| Failure::Binding)?;
-        registry_documents_client::ContentType::new(media_type).map_err(|_| Failure::Binding)?;
+        binding_digest(subject)?;
+        binding_digest(source)?;
+        registry_documents_client::ContentType::new(media_type)
+            .map_err(|_invalid_media_type| Failure::Binding)?;
         if !(1..=64 * 1024 * 1024).contains(&length) {
             return Err(Failure::Binding);
         }
         Ok(Self {
             subject: subject.into(),
             render: source.into(),
-            digest: Digest::new(digest).map_err(|_| Failure::Binding)?,
+            digest: binding_digest(digest)?,
             length,
             media_type: Some(media_type.into()),
         })
@@ -630,7 +632,7 @@ impl Store {
             label: label
                 .map(DocumentLabel::new)
                 .transpose()
-                .map_err(|_| Failure::Binding)?,
+                .map_err(|_invalid_document_label| Failure::Binding)?,
             party: None,
         };
         let key = effect.key("reserve")?;
@@ -859,7 +861,7 @@ impl Store {
         {
             return Err(Failure::Binding);
         }
-        Digest::new(subject).map_err(|_| Failure::Binding)?;
+        binding_digest(subject)?;
         let doc = self
             .client
             .document(token, document)

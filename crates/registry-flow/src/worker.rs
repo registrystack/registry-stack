@@ -842,7 +842,7 @@ impl Flow {
                     delay = policy
                         .retry
                         .delay_after(a.attempts, None, 0)
-                        .map_err(|_| Error::Invalid)?;
+                        .map_err(|_invalid_retry_schedule| Error::Invalid)?;
                 }
             }
             Observation::Unknown | Observation::NoReceipt => {

@@ -362,7 +362,7 @@ impl Runtime {
             Posture::Development,
         )
         .await
-        .map_err(|_| Error::Unavailable)
+        .map_err(|_may_include_audit_path| Error::Unavailable)
     }
 
     pub async fn activation_plan(&self, db: &Database) -> Result<(Inventory, Value)> {
@@ -429,7 +429,7 @@ impl Runtime {
                 json!({"actor":actor,"action":"apply","approval":approved}),
             ))
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(Error::audit_unavailable)?;
         let p = self.plan.package();
         let id = db
             .activate_with_priors(
@@ -468,7 +468,7 @@ impl Runtime {
         let c = &self.loaded.config;
         let listener = tokio::net::TcpListener::bind(c.listener.bind.socket_addr())
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(Error::io_unavailable)?;
         let interval = Duration::from_secs(c.sweep_seconds.get().into());
         let margin = Duration::from_secs(c.maximum_delay_seconds.get().into());
         self.api(db, prior)

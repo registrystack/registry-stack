@@ -244,7 +244,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
             .with_connect_timeout(timeout)
             .with_maximum_mutation_retries(0),
     )
-    .map_err(|_| Error::Incompatible)?;
+    .map_err(|_invalid_casework_connection| Error::Incompatible)?;
     let client = if config.approval_form {
         client.with_approval_form(config.binding()?)
     } else {
@@ -273,7 +273,7 @@ fn require(condition: bool) -> Result<()> {
 
 fn digest(value: &impl Serialize) -> Result<ContentDigest> {
     Ok(ContentDigest::for_bytes(
-        &canonical_bytes(value).map_err(|_| Error::Invalid)?,
+        &canonical_bytes(value).map_err(crate::invalid_review)?,
     ))
 }
 
@@ -332,9 +332,10 @@ impl Config {
             id: self.policy.id.to_string(),
             version: self.policy.version.to_string(),
             digest: ContentDigest::parse(self.policy.digest.as_str())
-                .map_err(|_| Error::Incompatible)?,
+                .map_err(|_invalid_policy_digest| Error::Incompatible)?,
         };
-        pin.check().map_err(|_| Error::Incompatible)?;
+        pin.check()
+            .map_err(|_invalid_policy_pin| Error::Incompatible)?;
         Ok(pin)
     }
 
@@ -445,7 +446,9 @@ impl Config {
             None => Body::Ordinary(request),
             Some(seconds) => Body::Timed(TimedReviewCreateRequest {
                 request,
-                expires_after_seconds: seconds.try_into().map_err(|_| Error::Invalid)?,
+                expires_after_seconds: seconds
+                    .try_into()
+                    .map_err(|_deadline_out_of_range| Error::Invalid)?,
             }),
         };
         body.digest(self)?;
@@ -544,14 +547,14 @@ impl Body {
             Self::Timed(t) => timed_submission_digest(producer, source, t),
             Self::Ordinary(o) => submission_digest(producer, source, o),
         }
-        .map_err(|_| Error::Invalid)
+        .map_err(crate::invalid_review)
     }
 
     fn check_time(&self, receipt: &ReviewAcceptance) -> Result<()> {
-        receipt.check().map_err(|_| Error::Invalid)?;
+        receipt.check().map_err(crate::invalid_review)?;
         match (self.seconds(), receipt.timed_binding()) {
             (Some(seconds), Some(timed)) => {
-                timed.check_duration(seconds).map_err(|_| Error::Invalid)
+                timed.check_duration(seconds).map_err(crate::invalid_review)
             }
             (None, None) => Ok(()),
             _ => Err(Error::Invalid),
@@ -583,7 +586,7 @@ fn check_result_form<S: Copy + Into<TimedReviewResultStatus>>(
 ) -> Result<()> {
     result
         .check_with_approval_form(form)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(crate::invalid_review)?;
     let expected = &receipt.accepted;
     require(
         result.request_id == expected.request_id

@@ -104,10 +104,10 @@ impl Site {
             RenderClientConfig::new(self.endpoint("renderer")?.as_str()),
             peer,
         )
-        .map_err(|_| Error::Incompatible)?;
+        .map_err(|_invalid_render_connection| Error::Incompatible)?;
         let documents =
             DocumentsClient::new(DocumentsClientConfig::new(self.endpoint("store")?, peer))
-                .map_err(|_| Error::Incompatible)?;
+                .map_err(|_invalid_store_connection| Error::Incompatible)?;
         let messaging = MessagingClientConfig::new(self.endpoint("notices")?, peer);
         Ok(PublicationInstallation {
             database: Arc::new(database.clone()),

@@ -202,7 +202,7 @@ impl Config {
         };
         let mapped = self
             .outcomes
-            .get(&LocalId::new(outcome).map_err(|_| Error::Invalid)?)
+            .get(&LocalId::new(outcome).map_err(|_invalid_outcome_id| Error::Invalid)?)
             .ok_or(Error::Invalid)?;
         require(status == mapped.settlement.status())?;
         output["status"] = json!(mapped.code);
@@ -282,7 +282,7 @@ impl Office {
         )?;
         for (role, requirement) in &policy.required_answers {
             if let Some(source) = &requirement.from {
-                let key = LocalId::new(role).map_err(|_| Error::Invalid)?;
+                let key = LocalId::new(role).map_err(|_invalid_role_id| Error::Invalid)?;
                 let group = conf.answers.get(&key).ok_or(Error::Invalid)?;
                 let (step, _) = self.groups.get(group.as_str()).ok_or(Error::Invalid)?;
                 require(source.procedure.as_str() == self.process && source.step.as_str() == step)?;
@@ -361,7 +361,7 @@ impl Office {
         let mut form = false;
         let final_stage = policy.stages.last().ok_or(Error::Invalid)?;
         for rule in &policy.outcomes {
-            let id = LocalId::new(&rule.id).map_err(|_| Error::Invalid)?;
+            let id = LocalId::new(&rule.id).map_err(|_invalid_outcome_id| Error::Invalid)?;
             let settlement = serde_json::to_value(rule.settlement)?;
             if settlement == "approved"
                 && !final_stage.offers_outcome(&rule.id)

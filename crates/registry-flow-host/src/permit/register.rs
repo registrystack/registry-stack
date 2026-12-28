@@ -103,7 +103,11 @@ impl Submission {
     pub fn input(&self) -> Result<Read> {
         let read = Read {
             record_id: self.subject.id.clone(),
-            revision: self.subject.version.parse().map_err(|_| Error::Invalid)?,
+            revision: self
+                .subject
+                .version
+                .parse()
+                .map_err(|_invalid_subject_revision| Error::Invalid)?,
         };
         read.check()?;
         require(self.subject.version == read.revision.to_string())?;
@@ -119,8 +123,8 @@ impl Submission {
     }
 
     fn verify(&self, c: &PermitInstallation) -> Result<()> {
-        self.subject.check().map_err(|_| Error::Invalid)?;
-        self.initiator.check().map_err(|_| Error::Invalid)?;
+        self.subject.check().map_err(crate::invalid_review)?;
+        self.initiator.check().map_err(crate::invalid_review)?;
         let read = self.input()?;
         require(
             self.subject.source == c.source
@@ -235,9 +239,9 @@ impl PermitOwner {
         self.check_read().await?;
         let options = BRegRecordOptions::default()
             .access_profile(&self.config.read_profile)
-            .map_err(|_| Error::Incompatible)?
+            .map_err(|_invalid_read_profile| Error::Incompatible)?
             .select(fields)
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(|_invalid_field_selection| Error::Incompatible)?;
         self.read
             .get_record(&self.config.record_route, &read.record_id, &options)
             .await
@@ -276,7 +280,7 @@ impl PermitOwner {
             .data
             .revision_id
             .parse()
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_record_revision| Error::Invalid)?;
         require(
             record.data.revision_id == revision.to_string()
                 && revision >= input.revision

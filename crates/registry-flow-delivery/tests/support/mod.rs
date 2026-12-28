@@ -12,7 +12,7 @@ use registry_platform_config::package::{verify_package, PackageLimits};
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{client::BearerToken, PeerPolicy};
 use registry_platform_testing::{
-    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key, ReservedPort,
 };
 use registry_render_client::{RenderClient, RenderClientConfig};
 use serde_json::json;
@@ -151,7 +151,7 @@ impl Drop for Service {
 pub struct Deployment {
     service: Service,
     root: TempDir,
-    url: String,
+    port: ReservedPort,
     digest: String,
     db: Option<(tokio_postgres::Client, String)>,
 }
@@ -189,10 +189,8 @@ impl Deployment {
             &serde_json::to_vec(&jwks).unwrap(),
         );
         private_file(&secrets.join("audit-key"), secret().as_bytes());
-        let bind = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let port = ReservedPort::new();
+        let bind = port.address();
         let source = home.join("source");
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
         copy(&project.join("fixtures").join(fixture), &source);
@@ -299,14 +297,14 @@ impl Deployment {
         Self {
             service,
             root,
-            url: format!("http://{bind}"),
+            port,
             digest,
             db,
         }
     }
 
     pub fn render_client(&self) -> RenderClient {
-        RenderClient::new(RenderClientConfig::new(&self.url), PEER).unwrap()
+        RenderClient::new(RenderClientConfig::new(self.port.origin()), PEER).unwrap()
     }
 
     pub fn package_digest(&self) -> &str {
@@ -314,7 +312,11 @@ impl Deployment {
     }
 
     pub fn documents_client(&self) -> DocumentsClient {
-        DocumentsClient::new(DocumentsClientConfig::new(self.url.parse().unwrap(), PEER)).unwrap()
+        DocumentsClient::new(DocumentsClientConfig::new(
+            self.port.origin().parse().unwrap(),
+            PEER,
+        ))
+        .unwrap()
     }
 
     pub fn store(&self) -> Store {
@@ -339,7 +341,7 @@ impl Deployment {
     pub fn sender(&self) -> Sender {
         Sender::new(
             "messaging.counter",
-            MessagingClientConfig::new(self.url.parse().unwrap(), PEER),
+            MessagingClientConfig::new(self.port.origin().parse().unwrap(), PEER),
         )
         .unwrap()
     }

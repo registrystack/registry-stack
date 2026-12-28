@@ -101,7 +101,7 @@ impl Lookup {
         let timeout = self.binding.policy()?.attempt_timeout;
         tokio::time::timeout(timeout, flow.owner.access(&self.request))
             .await
-            .map_err(|_| Error::Unavailable)??;
+            .map_err(|_owner_access_timed_out| Error::Unavailable)??;
         let result = tokio::time::timeout(
             timeout,
             flow.owner

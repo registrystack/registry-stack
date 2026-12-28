@@ -57,7 +57,8 @@ impl PermitOwner {
                 && result.result.is_none(),
         )?;
 
-        let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
+        let key = BRegIdempotencyKey::parse(&request.operation_key)
+            .map_err(|registry_breg_client::BRegIdempotencyKeyError| Error::Invalid)?;
         let mut inputs = Map::from_iter([
             ("applicationId".into(), json!(original.subject.id)),
             ("band".into(), json!(input.band)),
@@ -125,7 +126,7 @@ impl PermitOwner {
             .value;
         let action = metadata
             .select_action(ACTION, &c.issue_profile)
-            .map_err(|_| Error::Denied)?;
+            .map_err(crate::no_register_grant)?;
         let effects = action.result_effects();
         if metadata.registry_identifier() != c.source
             || action.mode() != BRegActionMode::Immediate
@@ -162,12 +163,12 @@ impl PermitOwner {
         let scope = self.reservation_scope(request)?;
         let action = self.action_binding().await?;
         BRegActionInvocationRequest::validate_inputs(&action, &command.inputs)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(crate::invalid_action)?;
         let target = BRegActionTargetConditionsRequest::new(
             &action,
             Map::from_iter([("applicationId".into(), json!(command.original.subject.id))]),
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(crate::invalid_action)?;
         let conditions = self.issue.action_target_conditions(&action, &target).await;
         // The condition is opaque. Read *after* obtaining it. A monotonic
         // revision still equal to the one reviewed proves no replacement won
@@ -181,7 +182,7 @@ impl PermitOwner {
         let conditions = conditions.map_err(breg_error)?.value;
         let invocation =
             BRegActionInvocationRequest::new(&action, command.inputs, Some(&conditions))
-                .map_err(|_| Error::Invalid)?;
+                .map_err(crate::invalid_action)?;
         let prepared = self
             .issue
             .prepare_action(&action, &invocation, &command.key)
@@ -189,7 +190,7 @@ impl PermitOwner {
         // JSONB can reorder object keys. Preserve the client's exact bytes
         // inside a string, without parsing or reconstructing the condition.
         let action = std::str::from_utf8(prepared.as_bytes())
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_non_utf8_action| Error::Invalid)?
             .to_owned();
         Ok(serde_json::to_value(Preparation::Action { scope, action })?)
     }
@@ -226,7 +227,8 @@ impl PermitOwner {
             }
             Preparation::Action { scope, action } => {
                 require(scope == expected)?;
-                BRegPreparedAction::from_slice(action.as_bytes()).map_err(|_| Error::Invalid)?
+                BRegPreparedAction::from_slice(action.as_bytes())
+                    .map_err(|_invalid_prepared_action| Error::Invalid)?
             }
         };
         let action = match self.action_binding().await {
@@ -240,7 +242,7 @@ impl PermitOwner {
         let recovered = self
             .issue
             .recover_action(&action, &prepared, &command.inputs, &command.key)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_unverified_action_replay| Error::Invalid)?;
         let response = match mode {
             Mode::Dispatch => {
                 self.issue

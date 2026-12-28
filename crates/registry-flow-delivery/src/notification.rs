@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
 
-use crate::{digest, Effect, Failure, Mode};
+use crate::{
+    delivery::{identifier, local},
+    digest, invalid_binding, invalid_evidence, Effect, Failure, Mode,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Protection {
@@ -39,7 +42,7 @@ impl Operation {
             return Err(Failure::Binding);
         }
         Ok(Self {
-            name: LocalId::new(name).map_err(|_| Failure::Binding)?,
+            name: local(name)?,
             version,
             protection,
         })
@@ -54,10 +57,9 @@ pub struct Notification {
 }
 impl Notification {
     pub fn new(event_ref: &str, record: &str) -> Result<Self, Failure> {
-        let id = |s: &str| ExternalId::new(s).map_err(|_| Failure::Binding);
         let value = Self {
-            event_ref: id(event_ref)?,
-            record: id(record)?,
+            event_ref: identifier(event_ref)?,
+            record: identifier(record)?,
         };
         value.validate()?;
         Ok(value)
@@ -140,7 +142,7 @@ impl Connection {
         {
             return Err(Failure::Binding);
         }
-        let base = ServiceBaseUrl::new(url).map_err(|_| Failure::Binding)?;
+        let base = ServiceBaseUrl::new(url).map_err(|_invalid_office_url| Failure::Binding)?;
         let mut installed = BTreeMap::new();
         for operation in operations {
             if installed
@@ -156,10 +158,10 @@ impl Connection {
             user_agent: None,
             trusted_root_certificates: None,
         })
-        .map_err(|_| Failure::Unavailable)?;
+        .map_err(|_client_build_failed| Failure::Unavailable)?;
         Ok(Self {
             base,
-            destination: ExternalId::new(destination).map_err(|_| Failure::Binding)?,
+            destination: identifier(destination)?,
             client,
             operations: installed,
         })
@@ -220,7 +222,7 @@ impl Connection {
             settings: BTreeMap<String, Value>,
             values: Notification,
         }
-        let call: Call = serde_json::from_value(call.clone()).map_err(|_| Failure::Binding)?;
+        let call: Call = serde_json::from_value(call.clone()).map_err(invalid_binding)?;
         let (alias, name) = operation.split_once('.').ok_or(Failure::Binding)?;
         if !call.settings.is_empty()
             || call.step != step
@@ -253,7 +255,7 @@ impl Connection {
             return Err(Failure::Binding);
         }
         payload.validate()?;
-        let name = LocalId::new(operation).map_err(|_| Failure::Binding)?;
+        let name = local(operation)?;
         let operation = self
             .operations
             .get(&(name, version))
@@ -303,13 +305,16 @@ impl Connection {
         }
         let request = if mode == Mode::Lookup {
             let path = format!("v1/notifications/{}", command.key());
-            self.client
-                .get(self.base.join(&path).map_err(|_| Failure::Binding)?)
+            self.client.get(
+                self.base
+                    .join(&path)
+                    .map_err(|_invalid_office_path| Failure::Binding)?,
+            )
         } else {
             let url = self
                 .base
                 .join("v1/notifications")
-                .map_err(|_| Failure::Binding)?;
+                .map_err(|_invalid_office_path| Failure::Binding)?;
             self.client
                 .post(url)
                 .header("Idempotency-Key", command.key())
@@ -319,7 +324,7 @@ impl Connection {
             .header(header::AUTHORIZATION, bearer.authorization_header_value())
             .send()
             .await
-            .map_err(|_| Failure::Unknown)?;
+            .map_err(|_may_quote_lookup_url| Failure::Unknown)?;
         let absent = mode == Mode::Lookup && response.status() == StatusCode::NOT_FOUND;
         match response.status() {
             StatusCode::OK => (),
@@ -339,8 +344,9 @@ impl Connection {
         }
         let raw = read_bounded(response, 4096)
             .await
-            .map_err(|_| Failure::Unknown)?;
-        let value = parse_json_strict(&raw).map_err(|_| Failure::InvalidEvidence)?;
+            .map_err(|_incomplete_owner_response| Failure::Unknown)?;
+        let value = parse_json_strict(&raw)
+            .map_err(|_may_quote_acknowledgement| Failure::InvalidEvidence)?;
         if absent {
             return if value == json!({}) {
                 Ok(None)
@@ -348,8 +354,7 @@ impl Connection {
                 Err(Failure::InvalidEvidence)
             };
         }
-        let ack: Acknowledgement =
-            serde_json::from_value(value).map_err(|_| Failure::InvalidEvidence)?;
+        let ack: Acknowledgement = serde_json::from_value(value).map_err(invalid_evidence)?;
         if ack.acknowledgement.is_nil()
             || ack.event_ref != command.payload.event_ref()
             || ack.record != command.payload.record()

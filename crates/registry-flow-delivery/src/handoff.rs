@@ -12,12 +12,13 @@ use serde_json::Value;
 use tokio_postgres::Client;
 
 use crate::{
+    delivery::binding_digest,
     digest,
     documents::{
         AccessRequest, Content, ContentRef, Grant, RecoveryWindow, Render, Reservation, Reserved,
         Status, Store,
     },
-    Failure, Mode,
+    invalid_binding, invalid_evidence, Failure, Mode,
 };
 
 /// Run exactly once at installation under the host's migration lock.
@@ -58,7 +59,7 @@ impl<'a> Handoff<'a> {
     /// The row lock ends before any owner communication. It serialises
     /// registration with erasure, without extending the retention window.
     pub async fn attach(&self, parent: &str, children: &[&str]) -> Result<(), Failure> {
-        Digest::new(parent).map_err(|_| Failure::Binding)?;
+        binding_digest(parent)?;
         if children.is_empty() || children.iter().any(|key| Digest::new(*key).is_err()) {
             return Err(Failure::Binding);
         }
@@ -93,8 +94,8 @@ impl<'a> Handoff<'a> {
         mode: Mode,
         budget: TimeDelta,
     ) -> Result<RecoveryWindow, Failure> {
-        Digest::new(key).map_err(|_| Failure::Binding)?;
-        Digest::new(binding).map_err(|_| Failure::Binding)?;
+        binding_digest(key)?;
+        binding_digest(binding)?;
         let ms = budget.num_milliseconds();
         if ms <= 0 || TimeDelta::milliseconds(ms) != budget {
             return Err(Failure::Binding);
@@ -153,7 +154,7 @@ impl<'a> Handoff<'a> {
                 return Err(Failure::Binding);
             }
             let reference: ContentRef =
-                serde_json::from_value(row.get(1)).map_err(|_| Failure::InvalidEvidence)?;
+                serde_json::from_value(row.get(1)).map_err(invalid_evidence)?;
             command.validate_reference(&reference)?;
             Ok(Some(reference))
         };
@@ -164,7 +165,7 @@ impl<'a> Handoff<'a> {
             return Err(Failure::Unknown);
         }
         let content = command.render(client, token).await?;
-        let reference = serde_json::to_value(content.reference()).map_err(|_| Failure::Binding)?;
+        let reference = serde_json::to_value(content.reference()).map_err(invalid_binding)?;
         let n=self.db.execute(
             "INSERT INTO flow_delivery_content (operation_key,binding,reference,content) VALUES ($1,$2,$3,$4)
              ON CONFLICT DO NOTHING",&[&command.key(),&command.digest(),&reference,&content.bytes()]
@@ -196,7 +197,7 @@ impl<'a> Handoff<'a> {
         reference: &ContentRef,
         bytes: Vec<u8>,
     ) -> Result<(), Failure> {
-        Digest::new(key).map_err(|_| Failure::Binding)?;
+        binding_digest(key)?;
         let content = reference.clone().restore(bytes)?;
         let n = self
             .db
@@ -206,7 +207,7 @@ impl<'a> Handoff<'a> {
                 &[
                     &key,
                     &reference.source_digest(),
-                    &serde_json::to_value(reference).map_err(|_| Failure::Binding)?,
+                    &serde_json::to_value(reference).map_err(invalid_binding)?,
                     &content.bytes(),
                 ],
             )
@@ -221,7 +222,7 @@ impl<'a> Handoff<'a> {
     async fn load_staged(&self, key: &str, reference: &ContentRef) -> Result<Content, Failure> {
         let row=self.db.query_opt(
             "SELECT content FROM flow_delivery_content WHERE operation_key=$1 AND binding=$2 AND reference=$3",
-            &[&key,&reference.source_digest(),&serde_json::to_value(reference).map_err(|_|Failure::Binding)?]
+            &[&key,&reference.source_digest(),&serde_json::to_value(reference).map_err(invalid_binding)?]
         ).await.map_err(unavailable)?.ok_or(Failure::Binding)?;
         let bytes = row.get::<_, Option<Vec<u8>>>(0).ok_or(Failure::Expired)?;
         reference.clone().restore(bytes)
@@ -267,7 +268,7 @@ impl<'a> Handoff<'a> {
         value
             .map(serde_json::from_value)
             .transpose()
-            .map_err(|_| Failure::InvalidEvidence)
+            .map_err(invalid_evidence)
     }
 
     /// A receipt can be installed once. Concurrent observations must agree.
@@ -287,7 +288,7 @@ impl<'a> Handoff<'a> {
         receipt: &impl Serialize,
         first_upload: bool,
     ) -> Result<(), Failure> {
-        let value = serde_json::to_value(receipt).map_err(|_| Failure::InvalidEvidence)?;
+        let value = serde_json::to_value(receipt).map_err(invalid_evidence)?;
         if value.is_null() {
             return Err(Failure::InvalidEvidence);
         }
@@ -397,7 +398,7 @@ impl<'a> Handoff<'a> {
                 &[
                     &key,
                     &reference.source_digest(),
-                    &serde_json::to_value(reference).map_err(|_| Failure::Binding)?,
+                    &serde_json::to_value(reference).map_err(invalid_binding)?,
                 ],
             )
             .await
@@ -512,7 +513,7 @@ impl<'a> Handoff<'a> {
                     "UPDATE flow_delivery_attempts SET first_upload_due=false
                      WHERE operation_key=$1 AND binding=$2 AND first_upload_due
                        AND receipt=$3 AND first_at + budget_ms * interval '1 millisecond' > clock_timestamp()",
-                    &[&key, &binding, &serde_json::to_value(&reserved).map_err(|_| Failure::Binding)?],
+                    &[&key, &binding, &serde_json::to_value(&reserved).map_err(invalid_binding)?],
                 ).await.map_err(unavailable)?;
                 if claimed != 1 {
                     return Err(Failure::UnsafeRepeat);

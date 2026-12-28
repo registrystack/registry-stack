@@ -34,14 +34,34 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+// Keep database, file and audit details out of both HTTP problems and
+// durable activity results. An unconfirmed audit write blocks the action.
+impl Error {
+    pub(crate) fn io_unavailable(_may_include_private_path: std::io::Error) -> Self {
+        Self::Unavailable
+    }
+
+    pub(crate) fn audit_unavailable(
+        _unconfirmed_write: registry_platform_audit::AuditUnavailable,
+    ) -> Self {
+        Self::Unavailable
+    }
+
+    pub(crate) fn invalid_canonical_input(
+        _may_quote_input: registry_platform_canonical_json::JcsError,
+    ) -> Self {
+        Self::Invalid
+    }
+}
+
 impl From<tokio_postgres::Error> for Error {
-    fn from(_: tokio_postgres::Error) -> Self {
+    fn from(_may_quote_row: tokio_postgres::Error) -> Self {
         Error::Unavailable
     }
 }
 
 impl From<serde_json::Error> for Error {
-    fn from(_: serde_json::Error) -> Self {
+    fn from(_may_quote_input: serde_json::Error) -> Self {
         Error::Invalid
     }
 }
@@ -50,11 +70,11 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > 1_048_576 {
         return Err(Error::Malformed);
     }
-    parse_json_strict(bytes).map_err(|_| Error::Malformed)
+    parse_json_strict(bytes).map_err(|_may_quote_request_json| Error::Malformed)
 }
 
 pub(crate) fn digest(value: &Value) -> Result<String> {
-    let bytes = canonicalize_json(value).map_err(|_| Error::Invalid)?;
+    let bytes = canonicalize_json(value).map_err(Error::invalid_canonical_input)?;
     Ok(idempotency_key(b"registry-flow-canonical-v1", &[&bytes]))
 }
 
@@ -126,7 +146,7 @@ impl Binding {
             expires_at: None,
         };
         let bound = AttemptTimeoutBound::new(Duration::from_millis(1), Duration::from_secs(60))
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_timeout_bounds| Error::Invalid)?;
         if !policy.is_valid(&bound) {
             return Err(Error::Invalid);
         }

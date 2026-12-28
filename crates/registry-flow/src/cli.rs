@@ -92,7 +92,7 @@ fn body() -> Result<Value> {
     std::io::stdin()
         .take(1_048_577)
         .read_to_end(&mut input)
-        .map_err(|_| crate::Error::Malformed)?;
+        .map_err(|_unreadable_stdin| crate::Error::Malformed)?;
     crate::decode(&input)
 }
 

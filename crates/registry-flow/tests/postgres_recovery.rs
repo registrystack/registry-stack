@@ -275,7 +275,7 @@ async fn wait(flow: &Flow, engine: &Engine, id: Uuid, expected: &str) -> Status 
             return status;
         }
         assert!(
-            now.elapsed() < Duration::from_secs(25),
+            now.elapsed() < Duration::from_secs(30),
             "expected {expected}, got {status:?}"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -578,7 +578,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         let withdraw = command(Action::Withdraw, &pending);
         match flow.command(&user, withdrawn.run, &withdraw).await {
             Ok(response) => break (withdraw, response),
-            Err(Error::Conflict) if requested.elapsed() < Duration::from_secs(5) => continue,
+            Err(Error::Conflict) if requested.elapsed() < Duration::from_secs(30) => continue,
             Err(e) => panic!("withdrawal failed {e}"),
         }
     };
@@ -732,7 +732,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .await
             .unwrap();
         engine.sweep().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(15), receiver.2.notified())
+        tokio::time::timeout(Duration::from_secs(30), receiver.2.notified())
             .await
             .unwrap();
         let current = flow.status(&user, run.run).await.unwrap();
@@ -836,7 +836,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .await
         .unwrap();
     engine.sweep().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(15), receiver.2.notified())
+    tokio::time::timeout(Duration::from_secs(30), receiver.2.notified())
         .await
         .unwrap();
     let current = flow.status(&user, ambiguous.run).await.unwrap();

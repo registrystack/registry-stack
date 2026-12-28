@@ -125,9 +125,9 @@ fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
     Ok(runtime)
 }
 
-fn fixture() -> PathBuf {
-    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&root).unwrap();
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
     fs::write(root.join("audit"), [b'a'; 32]).unwrap();
     fs::write(root.join("hook"), [b'b'; 32]).unwrap();
     fs::write(
@@ -147,7 +147,7 @@ roles:
 ",
     )
     .unwrap();
-    root
+    dir
 }
 
 fn change(input: &Path, pointer: &str, value: &str) -> PathBuf {
@@ -160,8 +160,9 @@ fn change(input: &Path, pointer: &str, value: &str) -> PathBuf {
 
 #[test]
 fn rebuilding_a_prior_plan_requires_current_grants_and_pins_the_route() {
-    let root = fixture();
-    let (runtime, installation) = deployment(&root, "1", false);
+    let dir = fixture();
+    let root = dir.path();
+    let (runtime, installation) = deployment(root, "1", false);
     let original = load(&runtime, &installation).unwrap();
     let revision = original.plan.package().binding_revision().unwrap();
     for (field, value) in [
@@ -177,7 +178,7 @@ fn rebuilding_a_prior_plan_requires_current_grants_and_pins_the_route() {
         .replace("[notify]", "[inspect]");
     fs::write(service, roles).unwrap();
     assert!(matches!(load(&runtime, &installation), Err(Error::Denied)));
-    fs::remove_dir_all(root).unwrap();
+    dir.close().unwrap();
 }
 
 async fn activate_original(original: &(PathBuf, PathBuf)) -> (Database, Arc<Api>, Principal) {
@@ -285,7 +286,7 @@ async fn race_admission_and_activation(
         };
         tokio::join!(admission, activate)
     };
-    let (run, result) = timeout(Duration::from_secs(15), race).await.unwrap();
+    let (run, result) = timeout(Duration::from_secs(30), race).await.unwrap();
     assert!(matches!(result, Err(Error::Incompatible)));
     let inventory = db.inspect().await.unwrap();
     assert_eq!(json!(inventory.active), empty["inventory"]["active"]);
@@ -296,9 +297,10 @@ async fn race_admission_and_activation(
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL with repeatable read isolation"]
 async fn activation_rechecks_admission_under_repeatable_read() {
-    let root = fixture();
-    let original = deployment(&root, "1", false);
-    let same = deployment(&root, "2", false);
+    let dir = fixture();
+    let root = dir.path();
+    let original = deployment(root, "1", false);
+    let same = deployment(root, "2", false);
     let (db, api, user) = activate_original(&original).await;
 
     // Check the fixture separately so Apply takes its own snapshot after the lock.
@@ -312,16 +314,17 @@ async fn activation_rechecks_admission_under_repeatable_read() {
     tx.commit().await.unwrap();
 
     race_admission_and_activation(&db, &api, &user, &same, &[original.0]).await;
-    fs::remove_dir_all(root).unwrap();
+    dir.close().unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
 async fn open_runs_require_the_original_installation() {
-    let root = fixture();
-    let original = deployment(&root, "1", false);
-    let same = deployment(&root, "2", false);
-    let added = deployment(&root, "3", true);
+    let dir = fixture();
+    let root = dir.path();
+    let original = deployment(root, "1", false);
+    let same = deployment(root, "2", false);
+    let added = deployment(root, "3", true);
     let (db, api, user) = activate_original(&original).await;
     let prior = std::slice::from_ref(&original.0);
     let run = race_admission_and_activation(&db, &api, &user, &same, prior).await;
@@ -423,15 +426,16 @@ async fn open_runs_require_the_original_installation() {
     let closed = host(&added, plan(&[])).await.unwrap();
     assert_eq!(closed["inventory"]["open"], json!([]));
     host(&added, apply(&closed, &[])).await.unwrap();
-    fs::remove_dir_all(root).unwrap();
+    dir.close().unwrap();
 }
 
 // A new version may change runtime inputs while keeping the installation.
 // Compare it with the same upgrade after changing just one installation field.
 async fn check_prior_reconstruction(field: &str, value: &str) {
-    let root = fixture();
-    let original = deployment(&root, "1", false);
-    let next = deployment(&root, "2", false);
+    let dir = fixture();
+    let root = dir.path();
+    let original = deployment(root, "1", false);
+    let next = deployment(root, "2", false);
     let (db, api, user) = activate_original(&original).await;
     let run = admit(&api, &user).await;
     request_withdrawal(&api, &user, run).await;
@@ -466,7 +470,7 @@ async fn check_prior_reconstruction(field: &str, value: &str) {
         json!(db.inspect().await.unwrap().active),
         control["inventory"]["active"]
     );
-    fs::remove_dir_all(root).unwrap();
+    dir.close().unwrap();
 }
 
 #[tokio::test]

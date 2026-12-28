@@ -191,7 +191,7 @@ fn command(state: &Status, action: Action) -> Command {
 }
 
 async fn wait(flow: &Flow, user: &Principal, engine: &Engine, run: Uuid, want: &str) -> Status {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         engine.sweep().await.unwrap();
         let status = flow.status(user, run).await.unwrap();

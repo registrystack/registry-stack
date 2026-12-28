@@ -126,7 +126,7 @@ impl Template {
         data: Value,
         grant: Option<&'a Grant>,
     ) -> Result<Notice<'a>, Failure> {
-        registry_platform_yaml::Digest::new(subject).map_err(|_| Failure::Binding)?;
+        crate::delivery::binding_digest(subject)?;
         match (&self.kind, grant) {
             (ResultKind::Independent, None) => (),
             (ResultKind::Ready, Some(g)) if g.valid_binding() => (),
@@ -225,7 +225,9 @@ impl Template {
             expires_at: grant.map(|g| g.receipt.expires_at.clone()),
             correlation_id: Some(key.clone()),
         };
-        request.content().map_err(|_| Failure::Binding)?;
+        request
+            .content()
+            .map_err(|_invalid_notice_content| Failure::Binding)?;
         let binding = digest(&(&key, &request, subject, self, grant))?;
         Ok(Notice {
             key,
@@ -322,7 +324,7 @@ pub struct Sender {
 impl Sender {
     pub fn new(destination: &str, config: MessagingClientConfig) -> Result<Self, Failure> {
         let client = MessagingClient::new(config.with_maximum_mutation_retries(0))
-            .map_err(|_| Failure::Unavailable)?;
+            .map_err(|_messaging_client_unavailable| Failure::Unavailable)?;
         Ok(Self {
             destination: identifier(destination)?,
             client,
@@ -440,7 +442,7 @@ impl Sender {
             match store.check_access(grant, authority).await {
                 Ok(()) => (),
                 Err(Failure::InactiveGrant) => return Ok(observed(Progress::InactiveGrant)),
-                Err(_) => return Ok(observed(Progress::Unresolved)),
+                Err(_access_unconfirmed) => return Ok(observed(Progress::Unresolved)),
             }
         }
         Ok(observed(progress))
