@@ -52,7 +52,7 @@ fn checked_calculation_is_local_bounded_and_survives_a_wait() {
             .begin("run", "account", &json!({"days":days,"excused":excused}), 0)
             .unwrap();
         let change = plan.decide(&start, 0, Stimulus::Wake).unwrap();
-        assert_eq!(change.state.progress.values["credit.credited"], expected);
+        assert!(!change.state.progress.values.contains_key("credit.credited"));
         assert!(change.intents.is_empty() && change.state.pending.is_empty());
         assert_eq!(change.due, Some(1000));
         let checkpoint: Execution =
@@ -352,4 +352,72 @@ fn callable_import_carries_only_the_reviewed_script_and_transitive_requirement()
     assert!(done.intents.is_empty() && waiting.intents.is_empty());
     files.get_mut(vendor).unwrap().push(b' ');
     assert!(load_sources(files).is_err());
+}
+
+#[test]
+fn checkpoint_keeps_a_single_private_result_and_rejects_missing_or_damaged_records() {
+    let project = project();
+    let plan = &project.plan;
+    let start = plan
+        .begin("recovery", "account", &json!({"days":14,"excused":3}), 0)
+        .unwrap();
+    let waiting = plan.decide(&start, 0, Stimulus::Wake).unwrap();
+    let (key, done) = waiting
+        .state
+        .completed
+        .iter()
+        .find(|(_, d)| d.occurrence.step == "credit")
+        .unwrap();
+    assert_eq!(done.occurrence.key().unwrap(), *key);
+    assert_eq!(done.output, json!({}));
+    assert!(done.receipt.is_none());
+    let saved = json!(waiting.state);
+    let result = &saved["completed"][key]["script"]["record"];
+    assert_eq!(result["script"], "credit_days");
+    assert_eq!(result["output"], json!({"credited":17}));
+    assert!(result["inputDigest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+    assert_eq!(saved["scopes"][0]["scriptRefs"]["credit"], key.as_str());
+    assert!(saved["scopes"][0]["values"]
+        .get("credit.credited")
+        .is_none());
+    assert_eq!(saved.to_string().matches("inputDigest").count(), 1);
+    let report = project.test();
+    assert!(report.diagnostics.is_empty());
+    assert!(!json!(report).to_string().contains("credit.credited"));
+    let wake = |value: Value| {
+        plan.decide(
+            &serde_json::from_value(value).unwrap(),
+            1000,
+            Stimulus::Wake,
+        )
+    };
+    assert_eq!(
+        wake(saved.clone()).unwrap().state.progress.values["record.days"],
+        17
+    );
+    for damage in 0..8 {
+        let mut bad = saved.clone();
+        let entry = &mut bad["completed"][key];
+        match damage {
+            0 => {
+                entry.as_object_mut().unwrap().remove("script");
+            }
+            1 => entry["script"]["record"]["output"]["credited"] = json!(18),
+            2 => {
+                entry["script"]["record"]["inputDigest"] =
+                    json!(format!("sha256:{}", "0".repeat(64)))
+            }
+            3 => entry["script"]["producers"] = json!(["alien"]),
+            4 => entry["occurrence"]["run"] = json!("another"),
+            5 => {
+                bad["completed"].as_object_mut().unwrap().remove(key);
+            }
+            6 => bad["scopes"][0]["values"]["leave.days"] = json!(4),
+            _ => bad["scopes"][0]["scriptRefs"]["credit"] = json!("other"),
+        }
+        assert!(wake(bad).is_err(), "accepted damaged record {damage}");
+    }
 }
