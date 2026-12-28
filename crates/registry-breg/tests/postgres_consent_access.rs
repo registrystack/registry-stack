@@ -1616,8 +1616,23 @@ async fn real_postgres_consent_gated_list_latency_budget() {
     let template = h.person("Template").await;
     h.decide(decision(&template, "wfp", "given")).await;
 
-    // Clone the two rows the HTTP path wrote, so every system column keeps the
-    // value the runtime itself stores. The superuser session bypasses RLS.
+    // Copy only writable columns from the rows the HTTP path created. Let
+    // PostgreSQL derive generated values, including the reference lifecycle.
+    async fn copy_columns(admin: &tokio_postgres::Client, table: &str, replaced: &str) -> String {
+        admin
+            .query_one(
+                "SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) \
+                 FROM pg_catalog.pg_attribute \
+                 WHERE attrelid = $1::text::regclass AND attnum > 0 AND NOT attisdropped \
+                 AND attgenerated = '' AND attidentity = '' \
+                 AND attname::text NOT IN ('record_id', $2)",
+                &[&table, &replaced],
+            )
+            .await
+            .expect("writable fixture columns resolve")
+            .get(0)
+    }
+
     let person_table = h.table("person");
     let consent_table = h.table("consent-decision");
     let subject_column = &h.registry.entities()["consent-decision"]
@@ -1627,23 +1642,27 @@ async fn real_postgres_consent_gated_list_latency_budget() {
         .expect("the consent record declares its subject")
         .physical_name;
     let (admin, admin_task) = h.database.connect_admin().await;
-    admin
+    let person_columns = copy_columns(&admin, &person_table, "record_id").await;
+    let consent_columns = copy_columns(&admin, &consent_table, subject_column).await;
+    let seed = admin
         .batch_execute(&format!(
-            "INSERT INTO {person_table} \
-             SELECT (jsonb_populate_record(p, jsonb_build_object('record_id', gen_random_uuid()))).* \
+            "INSERT INTO {person_table} (record_id, {person_columns}) \
+             SELECT gen_random_uuid(), {person_columns} \
              FROM {person_table} p, generate_series(2, {SUBJECTS}) \
              WHERE p.record_id = '{template}'; \
-             INSERT INTO {consent_table} \
-             SELECT (jsonb_populate_record(c, jsonb_build_object( \
-                 'record_id', gen_random_uuid(), '{subject_column}', s.record_id))).* \
+             INSERT INTO {consent_table} (record_id, \"{subject_column}\", {consent_columns}) \
+             SELECT gen_random_uuid(), s.record_id, {consent_columns} \
              FROM {consent_table} c, \
                   (SELECT record_id FROM {person_table} \
                    WHERE record_id <> '{template}' ORDER BY record_id LIMIT {CONSENTED} - 1) s; \
              ANALYZE {person_table}; ANALYZE {consent_table};"
         ))
-        .await
-        .expect("bulk subjects and consent rows seed");
+        .await;
     admin_task.abort();
+    if let Err(error) = seed {
+        h.database.cleanup().await;
+        panic!("bulk subjects and consent rows seed: {error:?}");
+    }
 
     let token = h.reader(WFP_CLIENT, PURPOSE);
     let uri = format!("/v1/records/persons?accessProfile={SCOPE}&limit=100&$count=true");
