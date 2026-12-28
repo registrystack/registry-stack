@@ -287,10 +287,34 @@ impl Commands {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum SendError {
+    Problem(registry_breg_client::BRegProblemCode),
+    Denied,
+    Unknown,
+}
+impl SendError {
+    fn from_client(error: registry_breg_client::BaseRegistryClientError) -> Self {
+        if error.is_outcome_unknown() {
+            return Self::Unknown;
+        }
+        if matches!(error.status(), Some(401 | 403)) {
+            return Self::Denied;
+        }
+        match error.problem_code() {
+            Some(code) if Some(code.status()) == error.status() => Self::Problem(code),
+            _ => Self::Unknown,
+        }
+    }
+}
+
 impl Reviewed {
     /// This method only submits an already authorized operation. It is
     /// never a recovery mechanism for a prior attempt.
-    pub(super) async fn send(self, client: &BaseRegistryClient) -> Result<BRegProposal> {
+    pub(super) async fn send(
+        self,
+        client: &BaseRegistryClient,
+    ) -> std::result::Result<BRegProposal, SendError> {
         let key = &self.key;
         let result = match self.operation {
             Authorized::Start(action, call) => client.start_proposal(&action, &call, key).await,
@@ -307,14 +331,16 @@ impl Reviewed {
                 let result = client
                     .send_proposal_message(BRegProposalMessageTarget::Proposal(&item), &text, key)
                     .await
-                    .map_err(breg_error)?;
+                    .map_err(SendError::from_client)?;
                 return match result.value {
                     BRegProposalMessageOutcome::Proposal(p) => Ok(*p),
-                    _ => Err(Error::Unavailable),
+                    _ => Err(SendError::Unknown),
                 };
             }
         };
-        result.map(|response| response.value).map_err(breg_error)
+        result
+            .map(|response| response.value)
+            .map_err(SendError::from_client)
     }
 }
 
@@ -368,6 +394,12 @@ impl Commands {
             checked.key.as_str() == request.operation_key
                 && held.is_some() == checked.prior.is_some(),
         )?;
+        // A BReg prepared command is essential for read-only lookup
+        // and for prevention. Never admit a dispatchable link by itself.
+        if held.is_some() {
+            BRegPreparedProposal::from_slice(checked.bytes.as_bytes())
+                .map_err(|_| Error::Incompatible)?;
+        }
         let scope = self.scope(request, held, actor, checked.prior, &checked.bytes)?;
         Ok(serde_json::to_value(Reservation {
             scope,
@@ -410,12 +442,22 @@ impl Commands {
             .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
             .map_err(|_| Error::Invalid)?;
         let prior = checked.prior;
-        let Ok(receipt) = checked.send(&client).await else {
-            // HTTP status alone does not certify noncommit on the key.
-            return Ok(Observation::Unknown);
-        };
-        Ok(self
-            .committed(request, held, prior, &receipt)
-            .unwrap_or(Observation::Unknown))
+        match checked.send(&client).await {
+            Ok(receipt) => Ok(self
+                .committed(request, held, prior, &receipt)
+                .unwrap_or(Observation::Unknown)),
+            Err(SendError::Denied) => Ok(Observation::Denied),
+            Err(SendError::Problem(code)) => {
+                let Some(candidate) = receipt::Refusal::candidate(code) else {
+                    return Ok(Observation::Unknown);
+                };
+                // The operation has been sent once. A failed precondition
+                // alone is insufficient. Prevent late work on exactly that
+                // key, or surface an earlier commit, or hold unresolved.
+                self.receipt(request, Mode::Dispatch, held, auth, Some(candidate))
+                    .await
+            }
+            Err(SendError::Unknown) => Ok(Observation::Unknown),
+        }
     }
 }

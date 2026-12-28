@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+mod receipt;
 #[cfg(test)]
 mod tests;
 mod wait;
@@ -433,7 +434,9 @@ impl Commands {
             .map_err(breg_error)?;
         let get = self.grant(&response.value)?;
         // Immediate Action settlement is not a Proposal capability.
-        if self.export.proposal.is_some() {
+        if self.export.proposal.is_some() && !response.metadata.supports_proposal_settlement()
+            || self.export.wait.is_some() && !response.metadata.supports_proposal_observation()
+        {
             return Err(Error::Incompatible);
         }
         Ok(Authority {
@@ -467,7 +470,10 @@ impl Commands {
             Mode::Dispatch => self.dispatch(request, handle.as_ref(), &auth).await,
             // Neither lookup nor Stop can be implemented by redispatching,
             // fetching the latest resource, or issuing a cancellation.
-            Mode::Lookup | Mode::Close => Ok(Observation::Unknown),
+            Mode::Lookup | Mode::Close => {
+                self.receipt(request, mode, handle.as_ref(), &auth, None)
+                    .await
+            }
             Mode::ResumeUpload => Err(Error::Invalid),
         }
     }
@@ -488,8 +494,13 @@ impl Owner for Commands {
     }
 
     async fn access(&self, request: &Invocation) -> Result<()> {
-        self.check(request)?;
-        self.preflight().await
+        let held = self.check(request)?;
+        let auth = self.authority().await?;
+        if request.protected.get("prepared").is_some() {
+            require(self.export.proposal.is_some())?;
+            self.reservation(request, held.as_ref(), &auth)?;
+        }
+        Ok(())
     }
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
