@@ -297,6 +297,64 @@ fn different_inputs_with_the_same_key_refuse_before_either_command() {
 }
 
 #[test]
+fn clearing_one_unknown_does_not_release_new_work_while_the_other_is_unresolved() {
+    let left = command("left", "first")
+        + r#"
+        <serviceTask id="read"><extensionElements><flow:call ref="book.read"/></extensionElements></serviceTask>
+        <sequenceFlow id="after" sourceRef="left" targetRef="read"/>"#;
+    let body = fork(&left, &command("right", "second")).replace(
+        r#"sourceRef="left" targetRef="join""#,
+        r#"sourceRef="read" targetRef="join""#,
+    );
+    let plan = load_sources(project(&body, None, false)).unwrap().plan;
+    let started = plan
+        .decide(&admitted(&plan, "a", "b"), 0, Stimulus::Wake)
+        .unwrap();
+    let keys: Vec<_> = started
+        .intents
+        .iter()
+        .map(|i| i.occurrence.key().unwrap())
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(started.intents[0].occurrence.step, "left");
+    let mut state = started.state;
+    for key in &keys {
+        state = plan
+            .decide(
+                &restore(&state),
+                0,
+                Stimulus::Hold {
+                    key: key.clone(),
+                    reason: "unknown".into(),
+                },
+            )
+            .unwrap()
+            .state;
+    }
+    assert_eq!(state.holds.len(), 2);
+    let receipt = |i: usize| Stimulus::Verified {
+        key: keys[i].clone(),
+        receipt: format!("recorded-{i}"),
+        output: json!({"status":"committed"}),
+    };
+    for observation in [receipt(0), Stimulus::Wake, receipt(0)] {
+        let held = plan.decide(&restore(&state), 1, observation).unwrap();
+        assert_eq!(held.state.holds.len(), 1);
+        assert!(held.state.holds[&keys[1]].contains("unknown"));
+        assert!(held.claims.is_empty() && held.intents.is_empty() && !held.more);
+        state = held.state;
+    }
+    let released = plan.decide(&restore(&state), 2, receipt(1)).unwrap();
+    assert!(released.state.holds.is_empty());
+    assert_eq!(released.intents.len(), 1);
+    assert_eq!(released.intents[0].occurrence.step, "read");
+    let replay = plan
+        .decide(&restore(&released.state), 2, receipt(1))
+        .unwrap();
+    assert!(replay.intents.is_empty() && replay.claims.is_empty());
+}
+
+#[test]
 fn same_key_is_scoped_to_the_actual_owner_action() {
     let mut files = project(
         &fork(
