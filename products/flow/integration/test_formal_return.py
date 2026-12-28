@@ -138,6 +138,26 @@ class FormalReturn(unittest.TestCase):
         with self.assertRaises(AssertionError):
             journey.identity(row(2, data), 2)
 
+    def test_the_selected_get_must_vouch_for_the_actual_predecessor_pointer(self):
+        names = ["submitterIssuer", "submitterClaim", "submitterSubject", "firstSubmittedAt"]
+        grant = dict(version=1, fields=names)
+        operation = dict(operation="get", accessProfile="licensing_membership", sourceRecordType="licence",
+                         trustedFilingDigests=[digest_of(grant), digest_of(dict(grant, previousRevision="replacesRevision"))])
+        journey.check_marker([operation], "licensing_membership")
+        for field in ("other", "previousRevision"):
+            altered = dict(operation, trustedFilingDigests=[digest_of(grant), digest_of(dict(grant, previousRevision=field))])
+            with self.assertRaises(AssertionError):
+                journey.check_marker([altered, dict(operation, accessProfile="another")], "licensing_membership")
+
+    def test_public_operator_view_cannot_contain_instructions_or_identity(self):
+        rules = {"codes":{"expiry":{"instruction":"Correct the date.","example":"2029-01-31"}}}
+        decision = journey.changes(rules, ("expiry",))
+        journey.check_private(dict(state="completed", outcome=journey.RETURN), decision)
+        for value in (decision["reason"], decision["publicReason"], "Correct the date.", "2029-01-31",
+                      journey.delivery.PHONE, "licensing-clerk", dict(returnReview={"version":1})):
+            with self.assertRaises(AssertionError):
+                journey.check_private(dict(extra=value), decision)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -278,3 +278,131 @@ def sources(root, owners=None, flow=None):
         write(project / "examples" / (("returned" if end == RETURN else end) + ".json"), returned_case)
     (project / "processes/service.bpmn").write_text(graph.replace("</process>", notice_task + "\n  </process>"))
     return project
+
+
+def check_marker(operations, profile):
+    [get] = [op for op in operations if op["operation"] == "get" and op["accessProfile"] == profile
+             and op.get("sourceRecordType") == "licence"]
+    original = dict(version=1, fields=["submitterIssuer", "submitterClaim", "submitterSubject", "firstSubmittedAt"])
+    for descriptor in (original, dict(original, previousRevision="replacesRevision")):
+        assert group_runs.digest_of(descriptor) in get["trustedFilingDigests"]
+
+
+def check_private(view, decision):
+    forbidden = [delivery.PHONE, delivery.PRIVATE, "licensing-clerk", "returnReview", "returnPredecessor",
+                 "requesterReference", "replacesRevision"]
+    if decision["type"] == RETURN:
+        forbidden.append(decision["publicReason"])
+        for entry in decision["result"]["corrections"]:
+            forbidden.extend(entry[k] for k in ("instruction", "example") if k in entry)
+    delivery.reject_leaks(view, *forbidden)
+
+
+def configure(owners, sms, project, env, pin, record):
+    config, roles, hook = hosted.installation("renewal-files", owners, project, env, None)
+    config["apiVersion"] = config["apiVersion"].replace("/v1alpha1", "/v1alpha2")
+    hook["predecessorField"] = "replacesRevision"
+    assert "actionId" not in hook
+    config["hooks"] = dict(renewal=hook)
+    breg = config["providers"]["register"]["operations"]
+    [write_variant] = breg["action"]["variants"]
+    action = write_variant["register"]["action"]
+    guard = action["approval"]
+    del guard["resultFields"], guard["resultFiles"]
+    guard["contextFields"].append("category")
+    guard["contextInputs"] = ["proposedExpiry"]
+    action["inputs"] = {"licenceId": "licence", "proposedExpiry": "newExpiry"}
+    assert guard["policy"] == pin
+    selection = office.human_variant(pin)
+    human = selection["human"]
+    human["initiatorIssuer"] = signed_runs.ISSUER
+    human["publicReason"] = "publicReason"
+    human["display"].pop("newExpiry")
+    human["display"].update(category="category", proposedExpiry="newExpiry")
+    human["outcomes"]["revise"] = dict(settlement=RETURN, code=RETURN)
+    config["providers"]["offices"]["operations"]["review"]["variants"] = [selection]
+
+    # The contact is installed against this one signed source and one existing
+    # draft. Neither the claimant nor the workflow can supply the number.
+    contact = dict(process="renewal", source=hook["source"], objectType="licence", application=record,
+                   selector="initiator", recipient="licensing-clerk", address=dict(phone=delivery.PHONE))
+    directory = delivery_runs.prepare_directory(env, "ENTRY_SMS", [contact])
+    binding = dict(kind="message", data=dict(instructions="reason"), directory=directory, transport="sms-reports")
+    raw = (project / "contracts/providers/messaging.licensing.json").read_bytes()
+    env["OUTBOX_EXPORT"] = raw.decode()
+    env["OUTBOX_TOKEN"] = sms.token("messaging-case-system")["Authorization"].split(" ", 1)[1]
+    grant = dict(hosted.grant("case-notices", office.WORKER, "OUTBOX_TOKEN"),
+                 variants=[dict(settings=NOTICE, delivery=binding)])
+    roles[office.WORKER]["accessProfiles"]["messaging"] = ["case-notices"]
+    config["providers"]["outbox"] = dict(
+        provider="messaging.licensing", expectedDigest=delivery.digest(raw), contractRef="secret:env/OUTBOX_EXPORT",
+        endpoint=sms.origins["messaging"], audience=read(sms.source / "dev.yaml")["audiences"]["messaging"],
+        operations=dict(deliver=grant))
+    return config, roles, hook
+
+
+def prepare(args, root, stack, channel, loss):
+    address, origin, env = issuance_runs.host_environment(args, root, stack)
+    pin = definitions(root, args.bin_dir, origin)
+    sms = stack.enter_context(delivery_runs.owners(args.bin_dir, args.postgres_bin_dir, prepare=messaging))
+    # Add this human only to the private fixture issuer's reviewer roster.
+    # The signed BReg clerk remains a distinct credential for that same subject.
+    with patch.dict(signed_runs.STAFF, {"licensing-clerk": "casework:staff"}):
+        owners = stack.enter_context(launch("grouped", args.bin_dir, args.postgres_bin_dir,
+                                            hook_origin=origin, candidate=root))
+    for role, worker in (("licensing_read", "read-worker"), ("licensing_membership", "membership-worker")):
+        meta = owners.request("breg", "/v1/registry?accessProfile=" + role, worker)[1]
+        check_marker(meta["operations"], role)
+    _, policy, headers = owners.request("casework", "/v1/review-policies/" + POLICY, office.WORKER)
+    assert policy["identity"] == pin
+    for name in ("work", "return"):
+        assert headers.get_all("registry-review-" + name) == ["registry.review." + name + ".v1"]
+    controls = policy["displaySchema"]["x-registry-office"]
+    rules = controls["formalReturn"]
+    assert controls["procedure"] == "renewal" and controls["step"] == "decide"
+    assert rules["recipient"] == "initiator" and rules["replacementField"] == "replacesRevision"
+    staff = ["staff", "relief", "licensing-clerk"]
+    revision = staff_queue(owners, "licensing", "licensing-office", staff)
+    staff_queue(owners, "escalation", "escalation-office", staff, revision=revision)
+    print("Both authorized BReg filing proofs and Casework return policy", pin["digest"], flush=True)
+    flow = args.flow_bin_dir / "flow"
+    project = sources(root, owners, flow)
+    tested = licensing.report(flow, "test", project)
+    simulation = tested["simulation"]
+    assert simulation["discovered"] == simulation["passed"] == simulation["run"] == 6
+    assert not (simulation["failed"] or simulation["skipped"] or simulation["liveCalls"])
+    digest = tested["digest"]
+    assert not args.expected_digest or args.expected_digest == digest
+    package = root / "package"
+    built = licensing.report(flow, "build", project, "--output", package)
+    assert built["digest"] == licensing.report(flow, "verify", package, "--digest", digest)["digest"] == digest
+    print("Verified package", digest, "offline examples", simulation["passed"], flush=True)
+
+    number, category, _ = register.CASES[0]
+    draft = dict(input=dict(registrationNumber=number, category=category, currentExpiry=register.CURRENT))
+    record = owners.request("breg", "/v1/actions/create_licence", "clerk", method="POST",
+                            body=draft, key="draft")[1]["results"]["licence"]["recordId"]
+    config, roles, hook = configure(owners, sms, project, env, pin, record)
+    endpoint, *_ = stack.enter_context(register_loss.interrupt(owners, None, loss=channel))
+    config["providers"]["register"]["endpoint"] = endpoint
+    endpoint, _, (_, loss.lookups) = stack.enter_context(
+        permit_loss.lose_replies(owners, review_ack=True, work_reply=loss))
+    config["providers"]["offices"]["endpoint"] = endpoint
+    write(root / "installation.yaml", config)
+    host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
+    host.cli("migrate")
+    plan = host.cli("plan")
+    assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.0.0"
+    assert set(plan["operations"]) == {"register.read", "offices.review", "register.action", "outbox.deliver"}
+    steps = plan["processes"]["renewal"]["steps"]
+    checked = tested["plan"]
+    for step in ("read", "decide", "renew"):
+        expected = checked["processes"]["renewal"]["steps"][step]
+        alias = expected["reference"].split(".")[0]
+        renewal_sites.check_step(steps[step], expected, checked["contracts"][alias],
+                                 checked["providerDigests"][alias], {POLICY: pin})
+    assert steps["notify"]["settings"] == NOTICE
+    assert steps["notify"]["providerDigest"] == checked["providerDigests"]["outbox"]
+    host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
+    print("Activated protected corrections", plan["planDigest"], flush=True)
+    return owners, sms, host, pin, rules, record
