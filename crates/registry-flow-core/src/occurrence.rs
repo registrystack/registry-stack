@@ -594,6 +594,7 @@ impl Execution {
         let error = || invalid(&step.id);
         let mut private = Index::new();
         let mut origins = Index::new();
+        let mut paths = Index::new();
         let mut output = if let Some(c) = plan.callable(&p.id) {
             let mut mapped = json!({});
             let contract = c
@@ -604,6 +605,7 @@ impl Execution {
                 .ok_or_else(error)?;
             for (name, field) in &contract.fields {
                 mapped[name] = scope.values.get(&field.from).ok_or_else(error)?.clone();
+                controls::copy_paths(&scope.paths, &field.from, &mut paths, name);
                 let mut causes = scope.control.clone();
                 causes.extend(
                     scope
@@ -683,17 +685,22 @@ impl Execution {
             output,
             proofs: private,
             causes: scope.control.clone(),
+            paths,
         };
         let Some(Returned {
             output,
             proofs,
             causes,
+            paths,
         }) = self.finish_control(&mut parent, call, decoration, result, trace)?
         else {
             self.scopes.insert(index, parent);
             return Ok(());
         };
         parent.assign(&output, &causes);
+        for (field, keys) in paths {
+            parent.paths.insert(format!("{site}.{field}"), keys);
+        }
         if !matches!(decoration, Some(Frame::Item { .. })) {
             for (field, causes) in origins {
                 if output.get(&field).is_some() {

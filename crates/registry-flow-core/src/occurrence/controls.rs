@@ -2,7 +2,7 @@
 //! Bounded children and branch arrivals are part of the same checkpoint as
 //! the call, its private inputs and its pending owner requests.
 use super::*;
-use crate::{Control, Mapping};
+use crate::{local::Paths, nested::KeyPath, Control, Mapping};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +10,85 @@ pub(super) struct Returned {
     pub output: Value,
     pub proofs: Index<Vec<String>>,
     pub causes: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    pub paths: Paths,
+}
+
+/// A checked row still uses its actual scalar key, including for a nested
+/// list received by a child. A flatten hides the key columns and instead
+/// addresses each occurrence by the full ordered relationship and key path.
+fn item_key(step: &Step, scope: &[Frame], row: &Value, path: Option<&KeyPath>) -> Checked<String> {
+    let error = || invalid(&step.id);
+    if let Some(id) = step.item_identity() {
+        let key = row.get(id).and_then(Value::as_str).ok_or_else(error)?;
+        if let Some(path) = path {
+            let (leaf, parents) = path.split_last().ok_or_else(error)?;
+            let enclosing = scope.iter().rev().filter_map(|frame| match frame {
+                Frame::Item { key, .. } => Some(key),
+                _ => None,
+            });
+            if leaf.1 != key
+                || !parents
+                    .iter()
+                    .rev()
+                    .map(|(_, key)| key)
+                    .eq(enclosing.take(parents.len()))
+            {
+                return Err(error());
+            }
+        }
+        return Ok(key.to_owned());
+    }
+    let path = path.filter(|p| p.len() >= 2).ok_or_else(error)?;
+    if path
+        .iter()
+        .enumerate()
+        .any(|(i, (edge, key))| (i == 0) != edge.is_empty() || key.is_empty())
+    {
+        return Err(error());
+    }
+    digest(json!(["flow.item/2", path]))
+}
+
+/// Forward only the explicitly mapped collection, including its descendants.
+pub(super) fn copy_paths(paths: &Paths, from: &str, into: &mut Paths, to: &str) {
+    if !paths.contains_key(from) {
+        return;
+    }
+    for (name, keys) in paths {
+        if let Some(suffix) = name
+            .strip_prefix(from)
+            .filter(|s| s.is_empty() || s.starts_with('.'))
+        {
+            into.insert(format!("{to}{suffix}"), keys.clone());
+        }
+    }
+}
+
+fn nested_input(
+    entered: &mut Scope,
+    prefix: &KeyPath,
+    member: &str,
+    field: &str,
+    shape: &crate::Field,
+) -> Checked<()> {
+    let at = format!("start.{field}");
+    let Some(input) = crate::nested::project(shape, entered.values.get(&at), shape, &at)? else {
+        return Ok(());
+    };
+    let mut attach = |name, mut paths: Vec<KeyPath>| {
+        for path in &mut paths {
+            // The child receives the same relationship even if its port is renamed.
+            path[0].0 = member.into();
+            path.splice(0..0, prefix.iter().cloned());
+        }
+        entered.paths.insert(name, paths);
+    };
+    for (name, paths) in input.descendants {
+        attach(format!("{at}.{name}"), paths);
+    }
+    attach(at, input.paths);
+    Ok(())
 }
 
 impl Execution {
@@ -77,6 +156,7 @@ impl Execution {
             true
         }
         if !collect(&mut parent.values, std::mem::take(&mut scope.values))
+            || !collect(&mut parent.paths, std::mem::take(&mut scope.paths))
             || !collect(
                 &mut parent.script_refs,
                 std::mem::take(&mut scope.script_refs),
@@ -107,6 +187,7 @@ impl Execution {
         let mut mapped = Index::new();
         let mut preceding = None;
         let mut membership = None;
+        let mut item_path = None;
         let values = match &step.control {
             None => {
                 scope.waiting = Some(Waiting::Child);
@@ -154,8 +235,13 @@ impl Execution {
                     }
                 }
                 let rows = rows.as_array().ok_or_else(error)?;
+                let roots = scope.paths.get(source);
+                if roots.map_or(step.item_identity().is_none(), |p| p.len() != rows.len()) {
+                    return Err(error());
+                }
+                let key_at =
+                    |i, row: &Value| item_key(step, &scope.path, row, roots.and_then(|r| r.get(i)));
                 if scope.waiting.is_none() {
-                    let id = step.item_identity.as_ref().ok_or_else(error)?;
                     let maximum = step.local_outputs[output]
                         .maximum_items
                         .ok_or_else(error)?
@@ -165,17 +251,18 @@ impl Execution {
                     }
                     let keys = rows
                         .iter()
-                        .map(|r| {
-                            r.get(id)
-                                .and_then(Value::as_str)
-                                .map(str::to_string)
-                                .ok_or_else(error)
-                        })
+                        .enumerate()
+                        .map(|(i, row)| key_at(i, row))
                         .collect::<Checked<Vec<_>>>()?;
                     if keys.iter().collect::<BTreeSet<_>>().len() != rows.len() {
                         return Err(error());
                     }
                     if rows.is_empty() {
+                        if roots.is_some() {
+                            scope
+                                .paths
+                                .insert(format!("{}.{output}", step.id), Vec::new());
+                        }
                         let result = json!({(output):[],"count":0});
                         let causes = scope.causes(step);
                         scope.assign(&result, &causes);
@@ -198,15 +285,20 @@ impl Execution {
                 let Some(Waiting::Items { keys, next, .. }) = &mut scope.waiting else {
                     return Err(error());
                 };
-                let key = keys.get(*next).ok_or_else(error)?.clone();
+                let row = rows.get(*next).ok_or_else(error)?;
+                let key = key_at(*next, row)?;
+                if keys.len() != rows.len() || keys.get(*next) != Some(&key) {
+                    return Err(error());
+                }
+                item_path = Some(roots.map_or_else(
+                    || vec![(String::new(), key.clone())],
+                    |paths| paths[*next].clone(),
+                ));
                 frames.push(Frame::Item {
                     site: step.id.clone(),
                     key,
                 });
-                let row = rows
-                    .get(*next)
-                    .and_then(Value::as_object)
-                    .ok_or_else(error)?;
+                let row = row.as_object().ok_or_else(error)?;
                 *next += 1;
                 // Project just the requested fields from the frozen source.
                 for mapping in step.inputs.values() {
@@ -279,12 +371,30 @@ impl Execution {
                     .insert(field.clone(), keys.clone());
             }
             if let Some(src) = mapping.source() {
-                let key = membership
-                    .filter(|(_, item)| {
-                        src.split_once('.')
-                            .is_some_and(|(prefix, _)| prefix == *item)
-                    })
-                    .map_or(src, |(list, _)| list);
+                let (prefix, member) = src.split_once('.').ok_or_else(error)?;
+                let row = membership.filter(|(_, item)| prefix == *item);
+                let key = row.map_or(src, |(list, _)| list);
+                let shape = &child.input[field];
+                if shape.kind == crate::Type::Collection {
+                    if row.is_some() {
+                        if shape.identity.is_some() {
+                            nested_input(
+                                &mut entered,
+                                item_path.as_ref().ok_or_else(error)?,
+                                member,
+                                field,
+                                shape,
+                            )?;
+                        }
+                    } else {
+                        copy_paths(
+                            &scope.paths,
+                            src,
+                            &mut entered.paths,
+                            &format!("start.{field}"),
+                        );
+                    }
+                }
                 if let Some(keys) = scope.origins.get(key) {
                     entered
                         .origins
@@ -308,7 +418,7 @@ impl Execution {
         match (&call.control, &mut parent.waiting, frame) {
             (None, Some(Waiting::Child), None) => Ok(Some(returned)),
             (
-                Some(Control::Items { output, .. }),
+                Some(Control::Items { source, output, .. }),
                 Some(Waiting::Items {
                     keys,
                     next,
@@ -317,7 +427,21 @@ impl Execution {
                 }),
                 Some(Frame::Item { key, .. }),
             ) => {
-                if !keys[..*next].contains(key) || results.insert(key.clone(), returned).is_some() {
+                let i = keys
+                    .get(..*next)
+                    .and_then(|started| started.iter().position(|k| k == key))
+                    .ok_or_else(error)?;
+                let rows = parent
+                    .values
+                    .get(source)
+                    .and_then(Value::as_array)
+                    .ok_or_else(error)?;
+                let roots = parent.paths.get(source);
+                if keys.len() != rows.len()
+                    || roots.is_some_and(|p| p.len() != rows.len())
+                    || item_key(call, &parent.path, &rows[i], roots.and_then(|r| r.get(i)))? != *key
+                    || results.insert(key.clone(), returned).is_some()
+                {
                     return Err(error());
                 }
                 if results.len() < keys.len() {
@@ -326,13 +450,30 @@ impl Execution {
                 let mut ordered = Vec::with_capacity(keys.len());
                 let mut causes = BTreeSet::new();
                 let mut proofs: Index<Vec<String>> = Index::new();
-                for id in keys {
+                let mut paths = Paths::new();
+                for id in keys.iter() {
                     let result = results.remove(id).ok_or_else(error)?;
                     ordered.push(result.output);
                     causes.extend(result.causes);
+                    for (field, child) in result.paths {
+                        paths
+                            .entry(format!("{output}.{field}"))
+                            .or_default()
+                            .extend(child);
+                    }
                     for (role, refs) in result.proofs {
                         proofs.entry(role).or_default().extend(refs);
                     }
+                }
+                if let Some(roots) = roots {
+                    paths.insert(output.clone(), roots.clone());
+                } else if !paths.is_empty() {
+                    paths.insert(
+                        output.clone(),
+                        keys.iter()
+                            .map(|id| vec![(String::new(), id.clone())])
+                            .collect(),
+                    );
                 }
                 let values = json!({"count":ordered.len(),(output):ordered});
                 let ceiling = call.local_outputs[output]
@@ -350,6 +491,7 @@ impl Execution {
                     output: values,
                     causes,
                     proofs,
+                    paths,
                 }))
             }
             (
@@ -384,6 +526,7 @@ impl Execution {
                     }
                     result.output = json!({"outcome":exhausted});
                     result.proofs.clear();
+                    result.paths.clear();
                 }
                 result.output["passes"] = json!(*pass);
                 Ok(Some(result))
