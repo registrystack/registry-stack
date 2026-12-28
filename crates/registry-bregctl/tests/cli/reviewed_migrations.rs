@@ -846,6 +846,39 @@ fn a_successor_needing_review_names_every_change_and_its_target() {
     assert!(!project.path().join("build").exists());
 }
 
+/// A reader that lists a new field changes its access and its List query. The
+/// access change alone would apply, so only the query is a change to review.
+#[test]
+fn a_successor_needing_review_tells_apart_the_changes_that_need_none() {
+    let (baseline, project) = successor_project(
+        |module| {
+            let record = &mut module["recordTypes"]["record"];
+            record["fields"].as_array_mut().unwrap().push(json!({
+                "id": "label", "type": "string", "maximumLength": 32, "classification": "internal"
+            }));
+            record["accessProfiles"]["reader"]["readableFields"] = json!(["code", "label"]);
+        },
+        |_| {},
+    );
+    let output = package_successor(&baseline, &project);
+    let diagnostic = json_stdout(&output)["diagnostics"][0].clone();
+    assert_eq!(diagnostic["code"], "migration.review.required");
+    let message = diagnostic["message"].as_str().unwrap();
+    let (_, listed) = message
+        .split_once("the changes to review are: ")
+        .unwrap_or_else(|| panic!("{message}"));
+    let (to_review, others) = listed
+        .split_once(
+            " These need no review by themselves, but the reviewed migration covers them too: ",
+        )
+        .unwrap_or_else(|| panic!("{message}"));
+    assert!(to_review.contains("query-inventory-changed"), "{message}");
+    assert!(!to_review.contains("access-profile-changed"), "{message}");
+    assert!(others.contains("access-profile-changed"), "{message}");
+    assert!(!others.contains("query-inventory-changed"), "{message}");
+    assert!(!message.contains("field-added-optional"), "{message}");
+}
+
 #[test]
 fn an_unsupported_successor_names_every_change_and_why_it_cannot_be_planned() {
     let (baseline, project) =
