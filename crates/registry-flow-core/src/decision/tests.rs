@@ -35,6 +35,18 @@ fn legacy_single_output_bytes_and_profile_stay_fixed() {
     let xml = scalar("UNIQUE");
     let implicit = xml.replace(r#" hitPolicy="UNIQUE""#, "");
     assert!(read(FILE, &implicit).is_err());
+    for invalid in [
+        xml.replace(">-<", ">not-boolean<"),
+        xml.replace(">\"go\"<", ">null<"),
+    ] {
+        assert_eq!(
+            read(FILE, &invalid).unwrap_err().code,
+            "flow.xml.unsupported"
+        );
+    }
+    let missing = read(FILE, &xml.replace(">-<", ">false<")).unwrap();
+    let err = missing.prove(&flag()).unwrap_err();
+    assert_eq!(err.object_id, "demo");
     for d in [
         read(FILE, &xml),
         read_v2(FILE, &xml),
@@ -259,6 +271,14 @@ fn rule_order_retains_duplicates_and_both_limits_with_proposed_control() {
         assert!(!items.accepts(&json!([{"points":1},{"points":1},{"points":1},{"points":1}])));
         items.maximum_bytes = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
         assert!(!items.accepts(&v));
+        let input = Index::from([("flag".into(), json!(true))]);
+        let mut bounded = d;
+        bounded.projection.insert("items".into(), items);
+        assert!(bounded.evaluate_outputs(&input).is_err());
+        let mut two = output["items"].clone();
+        two.maximum_items = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
+        bounded.projection.insert("items".into(), two);
+        assert!(bounded.evaluate_outputs(&input).is_err());
     }
 }
 
@@ -282,7 +302,7 @@ fn collect(op: &str, values: &[i64]) -> Decision {
 
 #[test]
 fn collect_is_checked_and_empty_zero_keeps_its_integer_domain() {
-    for values in [[-1, -1, 5], [5, -1, -1], [-1, 5, -1]] {
+    for values in [[-1, -1, 9], [9, -1, -1], [-1, 9, -1]] {
         for op in ["COUNT", "SUM"] {
             let d = collect(op, &values);
             let f = d.prove_outputs(&flag()).unwrap();
@@ -291,7 +311,7 @@ fn collect_is_checked_and_empty_zero_keeps_its_integer_domain() {
             run(
                 &d,
                 json!({"flag":true}),
-                json!({"points":3}),
+                json!({"points":if op=="SUM"{7}else{3}}),
                 &["r0", "r1", "r2"],
             );
         }
@@ -577,4 +597,71 @@ fn fields_constrain_integer_and_code_domains_including_wide_canonical_text() {
         .prove_outputs(&domains(&[1]))
         .unwrap_err();
     assert_eq!(e.code, "flow.decision.domain");
+}
+
+#[test]
+fn permutations_change_only_order_sensitive_outcomes() {
+    let n = r#"<input id="in_n"><inputExpression typeRef="integer"><text>n</text></inputExpression></input>"#;
+    let inputs = format!("{FLAG}{n}");
+    let domain = serde_json::from_value(json!({"flag":{"type":"boolean"},
+        "n":{"type":"integer","minimum":0,"maximum":1}}))
+    .unwrap();
+    let left = row("left", &["true", "-"], &["7"]);
+    let right = row("right", &["-", "1"], &["3"]);
+    let other = row("other", &["false", "0"], &["4"]);
+    for (rows, point, id) in [
+        (format!("{left}{right}{other}"), 7, "left"),
+        (format!("{right}{left}{other}"), 3, "right"),
+    ] {
+        let d = read_v2(FILE, &table("FIRST", &inputs, POINTS, &rows)).unwrap();
+        d.prove_outputs(&domain).unwrap();
+        run(
+            &d,
+            json!({"flag":true,"n":1}),
+            json!({"points":point}),
+            &[id],
+        );
+    }
+    let right = row("right", &["false", "1"], &["3"]);
+    for rows in [
+        format!("{left}{right}{other}"),
+        format!("{right}{left}{other}"),
+    ] {
+        let d = read_v2(FILE, &table("UNIQUE", &inputs, POINTS, &rows)).unwrap();
+        d.prove_outputs(&domain).unwrap();
+        run(
+            &d,
+            json!({"flag":true,"n":1}),
+            json!({"points":7}),
+            &["left"],
+        );
+    }
+}
+
+#[test]
+fn narrow_and_wide_integer_fields_enforce_distinct_wire_encodings() {
+    let d = read_v2(FILE, LEVELS).unwrap();
+    for (bounds, accepted, refused) in [
+        (
+            json!({"type":"integer","minimum":0,"maximum":9}),
+            json!(2),
+            json!("2"),
+        ),
+        (
+            json!({"type":"integer","minimumText":"0","maximumText":i64::MAX.to_string()}),
+            json!("2"),
+            json!(2),
+        ),
+    ] {
+        let f = Fields::from([("level".into(), serde_json::from_value(bounds).unwrap())]);
+        d.prove_outputs(&f).unwrap();
+        crate::fields::validate(&f, &json!({"level":accepted}), "entry").unwrap();
+        assert!(crate::fields::validate(&f, &json!({"level":refused}), "entry").is_err());
+        run(
+            &d,
+            json!({"level":accepted}),
+            json!({"band":"lower","reason":"concession"}),
+            &["discount"],
+        );
+    }
 }
