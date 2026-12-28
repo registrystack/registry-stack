@@ -24265,6 +24265,9 @@
                       "$ref": "#/components/schemas/ProblemCursorInvalid"
                     },
                     {
+                      "$ref": "#/components/schemas/ProblemIdempotencyKeyInvalid"
+                    },
+                    {
                       "$ref": "#/components/schemas/ProblemRequestInvalid"
                     },
                     {
@@ -24280,7 +24283,7 @@
                 }
               }
             },
-            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
+            "description": "Problem: access-profile.ambiguous, call-context.invalid, cursor.invalid, idempotency.key-invalid, request.invalid, request.limit-out-of-range, source-profile.not-applicable, source-profile.required",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

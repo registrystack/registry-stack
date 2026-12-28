@@ -1260,6 +1260,11 @@ async fn lookup_recovers_only_the_exact_recorded_submission_without_creating_or_
             )
         };
     let read = |key: &str, hash: &ContentDigest| lookup(&app, token(&idp), "producer", key, hash);
+    let invalid = read("bad key", &digest).await.unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(invalid.into_body(), 8192).await.unwrap();
+    let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem["code"], "idempotency.key-invalid");
     assert_eq!(
         read("lost-create", &digest).await.unwrap().status(),
         StatusCode::NOT_FOUND
