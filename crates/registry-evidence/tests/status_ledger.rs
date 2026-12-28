@@ -798,7 +798,7 @@ async fn a_migration_stops_waiting_for_a_held_table_lock() {
 
     let error = tokio::time::timeout(
         DEADLINE,
-        ledger.ledger.migrate(&ledger.reserved, &ledger.reserved),
+        ledger.ledger.migrate(&ledger.migration, &ledger.reserved),
     )
     .await
     .expect("the wait for the table lock is bounded")
@@ -812,7 +812,7 @@ async fn a_migration_stops_waiting_for_a_held_table_lock() {
     holder.batch_execute("COMMIT").await.unwrap();
     ledger
         .ledger
-        .migrate(&ledger.reserved, &ledger.reserved)
+        .migrate(&ledger.migration, &ledger.reserved)
         .await
         .unwrap();
 }
