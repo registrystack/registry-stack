@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: Apache-2.0
+//! BReg controls the legal state and the caller-specific promoted operation.
+//! The returned representation must also be the exact successor of the
+//! original producer. In particular, a higher revision is not a receipt.
+use super::*;
+use registry_breg_client::BRegProposalState as State;
+
+pub(super) fn transition(verb: Verb, prior: State, version: u32) -> Option<(State, u32)> {
+    use State::*;
+    use Verb::*;
+    Some(match (verb, prior) {
+        (Edit | Rebase, Draft) => (Draft, version),
+        (Submit, Draft) | (Add | Answer | Retry, Submitted) => (Submitted, version),
+        (Message, Draft | Submitted) => (prior, version),
+        (Revise | Rebase, Submitted) => (Draft, version.checked_add(1)?),
+        (Cancel, Draft | Submitted) => (Cancelled, version),
+        (Apply, Submitted) => (Applied, version),
+        _ => return None,
+    })
+}
+
+use registry_breg_client::{
+    BRegProposalAskState as Ask, BRegProposalLink, BRegProposalPartyRole as Party,
+};
+
+/// Additional conditions for a single send. Neither a thread nor an ask is
+/// selected by index, and a valid identifier never substitutes for a link.
+pub(super) fn authorize<'a>(
+    command: &proposal::Command,
+    held: &Handle,
+    item: &'a BRegProposal,
+    values: &Value,
+) -> Result<&'a BRegProposalLink> {
+    let verb = command.command;
+    require(
+        item.id() == held.id
+            && item.revision() == held.revision
+            && held.revision < MAX_REVISION
+            && item.submission_version() == held.version
+            && item.effect_digest() == held.effect.as_ref().map(ContentDigest::as_str)
+            && transition(verb, item.state(), held.version).is_some(),
+    )?;
+    if item.state() == State::Submitted {
+        require(held.effect.is_some())?;
+    }
+    let link = match verb {
+        Verb::Retry if item.party_role().is_some() => return Err(Error::Denied),
+        Verb::Submit if item.party_role() != Some(Party::Owner) => return Err(Error::Denied),
+        Verb::Apply if !wait::ready(item) => return Err(Error::Denied),
+        Verb::Add => {
+            let slot = item
+                .addition_slot(command.slot.as_ref().ok_or(Error::Invalid)?.as_str())
+                .ok_or(Error::Denied)?;
+            let content_type = command
+                .content_type
+                .as_ref()
+                .ok_or(Error::Invalid)?
+                .as_str();
+            let content = values["content"].as_str().ok_or(Error::Invalid)?;
+            require(
+                !content.is_empty()
+                    && content.len() as u64 <= slot.maximum_bytes()
+                    && slot.content_types().iter().any(|t| t == content_type)
+                    && slot.items().len() < slot.maximum_count() as usize,
+            )?;
+            slot.link("add")
+        }
+        Verb::Answer => {
+            let mut asks = item.asks().iter().filter(|a| a.state == Ask::Open);
+            let ask = asks.next().ok_or(Error::Denied)?;
+            require(asks.next().is_none() && ask.answer.is_none() && values["askId"] == ask.id)?;
+            ask.links.get("answer")
+        }
+        Verb::Message => item
+            .messages()
+            .and_then(|thread| thread.links.get("message")),
+        _ => item.link(verb.as_str()),
+    }
+    .ok_or(Error::Denied)?;
+    if link.operation() != verb.as_str()
+        || !link
+            .availability()
+            .is_some_and(|a| a.available && a.observed_revision == held.revision)
+    {
+        return Err(Error::Denied);
+    }
+    Ok(link)
+}
+
+/// Only an authenticated BReg command receipt may reach this check.
+/// In particular, never call this with a GET after a lost response.
+pub(super) fn successor(
+    verb: Verb,
+    original: Option<(&Handle, State)>,
+    receipt: &BRegProposal,
+) -> Result<()> {
+    check_id(receipt.id())?;
+    let Some((held, prior)) = original else {
+        return require(
+            verb == Verb::Start
+                && receipt.revision() == 1
+                && receipt.state() == State::Draft
+                && receipt.submission_version() == 1
+                && receipt.application().is_none()
+                && receipt.effect_digest().is_none(),
+        );
+    };
+    let (state, version) = transition(verb, prior, held.version).ok_or(Error::Invalid)?;
+    require(
+        receipt.id() == held.id
+            && held.revision.checked_add(1) == Some(receipt.revision())
+            && receipt.submission_version() == version
+            && receipt.state() == state,
+    )?;
+    let effect = receipt.effect_digest();
+    match state {
+        State::Draft => require(effect.is_none() && receipt.application().is_none()),
+        State::Submitted if verb == Verb::Submit => {
+            ContentDigest::parse(effect.ok_or(Error::Invalid)?).map_err(|_| Error::Invalid)?;
+            require(receipt.application().is_none())
+        }
+        State::Applied => {
+            let app = receipt.application().ok_or(Error::Invalid)?;
+            check_id(&app.application_id)?;
+            require(
+                app.submission_version == version
+                    && Some(app.effect_digest.as_str()) == effect
+                    && held.effect.as_ref().map(ContentDigest::as_str) == effect,
+            )
+        }
+        State::Submitted | State::Cancelled => require(
+            held.effect.as_ref().map(ContentDigest::as_str) == effect
+                && receipt.application().is_none(),
+        ),
+        State::Rejected => Err(Error::Invalid),
+    }
+}
+
+use registry_breg_client::{
+    BRegActionBinding, BRegActionInvocationRequest, BRegIdempotencyKey, BRegPreparedProposal,
+    BRegProposalAnswerRequest, BRegProposalMessageOutcome, BRegProposalMessageTarget,
+};
+
+enum Authorized {
+    Start(Box<BRegActionBinding>, Box<BRegActionInvocationRequest>),
+    Transition(BRegPreparedProposal),
+    Add(Box<BRegProposal>, String, String, String),
+    Answer(Box<BRegProposal>, String, BRegProposalAnswerRequest),
+    Message(Box<BRegProposal>, String),
+}
+
+/// Inert bytes are compared before any dispatch. A freshly authorized
+/// operation with a different target, condition or representation is never
+/// substituted for the one that was reserved.
+pub(super) struct Reviewed {
+    pub(super) bytes: String,
+    key: BRegIdempotencyKey,
+    operation: Authorized,
+    prior: Option<State>,
+}
+
+impl Commands {
+    pub(super) async fn review(
+        &self,
+        request: &Invocation,
+        meta: &BRegMetadata,
+        get: &BRegProposalGetBinding,
+        held: Option<&Handle>,
+    ) -> Result<Reviewed> {
+        let cmd = self.export.proposal.as_ref().ok_or(Error::Incompatible)?;
+        let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
+        let values = &request.call["values"];
+        let inputs = inputs(cmd, values);
+        if cmd.command == Verb::Start {
+            require(held.is_none())?;
+            let action = meta
+                .select_action(self.config.action.as_str(), &self.profile)
+                .map_err(|_| Error::Denied)?;
+            let call = BRegActionInvocationRequest::new(&action, inputs, None)
+                .map_err(|_| Error::Invalid)?;
+            let raw = self
+                .client
+                .prepare_action(&action, &call, &key)
+                .map_err(breg_error)?;
+            return Ok(Reviewed {
+                bytes: String::from_utf8(raw.as_bytes().to_vec()).map_err(|_| Error::Invalid)?,
+                key,
+                operation: Authorized::Start(Box::new(action), Box::new(call)),
+                prior: None,
+            });
+        }
+        let held = held.ok_or(Error::Invalid)?;
+        let item = Box::new(
+            self.client
+                .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
+                .map_err(|_| Error::Invalid)?
+                .get_proposal(get, &held.id)
+                .await
+                .map_err(breg_error)?
+                .value,
+        );
+        self.check_owner(&item)?;
+        let prior = Some(item.state());
+        let link = authorize(cmd, held, &item, values)?;
+        let text = |field: &str| {
+            values[field]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or(Error::Invalid)
+        };
+        let (bytes, operation) = match cmd.command {
+            Verb::Add => {
+                let slot = cmd.slot.as_ref().ok_or(Error::Invalid)?.to_string();
+                let media = cmd.content_type.as_ref().ok_or(Error::Invalid)?.to_string();
+                let content = text("content")?;
+                let bytes = serde_json::to_string(
+                    &json!({"link":link,"slot":slot,"contentType":media,"content":content}),
+                )?;
+                (bytes, Authorized::Add(item, slot, media, content))
+            }
+            Verb::Answer => {
+                let id = text("askId")?;
+                check_id(&id)?;
+                let body = BRegProposalAnswerRequest {
+                    text: Some(text("text")?),
+                    additions: vec![],
+                    form_entries: vec![],
+                };
+                let bytes = serde_json::to_string(
+                    &json!({"link":link,"askId":id,"body":serde_json::to_string(&body)?}),
+                )?;
+                (bytes, Authorized::Answer(item, id, body))
+            }
+            Verb::Message => {
+                let message = text("text")?;
+                let bytes = serde_json::to_string(
+                    &json!({"link":link,"body":serde_json::to_string(&json!({"text":message}))?}),
+                )?;
+                (bytes, Authorized::Message(item, message))
+            }
+            verb => {
+                let body = match verb {
+                    Verb::Revise if inputs.is_empty() => json!({}),
+                    Verb::Edit | Verb::Rebase | Verb::Revise => json!({"input":inputs}),
+                    Verb::Apply => {
+                        json!({"submissionVersion":held.version,"effectDigest":held.effect})
+                    }
+                    Verb::Submit | Verb::Retry | Verb::Cancel => json!({}),
+                    _ => return Err(Error::Invalid),
+                };
+                let frozen = self
+                    .client
+                    .prepare_proposal(&item, verb.as_str(), body, &key)
+                    .map_err(breg_error)?;
+                (
+                    String::from_utf8(frozen.as_bytes().to_vec()).map_err(|_| Error::Invalid)?,
+                    Authorized::Transition(frozen),
+                )
+            }
+        };
+        Ok(Reviewed {
+            bytes,
+            key,
+            operation,
+            prior,
+        })
+    }
+
+    pub(super) fn committed(
+        &self,
+        request: &Invocation,
+        held: Option<&Handle>,
+        prior: Option<State>,
+        receipt: &BRegProposal,
+    ) -> Result<Observation> {
+        self.check_owner(receipt)?;
+        let verb = self.export.proposal.as_ref().ok_or(Error::Invalid)?.command;
+        require(held.is_some() == prior.is_some())?;
+        successor(verb, held.zip(prior), receipt)?;
+        let output = json!({"status":"committed","proposalId":receipt.id(),"revision":receipt.revision(),
+            "submissionVersion":receipt.submission_version()});
+        let mut evidence = json!({"state":receipt.state(),"effectDigest":receipt.effect_digest()});
+        if let Some(app) = receipt.application() {
+            evidence["applicationId"] = json!(app.application_id);
+        }
+        self.confirm(request, output, evidence)
+    }
+}
+
+impl Reviewed {
+    /// This method only submits an already authorized operation. It is
+    /// never a recovery mechanism for a prior attempt.
+    pub(super) async fn send(self, client: &BaseRegistryClient) -> Result<BRegProposal> {
+        let key = &self.key;
+        let result = match self.operation {
+            Authorized::Start(action, call) => client.start_proposal(&action, &call, key).await,
+            Authorized::Transition(frozen) => client.execute_proposal(&frozen).await,
+            Authorized::Add(item, slot, media, content) => {
+                client
+                    .add_proposal_addition(&item, &slot, &media, content.as_bytes(), key)
+                    .await
+            }
+            Authorized::Answer(item, id, body) => {
+                client.answer_proposal_ask(&item, &id, &body, key).await
+            }
+            Authorized::Message(item, text) => {
+                let result = client
+                    .send_proposal_message(BRegProposalMessageTarget::Proposal(&item), &text, key)
+                    .await
+                    .map_err(breg_error)?;
+                return match result.value {
+                    BRegProposalMessageOutcome::Proposal(p) => Ok(*p),
+                    _ => Err(Error::Unavailable),
+                };
+            }
+        };
+        result.map(|response| response.value).map_err(breg_error)
+    }
+}
+
+pub(super) fn inputs(cmd: &proposal::Command, values: &Value) -> serde_json::Map<String, Value> {
+    cmd.inputs
+        .iter()
+        .filter_map(|(api, field)| {
+            values
+                .get(field.as_str())
+                .map(|value| (api.to_string(), value.clone()))
+        })
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Reservation {
+    scope: ContentDigest,
+    actor: ContentDigest,
+    pub(super) command: String,
+    pub(super) prior: Option<State>,
+}
+
+impl Commands {
+    fn scope(
+        &self,
+        request: &Invocation,
+        held: Option<&Handle>,
+        actor: &ContentDigest,
+        prior: Option<State>,
+        bytes: &str,
+    ) -> Result<ContentDigest> {
+        digest(&json!({
+            "process":self.process,"step":request.step,"run":request.run,"operation":request.operation,
+            "key":request.operation_key,"destination":request.destination,"audience":request.audience,
+            "serviceRole":request.service_role,"profile":self.profile,"bindingRevision":request.binding_revision,
+            "registry":self.config.source,"registryRevision":self.config.registry_revision,
+            "actionRevision":self.config.definition_revision,"command":self.export.proposal,
+            "call":request.call,"actor":actor,"handle":held,"prior":prior,"bytes":bytes,
+        }))
+    }
+
+    pub(super) fn reserve(
+        &self,
+        request: &Invocation,
+        held: Option<&Handle>,
+        actor: &ContentDigest,
+        checked: &Reviewed,
+    ) -> Result<Value> {
+        require(
+            checked.key.as_str() == request.operation_key
+                && held.is_some() == checked.prior.is_some(),
+        )?;
+        let scope = self.scope(request, held, actor, checked.prior, &checked.bytes)?;
+        Ok(serde_json::to_value(Reservation {
+            scope,
+            actor: actor.clone(),
+            command: checked.bytes.clone(),
+            prior: checked.prior,
+        })?)
+    }
+
+    pub(super) fn reservation(
+        &self,
+        request: &Invocation,
+        held: Option<&Handle>,
+        auth: &Authority,
+    ) -> Result<Reservation> {
+        let actor = auth.actor.as_ref().ok_or(Error::Incompatible)?;
+        let saved: Reservation = serde_json::from_value(request.protected["prepared"].clone())?;
+        require(
+            &saved.actor == actor
+                && held.is_some() == saved.prior.is_some()
+                && !saved.command.is_empty()
+                && saved.scope == self.scope(request, held, actor, saved.prior, &saved.command)?,
+        )?;
+        Ok(saved)
+    }
+
+    pub(super) async fn dispatch(
+        &self,
+        request: &Invocation,
+        held: Option<&Handle>,
+        auth: &Authority,
+    ) -> Result<Observation> {
+        let saved = self.reservation(request, held, auth)?;
+        let checked = self.review(request, &auth.meta, &auth.get, held).await?;
+        require(checked.bytes == saved.command && checked.prior == saved.prior)?;
+        let client = self
+            .client
+            .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
+            .map_err(|_| Error::Invalid)?;
+        let prior = checked.prior;
+        let Ok(receipt) = checked.send(&client).await else {
+            // HTTP status alone does not certify noncommit on the key.
+            return Ok(Observation::Unknown);
+        };
+        Ok(self
+            .committed(request, held, prior, &receipt)
+            .unwrap_or(Observation::Unknown))
+    }
+}
