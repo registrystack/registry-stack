@@ -7,12 +7,25 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 from xml.etree import ElementTree
 
 from evidence_journey.journey import check_finding, check_recovery
 
 
 class EvidenceJourney(unittest.TestCase):
+    def test_scheduled_read_retry_is_not_an_exhausted_budget(self):
+        from evidence_journey import site
+
+        host = Mock()
+        admission = dict(run="test", version="1", receipt="admission")
+        waiting = dict(admission, state="blocked", reason="unknown", receipt=None,
+                       outcome=None, checkExpectedAt="2026-01-01T00:00:00Z")
+        exhausted = dict(waiting, reason="attempt-budget", checkExpectedAt="2026-01-02T00:00:00Z")
+        host.status.side_effect = [waiting, dict(waiting, checkExpectedAt=None), exhausted]
+        host.cli.return_value = exhausted
+        self.assertEqual(site.terminal(Mock(host=host), admission, None, state="blocked"), exhausted)
+
     def test_evidence_processes_have_distinct_bpmn_ids(self):
         from evidence_journey import project
 

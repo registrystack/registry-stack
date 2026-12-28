@@ -91,6 +91,8 @@ def assertions(args, root, stack, register, revision):
                 assert effect.attempts == len(reads) and reads == [code] * (2 if code == 503 else 1)
                 if code == 503:
                     assert effect.phase != "confirmed" and effect.output is None and effect.proof is None
+                    assert effect.reason == end["reason"] == "attempt-budget"
+                    assert effect.next_check is None and effect.leased_until is None
                 else:
                     assert effect.phase == "confirmed"
                     check_finding(effect.output, answer)

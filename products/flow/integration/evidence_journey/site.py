@@ -97,6 +97,11 @@ def admit(site, process, filing):
 def terminal(site, admission, outcome, *, state="completed"):
     def poll():
         status = site.host.status(admission)
+        # The reason stays unknown while the worker schedules and dispatches
+        # the next read. The run timer may clear before the hold is projected.
+        if state == status["state"] == "blocked" and status["reason"] == "unknown":
+            assert not status["receipt"] and not status["outcome"] and "output" not in status
+            return None
         if status["state"] in ("completed", "failed", "blocked", "cancelled"):
             return status
 
@@ -107,7 +112,7 @@ def terminal(site, admission, outcome, *, state="completed"):
     cli = site.host.cli("call", "--token-ref", "secret:env/OPERATOR", "status", admission["run"])
     assert cli["state"] == state and cli["receipt"] == end["receipt"]
     if state == "blocked":
-        assert end["reason"] == "attempt-budget" and not end["receipt"]
+        assert end["reason"] == cli["reason"] == "attempt-budget" and not end["receipt"]
     else:
         assert end["receipt"] and end["receipt"] != admission["receipt"]
     return end
@@ -122,11 +127,13 @@ def effects(site, admission, filing, end=None):
             "JOIN registry_flow.flow_packages USING(activation_id) WHERE run_id=%s", (run,)).fetchall()
         assert pins == [(site.activation, site.package, site.binding, admission["receipt"])]
         rows = db.execute(
-            "SELECT request #>> '{call,step}',operation_key,request,attempts,phase,acceptance,output,evidence "
+            "SELECT request #>> '{call,step}',operation_key,request,attempts,phase,acceptance,output,evidence,"
+            "reason,next_check,leased_until "
             "FROM registry_flow.flow_effects WHERE run_id=%s", (run,)).fetchall()
     result = {step: SimpleNamespace(key=key, request=req, attempts=attempts, phase=phase,
-                                    acceptance=accepted, output=output, proof=proof)
-              for step, key, req, attempts, phase, accepted, output, proof in rows}
+                                    acceptance=accepted, output=output, proof=proof,
+                                    reason=reason, next_check=next_check, leased_until=leased_until)
+              for step, key, req, attempts, phase, accepted, output, proof, reason, next_check, leased_until in rows}
     assert len(rows) == len(result) == len({row.key for row in result.values()})
     load = result["load"]
     assert load.attempts == 1 and load.phase == "confirmed" and load.output["status"] == "current"
