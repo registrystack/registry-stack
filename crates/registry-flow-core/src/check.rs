@@ -1090,7 +1090,6 @@ impl Plan {
         let mut seen = BTreeSet::new();
         let mut scopes = crate::authoring::Scopes::default();
         let mut costs = Index::<crate::Work>::new();
-        let mut peak = crate::Work::default();
         while let Some((id, mut state)) = queue.pop_front() {
             let step = &p.steps[&id];
             let path = regions.get(&id).cloned().unwrap_or_default();
@@ -1168,18 +1167,10 @@ impl Plan {
                 Kind::Fork | Kind::Join | Kind::Split | Kind::Merge | Kind::Timer => Fields::new(),
             };
             if self.capability_version.is_some() {
-                let mut cost = costs.remove(&id).unwrap_or_default();
-                cost.charge(step, &state, &outputs)?;
-                peak.merge(cost);
-                if let Some(timer) = p.timers.get(&id) {
-                    costs.entry(timer.id.clone()).or_default().merge(cost);
-                }
-                for edge in &step.outgoing {
-                    costs
-                        .entry(p.routes[edge].target.clone())
-                        .or_default()
-                        .merge(cost);
-                }
+                costs
+                    .entry(id.clone())
+                    .or_default()
+                    .charge(step, &state, &outputs)?;
             }
             query.checked_point(self, p, step, &state);
             let item_identity = match &step.control {
@@ -1296,11 +1287,13 @@ impl Plan {
         {
             return Err(graph(&open.id));
         }
-        if peak != crate::Work::default() {
-            p.work = Some(peak);
-        }
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));
+        }
+        // Paths can be costed once every fork has its matching join.
+        if self.capability_version.is_some() {
+            let peak = self.work_for(p, &costs)?;
+            p.work = (peak != crate::Work::default()).then_some(peak);
         }
         scopes.finish(query, self, p);
         Ok(())

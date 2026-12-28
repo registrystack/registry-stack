@@ -565,8 +565,11 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
         }
         if let Some(b) = c.bounds.get(&p.id) {
             out.push(format!(
-                "At most {} steps, {} waits and {} items per run.",
-                b.steps, b.waits, b.items
+                "At most {} steps and {} items per run. At most {} simultaneous {}.",
+                b.steps,
+                b.items,
+                b.waits,
+                if b.waits == 1 { "wait" } else { "waits" }
             ));
         }
     }

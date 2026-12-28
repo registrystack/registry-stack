@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Conservative bounds for single-token execution. A merge takes the larger
-//! cost for each dimension. Charge the original and intermediate lists.
+//! Conservative per-run bounds. Charge the original and intermediate lists.
 use crate::{
+    limits::PathMerge,
     local::{Local, Transform},
-    nested, problem, Checked, Field, Fields, Index, Kind, Step, Type,
+    nested, problem, Checked, Field, Fields, Index, Kind, Plan, Process, Step, Type,
 };
 use serde::Serialize;
 
@@ -18,7 +18,7 @@ pub struct Work {
 }
 
 impl Work {
-    // Limit what can be executed in a single worker turn, even offline.
+    // Limit what can be executed in a run, even offline.
     // Installations can set smaller ceilings for individual projects.
     pub const MAX: Self = Self {
         rows: 100_000,
@@ -34,11 +34,16 @@ impl Work {
             && self.bytes <= limit.bytes
     }
 
-    pub(crate) fn merge(&mut self, other: Self) {
-        self.rows = self.rows.max(other.rows);
-        self.predicates = self.predicates.max(other.predicates);
-        self.tables = self.tables.max(other.tables);
-        self.bytes = self.bytes.max(other.bytes);
+    fn include(&mut self, other: &Self, path: PathMerge, count: u64) -> Option<()> {
+        let combine = |a: u64, b: u64| match path {
+            PathMerge::Alternative => Some(a.max(b)),
+            PathMerge::Parallel | PathMerge::Sequence => a.checked_add(b.checked_mul(count)?),
+        };
+        self.rows = combine(self.rows, other.rows)?;
+        self.predicates = combine(self.predicates, other.predicates)?;
+        self.tables = combine(self.tables, other.tables)?;
+        self.bytes = combine(self.bytes, other.bytes)?;
+        self.within(Self::MAX).then_some(())
     }
 
     pub(crate) fn charge(&mut self, step: &Step, state: &Fields, outputs: &Fields) -> Checked<()> {
@@ -101,14 +106,6 @@ impl Work {
                 self.descendants(f, &step.id)?;
             }
         }
-        if !self.within(Self::MAX) {
-            return Err(problem(
-                "work.limit",
-                &step.id,
-                "The declared route exceeds the per-run work limit.",
-                "Reduce input bounds, projected bytes, predicate evaluations or table evaluations.",
-            ));
-        }
         Ok(())
     }
 
@@ -120,6 +117,31 @@ impl Work {
             self.bytes += bounds.bytes - value_bound(field);
         }
         Ok(())
+    }
+}
+
+impl Plan {
+    pub(crate) fn work_for(&self, p: &Process, costs: &Index<Work>) -> Checked<Work> {
+        p.path_bound(
+            |step, _, cost: &mut Work| {
+                cost.include(&costs[&step.id], PathMerge::Sequence, 1)?;
+                if step.kind == Kind::Call {
+                    if let Some(child) = &self.processes.get(&step.reference)?.work {
+                        cost.include(child, PathMerge::Sequence, step.call_count()?)?;
+                    }
+                }
+                Some(())
+            },
+            |target, cost, path| target.include(cost, path, 1),
+        )
+        .map_err(|d| {
+            problem(
+                "work.limit",
+                &d.object_id,
+                "The declared route exceeds the per-run work limit.",
+                "Reduce input bounds, projected bytes, predicate evaluations or table evaluations.",
+            )
+        })
     }
 }
 

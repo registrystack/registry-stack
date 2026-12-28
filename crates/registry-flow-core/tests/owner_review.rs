@@ -13,6 +13,23 @@ fn edit(files: &mut Index<Vec<u8>>, path: &str, change: impl FnOnce(&mut Value))
 }
 
 #[test]
+fn work_budget_charges_each_child_and_the_parent_on_the_same_run() {
+    let project = example("standalone/museum-quote");
+    let quote = project.plan.processes["quote"].work.unwrap();
+    assert_eq!(project.plan.processes["ticket"].work.unwrap().tables, 1);
+    assert_eq!(quote.tables, 4);
+    assert!(!quote.within(registry_flow_core::Work { tables: 3, ..quote }));
+    let report = proposal(&project, None).unwrap().text();
+    assert!(report.contains("4 table evaluations"));
+}
+
+#[test]
+fn wait_limit_describes_simultaneous_waits() {
+    let report = proposal(&example("lending-desk"), None).unwrap().text();
+    assert!(report.contains("1 simultaneous wait"));
+}
+
+#[test]
 fn recipient_change_with_identical_process_gets_a_prominent_warning() {
     let old = example("notify");
     let mut files = old.sources().clone();
