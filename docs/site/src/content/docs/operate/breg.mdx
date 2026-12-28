@@ -621,13 +621,14 @@ in `registry_internal.registry_import_authorities` for `bregctl import-authority
     MAX_REASON_BYTES, lifecycle_operator_references(),
     validate_request_enforces_shared_operator_reference_grammar, and
     lifecycle_operator_references_preserves_keyed_activation_scoped_hash;
-    crates/registry-bregctl/src/lib.rs, OPERATOR_REFERENCE_GRAMMAR_MESSAGE, HASHED_VALUE_OPTIONS,
+    crates/registry-bregctl/src/lib.rs, OPERATOR_REFERENCE_GRAMMAR_MESSAGE,
     DOMAIN_REFUSAL_EXIT, USAGE_EXIT, ApplyArgs, MigrationReconcileArgs, ImportAuthorityOpenArgs,
     ImportAuthorityCloseArgs, HistoryEraseArgs, HistoryRebaselineArgs,
     FieldEncryptionEraseHistoryArgs,
     apply_reports_a_refused_operator_reference_without_repeating_it,
     operator_reference_diagnostics_share_concise_guidance_and_simplify_import_invalid_input, and
     apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_config;
+    crates/registry-cli-report/src/usage.rs, HASHED_VALUE_OPTIONS;
     crates/registry-bregctl/src/apply_lifecycle.rs;
     crates/registry-bregctl/src/reconcile_lifecycle.rs, validate_operator_reference();
     crates/registry-bregctl/src/history_erasure_lifecycle.rs,
