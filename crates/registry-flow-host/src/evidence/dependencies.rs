@@ -41,6 +41,7 @@ pub(crate) fn require_dependencies(
         .ok_or(Error::Invalid)?;
     let consumer = process.steps.get(&selected.step).ok_or(Error::Invalid)?;
     let op = plan.operation(consumer).ok_or(Error::Invalid)?;
+    let mut verified = BTreeSet::new();
     for (role, address) in &consumer.roles {
         let (id, _) = address.split_once('.').ok_or(Error::Invalid)?;
         if id == "start" && plan.callable(&process.id).is_some() {
@@ -104,18 +105,39 @@ pub(crate) fn require_dependencies(
         } else {
             require_fresh(prior, &filing, now)?;
         }
-        // A selected prerequisite may be entirely private, or one or more
-        // columns may also have an approved one-to-one call projection.
-        for (input, mapping) in &consumer.inputs {
-            let Mapping::From(path) = mapping else {
-                continue;
-            };
-            if let Some((site, field)) = process.direct_source(path).and_then(|p| p.split_once('.'))
-            {
-                if site == id && selected.call["values"].get(input) != prior["output"].get(field) {
-                    return Err(Error::Invalid);
-                }
+        verified.extend(source.outputs.keys().map(|name| format!("{id}.{name}")));
+        verified.extend(producer.evidence_sources().iter().take(2).cloned());
+    }
+
+    // A one-to-one projection cannot substitute an equally typed value, or
+    // establish a new Evidence role just by mapping a verified answer.
+    for (input, mapping) in &consumer.inputs {
+        let Mapping::From(path) = mapping else {
+            continue;
+        };
+        let Some(address) = process.direct_source(path) else {
+            continue;
+        };
+        let Some((site, field)) = address.split_once('.') else {
+            continue;
+        };
+        if verified.contains(address) {
+            if selected.call["values"].get(input) != protected["steps"][site]["output"].get(field) {
+                return Err(Error::Invalid);
             }
+        } else if field != "status"
+            && process
+                .steps
+                .get(site)
+                .and_then(|s| plan.operation(s))
+                .is_some_and(|o| {
+                    matches!(
+                        o.activity,
+                        Activity::CheckEvidence | Activity::RequestPresentation
+                    )
+                })
+        {
+            return Err(Error::Invalid);
         }
     }
     Ok(())
