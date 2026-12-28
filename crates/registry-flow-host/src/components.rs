@@ -279,3 +279,23 @@ pub(crate) fn check_notification(p: &Process, step: &Step, op: &Operation) -> Re
     }
     Ok(())
 }
+
+#[test]
+fn test_collection_identity() {
+    let source = registry_flow_core::load("../../products/flow/examples/renewal-sites").unwrap();
+    let op = source.plan.contracts["register"].operations["read"]
+        .iter()
+        .find(|o| o.settings["projection"] == "sites")
+        .unwrap();
+    let mut variant = serde_json::json!({"settings":op.settings,"register":{
+        "source":"licensing","registryRevision": op.native.as_ref().unwrap().revision,
+        "collection":{"recordType":"site","route":"sites","dataset":"licensing","output":"sites",
+        "status":"current","identity":"site","version":"version","fields":{"name":"name"},
+        "request":{"kind":"relationship","sourceRecordType":"licence","sourceRoute":"licences",
+        "path":"sites","route":"sites","from":"licence"},"maximumItems":2,
+        "maximumBytes":32768,"maximumPages":1,"pageSize":2}}});
+    let matches = |v| serde_json::from_value::<Variant>(v).unwrap().accepts(op);
+    assert!(matches(variant.clone()));
+    variant["register"]["collection"]["recordType"] = "licence".into();
+    assert!(!matches(variant));
+}

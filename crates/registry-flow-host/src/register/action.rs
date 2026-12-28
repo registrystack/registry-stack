@@ -500,3 +500,19 @@ fn supporting_instant_rechecks_the_projected_value_without_coercing_text() {
         assert!(check_supporting(true, Some(&invalid), projected).is_err());
     }
 }
+
+#[test]
+fn refusal_needs_an_exact_owner_precondition_on_dispatch() {
+    let code = Some(BRegProblemCode::PreconditionFailed);
+    assert!(refused(Mode::Dispatch, Some(412), code));
+    for mode in [Mode::Close, Mode::Lookup] {
+        assert!(!refused(mode, Some(412), code));
+    }
+    assert!(!refused(Mode::Dispatch, Some(412), None));
+    assert!(!refused(Mode::Dispatch, Some(409), code));
+    assert!(!refused(
+        Mode::Dispatch,
+        Some(412),
+        Some(BRegProblemCode::MutationConflict)
+    ));
+}
