@@ -179,7 +179,7 @@ fn submission(
         check_envelope(
             &raw,
             serde_json::to_value(&work).map_err(|_| MutationError::InvalidRequest)?,
-            "/request/firstSubmittedAt",
+            "/request",
         )?;
         let ReviewContext::Submitted { snapshot } = &work.request.context else {
             return Err(MutationError::InvalidRequest);
