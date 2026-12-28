@@ -384,7 +384,10 @@ push() {
     jq -er --arg prefix "127.0.0.1:$registry_port/one-host/$name@" '.[0].RepoDigests[] | select(startswith($prefix))')
   printf '%s\n' "${reference##*@}"
 }
-wait "$images_pid" || { cat "$scratch/images.log" >&2; refuse 'An image did not build.'; }
+wait "$images_pid" || {
+  cat "$scratch/images.log" >&2
+  refuse 'An image did not build.'
+}
 images_pid=
 test "$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges "one-host-host-$suffix" --version)" = "functions-host 0.57.0"
