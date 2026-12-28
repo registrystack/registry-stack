@@ -101,6 +101,9 @@ pub(crate) enum TestLifecycleError {
         stage: &'static str,
         error: PackageError,
     },
+    /// The runner refused to bind the candidate to its own sources, journeys
+    /// and test database.
+    CandidateBinding,
     ReviewFingerprint {
         declared: String,
         measured: String,
@@ -672,7 +675,7 @@ fn execution_error(error: FixtureError) -> TestLifecycleError {
             message: error.to_string(),
         },
         FixtureError::RuntimeSetup(error) => TestLifecycleError::RuntimeSetup(error),
-        FixtureError::CandidateBindingRefused => TestLifecycleError::Database,
+        FixtureError::CandidateBindingRefused => TestLifecycleError::CandidateBinding,
         _ => TestLifecycleError::Execution,
     }
 }
@@ -1376,6 +1379,21 @@ bindings:
             "{message}"
         );
         assert!(message.contains("Provision PostgreSQL"), "{message}");
+    }
+
+    #[test]
+    fn a_refused_candidate_binding_names_the_candidate_not_the_database() {
+        let error = execution_error(FixtureError::CandidateBindingRefused);
+        let report = serde_json::to_value(crate::test_lifecycle_failure(error))
+            .expect("candidate refusal report serializes");
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "test.candidate.refused");
+        assert_eq!(diagnostic["path"], "candidate");
+        assert_eq!(diagnostic["artifact"], "schema-test-candidate");
+        assert_eq!(
+            diagnostic["suggestedAction"],
+            "correct-schema-test-candidate"
+        );
     }
 
     #[test]

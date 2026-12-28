@@ -8721,6 +8721,13 @@ fn test_lifecycle_failure(error: TestLifecycleError) -> FailureReport {
             DiagnosticArtifact::SchemaTestCredentials,
             SuggestedAction::SupplySchemaTestCredentials,
         ),
+        TestLifecycleError::CandidateBinding => (
+            "test.candidate.refused",
+            "candidate",
+            "the schema-test candidate was refused before its journeys ran: its sources, its journey suite or the package installed in the test database do not match it, or BReg does not support this PostgreSQL version; correct the candidate, then test again on a newly created disposable database",
+            DiagnosticArtifact::SchemaTestCandidate,
+            SuggestedAction::CorrectSchemaTestCandidate,
+        ),
         TestLifecycleError::JourneyStep { .. } => unreachable!("handled before match"),
         TestLifecycleError::Rehearsal(_) => unreachable!("handled before match"),
         TestLifecycleError::Candidate { .. } => unreachable!("handled before match"),
