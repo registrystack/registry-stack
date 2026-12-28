@@ -397,8 +397,14 @@ fields in snake_case and its typed configuration without a `TypedStruct`. This i
 in `typed_filter_metadata`. The filter names in `typed_filter_metadata`, `typed_per_filter_config`,
 and `typed_extension_protocol_options` may have capital letters.
 
+Write each list as a list, also when it has one entry: the verifier refuses a single object in
+`filter_chains`, `access_log`, or `request_mirror_policies`, for example. In a file whose name does
+not end in `.yaml` or `.yml`, which Envoy reads as JSON, write a text that has a backslash in double
+quotes, with each backslash doubled. Write a port and a status in decimal digits. Verify the file
+under the name that Envoy reads.
+
 {/* Evidence: crates/registry-session/src/gateway.rs;
-    crates/registry-session/src/gateway/verify.rs, PLAIN_DATA, holds_data, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
+    crates/registry-session/src/gateway/verify.rs, PLAIN_DATA, holds_data, list_shapes, EnvoyReading, verify_checked_transport; crates/registry-session/tests/binary.rs. */}
 
 ## 4. Runtime calls, errors, and sign-out
 

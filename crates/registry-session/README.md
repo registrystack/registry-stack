@@ -1319,7 +1319,11 @@ it does not try to model the rest of Envoy.
   plain data by its place, not by its name alone: a filter or a map entry with one
   of these names is read as configuration. Booleans are `true` or `false`: a plain `y`, `n`,
   `yes`, `no`, `on` or `off` is a boolean to Envoy and is refused. Enum values are
-  read in any case, as Envoy reads them.
+  read in any case or by number, and numbers and booleans also from a text, as
+  Envoy reads them. A port or a status in another form than decimal digits, such as
+  a quoted hexadecimal number, is refused. The lists that the check reads by place
+  are written as lists, also for one entry: a single object there is refused. Envoy reads a file whose name does not end in
+  `.yaml` or `.yml` as JSON: a backslash in single quotes is refused there.
 - **Static only.** Listeners, routes, virtual hosts and filters are written inline.
   `dynamic_resources` with `lds_config` or `ads_config`, RDS, scoped routes, VHDS,
   `config_discovery`, the legacy `per_filter_config` and a `TypedStruct` are
