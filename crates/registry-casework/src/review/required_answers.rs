@@ -10,8 +10,8 @@ pub(super) type References = BTreeMap<String, ReviewAnswerReference>;
 // A serde struct can also decode a positional sequence. Require the actual
 // named objects, including the canonical UUID representation, at this boundary.
 pub(super) fn submitted(value: &Value) -> Result<ReviewAnswerSubmission, ReviewRuntimeError> {
-    let proof: ReviewAnswerSubmission =
-        serde_json::from_value(value.clone()).map_err(|_| ReviewRuntimeError::Invalid)?;
+    let proof: ReviewAnswerSubmission = serde_json::from_value(value.clone())
+        .map_err(|_may_quote_answer| ReviewRuntimeError::Invalid)?;
     if serde_json::to_value(&proof)? != *value {
         return Err(ReviewRuntimeError::Invalid);
     }
@@ -112,7 +112,7 @@ impl Evidence<'_> {
             }
             let answer = request_from_row(&row)?;
             ensure_review_producer_access(&answer, self.producer)
-                .map_err(|_| ReviewRuntimeError::Invalid)?;
+                .map_err(|_concealed_answer| ReviewRuntimeError::Invalid)?;
             let policy = answer.policy.closure()?;
             let Some(ReviewContext::Submitted { snapshot: question }) = &answer.context else {
                 return Err(ReviewRuntimeError::Invalid);
@@ -187,7 +187,8 @@ pub(super) async fn before_approval(
         .iter()
         .find(|producer| producer.id == record.producer_id)
         .ok_or(ReviewRuntimeError::Invalid)?;
-    ensure_review_producer_access(record, producer).map_err(|_| ReviewRuntimeError::Invalid)?;
+    ensure_review_producer_access(record, producer)
+        .map_err(|_concealed_answer| ReviewRuntimeError::Invalid)?;
     let Some(ReviewContext::Submitted { snapshot: display }) = &record.context else {
         return Err(ReviewRuntimeError::Corrupt);
     };

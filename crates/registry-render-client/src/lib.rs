@@ -565,7 +565,7 @@ impl RenderClient {
         let url = self
             .base_url
             .join("v1/document-types")
-            .map_err(|_| error("invalid-request"))?;
+            .map_err(|_invalid_service_url| error("invalid-request"))?;
         let value = self
             .send_json(token, Route::Render, self.http.get(url))
             .await?;

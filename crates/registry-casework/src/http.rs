@@ -1337,7 +1337,7 @@ async fn lookup_review_acceptance(
         return Err(HttpError::Invalid);
     }
     let digest = SubmissionDigest::parse(header(&headers, REVIEW_SUBMISSION_DIGEST_HEADER)?)
-        .map_err(|_| HttpError::Invalid)?;
+        .map_err(|_invalid_submission_digest| HttpError::Invalid)?;
     let (producer, receipt) = state
         .service
         .lookup_review_acceptance(&actor, key, &digest)

@@ -113,8 +113,8 @@ impl ResultFileRule {
     }
 
     fn read_one(&self, value: &Value) -> Result<ReviewResultFile, InvalidResultFile> {
-        let file: ReviewResultFile =
-            serde_json::from_value(value.clone()).map_err(|_| InvalidResultFile)?;
+        let file: ReviewResultFile = serde_json::from_value(value.clone())
+            .map_err(|_may_quote_file_reference| InvalidResultFile)?;
         if file.version_id.is_nil()
             || file.document_id.is_nil()
             || !self.accepts(&file.media_type, file.byte_size)
@@ -178,7 +178,9 @@ pub fn read_file_references(
             None => std::slice::from_ref(value),
         };
         for (index, item) in items.iter().enumerate() {
-            let file = rule.read_one(item).map_err(|_| rule.field.clone())?;
+            let file = rule
+                .read_one(item)
+                .map_err(|InvalidResultFile| rule.field.clone())?;
             if !documents.insert(file.document_id) || !versions.insert(file.version_id) {
                 return Err(rule.field.clone());
             }

@@ -207,8 +207,10 @@ fn slot(headers: &HeaderMap) -> Result<Option<ReviewFileSlot>, HttpError> {
         .filter(|n| n.to_string() == index)
         .ok_or(HttpError::Invalid)?;
     Ok(Some(ReviewFileSlot {
-        field: registry_platform_yaml::ExternalId::new(field).map_err(|_| HttpError::Invalid)?,
-        index: registry_platform_yaml::BoundedU32::new(index).map_err(|_| HttpError::Invalid)?,
+        field: registry_platform_yaml::ExternalId::new(field)
+            .map_err(|_invalid_file_field| HttpError::Invalid)?,
+        index: registry_platform_yaml::BoundedU32::new(index)
+            .map_err(|_index_out_of_bounds| HttpError::Invalid)?,
     }))
 }
 

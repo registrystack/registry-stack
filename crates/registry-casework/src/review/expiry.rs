@@ -38,7 +38,7 @@ impl ReviewRequestRecord {
                     result.result.as_ref(),
                     self.result_constraints.as_ref(),
                 )
-                .map_err(|_| ReviewRuntimeError::Corrupt)?;
+                .map_err(|_invalid_stored_approval| ReviewRuntimeError::Corrupt)?;
             Some(&self.policy.binding)
         } else {
             None
@@ -50,7 +50,7 @@ impl ReviewRequestRecord {
             }
             None => result.check_with_approval_form(form),
         }
-        .map_err(|_| ReviewRuntimeError::Corrupt)
+        .map_err(|_inconsistent_stored_result| ReviewRuntimeError::Corrupt)
     }
 }
 
@@ -83,7 +83,9 @@ async fn read_acceptance(
         recovery_deadline: reservation.get(0),
         available_until: record.result_available_until,
     };
-    value.check().map_err(|_| ReviewRuntimeError::Corrupt)?;
+    value
+        .check()
+        .map_err(|_invalid_stored_binding| ReviewRuntimeError::Corrupt)?;
     Ok(value)
 }
 
@@ -94,11 +96,11 @@ impl CaseworkService {
         timed: TimedReviewCreateRequest,
         idempotency_key: &str,
     ) -> Result<ReviewCreateOutcome<TimedReviewRequestAccepted>, ReviewRuntimeError> {
-        timed.check().map_err(|_| ReviewRuntimeError::Invalid)?;
+        timed.check().map_err(invalid_review_input)?;
         let admission = self.producer_for_create(actor, &timed.request)?;
         let producer = &admission.producer;
         let digest = timed_submission_digest(&producer.id, &timed.request.subject.source, &timed)
-            .map_err(|_| ReviewRuntimeError::Invalid)?;
+            .map_err(invalid_review_input)?;
         let seconds = timed.expires_after_seconds;
         let outcome = self
             .create_bound_review(
@@ -235,7 +237,7 @@ impl CaseworkService {
         expected: TimedReviewRequestAccepted,
     ) -> Result<ReviewResultRead, ReviewRuntimeError> {
         let admission = self.producer_for_actor(actor)?;
-        expected.check().map_err(|_| ReviewRuntimeError::Invalid)?;
+        expected.check().map_err(invalid_review_input)?;
         if expected.accepted.request_id != request_id {
             return Err(ReviewRuntimeError::NotFound);
         }

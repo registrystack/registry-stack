@@ -253,7 +253,7 @@ pub(crate) fn review_read_outcome<T>(
             | crate::ReviewRuntimeError::ResultExpired
             | crate::ReviewRuntimeError::Invalid,
         ) => AuditOutcome::Refused,
-        Err(_) => AuditOutcome::Failed,
+        Err(_read_failure) => AuditOutcome::Failed,
     }
 }
 

@@ -1418,7 +1418,7 @@ async fn signed_file(
         return Ok(None);
     };
     let rules = record.policy.closure()?.result_files();
-    let named = read_file_references(&rules, &form).map_err(|_| ReviewRuntimeError::Corrupt)?;
+    let named = read_file_references(&rules, &form).map_err(corrupt_file_reference)?;
     let Some(reference) = named.iter().find(|r| r.file.version_id == version) else {
         return Ok(None);
     };
@@ -1429,6 +1429,11 @@ async fn signed_file(
         .filter(|stored| stored.file == reference.file))
 }
 
+// The field name in a stored answer belongs to the protected review.
+fn corrupt_file_reference(_private_field: String) -> ReviewRuntimeError {
+    ReviewRuntimeError::Corrupt
+}
+
 fn selected_reference(
     rules: &[ResultFileRule],
     values: &Value,
@@ -1437,8 +1442,7 @@ fn selected_reference(
     if version.is_none() && named_slots(rules) {
         return Ok(None);
     }
-    let references =
-        read_file_references(rules, values).map_err(|_| ReviewRuntimeError::Corrupt)?;
+    let references = read_file_references(rules, values).map_err(corrupt_file_reference)?;
     Ok(references
         .into_iter()
         .map(|r| r.file)
@@ -1484,8 +1488,8 @@ pub(super) async fn ensure_named_file(
 ) -> Result<(), ReviewRuntimeError> {
     let Some(result) = result else { return Ok(()) };
     let rules = record.policy.closure()?.result_files();
-    let named =
-        read_file_references(&rules, result).map_err(|_| ReviewRuntimeError::FileNotAttached)?;
+    let named = read_file_references(&rules, result)
+        .map_err(|_unmatched_field| ReviewRuntimeError::FileNotAttached)?;
     if named.is_empty() {
         return Ok(());
     }
@@ -1527,7 +1531,7 @@ pub(super) async fn release_unnamed_files(
         &record.policy.document.result_files(),
         result.unwrap_or(&Value::Null),
     )
-    .map_err(|_| ReviewRuntimeError::Corrupt)?
+    .map_err(corrupt_file_reference)?
     .into_iter()
     .map(|item| item.file.document_id)
     .collect::<Vec<_>>();
