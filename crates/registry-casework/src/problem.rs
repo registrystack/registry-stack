@@ -848,6 +848,21 @@ const ASK_COMMAND: &[ProblemCode] = &[
     ProblemCode::RuntimeFailure,
     ProblemCode::ReviewBlocked,
 ];
+/// The budgets of the work list and of the caseload move refuse a query.
+const WORK_LIST: &[ProblemCode] = &or_query_too_broad::<{ READ.len() + 1 }>(READ);
+const DELEGATED_WORK_LIST: &[ProblemCode] =
+    &or_query_too_broad::<{ SERVICE_READ.len() + 1 }>(SERVICE_READ);
+const CASELOAD_PREVIEW: &[ProblemCode] = &or_query_too_broad::<{ MUTATION.len() + 1 }>(MUTATION);
+
+const fn or_query_too_broad<const N: usize>(problems: &[ProblemCode]) -> [ProblemCode; N] {
+    let mut all = [ProblemCode::ReviewQueryTooBroad; N];
+    let mut index = 0;
+    while index < problems.len() {
+        all[index] = problems[index];
+        index += 1;
+    }
+    all
+}
 pub const OPERATION_CONTRACTS: &[OperationContract] = &[
     OperationContract {
         method: "GET",
@@ -1072,7 +1087,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: false,
         extracts_query: true,
         accepts_json: false,
-        problems: READ,
+        problems: WORK_LIST,
     },
     OperationContract {
         method: "GET",
@@ -1081,7 +1096,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: false,
         extracts_query: true,
         accepts_json: false,
-        problems: SERVICE_READ,
+        problems: DELEGATED_WORK_LIST,
     },
     OperationContract {
         method: "GET",
@@ -1387,7 +1402,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: false,
         extracts_query: false,
         accepts_json: true,
-        problems: MUTATION,
+        problems: CASELOAD_PREVIEW,
     },
     OperationContract {
         method: "POST",
@@ -1441,7 +1456,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: false,
         extracts_query: true,
         accepts_json: false,
-        problems: READ,
+        problems: WORK_LIST,
     },
     OperationContract {
         method: "GET",
@@ -1450,7 +1465,7 @@ pub const OPERATION_CONTRACTS: &[OperationContract] = &[
         extracts_path: false,
         extracts_query: true,
         accepts_json: false,
-        problems: READ,
+        problems: WORK_LIST,
     },
 ];
 

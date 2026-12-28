@@ -51,6 +51,8 @@ pub struct ReviewAnswerDownload {
     pub method: String,
     pub operation: String,
     pub access_profile: String,
+    /// A path on the source's own origin.
+    #[cfg_attr(feature = "schema", schemars(regex(pattern = r"^/([^/\\].*)?$")))]
     pub path: String,
 }
 

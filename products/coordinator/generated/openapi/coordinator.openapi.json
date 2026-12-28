@@ -441,6 +441,7 @@
                       "type": "string"
                     },
                     "workflowRevision": {
+                      "pattern": "^sha256:[0-9a-f]{64}$",
                       "type": "string"
                     }
                   },
@@ -505,6 +506,7 @@
             "$ref": "#/components/schemas/OperationIdentity"
           },
           "operationRevision": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           },
           "state": {
@@ -595,6 +597,7 @@
             "type": "string"
           },
           "workflowRevision": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           }
         },
@@ -1246,6 +1249,7 @@
             ]
           },
           "workflowRevision": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           }
         },
@@ -1801,6 +1805,7 @@
             ]
           },
           "workflowRevision": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           }
         },
@@ -1852,6 +1857,7 @@
           },
           "workflowRevision": {
             "description": "The revision that the run was admitted with. A run keeps it.",
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           }
         },
@@ -1983,6 +1989,7 @@
                 },
                 "then": {
                   "properties": {
+                    "nextAction": false,
                     "reason": {
                       "type": "null"
                     }
@@ -2270,6 +2277,7 @@
             ]
           },
           "failurePath": {
+            "pattern": "^(/([^~]|~[01])*)?$",
             "type": [
               "string",
               "null"
@@ -2387,6 +2395,7 @@
             ]
           },
           "workflowRevision": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           }
         },
@@ -2461,6 +2470,7 @@
             ]
           },
           "failurePath": {
+            "pattern": "^(/([^~]|~[01])*)?$",
             "type": [
               "string",
               "null"
@@ -2537,6 +2547,7 @@
             "type": "string"
           },
           "completionRevision": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
           },
           "lastObservation": {

@@ -5032,6 +5032,17 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["typescript_clients"])
 
+    def test_a_document_selects_the_client_that_is_tested_against_it(self) -> None:
+        root = Path.cwd()
+        tested = 0
+        for source in sorted(root.glob("crates/*/src/openapi_tests.rs")):
+            for document in re.findall(r'include_str!\(\s*"([^"]+\.json)"', source.read_text(encoding="utf-8")):
+                path = (source.parent / document).resolve().relative_to(root).as_posix()
+                with self.subTest(source=source.parts[-3], path=path):
+                    self.assertIn(source.parts[-3], classify(self.workspace, (path,))["rust_packages"])
+                tested += 1
+        self.assertGreaterEqual(tested, 4)
+
     def test_typescript_clients_ignore_unrelated_changes(self) -> None:
         self.assertFalse(
             classify(self.workspace, ("docs/site/README.md",))["typescript_clients"]

@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use zeroize::Zeroizing;
 
+#[path = "client_metadata_tests.rs"]
+mod client_metadata_tests;
+
 const PROJECT: &str = r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject

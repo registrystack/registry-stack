@@ -26,4 +26,5 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 axum.workspace = true
+registry-platform-testing = { workspace = true, features = ["openapi-examples"] }
 tokio = { workspace = true, features = ["io-util"] }

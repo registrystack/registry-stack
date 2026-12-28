@@ -27,5 +27,6 @@ uuid.workspace = true
 [dev-dependencies]
 axum.workspace = true
 chrono.workspace = true
+registry-platform-testing = { workspace = true, features = ["openapi-examples"] }
 serde_json.workspace = true
 tokio.workspace = true

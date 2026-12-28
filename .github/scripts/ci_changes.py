@@ -2229,6 +2229,9 @@ def classify(
                 seeds.update(ADAPTER_PACKAGES)
             elif path.startswith("products/coordinator/"):
                 seeds.add("registry-coordinator")
+                if path.startswith("products/coordinator/generated/openapi/"):
+                    # The client's decoder is tested against this document.
+                    seeds.add("registry-coordinator-client")
             elif path.startswith("products/identifiers/"):
                 # Catalog-only tooling does not require the full Rust matrix.
                 pass

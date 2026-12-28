@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 e626182fad278640b449c80c42c209396b3f39badb301569e985c8ec4465235d
+// Source SHA-256 6c8531915b6ee5d27a953ac2bc0fe21cdbb3793119989e40412a5123a4132c07
 // Unconstrained JSON /components/schemas/SubmitMessageRequest/properties/data
 // Unconstrained JSON /components/schemas/TemplatePreviewRequest/properties/data
 // Unconstrained JSON /paths/~1v1~1provider-callbacks~1{providerId}/post/requestBody/content/application~1json/schema

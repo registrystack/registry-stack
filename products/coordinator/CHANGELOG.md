@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: the OpenAPI document gives the form of `workflowRevision`,
+  `operationRevision`, `completionRevision` and `failurePath` in every answer,
+  and says that a run that can be retried has no `nextAction`. The answers do
+  not change.
 - After a lost answer or a worker crash, Coordinator can repeat a BReg Action,
   the start, submission or cancellation of a BReg Proposal, or a Casework review
   request with the original content, caller and key. Without a recorded caller

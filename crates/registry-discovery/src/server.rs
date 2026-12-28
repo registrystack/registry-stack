@@ -966,6 +966,14 @@ mod tests {
     #[test]
     fn openapi_contract_matches_the_fixed_surface_and_repeated_filter_semantics() {
         let value = registry_platform_canonical_json::parse_json_strict(OPENAPI_BYTES).unwrap();
+        registry_platform_testing::assert_routes_match_openapi(&app(10), &value);
+        registry_platform_testing::assert_problems_match_openapi(
+            ProblemCode::ALL
+                .iter()
+                .map(|problem| (problem.code(), problem.status().as_u16())),
+            &[],
+            &value,
+        );
         let paths = value["paths"].as_object().unwrap();
         assert_eq!(
             paths.keys().map(String::as_str).collect::<Vec<_>>(),

@@ -934,9 +934,7 @@ impl CoordinatorClient {
             .map_err(|e| Error::Transport {
                 kind: read_failure_kind(&e),
             })?;
-        let value =
-            parse_json_strict(&bytes).map_err(|_| protocol(status.as_u16(), Failure::Body))?;
-        serde_json::from_value(value).map_err(|_| protocol(status.as_u16(), Failure::Body))
+        decode_answer(&bytes).map_err(|()| protocol(status.as_u16(), Failure::Body))
     }
 
     /// A refusal is a product problem only when the answer is an exact
@@ -1022,6 +1020,12 @@ fn records_cancellation(run: &RunStatus) -> bool {
             run.state.as_str(),
             "running" | "attention" | "cancel-requested"
         )
+}
+
+// The answer may hold a protected value, and the cause may quote it.
+fn decode_answer<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ()> {
+    let value = parse_json_strict(bytes).map_err(|_may_quote_input| ())?;
+    serde_json::from_value(value).map_err(|_may_quote_input| ())
 }
 
 fn resolved_handover(
@@ -1161,6 +1165,10 @@ fn valid_revision(revision: &str) -> bool {
                 .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     })
 }
+
+#[cfg(test)]
+#[path = "openapi_tests.rs"]
+mod openapi_tests;
 
 #[cfg(test)]
 mod peer_posture_tests {

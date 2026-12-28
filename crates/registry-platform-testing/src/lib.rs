@@ -15,6 +15,16 @@ pub use diagnostic_capture::{
     CapturedDiagnosticLogs,
 };
 
+mod http_contract;
+pub use http_contract::{assert_problems_match_openapi, assert_routes_match_openapi};
+
+#[cfg(feature = "openapi-examples")]
+mod openapi_examples;
+#[cfg(feature = "openapi-examples")]
+pub use openapi_examples::{
+    assert_client_decodes_openapi, openapi_response_examples, ClientDecoder, ClientReads,
+};
+
 mod loopback;
 pub use loopback::{RefusingPort, ReservedPort};
 

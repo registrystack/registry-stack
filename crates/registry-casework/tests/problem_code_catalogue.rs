@@ -114,6 +114,24 @@ fn registered_statuses() -> BTreeMap<&'static str, u16> {
 }
 
 #[test]
+fn the_openapi_document_names_every_problem_under_its_status() {
+    let document = serde_json::from_str(include_str!(
+        "../../../products/casework/generated/registry-casework.openapi.json"
+    ))
+    .unwrap();
+    registry_platform_testing::assert_problems_match_openapi(
+        registered_statuses(),
+        // Nothing answers the second one any more: an expired preview answers
+        // review.result-expired.
+        &[
+            "request.method-not-allowed",
+            "clock.recompute-preview-expired",
+        ],
+        &document,
+    );
+}
+
+#[test]
 fn the_ask_limit_refusal_is_registered_in_the_ask_operation_only() {
     let code = ProblemCode::ALL
         .iter()

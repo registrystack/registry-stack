@@ -682,6 +682,10 @@ fn service_query(filters: &ServiceFilters) -> Result<String, DiscoveryClientErro
 }
 
 #[cfg(test)]
+#[path = "openapi_tests.rs"]
+mod openapi_tests;
+
+#[cfg(test)]
 mod tests {
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
