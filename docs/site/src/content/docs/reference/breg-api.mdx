@@ -66,6 +66,7 @@ Boundary refusals on writes follow two rules:
 
 Placeholders use router `snake_case`: `{route}` (Record type route), `{record_id}` (UUID), `{read_path}` (declared read path), `{action}` (Action ID), and `{transition}` (promoted Proposal transition).
 Lookups and batch Get take a JSON body over `POST`.
+A batch Get answers at most 8 MiB. BReg refuses a larger answer as a whole with `503 source.unavailable`, so split the IDs over more requests.
 `/health` and `/ready` also answer `HEAD`.
 Successful `GET /v1/registry` responses carry `Registry-Engine-Version` (omitted on concealed `404`).
 
@@ -394,7 +395,7 @@ When present, optional `fieldPath` names a declared input or query location with
 
 | Operation | `fieldPath` locations |
 | --- | --- |
-| Batch Get and Lookup | `/ids` (1 to 100 distinct UUIDs), `/selector`, `/values` (`lookup.unresolved` omits `fieldPath`) |
+| Batch Get and Lookup | `/ids` (1 to 100 distinct UUIDs, lowercase with hyphens), `/selector`, `/values` (`lookup.unresolved` omits `fieldPath`) |
 | Create, Patch, Batch | `/data`, `/data/<apiName>`, `/<n>` (`op`, `path`, `value`), `/items`, `/changeContext`, `/items/<n>/*` |
 | Ingestion | Fixed members (for example `/prefixDigest`), `/items/<n>`, or `/items/<n>/data/<apiName>` |
 | Immediate Actions and Proposal drafts/forms | `/input`, `/input/<apiName>` (missing required inputs reported before empty optional Plan effects), `/preconditions`, `/attachments`, `/targetInput` |

@@ -2,8 +2,10 @@
 
 use super::*;
 
-pub(super) const MAXIMUM_BATCH_IDS: usize = 100;
-pub(super) const MAXIMUM_BATCH_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) use crate::artifacts::{
+    MAXIMUM_BATCH_GET_IDS as MAXIMUM_BATCH_IDS,
+    MAXIMUM_BATCH_GET_RESPONSE_BYTES as MAXIMUM_BATCH_RESPONSE_BYTES,
+};
 
 pub(super) async fn dispatch(
     State(service): State<Arc<HttpService>>,

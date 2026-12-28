@@ -435,7 +435,7 @@ pub(crate) fn append_proposal_openapi(
             let uuid = json!({"type":"string","format":"uuid"});
             parameters.push(json!({
                 "name":"id","in":"query","style":"form","explode":true,
-                "description":"Restrict to 1 to 100 distinct Proposal UUIDs, repeated as id parameters.",
+                "description":"Restrict to 1 to 100 distinct Proposal UUIDs, repeated as id parameters. Any UUID spelling is accepted, and two spellings of one UUID count as a repeat.",
                 "schema":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":uuid}
             }));
             parameters.push(json!({
