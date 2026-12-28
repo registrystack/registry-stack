@@ -4884,8 +4884,9 @@ async fn execute_schema_test_with_issuers(
     result?;
 
     let final_facts = database_execution_facts(&runtime.pool).await?;
+    // The database changed under the journeys, whatever the candidate is.
     if final_facts != runtime.initial_facts || !runtime.readiness.is_ready().await {
-        return Err(FixtureError::CandidateBindingRefused);
+        return Err(FixtureError::ExecutionRefused);
     }
     let successful = SuccessfulFixtureJourneys {
         registry_revision: suite.registry_revision.clone(),
@@ -5143,7 +5144,7 @@ impl SchemaTestRuntime {
             key_sources,
         });
         if !readiness.is_ready().await {
-            return Err(FixtureError::CandidateBindingRefused);
+            return Err(FixtureError::ExecutionRefused);
         }
         let expected = database.expected().clone();
         let import_authority =

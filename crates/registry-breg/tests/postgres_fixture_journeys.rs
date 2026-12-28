@@ -1204,6 +1204,38 @@ async fn production_schema_test_executor_uses_only_prepared_database_and_private
         "{claim_mismatch_error:?}"
     );
 
+    let changed = TestDatabase::create(8).await;
+    let changed_config_path = package.write_runtime_config(&changed, &idp);
+    let changed_config = load_runtime_config(&changed_config_path, DEVELOPMENT_POSTURE)
+        .expect("changed runtime config loads");
+    changed.provision_policy_roles(&compiled).await;
+    let changed_database = prepare_schema_test_database_with_connection_configs_for_test(
+        &changed_config,
+        &package.prepared,
+        &changed.migration_config,
+        &changed.runtime_config,
+    )
+    .await
+    .expect("changed database prepares");
+    changed
+        .admin
+        .batch_execute("CREATE TABLE registry_data.added_after_setup(id bigint)")
+        .await
+        .expect("administrator changes the prepared database");
+    assert_eq!(
+        execute_schema_test(
+            changed_database,
+            &changed_config,
+            &package.prepared,
+            &suite,
+            successful_credential_bindings(&suite, &idp),
+        )
+        .await
+        .unwrap_err(),
+        FixtureError::ExecutionRefused,
+        "a changed database is not the candidate's fault"
+    );
+
     let substituted = TestDatabase::create(8).await;
     let substituted_config_path = package.write_runtime_config(&substituted, &idp);
     let substituted_config = load_runtime_config(&substituted_config_path, DEVELOPMENT_POSTURE)
