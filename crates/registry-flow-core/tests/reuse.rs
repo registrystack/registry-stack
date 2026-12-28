@@ -34,6 +34,37 @@ fn reuse_without_unrelated_grants() {
 }
 
 #[test]
+fn mismatches_name_the_route_and_call_field_without_disclosing_values() {
+    let mut project = load(fixture("renewal")).unwrap();
+    let example = project.examples.get_mut("examples/declined.json").unwrap();
+    example.expect.route = Some(vec!["wrong".into()]);
+    example.expect.calls[0].step = "review".into();
+    example.expect.calls[0].values = json!({"foreign": "hidden"});
+    example.expect.calls[1].policy = None;
+    example.expect.calls[1].initiator = Some("hidden".into());
+    example.expect.calls[1].deadline_seconds = Some(12);
+    let diagnostics = project.test().diagnostics;
+    let fields = diagnostics
+        .iter()
+        .map(|d| d.field.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            "route",
+            "calls.0.step",
+            "review.policy",
+            "review.initiator",
+            "review.deadlineSeconds"
+        ]
+    );
+    assert!(diagnostics[0].message.contains("route"));
+    let text = serde_json::to_string(&diagnostics).unwrap();
+    assert!(!text.contains("hidden"));
+    assert!(!text.contains("fixture:clerk"));
+}
+
+#[test]
 fn approval_requires_the_reviewed_filing_even_when_the_values_match() {
     let source = files("renewal");
     let path = "contracts/providers/breg.licensing.json";

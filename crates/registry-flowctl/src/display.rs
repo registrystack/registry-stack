@@ -19,6 +19,13 @@ fn items(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().into_iter().flatten()
 }
 
+fn changed_keys<'a>(before: &'a Value, after: &'a Value) -> BTreeSet<&'a String> {
+    items(before)
+        .chain(items(after))
+        .filter_map(|(key, _)| (before[key] != after[key]).then_some(key))
+        .collect()
+}
+
 fn label(value: &Value) -> &str {
     value.as_str().filter(|s| !s.is_empty()).unwrap_or("—")
 }
@@ -56,6 +63,48 @@ pub(super) fn diagnostic(out: &mut impl Write, d: &Diagnostic) -> io::Result<()>
         )?;
     }
     Ok(())
+}
+
+pub(super) fn examples(
+    out: &mut impl Write,
+    traces: &serde_json::Map<String, Value>,
+    diagnostics: &[Diagnostic],
+) -> io::Result<()> {
+    // A failed simulation can have several findings or no trace.
+    let failed = diagnostics
+        .iter()
+        .flat_map(|d| &d.examples)
+        .collect::<BTreeSet<_>>();
+    let mut passed = 0;
+    for (file, progress) in traces {
+        let status = if failed.contains(file) {
+            " (failed)"
+        } else {
+            passed += 1;
+            ""
+        };
+        writeln!(
+            out,
+            "{file} (simulated) → {}{status}",
+            progress["end"].as_str().unwrap_or("waiting")
+        )?;
+    }
+    for file in &failed {
+        if !traces.contains_key(*file) {
+            writeln!(out, "{file} (simulated) → failed")?;
+        }
+    }
+    let failed = failed.len();
+    let run = passed + failed;
+    let simulation = if run == 0 {
+        "No examples simulated"
+    } else {
+        "Examples simulated locally"
+    };
+    writeln!(
+        out,
+        "{simulation}. {run} run, {passed} passed, {failed} failed. No external calls."
+    )
 }
 
 pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
@@ -104,6 +153,10 @@ pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
                     source["from"].as_str().unwrap_or("constant")
                 )?;
             }
+            for (port, choices) in items(&item["eligibleInputs"]) {
+                let sources = identifiers(choices);
+                writeln!(out, "    Eligible sources for {step}.{port} · {sources}")?;
+            }
             for (name, route) in items(&item["exits"]) {
                 let target = label(&route["target"]);
                 if let Some(field) = route["condition"]["field"].as_str() {
@@ -127,7 +180,22 @@ pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
             }
         }
     }
+    for (id, object) in items(&body["objects"]) {
+        let consumers = identifiers(&object["usedBy"]);
+        if !consumers.is_empty() {
+            writeln!(out, "{id} used by {consumers}")?;
+        }
+    }
     Ok(())
+}
+
+fn identifiers(list: &Value) -> String {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn rules(decision: &Value) -> BTreeMap<&str, &Value> {
@@ -140,10 +208,24 @@ fn rules(decision: &Value) -> BTreeMap<&str, &Value> {
 }
 
 fn changes(out: &mut impl Write, name: &str, before: &Value, after: &Value) -> io::Result<()> {
-    if before != after {
-        writeln!(out, "  {name} · {} → {}", label(before), label(after))?;
+    if before == after {
+        return Ok(());
     }
-    Ok(())
+    match (before.as_str(), after.as_str()) {
+        (None, Some(value)) => writeln!(out, "  Added {name} · {value}"),
+        (Some(value), None) => writeln!(out, "  Removed {name} · {value}"),
+        (Some(old), Some(new)) => writeln!(out, "  {name} · {old} → {new}"),
+        _ => Ok(()),
+    }
+}
+
+// Input declarations on processes and decisions are types, not mappings.
+fn mapping(value: &Value) -> Value {
+    if value["value"].is_string() {
+        Value::from("constant")
+    } else {
+        value["from"].clone()
+    }
 }
 
 pub(super) fn review(out: &mut impl Write, diff: &Value) -> io::Result<()> {
@@ -156,8 +238,13 @@ pub(super) fn review(out: &mut impl Write, diff: &Value) -> io::Result<()> {
             match (a.get(name), b.get(name)) {
                 (Some(old), Some(new)) => {
                     changes(out, name, &old["result"], &new["result"])?;
-                    for (field, test) in items(&new["tests"]) {
-                        changes(out, &format!("{name}.{field}"), &old["tests"][field], test)?;
+                    for field in changed_keys(&old["tests"], &new["tests"]) {
+                        changes(
+                            out,
+                            &format!("{name}.{field}"),
+                            &old["tests"][field],
+                            &new["tests"][field],
+                        )?;
                     }
                 }
                 (Some(_), None) => writeln!(out, "  Removed rule {name}")?,
@@ -177,10 +264,7 @@ pub(super) fn review(out: &mut impl Write, diff: &Value) -> io::Result<()> {
             )?;
             continue;
         }
-        let fields = items(old)
-            .chain(items(new))
-            .filter_map(|(k, _)| (old[k] != new[k]).then_some(k))
-            .collect::<BTreeSet<_>>();
+        let fields = changed_keys(old, new);
         writeln!(
             out,
             "Changed {key} · {}",
@@ -193,11 +277,17 @@ pub(super) fn review(out: &mut impl Write, diff: &Value) -> io::Result<()> {
         for name in ["recipient", "purpose", "reference", "initiator"] {
             changes(out, name, &old[name], &new[name])?;
         }
-        for (k, v) in items(&new["settings"]) {
-            changes(out, k, &old["settings"][k], v)?;
+        for k in changed_keys(&old["settings"], &new["settings"]) {
+            changes(out, k, &old["settings"][k], &new["settings"][k])?;
         }
-        for (k, v) in items(&new["inputs"]) {
-            changes(out, k, &old["inputs"][k]["from"], &v["from"])?;
+        for k in changed_keys(&old["inputs"], &new["inputs"]) {
+            let before = &old["inputs"][k];
+            let after = &new["inputs"][k];
+            if before["value"].is_string() && after["value"].is_string() {
+                writeln!(out, "  {k} · constant changed")?;
+            } else {
+                changes(out, k, &mapping(before), &mapping(after))?;
+            }
         }
         if old["deadlineSeconds"] != new["deadlineSeconds"] {
             let deadline = |v: &Value| {
@@ -217,16 +307,99 @@ pub(super) fn review(out: &mut impl Write, diff: &Value) -> io::Result<()> {
         let b = &change["after"];
         writeln!(out, "Changed example {name} · simulated")?;
         changes(out, "Outcome", &a["end"], &b["end"])?;
-        for (field, code) in items(&b["values"]) {
-            if field
-                .split_once('.')
-                .is_some_and(|(step, _)| b["rule"].get(step).is_some())
-            {
-                changes(out, field, &a["values"][field], code)?;
-            } else if a["values"][field] != *code {
-                writeln!(out, "  Observed value changed")?;
+        for field in changed_keys(&a["values"], &b["values"]) {
+            // A step can change kind. Only print codes for values produced by
+            // a decision on their own side of the comparison.
+            let decision = |trace: &Value| {
+                trace["values"].get(field).is_none()
+                    || field
+                        .split_once('.')
+                        .is_some_and(|(step, _)| trace["rule"].get(step).is_some())
+            };
+            if decision(a) && decision(b) {
+                changes(out, field, &a["values"][field], &b["values"][field])?;
+            } else {
+                let status = if a["values"].get(field).is_none() {
+                    "Added observed value"
+                } else if b["values"].get(field).is_none() {
+                    "Removed observed value"
+                } else {
+                    "Observed value changed"
+                };
+                writeln!(out, "  {status} · {field}")?;
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn multiple_mismatches_count_as_one_failed_example() {
+        let traces = json!({"a.json": {"end": "received"}, "b.json": {"end": "received"}});
+        let mut mismatch = Diagnostic::from(registry_platform_yaml::Diagnostic::error(
+            "flow.example.mismatch",
+            "",
+            "Wrong result.",
+            "Check the example.",
+        ));
+        mismatch.examples.push("b.json".into());
+        let mut out = Vec::new();
+        examples(
+            &mut out,
+            traces.as_object().unwrap(),
+            &[mismatch.clone(), mismatch],
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("2 run, 1 passed, 1 failed"), "{text}");
+    }
+
+    #[test]
+    fn review_compares_both_sides_without_exposing_constants_or_observations() {
+        let diff = json!({
+            "decisions":{"rate":{
+                "before":{"rules":[{"id":"standard","tests":{"level":"3"}}]},
+                "after":{"rules":[{"id":"standard","tests":{"group":"regular"}}]}
+            }},
+            "changes":{"service.call":{
+                "before":{"settings":{"policy":"first"},"inputs":{
+                    "changed":{"value":"private-one"},"removed":{"from":"read.id"},
+                    "source":{"from":"read.name"},"fixed":{"value":"private-two"}
+                }},
+                "after":{"settings":{"action":"send"},"inputs":{
+                    "changed":{"value":"private-three"},"added":{"value":"private-four"},
+                    "source":{"value":"private-five"},"fixed":{"from":"read.code"}
+                }}
+            }},
+            "examples":{"sample":{
+                "before":{"values":{"fee.band":"lower","read.id":"private-six","other.x":"private-seven"},"rule":{"fee":"low"}},
+                "after":{"values":{"other.x":"higher"},"rule":{"other":"standard"}}
+            }}
+        });
+        let mut out = Vec::new();
+        review(&mut out, &diff).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for detail in [
+            "Removed standard.level · 3",
+            "Added standard.group · regular",
+            "Removed policy · first",
+            "Added action · send",
+            "changed · constant changed",
+            "Removed removed · read.id",
+            "Added added · constant",
+            "source · read.name → constant",
+            "fixed · constant → read.code",
+            "Removed fee.band · lower",
+            "Removed observed value · read.id",
+            "Observed value changed · other.x",
+        ] {
+            assert!(text.contains(detail), "missing {detail} in {text}");
+        }
+        assert!(!text.contains("private-"), "{text}");
+    }
 }

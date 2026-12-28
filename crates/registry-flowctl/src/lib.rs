@@ -67,7 +67,7 @@ pub enum Action {
         #[arg(default_value = ".")]
         project: PathBuf,
     },
-    /// Compare simulated decisions, calls and endings with invented examples.
+    /// Simulate at least one invented example and check decisions, calls and endings offline.
     Test {
         /// Project directory or flow.yaml file to simulate.
         #[arg(default_value = ".")]

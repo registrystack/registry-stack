@@ -37,6 +37,113 @@ fn edit(dir: &Path, file: &str, before: &str, after: &str) {
 }
 
 #[test]
+fn blank_starter_tests_the_request_through_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (init, err) = flow(root, &["init", "draft"], 0);
+    assert!(err.is_empty());
+    assert!(init.contains("flow test"), "{init}");
+    let r = report(root, &["test", "draft"], 0);
+    assert_eq!(r["simulated"], true);
+    assert_eq!(r["examples"].as_object().unwrap().len(), 1);
+    let receipt = &r["examples"]["examples/received.json"];
+    assert_eq!(receipt["route"], json!(["start", "received"]));
+    assert_eq!(receipt["end"], "received");
+    assert_eq!(receipt["calls"], json!([]));
+    let (out, err) = flow(root, &["test", "draft"], 0);
+    assert!(err.is_empty());
+    for fact in [
+        "simulated",
+        "1 run, 1 passed, 0 failed",
+        "No external calls",
+    ] {
+        assert!(out.contains(fact), "{out}");
+    }
+
+    edit(
+        root,
+        "examples/received.json",
+        r#""end": "received""#,
+        r#""end": "other""#,
+    );
+    let mismatch = report(root, &["test", "draft"], 1);
+    assert_eq!(mismatch["diagnostics"][0]["code"], "flow.example.mismatch");
+    let (out, err) = flow(root, &["test", "draft"], 1);
+    assert!(err.contains("flow.example.mismatch"), "{err}");
+    assert!(
+        out.contains("examples/received.json (simulated) → received (failed)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn only_test_refuses_a_valid_project_without_examples() {
+    let dir = starter("quote");
+    let root = dir.path();
+    fs::rename(root.join("draft/examples"), root.join("saved")).unwrap();
+    let args = ["test", "draft"];
+    let r = report(root, &args, 1);
+    assert_eq!(r["status"], "domain-refusal");
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["simulated"], false);
+    assert_eq!(r["examples"], json!({}));
+    assert_eq!(r["diagnostics"][0]["code"], "flow.test.no-examples");
+    let (out, err) = flow(root, &args, 1);
+    assert!(out.contains("0 run, 0 passed, 0 failed"), "{out}");
+    assert!(
+        err.contains("examples/") && err.contains("flow test"),
+        "{err}"
+    );
+    for command in ["check", "inspect"] {
+        let r = report(root, &[command, "draft"], 0);
+        assert_eq!(r["simulated"], false);
+        assert_eq!(r["diagnostics"], json!([]));
+    }
+
+    edit(root, REQUEST, r#", "maximum": 99"#, "");
+    let invalid = report(root, &args, 1);
+    assert_eq!(invalid["simulated"], false);
+    assert_eq!(invalid["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(invalid["diagnostics"][0]["code"], "flow.request.schema");
+    assert_eq!(
+        invalid["diagnostics"][0]["source"]["file"],
+        format!("draft/{REQUEST}")
+    );
+}
+
+#[test]
+fn failed_simulations_count_even_without_a_trace() {
+    let dir = starter("quote");
+    let root = dir.path();
+    edit(
+        root,
+        "examples/quote-ordinary.json",
+        r#""level": 3"#,
+        r#""level": 100"#,
+    );
+    fs::rename(
+        root.join("draft/examples/quote-missing.json"),
+        root.join("saved.json"),
+    )
+    .unwrap();
+    let args = ["test", "draft"];
+    let r = report(root, &args, 1);
+    assert_eq!(r["simulated"], true);
+    assert_eq!(r["examples"], json!({}));
+    assert_eq!(r["diagnostics"][0]["code"], "flow.value.invalid");
+    let (out, err) = flow(root, &args, 1);
+    assert!(err.contains("flow.value.invalid"), "{err}");
+    for fact in [
+        "simulated",
+        "examples/quote-ordinary.json (simulated) → failed",
+        "1 run, 0 passed, 1 failed",
+        "No external calls",
+    ] {
+        assert!(out.contains(fact), "{out}");
+    }
+}
+
+#[test]
 fn nested_package_is_refused_before_even_creating_parents() {
     let dir = starter("quote");
     let root = dir.path();
@@ -243,4 +350,26 @@ fn machine_help_publishes_starter_choices() {
     let names = template["possible_values"].as_array().unwrap();
     assert_eq!(names.len(), 8);
     assert!(names.contains(&json!("quote")));
+}
+
+#[test]
+fn inspection_identifies_allowed_sources_and_shared_consumers() {
+    let permit = starter("permit");
+    let (out, err) = flow(permit.path(), &["inspect", "draft"], 0);
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        out.contains("Eligible sources for issue.approval · review.receipt"),
+        "{out}"
+    );
+    let shared = starter("shared");
+    let (out, err) = flow(shared.path(), &["inspect", "draft"], 0);
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        out.contains("decision/fee_band used by amendment.fee, issuance.fee"),
+        "{out}"
+    );
+    assert!(
+        out.contains("decision/frozen_fee used by exception.fee"),
+        "{out}"
+    );
 }
