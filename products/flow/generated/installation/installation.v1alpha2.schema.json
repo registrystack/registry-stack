@@ -1021,6 +1021,9 @@
         "profile": {
           "$ref": "#/$defs/LocalId"
         },
+        "reconciliationRole": {
+          "$ref": "#/$defs/LocalId"
+        },
         "role": {
           "$ref": "#/$defs/LocalId"
         },
