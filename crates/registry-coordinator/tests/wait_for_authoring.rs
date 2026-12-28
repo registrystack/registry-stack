@@ -8,6 +8,9 @@ use registry_coordinator::definition::Definition;
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
+#[path = "support/review_snapshot.rs"]
+mod review_snapshot;
+
 /// A focused review-wait project, which every test here varies. The maintained
 /// example is free to evolve without changing these single-boundary cases.
 const WORKFLOW: &str = include_str!("fixtures/review-wait/workflow.yaml");
@@ -1525,6 +1528,11 @@ fn a_definition_without_result_of_keeps_its_digest_and_snapshot() {
     );
     assert_eq!(
         registry_platform_config::sha256_uri(snapshot.as_bytes()),
+        "sha256:9c012d95d331e30a2f773baa2010061caa86f0a3568c6028ac8fd0ad9c090276"
+    );
+    let previous = review_snapshot::with_previous_description(&definition, &snapshot, 2);
+    assert_eq!(
+        registry_platform_config::sha256_uri(previous.as_bytes()),
         "sha256:ddd2b06aed33373186f347dc6479b15340bdf220319591bea0c1c5e110483311"
     );
 }
