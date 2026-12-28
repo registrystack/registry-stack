@@ -145,12 +145,16 @@ def offices(root, variant):
     if variant == "offices":
         source = PRODUCTS / "casework/examples/municipal-review-cross-office"
     shutil.copytree(source, root / "casework")
+    # Check the sample's trust declaration independently of the identity we issue for the test.
+    issuer = "https://identity.municipal.example.test"
+    worker = "certificate-worker" if source == CERTIFICATES else "permit-worker"
     producer = read(source / "casework.yaml")["trustedProducers"]["registry"]
-    dev["issuer"] = producer["issuer"]
+    if (producer["issuer"], producer["subject"], producer["profile"]) != (issuer, worker, "producer"):
+        raise ValueError("unexpected registry producer in the Casework example")
+    dev["issuer"] = issuer
     dev["audiences"]["casework"] = "urn:example:municipal"
-    worker = producer["subject"]
     service["roles"].pop("requester")
-    service["roles"][worker] = dict(actorKind="service", accessProfiles={"casework": [producer["profile"]]})
+    service["roles"][worker] = dict(actorKind="service", accessProfiles={"casework": ["producer"]})
     people = dev["people"]
     people.pop("requester")
     people[worker] = dict(subject=worker, client=worker, roles=[worker])

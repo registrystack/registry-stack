@@ -4,10 +4,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
-from projects import bind_hook, project
+from projects import bind_hook, offices, project, read
 
 
 class Projects(unittest.TestCase):
@@ -140,6 +141,19 @@ class Projects(unittest.TestCase):
         self.assertEqual(model["project"]["id"], "certificate-review")
         self.assertEqual(model["reviewPolicies"]["certificate"]["outcomes"]["rejected"]
                          ["maximumPublicReasonLength"], 128)
+
+    def test_unexpected_producer_identity_is_not_copied_to_the_development_issuer(self):
+        for field in ("issuer", "subject", "profile"):
+            def other_producer(path):
+                model = read(path)
+                if path.name == "casework.yaml":
+                    model["trustedProducers"]["registry"][field] = "different"
+                return model
+
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as work:
+                with patch("projects.read", side_effect=other_producer):
+                    with self.assertRaisesRegex(ValueError, "registry producer"):
+                        offices(Path(work), "certificate")
 
     def test_grant_and_notice_do_not_enable_other_channels(self):
         root = self.make("documents")

@@ -5,13 +5,27 @@ from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import ANY, patch
 
 from projects import read, write
 import register_runs as register
 
 
 class RegisterModes(unittest.TestCase):
+    def test_channel_refuses_an_undeclared_profile_before_forwarding(self):
+        from services import exchange
+
+        service = SimpleNamespace(origins={"breg": "http://127.0.0.1:1234"})
+        with patch("services.exchange", return_value=(200, {}, {})) as owner, _channel(service) as channel:
+            origin, _, seen, _ = channel
+            exchange(origin, "/v1/registry?accessProfile=inventory_clerk", expected=(403,))
+            self.assertEqual(seen, ["unexpected"])
+            owner.assert_not_called()
+            exchange(origin, "/v1/registry?accessProfile=inventory_write")
+            owner.assert_called_once_with(service.origins["breg"], "/v1/registry?accessProfile=inventory_write", ANY)
+
     def test_handler_is_immediate_but_has_no_fixed_commit_shape(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -213,11 +227,15 @@ def _channel(service):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import json
     from threading import Thread
-    from urllib.parse import urlsplit
     from services import exchange, loopback
 
     origin = service.origins["breg"]
     loopback(origin)
+    routes = (
+        ("GET", "/v1/registry?accessProfile=inventory_read"),
+        ("GET", "/v1/registry?accessProfile=inventory_write"),
+        ("POST", "/v1/actions/create_slot?accessProfile=inventory_write"),
+    )
     variants, seen, pinned = {}, [], []
 
     class Channel(BaseHTTPRequestHandler):
@@ -225,17 +243,18 @@ def _channel(service):
             pass
 
         def forward(self):
-            path = urlsplit(self.path)
             length = int(self.headers.get("Content-Length", "0"))
-            if path.scheme or path.netloc or not (0 <= length <= 1048576) or self.headers.get("Transfer-Encoding"):
+            if not (0 <= length <= 1048576) or self.headers.get("Transfer-Encoding"):
                 return self.send_error(400)
-            if (self.command, path.path) not in (("GET", "/v1/registry"), ("POST", "/v1/actions/create_slot")):
+            target = next((route for method, route in routes
+                           if method == self.command and route == self.path), None)
+            if target is None:
                 seen.append("unexpected")
                 return self.send_error(403)
             ignore = {"content-length", "connection", "transfer-encoding", "host"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
             if self.command == "GET":
-                _, data, reply = exchange(origin, self.path, headers)
+                _, data, reply = exchange(origin, target, headers)
                 if any(a["id"] == "propose_slot" and a["execution"]["mode"] == "proposal"
                        for a in data.get("actions", [])):
                     pinned.append(True)
@@ -256,7 +275,7 @@ def _channel(service):
                 # Ask the real BReg for the exact prepared receipt first. The command
                 # must have no application. A 200 carrying other proof cannot supply it.
                 observation = b'{"observeReceipt":' + command + b'}'
-                _, absent, reply = exchange(origin, self.path, headers, method="POST",
+                _, absent, reply = exchange(origin, target, headers, method="POST",
                                             body=observation, expected=(409,))
                 assert absent["code"] == "action.receipt-absent"
                 assert not any(name in reply for name in ("ETag", "Location", "Link"))
@@ -339,7 +358,6 @@ def exercise(binaries, postgres):
     import os
     import secrets
     import socket
-    from unittest.mock import patch
     import hosted
 
     with tempfile.TemporaryDirectory(prefix="register-modes-") as work, ExitStack() as stack:
