@@ -182,7 +182,7 @@ mod tests {
 
     // Both the action and the verifier refer to the submitted record. Only
     // the answer goes into the action. Its signed proof remains protected.
-    fn service(status: Option<&str>) -> Plan {
+    fn service(status: Option<&str>, checked_role: bool) -> Plan {
         let manifest = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
 kind: FlowProject
 project: {id: checking, version: "1"}
@@ -256,6 +256,12 @@ processes:
                     "answer":{"type":"boolean","basis":"confirmed","on":["verified"]},
                     "verifiedAt":{"type":"instant","basis":"confirmed","on":["verified"]},
                     "usableUntil":{"type":"instant","basis":"confirmed","on":["verified"]}}}]}});
+        if !checked_role {
+            let action = &mut book["operations"]["act"][0];
+            action.as_object_mut().unwrap().remove("requires");
+            action["origins"].as_object_mut().unwrap().remove("finding");
+            model = model.replace(r#"<flow:source role="verified" step="check"/>"#, "");
+        }
         if let Some(code) = status {
             let check = &mut verifier["operations"]["verify"][0];
             check["activity"] = json!("check-credential-status");
@@ -293,8 +299,8 @@ processes:
         .plan
     }
 
-    fn after_wait(status: Option<&str>) -> (Plan, Invocation, DateTime<Utc>) {
-        let plan = service(status);
+    fn after_wait(status: Option<&str>, checked_role: bool) -> (Plan, Invocation, DateTime<Utc>) {
+        let plan = service(status, checked_role);
         let run = Uuid::new_v4();
         let revision = digest(&"approved").unwrap();
         let now = DateTime::from_timestamp(1_750_000_000, 0).unwrap();
@@ -393,7 +399,7 @@ processes:
 
     #[test]
     fn checked_answer_is_bound_to_the_exact_role_and_submitted_filing_after_a_wait() {
-        let (plan, selected, now) = after_wait(None);
+        let (plan, selected, now) = after_wait(None, true);
         assert!(require_dependencies(&plan, &selected, now).is_ok());
         assert!(require_dependencies(&plan, &selected, now + TimeDelta::seconds(1)).is_err());
         for (path, value) in [
@@ -431,17 +437,27 @@ processes:
         let mut swapped = selected.clone();
         swapped.call["values"]["finding"] = json!(true);
         assert!(require_dependencies(&plan, &swapped, now).is_err());
+        let mut other = selected.clone();
+        other.call["values"]["key"] = json!(digest(&"other-filing").unwrap());
+        assert!(require_dependencies(&plan, &other, now).is_err());
+    }
+
+    #[test]
+    fn a_mapped_answer_alone_cannot_replace_the_checked_role() {
+        let (plan, selected, now) = after_wait(None, false);
+        assert_eq!(selected.call["values"]["finding"], false);
+        assert!(require_dependencies(&plan, &selected, now).is_err());
     }
 
     #[test]
     fn only_a_current_requirement_demands_the_current_receipts_unexpired_status() {
-        let (plan, selected, now) = after_wait(Some("current"));
+        let (plan, selected, now) = after_wait(Some("current"), true);
         assert!(require_dependencies(&plan, &selected, now).is_ok());
         assert!(require_dependencies(&plan, &selected, now + TimeDelta::seconds(1)).is_err());
         let mut swapped = selected.clone();
         swapped.protected["steps"]["check"]["output"]["status"] = json!("revoked");
         assert!(require_dependencies(&plan, &swapped, now).is_err());
-        let (plan, revoked, now) = after_wait(Some("revoked"));
+        let (plan, revoked, now) = after_wait(Some("revoked"), true);
         assert!(require_dependencies(&plan, &revoked, now + TimeDelta::seconds(1)).is_ok());
     }
 }
