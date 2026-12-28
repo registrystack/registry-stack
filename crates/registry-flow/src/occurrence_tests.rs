@@ -426,7 +426,11 @@ impl Owner for Controlled {
     }
 }
 
-async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, tempfile::TempDir) {
+async fn customer_fixture(
+    owner: Arc<dyn Owner>,
+    review: bool,
+    files: registry_flow_core::Index<Vec<u8>>,
+) -> (Flow, Principal, tempfile::TempDir) {
     let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
         serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap());
     db.migrate_with(&[]).await.unwrap();
@@ -440,15 +444,6 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
         .unwrap()
         .key_hasher();
-    let mut files = recovery::project(owner.review);
-    if owner.project_time.is_some() {
-        let mut v: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
-        for field in ["settled", "completedAt"] {
-            v["operations"]["check"][0]["outputs"][field] =
-                json!({"type":"instant","basis":"confirmed"});
-        }
-        files.insert(recovery::PROVIDER.into(), serde_json::to_vec(&v).unwrap());
-    }
     let source = registry_flow_core::load_sources(files).unwrap();
     let package = dir.path().join("package");
     let digest = source.build(&package).unwrap();
@@ -478,7 +473,7 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
             destination: "record".into(),
             audience: "desk".into(),
             role: "worker".into(),
-            kind: if owner.review {
+            kind: if review {
                 Kind::Review
             } else {
                 Kind::Read
@@ -489,7 +484,7 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
             attempt_timeout_milliseconds: 30000,
             recovery_seconds: 3600,
             receipt_seconds: 7200,
-            business_uniqueness: owner.review,
+            business_uniqueness: review,
         },
     );
     let plan = Arc::new(InstalledPlan::verify(&package, &digest, deployment).unwrap());
@@ -517,6 +512,20 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
             Permission::Reconcile,
         ],
     };
+    (flow, caller, dir)
+}
+
+async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, tempfile::TempDir) {
+    let mut files = recovery::project(owner.review);
+    if owner.project_time.is_some() {
+        let mut v: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
+        for field in ["settled", "completedAt"] {
+            v["operations"]["check"][0]["outputs"][field] =
+                json!({"type":"instant","basis":"confirmed"});
+        }
+        files.insert(recovery::PROVIDER.into(), serde_json::to_vec(&v).unwrap());
+    }
+    let (flow, caller, dir) = customer_fixture(owner.clone(), owner.review, files).await;
     let run = flow
         .admit(&caller, "accept", "root", json!({"finding":"clear"}), None)
         .await
@@ -718,5 +727,6 @@ async fn v2_refuses_conflicting_bound_completion_field() {
 }
 
 mod external;
+mod fair_lookup;
 mod independent;
 mod status;

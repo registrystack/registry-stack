@@ -359,7 +359,7 @@ async fn calendar_ledger() {
     sweep(&flow).await.unwrap();
     let row = read
         .query_one(
-            "SELECT scheduled_at,offset_seconds FROM flow_schedule_slots WHERE activation_id=$1",
+            "SELECT scheduled_at,offset_seconds,run_id FROM flow_schedule_slots WHERE activation_id=$1",
             &[&e],
         )
         .await
@@ -385,6 +385,44 @@ async fn calendar_ledger() {
         .unwrap()
         .get::<_, i64>(0)
             > 0
+    );
+    // A completed cancellation frees the very next date on this same activation.
+    let stopped: Uuid = row.get(2);
+    let cancel = Command {
+        action: Action::Cancel,
+        command_id: Uuid::new_v4(),
+        expected_revision: flow.status(&actor, stopped).await.unwrap().revision,
+        reason_code: "requested".into(),
+        report: None,
+    };
+    flow.command(&actor, stopped, &cancel).await.unwrap();
+    for invocation in 1..=2 {
+        let tick = Ticket {
+            run: stopped,
+            generation: 1,
+            invocation,
+        };
+        flow.tick(tick, invocation == 2, 5000, INTERPRETER_VERSION_V2)
+            .await
+            .unwrap();
+    }
+    let ended = flow.status(&actor, stopped).await.unwrap();
+    assert_eq!(ended.state, "cancelled");
+    assert!(ended.receipt.is_some());
+    clock(&db, &stamp, "2027-11-14T06:30:00Z").await;
+    sweep(&flow).await.unwrap();
+    sweep(&flow).await.unwrap();
+    let history = json!(flow.schedule_history(&actor, ID, None).await.unwrap());
+    let next = &history["slots"][0];
+    assert_eq!(next["activationId"], json!(e));
+    assert_eq!(next["localDate"], "2027-11-14");
+    assert_eq!(next["outcome"], "admitted");
+    assert!(next["runId"].is_string());
+    assert_ne!(next["runId"], json!(stopped));
+    assert_eq!(history["slots"][1]["runId"], json!(stopped));
+    assert_eq!(
+        flow.status(&actor, stopped).await.unwrap().receipt,
+        ended.receipt
     );
     // More than one page of dates over both plans, using only the actual
     // database clock and sweeper. The exclusive boundary drops no slot.
@@ -415,7 +453,14 @@ async fn calendar_ledger() {
         .unwrap()
         .get::<_, i64>(0);
     assert_eq!(dates.len() as i64, expected);
-    let retired = installed(State::Retired, "01:30");
+    // Retiming leaves the open weekly occurrence on its original activation.
+    let admitted: Uuid = serde_json::from_value(next["runId"].clone()).unwrap();
+    let retired = installed(State::Retired, "02:30");
+    let without = db.inspect_for(Some(retired.clone()), &[]).await.unwrap();
+    assert_eq!(without.open, vec![admitted]);
+    assert_eq!(without.blocked.len(), 1);
+    assert_eq!(without.blocked[0].run, admitted);
+    assert_eq!(without.blocked[0].reason, "prior-installation-mismatch");
     let package = retired.package();
     let f = db
         .activate_with_priors(
@@ -428,5 +473,17 @@ async fn calendar_ledger() {
         )
         .await
         .unwrap();
+    let kept = read
+        .query_one(
+            "SELECT activation_id,input FROM flow_runs WHERE run_id=$1 AND ended_at IS NULL",
+            &[&admitted],
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.get::<_, Uuid>(0), e);
+    assert_eq!(
+        kept.get::<_, Value>(1),
+        json!({"scheduledAt":"2027-11-14T06:30:00Z","localDate":"2027-11-14"})
+    );
     assert!(apply(&db, &folded, Some(f)).await.is_err());
 }

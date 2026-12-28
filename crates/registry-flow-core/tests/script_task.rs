@@ -426,6 +426,19 @@ fn checkpoint_keeps_a_single_private_result_and_rejects_missing_or_damaged_recor
     assert!(changed
         .decide(&waiting.state, 1000, Stimulus::Wake)
         .is_err());
+    let mut upgraded = plan.clone();
+    upgraded
+        .composition
+        .as_mut()
+        .unwrap()
+        .script_pins
+        .get_mut("credit_days")
+        .unwrap()
+        .engine = "rhai-next".into();
+    let error = upgraded
+        .decide(&waiting.state, 1000, Stimulus::Wake)
+        .unwrap_err();
+    assert_eq!(error.code, "flow.script.recovery");
     let duplicate = plan.decide(&waiting.state, 0, Stimulus::Wake).unwrap();
     assert_eq!(json!(duplicate.state), saved);
 
