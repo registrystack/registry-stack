@@ -1439,6 +1439,66 @@ fn everything_that_decides_who_may_approve_moves_the_digest() {
 }
 
 #[test]
+fn named_required_answers_must_match_the_pinned_office_work() {
+    let project = CaseworkProject::from_slice(include_bytes!(
+        "../../../products/casework/examples/municipal-review-cross-office/casework.yaml"
+    ))
+    .unwrap();
+    let mut value = serde_json::to_value(project).unwrap();
+    let policies = &mut value["reviewPolicies"];
+    let mut answers = policies["street_event"]
+        .as_object_mut()
+        .unwrap()
+        .remove("requiredAnswers")
+        .unwrap();
+    policies["fire_safety"]["displaySchema"]["x-registry-office"] =
+        json!({"procedure":"permit","step":"inspect","corrections":true});
+    let pin = decode(value.clone()).compile_policy("fire_safety").unwrap();
+    answers["fire_safety"]["digest"] = json!(pin.identity.digest);
+    // A whole-policy reference does not constrain the work.
+    value["reviewPolicies"]["street_event"]["requiredAnswers"] = answers;
+    decode(value.clone()).check().unwrap();
+
+    let answers = &mut value["reviewPolicies"]["street_event"]["requiredAnswers"];
+    answers["inspection"] = json!({
+        "version":pin.identity.version, "digest":pin.identity.digest, "outcome":"found",
+        "from":{"policy":"fire_safety","procedure":"permit","step":"inspect","untimed":true}
+    });
+    answers.as_object_mut().unwrap().remove("fire_safety");
+    // An answer policy without office controls can serve any named work.
+    answers["public_places"]["from"] =
+        json!({"policy":"public_places","procedure":"permit","step":"reserve"});
+    let approval = decode(value.clone())
+        .compile_policy("street_event")
+        .unwrap();
+    let stored = serde_json::to_value(approval).unwrap();
+    assert!(stored["requiredAnswers"]["inspection"]
+        .get("expiresAfterSeconds")
+        .is_none());
+    for field in ["procedure", "step"] {
+        let mut wrong = value.clone();
+        wrong["reviewPolicies"]["street_event"]["requiredAnswers"]["inspection"]["from"][field] =
+            json!("other");
+        let Err(report) =
+            CaseworkProject::read("casework.json", &serde_json::to_vec(&wrong).unwrap())
+        else {
+            panic!("accepted a mismatched office {field}");
+        };
+        let [finding] = report.diagnostics() else {
+            panic!("expected one finding for {field}: {report:?}");
+        };
+        assert_eq!(
+            finding.code,
+            "casework.review-policy.unavailable-required-answer"
+        );
+        assert_eq!(
+            finding.path,
+            "/reviewPolicies/street_event/requiredAnswers/inspection"
+        );
+    }
+}
+
+#[test]
 fn required_answers_pin_the_answer_policies_and_leave_prior_closures_unchanged() {
     let project = CaseworkProject::from_slice(include_bytes!(
         "../../../products/casework/examples/municipal-review-cross-office/casework.yaml"
