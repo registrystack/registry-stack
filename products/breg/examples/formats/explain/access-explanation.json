@@ -305,8 +305,8 @@
             },
             "systemApplyGrant": {
               "actionId": "correct-address",
-              "actionRevision": "sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9",
-              "revision": "sha256:4f4bcc2b14ac6ae6870d2c79f8254fe4484d4d6a0fdac5f090eaed9a5c2c1044",
+              "actionRevision": "sha256:e116144f0d8b680c97dc9ad6d3aa78b5e2f686f5de1bf68e09386b8a05c6716e",
+              "revision": "sha256:c041adb61df05cd502dbce09e36601f4043dc279d278ee43540b4c62c3b68761",
               "targets": [
                 {
                   "fields": [],
@@ -410,7 +410,7 @@
           }
         ],
         "label": "Correct facility address",
-        "migrationReviewRevision": "sha256:050bef4fe7745a6ad7db9c9ce392a0d72194557040dcfc582ec3814666930e3c",
+        "migrationReviewRevision": "sha256:a6ed974651dfe3d02d0f7dfc0b09849ce3bee6621552e355b5435a9af702c31b",
         "permissions": [
           {
             "default": false,
@@ -488,7 +488,7 @@
               "invalid-postal-code": "Postal code is invalid"
             },
             "rhaiVersion": "1.27.0",
-            "scriptSha256": "sha256:0270538e561991ed35b7fa004f47fd98b744e626bd395fec3f073d61bc02b830",
+            "scriptSha256": "sha256:d0b5dc3615c983dcccc10cbcdc699007fa91b1b07040eab7cfe9aae725f27574",
             "source": "plans/correct-address.rhai",
             "sourceModule": null,
             "writes": [
@@ -530,7 +530,7 @@
           },
           "type": "scripted"
         },
-        "revision": "sha256:29ed478a17cc4c85ab253818f11ecb1bc783a388a02eb02b57797361d4228ca9",
+        "revision": "sha256:e116144f0d8b680c97dc9ad6d3aa78b5e2f686f5de1bf68e09386b8a05c6716e",
         "submissionSchema": {
           "$id": "urn:breg:action:correct-address:submission",
           "$schema": "https://json-schema.org/draft/2020-12/schema",
