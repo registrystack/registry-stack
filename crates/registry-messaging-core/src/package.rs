@@ -311,6 +311,29 @@ pub struct TemplateReference {
     pub version: String,
 }
 
+/// Read a template reference in an answer. A request refuses a member it does
+/// not know; an answer of a later release may hold one.
+pub(crate) fn answered_template<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<TemplateReference, D::Error> {
+    #[derive(Deserialize)]
+    struct Answered {
+        id: String,
+        version: String,
+    }
+    let Answered { id, version } = Answered::deserialize(deserializer)?;
+    Ok(TemplateReference { id, version })
+}
+
+/// [`answered_template`] for an answer that may leave the template out.
+pub(crate) fn answered_optional_template<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<TemplateReference>, D::Error> {
+    #[derive(Deserialize)]
+    struct Answered(#[serde(deserialize_with = "answered_template")] TemplateReference);
+    Ok(Option::<Answered>::deserialize(deserializer)?.map(|Answered(template)| template))
+}
+
 /// One template version the project declares.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

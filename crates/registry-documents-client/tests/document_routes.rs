@@ -966,17 +966,17 @@ async fn an_erasure_request_refused_is_its_typed_code_and_never_resent() {
 
 #[tokio::test]
 async fn an_erasure_answer_that_is_malformed_or_oversized_is_refused_and_never_resent() {
-    let mut extra = erasure_pending_json();
-    extra["unexpected"] = true.into();
+    let mut broken = erasure_pending_json();
+    broken["id"] = true.into();
     let (url, script, server) = serve(vec![
-        Answer::json(StatusCode::OK, extra.to_string()),
+        Answer::json(StatusCode::OK, broken.to_string()),
         Answer::json(StatusCode::OK, erasure_pending_json().to_string()),
     ])
     .await;
     let malformed = client(config(&url))
         .request_erasure(&token(), DOCUMENT_ID)
         .await
-        .expect_err("an unknown field is refused");
+        .expect_err("an identifier that is no text is refused");
     assert!(
         matches!(
             malformed,
@@ -1056,13 +1056,14 @@ async fn a_json_answer_that_is_not_exactly_json_is_a_protocol_failure() {
 
 #[tokio::test]
 async fn a_json_answer_that_breaks_the_wire_shape_is_a_protocol_failure() {
-    let mut extra = document_json();
-    extra["unexpected"] = true.into();
-    let (url, _script, server) = serve(vec![Answer::json(StatusCode::OK, extra.to_string())]).await;
+    let mut broken = document_json();
+    broken["id"] = true.into();
+    let (url, _script, server) =
+        serve(vec![Answer::json(StatusCode::OK, broken.to_string())]).await;
     let error = client(config(&url))
         .document(&token(), DOCUMENT_ID)
         .await
-        .expect_err("an unknown field is refused");
+        .expect_err("an identifier that is no text is refused");
     assert!(
         matches!(
             error,

@@ -286,7 +286,7 @@ pub const fn derive_status(dispatch: MessageDispatch, report: MessageReport) -> 
 /// The links a message answer carries.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct MessageLinks {
     #[serde(rename = "self")]
     pub self_link: String,
@@ -307,7 +307,8 @@ impl MessageLinks {
 /// answers again.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct MessageReceipt {
     pub id: String,
     pub status: MessageStatus,
@@ -330,7 +331,7 @@ pub enum AttemptOutcome {
 
 /// One attempt, as the status answer summarizes it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct AttemptSummary {
     pub generation: i64,
     pub attempt: i16,
@@ -348,7 +349,7 @@ pub struct AttemptSummary {
 /// recipient, and attempt summaries. The body and the template data are
 /// never returned.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageView {
     pub id: String,
     /// [`derive_status`] of `dispatch` and `report`.
@@ -363,7 +364,11 @@ pub struct MessageView {
     pub sender_profile: String,
     /// The recipient's kind with its contact masked.
     pub to: Recipient,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::package::answered_optional_template",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub template: Option<TemplateReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,

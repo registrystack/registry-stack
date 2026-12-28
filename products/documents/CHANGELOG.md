@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Rust and Node.js clients ignore a member of an answer that they do
+  not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
+  states. Before, a service of a later release that adds one made each such call
+  fail. The service still refuses an unknown member of a request.
 - `documentsctl plan` now refuses with `documentsctl.activation.role-mode-weakened`
   a runtime role that owns a Document Store object, holds `CREATE` on the schema,
   or holds `TRIGGER` on a table, also through a default privilege of the migration

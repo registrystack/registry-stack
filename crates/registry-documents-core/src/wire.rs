@@ -8,7 +8,7 @@ pub use registry_platform_audit::operator_reason::{
     reason_code, OperatorReason, OperatorReference, ReasonCode, MAXIMUM_OPERATOR_REFERENCE_CHARS,
 };
 use registry_platform_yaml::{Digest, ExternalId, Invalid, LocalId};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::access::DocumentAction;
 use crate::custody::{ContentType, DocumentStatus, PolicyBinding};
@@ -140,11 +140,36 @@ pub struct CustodianRef {
     pub subject: ExternalId,
 }
 
+/// Read a custodian in an answer. A request refuses a member it does not
+/// know; an answer of a later release may hold one.
+fn answered_custodian<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CustodianRef, D::Error> {
+    #[derive(Deserialize)]
+    struct Answered {
+        subject: ExternalId,
+    }
+    let Answered { subject } = Answered::deserialize(deserializer)?;
+    Ok(CustodianRef { subject })
+}
+
+/// Read a grantee in an answer, as [`answered_custodian`] does.
+fn answered_grantee<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GranteeRef, D::Error> {
+    #[derive(Deserialize)]
+    struct Answered {
+        subject: ExternalId,
+        kind: ActorKind,
+    }
+    let Answered { subject, kind } = Answered::deserialize(deserializer)?;
+    Ok(GranteeRef { subject, kind })
+}
+
 /// The answer to a reservation: the document, its version, and where to
 /// send the content.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct ReservationView {
     pub document: DocumentView,
     /// The route the content is sent to with `PUT`.
@@ -156,10 +181,12 @@ pub struct ReservationView {
 /// One document as the caller reads it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentView {
     pub id: String,
     pub policy: PolicyBinding,
+    #[serde(deserialize_with = "answered_custodian")]
     pub custodian: CustodianRef,
     pub version: DocumentVersionView,
     /// The label the reserving caller chose, as written. Untrusted.
@@ -182,7 +209,8 @@ pub struct DocumentView {
 /// status a client acts on.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentVersionView {
     pub id: String,
     pub status: DocumentStatus,
@@ -199,7 +227,8 @@ pub struct DocumentVersionView {
 /// their mandate for the selected party.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentPage {
     pub items: Vec<DocumentView>,
     /// The cursor of the next page; absent on the last page.
@@ -247,11 +276,13 @@ pub enum GrantState {
 /// One document grant.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentGrantView {
     pub id: String,
     pub document_id: String,
     pub version_id: String,
+    #[serde(deserialize_with = "answered_grantee")]
     pub grantee: GranteeRef,
     pub state: GrantState,
     pub issued_at: String,
@@ -263,7 +294,8 @@ pub struct DocumentGrantView {
 /// One page of document grants, oldest first.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentGrantPage {
     pub items: Vec<DocumentGrantView>,
     /// The cursor of the next page; absent on the last page.
@@ -275,7 +307,8 @@ pub struct DocumentGrantPage {
 /// client checks before it uploads.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentPolicyView {
     pub id: LocalId,
     pub version: String,
@@ -289,7 +322,8 @@ pub struct DocumentPolicyView {
 /// The policies the caller may place documents under, by id.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct DocumentPolicyList {
     pub items: Vec<DocumentPolicyView>,
 }
@@ -360,7 +394,8 @@ pub enum JobFailureClass {
 /// times. Never content, a label, a custodian, a grant, or a digest.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct VerificationJobView {
     pub version_id: String,
     pub document_id: String,
@@ -385,7 +420,8 @@ pub struct VerificationJobView {
 /// One page of verification jobs, in version reservation order.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct VerificationJobPage {
     pub items: Vec<VerificationJobView>,
     /// The cursor of the next page; absent on the last page.
@@ -397,7 +433,8 @@ pub struct VerificationJobPage {
 /// and when the version's erasure fell due.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct ErasureJobView {
     pub version_id: String,
     pub document_id: String,
@@ -425,7 +462,8 @@ pub struct ErasureJobView {
 /// One page of erasure jobs, in version reservation order.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct ErasureJobPage {
     pub items: Vec<ErasureJobView>,
     /// The cursor of the next page; absent on the last page.
@@ -438,7 +476,8 @@ pub struct ErasureJobPage {
 /// a URL, a document, version, or grant id, or anything the event projects.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct HookDeliveryView {
     pub event_id: String,
     /// The delivery's key beside the event id.
@@ -473,7 +512,8 @@ pub struct HookDeliveryView {
 /// One page of hook deliveries, in capture order.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct HookDeliveryPage {
     pub items: Vec<HookDeliveryView>,
     /// The cursor of the next page; absent on the last page.
@@ -945,20 +985,25 @@ mod tests {
         );
     }
 
+    /// An operator view has no place for a value about a person or a
+    /// destination: one in an answer is not carried on.
     #[test]
-    fn operator_views_are_closed() {
+    fn operator_views_carry_no_other_member() {
+        fn kept<T: serde::de::DeserializeOwned + Serialize>(
+            value: &serde_json::Value,
+        ) -> serde_json::Value {
+            serde_json::to_value(serde_json::from_value::<T>(value.clone()).unwrap()).unwrap()
+        }
         let job = json!({
             "versionId": "v", "documentId": "d", "policyId": "citizen-delivery",
             "state": "dead-lettered", "generation": 2, "attempt": 231,
             "failureClass": "attempts-exhausted", "updatedAt": "t", "deadLetteredAt": "t",
         });
-        serde_json::from_value::<VerificationJobView>(job.clone()).unwrap();
-        serde_json::from_value::<ErasureJobView>(job.clone()).unwrap();
         for extra in ["label", "custodian", "digest"] {
             let mut widened = job.clone();
             widened[extra] = json!("x");
-            assert!(serde_json::from_value::<VerificationJobView>(widened.clone()).is_err());
-            assert!(serde_json::from_value::<ErasureJobView>(widened).is_err());
+            assert_eq!(kept::<VerificationJobView>(&widened), job);
+            assert_eq!(kept::<ErasureJobView>(&widened), job);
         }
         let delivery = json!({
             "eventId": "e", "deliveryId": "document-version-ready",
@@ -967,11 +1012,10 @@ mod tests {
             "state": "dead-lettered", "generation": 1, "attempt": 2,
             "failureClass": "transport-failed", "createdAt": "t", "updatedAt": "t",
         });
-        serde_json::from_value::<HookDeliveryView>(delivery.clone()).unwrap();
         for extra in ["payload", "url", "documentId"] {
             let mut widened = delivery.clone();
             widened[extra] = json!("x");
-            assert!(serde_json::from_value::<HookDeliveryView>(widened).is_err());
+            assert_eq!(kept::<HookDeliveryView>(&widened), delivery);
         }
     }
 

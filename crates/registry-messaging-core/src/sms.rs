@@ -38,7 +38,7 @@ pub enum SmsEncoding {
 
 /// How a text is carried as SMS.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct SegmentCount {
     pub encoding: SmsEncoding,
     /// Septets for GSM-7, UTF-16 code units for UCS-2.

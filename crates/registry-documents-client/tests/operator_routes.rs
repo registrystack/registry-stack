@@ -480,15 +480,15 @@ async fn a_generation_conflict_names_the_item_s_current_generation() {
 }
 
 #[tokio::test]
-async fn an_operator_view_with_an_unknown_member_is_refused() {
-    let mut widened = job_json("pending");
-    widened["label"] = "a label no operator view carries".into();
+async fn an_operator_view_with_a_malformed_member_is_refused() {
+    let mut broken = job_json("pending");
+    broken["generation"] = "a generation that is no number".into();
     let (url, _script, server) =
-        serve(vec![Answer::json(StatusCode::OK, widened.to_string())]).await;
+        serve(vec![Answer::json(StatusCode::OK, broken.to_string())]).await;
     let error = client(config(&url))
         .verification_job(&token(), VERSION_ID)
         .await
-        .expect_err("a widened view");
+        .expect_err("a malformed view");
     assert!(
         matches!(
             error,

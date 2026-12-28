@@ -790,7 +790,7 @@ verifier binding. Requests from a profile operating no policy, for an unauthoris
 unknown or malformed IDs all return the same `404 resource.not-found`. Reads write no audit entry.
 
 {/* Evidence: crates/registry-documents-core/src/wire.rs, WorkState, JobFailureClass,
-    VerificationJobView, ErasureJobView, HookDeliveryView, operator_views_are_closed;
+    VerificationJobView, ErasureJobView, HookDeliveryView, operator_views_carry_no_other_member;
     crates/registry-documents-core/src/naming.rs, OPERATOR_*_PATH;
     crates/registry-documents/src/service/operator.rs;
     crates/registry-documents/src/http.rs, WorkQuery;
