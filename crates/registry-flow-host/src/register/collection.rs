@@ -126,6 +126,9 @@ impl<'a> Rows<'a> {
             .unzip();
         let mut evidence = json!({"source":self.source,"recordType":self.cfg.record_type,
             "members":members,"projectionDigest":digest(&items)?,"pages":self.pages,"bytes":self.bytes});
+        if let CollectionRequest::Relationship { path, .. } = &self.cfg.request {
+            evidence["relationship"] = json!(path);
+        }
         if let Some(snapshot) = snapshot {
             evidence["snapshot"] = json!(snapshot);
         }

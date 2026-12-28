@@ -536,6 +536,11 @@ pub enum Control {
 }
 
 impl Step {
+    /// Identity of a row in the checked, frozen collection, if applicable.
+    pub fn item_identity(&self) -> Option<&str> {
+        self.item_identity.as_deref()
+    }
+
     pub(crate) fn sources(&self) -> impl Iterator<Item = &str> {
         self.inputs
             .values()

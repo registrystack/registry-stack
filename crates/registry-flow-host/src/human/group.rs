@@ -8,13 +8,15 @@ use registry_flow_core::{
     Index,
 };
 use registry_review_protocol::{
-    ReviewAnswerProof, ReviewBoundAnswer, ReviewGroupSnapshot, ReviewGroupWork, ReviewRoleAnswers,
+    ReviewAnswerProof, ReviewBoundAnswer, ReviewGroupSnapshot, ReviewGroupWork, ReviewMember,
+    ReviewRoleAnswers,
 };
 
 pub(super) enum Group {
     Question {
         decision_policy: PolicyBinding,
         role: String,
+        rule: Box<AnswerRole>,
     },
     Decision(Index<AnswerRole>),
 }
@@ -63,15 +65,18 @@ impl Group {
                     if let Some(Self::Question {
                         decision_policy: ref old,
                         role: ref name,
+                        rule: ref binding,
                     }) = selected
                     {
-                        if old != &decision_policy || name != role {
+                        if old != &decision_policy || name != role || json!(binding) != json!(rule)
+                        {
                             return Err(Error::Incompatible);
                         }
                     } else {
                         selected = Some(Self::Question {
                             decision_policy,
                             role: role.clone(),
+                            rule: Box::new(rule.clone()),
                         });
                     }
                 }
@@ -88,35 +93,72 @@ impl Group {
             Self::Question {
                 decision_policy,
                 role,
-            } => (
-                decision_policy.clone(),
-                ReviewGroupWork::Answer {
-                    role: role.clone(),
-                    item: None,
-                    previous: None,
-                },
-            ),
+                rule,
+            } => {
+                let item: Option<ReviewMember> = protected
+                    .get("member")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?;
+                require(item.is_some() == (rule.cardinality == Cardinality::Each))?;
+                let previous = protected
+                    .get("previous")
+                    .map(|prior| {
+                        answer_proof(
+                            prior,
+                            role,
+                            rule,
+                            cfg,
+                            decision_policy,
+                            work,
+                            Use::Revisit(item),
+                        )
+                    })
+                    .transpose()?;
+                (
+                    decision_policy.clone(),
+                    ReviewGroupWork::Answer {
+                        role: role.clone(),
+                        item,
+                        previous,
+                    },
+                )
+            }
             Self::Decision(roles) => {
                 let policy = cfg.binding()?;
                 let supplied = protected["findings"].as_object().ok_or(Error::Invalid)?;
                 require(supplied.len() == roles.len())?;
                 let mut answers = BTreeMap::new();
+                let mut results = BTreeSet::new();
                 for (role, rule) in roles {
-                    let [prior] = supplied
+                    let priors = supplied
                         .get(role)
                         .and_then(Value::as_array)
-                        .ok_or(Error::Invalid)?
-                        .as_slice()
-                    else {
-                        return Err(Error::Invalid);
+                        .ok_or(Error::Invalid)?;
+                    let members: Vec<Option<ReviewMember>> = match rule.cardinality {
+                        Cardinality::One => vec![None],
+                        Cardinality::Each => {
+                            serde_json::from_value(protected["findingMembers"][role].clone())?
+                        }
                     };
-                    require(rule.cardinality == Cardinality::One)?;
-                    let proof = answer_proof(prior, role, rule, cfg, &policy, work)?;
+                    require(
+                        !priors.is_empty()
+                            && priors.len() == members.len()
+                            && priors.len() <= rule.maximum_items.map_or(1, |v| v.get() as usize),
+                    )?;
+                    let mut entries = Vec::with_capacity(priors.len());
+                    for (prior, item) in priors.iter().zip(members) {
+                        require(item.is_some() == (rule.cardinality == Cardinality::Each))?;
+                        let proof =
+                            answer_proof(prior, role, rule, cfg, &policy, work, Use::Final(item))?;
+                        require(results.insert(proof.result_id))?;
+                        entries.push(ReviewBoundAnswer { item, proof });
+                    }
                     answers.insert(
                         role.clone(),
                         ReviewRoleAnswers {
-                            relationship: None,
-                            entries: vec![ReviewBoundAnswer { item: None, proof }],
+                            relationship: rule.relationship.as_ref().map(ToString::to_string),
+                            entries,
                         },
                     );
                 }
@@ -138,6 +180,13 @@ impl Group {
     }
 }
 
+// The exact prior receipt may allow a new demand or count as a final
+// finding. No policy outcome is eligible for both uses.
+enum Use {
+    Revisit(Option<ReviewMember>),
+    Final(Option<ReviewMember>),
+}
+
 fn answer_proof(
     prior: &Value,
     role: &str,
@@ -145,6 +194,7 @@ fn answer_proof(
     cfg: &Config,
     policy: &PolicyBinding,
     decision: &ReviewWorkSubmission,
+    purpose: Use,
 ) -> Result<ReviewAnswerProof> {
     let body = Body::prior(prior)?;
     let Body::Work(answer) = &body else {
@@ -156,9 +206,7 @@ fn answer_proof(
     };
     let context = ReviewGroupSnapshot::read(snapshot).map_err(|_| Error::Invalid)?;
     let ReviewGroupWork::Answer {
-        role: name,
-        item: None,
-        previous: None,
+        role: name, item, ..
     } = context.work
     else {
         return Err(Error::Invalid);
@@ -168,6 +216,23 @@ fn answer_proof(
     let result: ReviewResult<TimedReviewResultStatus> =
         serde_json::from_value(prior["evidence"]["result"].clone())?;
     let accepted = &receipt.accepted;
+    let outcome = result.outcome.as_deref().ok_or(Error::Invalid)?;
+    require(match purpose {
+        Use::Revisit(expected) => {
+            item == expected
+                && rule
+                    .revisit
+                    .as_ref()
+                    .is_some_and(|r| r.outcome.as_str() == outcome)
+        }
+        Use::Final(expected) => {
+            item == expected
+                && rule
+                    .outcomes
+                    .iter()
+                    .any(|allowed| allowed.as_str() == outcome)
+        }
+    })?;
     body.check_time(&receipt)?;
     check_result(&receipt, &result)?;
     require(
@@ -184,11 +249,7 @@ fn answer_proof(
             && request.policy == accepted.policy.clone().into()
             && json!(accepted.policy) == json!(rule.policy)
             && accepted.submission_digest == body.digest(cfg)?
-            && result.status == ReviewResultStatus::Answered
-            && result
-                .outcome
-                .as_ref()
-                .is_some_and(|o| rule.outcomes.iter().any(|allowed| allowed.as_str() == o)),
+            && result.status == ReviewResultStatus::Answered,
     )?;
     Ok(ReviewAnswerProof {
         work_id: answer.work_id,

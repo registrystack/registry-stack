@@ -341,6 +341,7 @@ fn branch_selection_binds_each_item_and_only_its_preceding_pass() {
                  "relationship":"sites","projectionDigest":ContentDigest::for_bytes(&canonical_bytes(&rows).unwrap())});
         }
         if path.ends_with("/ask") {
+            prior["evidence"]["result"] = json!({"status":"answered","outcome":output["finding"]});
             let op = plan
                 .operation(&plan.processes[&intent.process].steps["ask"])
                 .unwrap();

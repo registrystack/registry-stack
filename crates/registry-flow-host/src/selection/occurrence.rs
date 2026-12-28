@@ -4,11 +4,196 @@
 //! occurrence before exposing any evidence to an owner.
 
 use super::*;
-use registry_flow_core::{Frame, Mapping, Occurrence};
-use serde_json::json;
+use registry_flow_core::{export::Cardinality, Activity, Control, Frame, Mapping, Occurrence};
+use registry_review_protocol::{canonical_bytes, ContentDigest, ReviewMember};
+use serde_json::{json, Map};
+
+type History = Map<String, Value>;
+
+// The graph checker has already proved that all incoming paths give
+// the same open forks. Skip entire closed regions, including nested ones.
+fn branches(p: &Process, step: &Step) -> Result<Vec<Frame>> {
+    let mut at = step;
+    let mut path = Vec::new();
+    for _ in 0..=p.steps.len() {
+        if at.id == p.start {
+            path.reverse();
+            return Ok(path);
+        }
+        if at.kind == Kind::Join {
+            at = p.steps.get(&at.reference).ok_or(Error::Invalid)?;
+            continue;
+        }
+        if at.kind == Kind::Timer {
+            let (source, _) = p
+                .timers
+                .iter()
+                .find(|(_, t)| t.id == at.id)
+                .ok_or(Error::Invalid)?;
+            at = p.steps.get(source).ok_or(Error::Invalid)?;
+            continue;
+        }
+        let edge = at
+            .incoming
+            .first()
+            .and_then(|e| p.routes.get(e))
+            .ok_or(Error::Invalid)?;
+        at = p.steps.get(&edge.source).ok_or(Error::Invalid)?;
+        if at.kind == Kind::Fork {
+            path.push(Frame::Branch {
+                site: at.id.clone(),
+                edge: edge.id.clone(),
+            });
+        }
+    }
+    Err(Error::Invalid)
+}
+
+struct Caller<'a> {
+    parent: &'a Process,
+    site: &'a Step,
+    base: usize,
+    decoration: Option<&'a Frame>,
+}
+
+fn lineage<'a>(
+    plan: &'a Plan,
+    root: &str,
+    occ: &'a Occurrence,
+) -> Result<(Vec<Caller<'a>>, &'a Process, usize)> {
+    let checked = plan.composition.as_ref().ok_or(Error::Invalid)?;
+    let mut process = plan.processes.get(root).ok_or(Error::Invalid)?;
+    let mut chain = Vec::new();
+    let mut base = 0;
+    for (index, frame) in occ.scope.iter().enumerate() {
+        let Frame::Call {
+            site,
+            target,
+            digest,
+        } = frame
+        else {
+            continue;
+        };
+        let call = process.steps.get(site).ok_or(Error::Invalid)?;
+        let prefix = occ.scope[base..index]
+            .strip_prefix(branches(process, call)?.as_slice())
+            .ok_or(Error::Invalid)?;
+        let decoration = match (&call.control, prefix) {
+            (None, []) => None,
+            (Some(Control::Items { .. }), [f @ Frame::Item { site: id, key }])
+                if id == site && !key.is_empty() =>
+            {
+                Some(f)
+            }
+            (Some(Control::Repeat { maximum, .. }), [f @ Frame::Pass { site: id, pass }])
+                if id == site && (1..=*maximum).contains(pass) =>
+            {
+                Some(f)
+            }
+            _ => return Err(Error::Invalid),
+        };
+        if call.kind != Kind::Call
+            || &call.reference != target
+            || checked.definitions.get(target) != Some(digest)
+            || plan.callable(target).is_none()
+        {
+            return Err(Error::Invalid);
+        }
+        chain.push(Caller {
+            parent: process,
+            site: call,
+            base,
+            decoration,
+        });
+        base = index + 1;
+        process = plan.processes.get(target).ok_or(Error::Invalid)?;
+    }
+    if occ.scope[base..] != branches(process, process.steps.get(&occ.step).ok_or(Error::Invalid)?)?
+    {
+        return Err(Error::Invalid);
+    }
+    Ok((chain, process, base))
+}
+
+fn lookup<'a>(
+    history: &'a History,
+    current: &Occurrence,
+    base: usize,
+    p: &Process,
+    step: &Step,
+) -> Result<(String, &'a Value)> {
+    let mut scope = current.scope[..base].to_vec();
+    scope.extend(branches(p, step)?);
+    let origin = Occurrence {
+        run: current.run.clone(),
+        scope,
+        step: step.id.clone(),
+    };
+    let key = origin.key().map_err(|_| Error::Invalid)?;
+    let prior = history.get(&key).ok_or(Error::Invalid)?;
+    if prior["occurrence"] != json!(origin)
+        || prior["procedure"] != p.id
+        || prior["operation"] != step.reference
+        || prior["operationKey"].as_str().is_none_or(str::is_empty)
+        || !prior["output"].is_object()
+        || !prior["evidence"].is_object()
+    {
+        return Err(Error::Invalid);
+    }
+    if step.kind == Kind::User {
+        check_review(p, step, prior, false)?;
+    }
+    Ok((key, prior))
+}
+
+// Membership comes only from the read's private original evidence. The
+// order, revision and complete projected list must agree, even if a digest
+// or a field on the consumer looks valid by itself.
+fn membership<'a>(
+    history: &'a History,
+    current: &Occurrence,
+    base: usize,
+    p: &Process,
+    call: &Step,
+    relationship: Option<&str>,
+) -> Result<Vec<(ReviewMember, &'a Value)>> {
+    let Some(Control::Items { source, .. }) = &call.control else {
+        return Err(Error::Invalid);
+    };
+    let (id, port) = p
+        .direct_source(source)
+        .and_then(|s| s.split_once('.'))
+        .ok_or(Error::Invalid)?;
+    let producer = p.steps.get(id).ok_or(Error::Invalid)?;
+    let (_, prior) = lookup(history, current, base, p, producer)?;
+    let rows = prior["output"][port].as_array().ok_or(Error::Invalid)?;
+    let evidence = &prior["evidence"];
+    let members = evidence["members"].as_array().ok_or(Error::Invalid)?;
+    if rows.len() != members.len()
+        || rows.is_empty()
+        || relationship.is_some_and(|path| evidence["relationship"] != path)
+        || evidence["projectionDigest"]
+            != json!(ContentDigest::for_bytes(
+                &canonical_bytes(rows).map_err(|_| Error::Invalid)?
+            ))
+    {
+        return Err(Error::Invalid);
+    }
+    let identity = call.item_identity().ok_or(Error::Invalid)?;
+    let mut result = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (row, member) in rows.iter().zip(members) {
+        let key: uuid::Uuid = serde_json::from_value(member["recordId"].clone())?;
+        let version = member["revision"].as_u64().ok_or(Error::Invalid)?;
+        if key.is_nil() || version == 0 || row[identity] != json!(key) || !seen.insert(key) {
+            return Err(Error::Invalid);
+        }
+        result.push((ReviewMember { key, version }, row));
+    }
+    Ok(result)
+}
 
 pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
-    let checked = plan.composition.as_ref().ok_or(Error::Invalid)?;
     let frozen = &request.protected;
     let current: Occurrence = serde_json::from_value(frozen["occurrence"].clone())?;
     if current.run != request.run.to_string()
@@ -22,56 +207,26 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
     if plan.callable(root).is_some() {
         return Err(Error::Invalid);
     }
-    let mut process = plan.processes.get(root).ok_or(Error::Invalid)?;
-    let mut lineage = Vec::new();
-    for frame in &current.scope {
-        let Frame::Call {
-            site,
-            target,
-            digest,
-        } = frame
-        else {
-            return Err(Error::Incompatible);
-        };
-        if !process
-            .steps
-            .get(site)
-            .is_some_and(|s| s.kind == Kind::Call && &s.reference == target)
-            || checked.definitions.get(target) != Some(digest)
-            || plan.callable(target).is_none()
-        {
-            return Err(Error::Invalid);
-        }
-        lineage.push((process, &process.steps[site]));
-        process = plan.processes.get(target).ok_or(Error::Invalid)?;
-    }
-    if frozen["procedure"] != process.id {
-        return Err(Error::Invalid);
-    }
+    let (chain, process, base) = lineage(plan, root, &current)?;
     let consumer = process.steps.get(&current.step).ok_or(Error::Invalid)?;
-    if request.operation != consumer.reference {
+    if frozen["procedure"] != process.id || request.operation != consumer.reference {
         return Err(Error::Invalid);
     }
-    let sources = process
-        .receipt_sources(&current.step)
-        .ok_or(Error::Invalid)?;
     let proofs = frozen["steps"].as_object().ok_or(Error::Invalid)?;
     let mut steps = json!({});
     let mut expected = json!({});
-    for (name, producer) in sources {
-        let origin = Occurrence {
-            step: name.to_owned(),
-            ..current.clone()
-        };
-        let key = origin.key().map_err(|_| Error::Invalid)?;
-        let prior = proofs.get(&key).ok_or(Error::Invalid)?;
-        if prior["occurrence"] != json!(origin)
-            || prior["procedure"] != process.id
-            || prior["operation"] != producer.reference
-            || prior["operationKey"].as_str().is_none_or(str::is_empty)
-        {
-            return Err(Error::Invalid);
-        }
+    let mut protected = frozen.clone();
+    for field in ["member", "previous", "findingMembers"] {
+        protected
+            .as_object_mut()
+            .ok_or(Error::Invalid)?
+            .remove(field);
+    }
+    for (name, producer) in process
+        .receipt_sources(&current.step)
+        .ok_or(Error::Invalid)?
+    {
+        let (key, prior) = lookup(proofs, &current, base, process, producer)?;
         for (role, source) in &consumer.roles {
             if source.split_once('.').is_some_and(|(id, _)| id == name) {
                 expected[role] = json!([key]);
@@ -79,71 +234,138 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
         }
         steps[name] = prior.clone();
     }
-    // A child's start is a namespace for arguments, not a local business
-    // effect. Walk the checked call sites, retaining the exact scope prefix.
+    let operation = plan.operation(consumer).ok_or(Error::Invalid)?;
     let mut ancestors = json!({});
-    if !lineage.is_empty() {
-        let operation = plan.operation(consumer).ok_or(Error::Invalid)?;
-        for (role, address) in &consumer.roles {
-            let Some(mut field) = address.strip_prefix("start.") else {
-                continue;
-            };
-            if !operation
+    for (role, address) in &consumer.roles {
+        let Some(mut field) = address.strip_prefix("start.") else {
+            continue;
+        };
+        if chain.is_empty()
+            || !operation
                 .origins
                 .values()
                 .chain(&operation.requires)
                 .chain(&operation.initiator)
                 .any(|o| o.group.as_str() == role && o.operation.is_some())
-            {
+        {
+            continue;
+        }
+        for caller in chain.iter().rev() {
+            let Some(Mapping::From(input)) = caller.site.inputs.get(field) else {
+                return Err(Error::Invalid);
+            };
+            let item = match &caller.site.control {
+                Some(Control::Items { source, item, .. })
+                    if input.split_once('.').is_some_and(|(id, _)| id == item) =>
+                {
+                    Some(source.as_str())
+                }
+                _ => None,
+            };
+            let (name, port) = caller
+                .parent
+                .direct_source(item.unwrap_or(input))
+                .and_then(|s| s.split_once('.'))
+                .ok_or(Error::Invalid)?;
+            if name == "start" && caller.base > 0 {
+                field = port;
                 continue;
             }
-            for (depth, (parent, site)) in lineage.iter().enumerate().rev() {
-                let Some(Mapping::From(input)) = site.inputs.get(field) else {
-                    return Err(Error::Invalid);
-                };
-                let (name, port) = parent
-                    .direct_source(input)
-                    .and_then(|path| path.split_once('.'))
-                    .ok_or(Error::Invalid)?;
-                if name == "start" && depth > 0 {
-                    field = port;
-                    continue;
-                }
-                let step = parent.steps.get(name).ok_or(Error::Invalid)?;
-                let origin = Occurrence {
-                    run: current.run.clone(),
-                    scope: current.scope[..depth].to_vec(),
-                    step: name.to_owned(),
-                };
-                let key = origin.key().map_err(|_| Error::Invalid)?;
-                let prior = proofs.get(&key).ok_or(Error::Invalid)?;
-                if !matches!(step.kind, Kind::Service | Kind::User)
-                    || prior["occurrence"] != json!(origin)
-                    || prior["procedure"] != parent.id
-                    || prior["operation"] != step.reference
-                    || prior["operationKey"].as_str().is_none_or(str::is_empty)
-                    || prior["output"].get(port).is_none()
-                    || !prior["evidence"].is_object()
-                {
-                    return Err(Error::Invalid);
-                }
-                if step.kind == Kind::User {
-                    check_review(parent, step, prior, false)?;
-                }
-                expected[role] = json!([key]);
-                ancestors[role] = prior.clone();
-                break;
-            }
-            if ancestors.get(role).is_none() {
+            let step = caller.parent.steps.get(name).ok_or(Error::Invalid)?;
+            let (key, prior) = lookup(proofs, &current, caller.base, caller.parent, step)?;
+            if !matches!(step.kind, Kind::Service | Kind::User)
+                || prior["output"].get(port).is_none()
+            {
                 return Err(Error::Invalid);
+            }
+            expected[role] = json!([key]);
+            ancestors[role] = prior.clone();
+            if item.is_some() {
+                let Some(Frame::Item { key, .. }) = caller.decoration else {
+                    return Err(Error::Invalid);
+                };
+                let (_, row) = membership(
+                    proofs,
+                    &current,
+                    caller.base,
+                    caller.parent,
+                    caller.site,
+                    None,
+                )?
+                .into_iter()
+                .find(|(member, _)| member.key.to_string() == *key)
+                .ok_or(Error::Invalid)?;
+                ancestors[role]["output"] = row.clone();
+            }
+            break;
+        }
+        if ancestors.get(role).is_none() {
+            return Err(Error::Invalid);
+        }
+    }
+    if operation.activity == Activity::AskAnOffice {
+        for caller in &chain {
+            match caller.decoration {
+                Some(Frame::Item { key, .. }) => {
+                    if let Some(role) = plan
+                        .processes
+                        .values()
+                        .flat_map(|p| p.steps.values())
+                        .filter_map(|s| plan.operation(s)?.native.as_ref()?.answer_roles.as_ref())
+                        .flat_map(|rs| rs.values())
+                        .find(|r| {
+                            r.procedure.as_str() == process.id
+                                && r.step.as_str() == current.step
+                                && r.cardinality == Cardinality::Each
+                        })
+                    {
+                        let (member, _) = membership(
+                            proofs,
+                            &current,
+                            caller.base,
+                            caller.parent,
+                            caller.site,
+                            role.relationship.as_ref().map(|n| n.as_str()),
+                        )?
+                        .into_iter()
+                        .find(|(member, _)| member.key.to_string() == *key)
+                        .ok_or(Error::Invalid)?;
+                        if protected.get("member").is_some() {
+                            return Err(Error::Invalid);
+                        }
+                        protected["member"] = json!(member);
+                    }
+                }
+                Some(Frame::Pass { pass, .. }) if *pass > 1 => {
+                    let mut previous = current.clone();
+                    let index = caller.base + branches(caller.parent, caller.site)?.len();
+                    let Frame::Pass { pass, .. } = &mut previous.scope[index] else {
+                        return Err(Error::Invalid);
+                    };
+                    *pass -= 1;
+                    let key = previous.key().map_err(|_| Error::Invalid)?;
+                    let prior = proofs.get(&key).ok_or(Error::Invalid)?;
+                    if prior["occurrence"] != json!(previous)
+                        || prior["procedure"] != process.id
+                        || prior["operation"] != consumer.reference
+                        || protected.get("previous").is_some()
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    check_review(process, consumer, prior, false)?;
+                    protected["previous"] = prior.clone();
+                    expected["@previous"] = json!([key]);
+                }
+                _ => {}
             }
         }
     }
+
     let mut findings = json!({});
     if !consumer.source_names.is_empty() {
-        let roles = plan
-            .operation(consumer)
-            .and_then(|op| op.native.as_ref())
+        let roles = operation
+            .native
+            .as_ref()
             .and_then(|n| n.answer_roles.as_ref())
             .ok_or(Error::Invalid)?;
         for (role, rule) in roles {
@@ -151,59 +373,122 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
             let site = consumer
                 .sources
                 .get(role)
-                .and_then(|s| process.steps.get(s))
+                .and_then(|id| process.steps.get(id))
                 .ok_or(Error::Invalid)?;
-            let [key] = frozen["roles"][role]
-                .as_array()
-                .ok_or(Error::Invalid)?
-                .as_slice()
-            else {
-                return Err(Error::Invalid);
+            let keys = frozen["roles"][role].as_array().ok_or(Error::Invalid)?;
+            let members = match rule.cardinality {
+                Cardinality::One => vec![None],
+                Cardinality::Each => membership(
+                    proofs,
+                    &current,
+                    base,
+                    process,
+                    site,
+                    rule.relationship.as_ref().map(|id| id.as_str()),
+                )?
+                .into_iter()
+                .map(|(m, _)| Some(m))
+                .collect(),
             };
-            let prior = proofs
-                .get(key.as_str().ok_or(Error::Invalid)?)
-                .ok_or(Error::Invalid)?;
-            let actual: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
-            if actual.run != current.run
-                || actual.key().map_err(|_| Error::Invalid)? != *key
-                || !actual.scope.starts_with(&current.scope)
-                || !prior["output"].is_object()
-                || !prior["evidence"].is_object()
-                || prior["operationKey"].as_str().is_none_or(str::is_empty)
+            if keys.len() != members.len()
+                || keys.len() > rule.maximum_items.map_or(1, |v| v.get() as usize)
             {
                 return Err(Error::Invalid);
             }
-            let (_, child, producer) = rule
-                .outcomes
-                .iter()
-                .filter_map(|code| plan.finding_path(site, name, code))
-                .find(|(path, p, s)| {
-                    actual.scope[current.scope.len()..] == path[..]
-                        && actual.step == s.id
-                        && prior["procedure"] == p.id
-                        && prior["operation"] == s.reference
-                })
-                .ok_or(Error::Invalid)?;
-            check_review(child, producer, prior, false)?;
-            if prior["acceptance"]["binding"]["receipt"]["accepted"]["policy"] != json!(rule.policy)
-            {
-                return Err(Error::Invalid);
+            let mut selected = Vec::new();
+            for (key, member) in keys.iter().zip(&members) {
+                let prior = proofs
+                    .get(key.as_str().ok_or(Error::Invalid)?)
+                    .ok_or(Error::Invalid)?;
+                let actual: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
+                let (ancestors, child, _) = lineage(plan, root, &actual)?;
+                let producer = child.steps.get(&actual.step).ok_or(Error::Invalid)?;
+                let suffix = ancestors.get(chain.len()..).ok_or(Error::Invalid)?;
+                if actual.run != current.run
+                    || actual.key().map_err(|_| Error::Invalid)? != *key
+                    || !actual.scope.starts_with(&current.scope[..base])
+                    || suffix.first().is_none_or(|first| first.base != base)
+                    || prior["procedure"] != child.id
+                    || prior["operation"] != producer.reference
+                    || prior["operationKey"].as_str().is_none_or(str::is_empty)
+                    || !prior["output"].is_object()
+                    || !prior["evidence"].is_object()
+                {
+                    return Err(Error::Invalid);
+                }
+                let path = suffix
+                    .iter()
+                    .map(|caller| &caller.site.id)
+                    .collect::<Vec<_>>();
+                let authorized = rule.outcomes.iter().any(|code| {
+                    plan.finding_path(site, name, code)
+                        .is_some_and(|(expected, p, s)| {
+                            child.id == p.id
+                                && producer.id == s.id
+                                && expected
+                                    .iter()
+                                    .filter_map(|f| {
+                                        if let Frame::Call { site, .. } = f {
+                                            Some(site)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .eq(path.iter().copied())
+                        })
+                });
+                if !authorized {
+                    return Err(Error::Invalid);
+                }
+                let mut items = suffix.iter().filter_map(|caller| {
+                    if let Some(Frame::Item { key, .. }) = caller.decoration {
+                        Some(key.as_str())
+                    } else {
+                        None
+                    }
+                });
+                if items.next() != member.as_ref().map(|m| m.key.to_string()).as_deref()
+                    || items.next().is_some()
+                {
+                    return Err(Error::Invalid);
+                }
+                check_review(child, producer, prior, false)?;
+                if prior["acceptance"]["binding"]["receipt"]["accepted"]["policy"]
+                    != json!(rule.policy)
+                {
+                    return Err(Error::Invalid);
+                }
+                // A request to revisit is never a final finding, even if its
+                // occurrence and a different end share the same policy.
+                if rule.revisit.is_some()
+                    && !rule
+                        .outcomes
+                        .iter()
+                        .any(|allowed| prior["evidence"]["result"]["outcome"] == allowed.as_str())
+                {
+                    return Err(Error::Invalid);
+                }
+                selected.push(prior);
             }
-            expected[role] = json!([key]);
-            findings[role] = json!([prior]);
+            expected[role] = json!(keys);
+            findings[role] = json!(selected);
+            if rule.cardinality == Cardinality::Each {
+                protected["findingMembers"][role] = json!(members);
+            }
         }
     }
     if frozen["roles"] != expected {
         return Err(Error::Invalid);
     }
     let mut selected = request.clone();
-    selected.step = current.step;
-    selected.protected["process"] = json!(process.id);
-    selected.protected["root"] = json!(root);
-    selected.protected["steps"] = steps;
-    selected.protected["ancestorProofs"] = ancestors;
-    selected.protected["findings"] = findings;
-    selected.protected["occurrenceRoles"] = expected;
-    selected.protected["roles"] = json!(consumer.roles);
+    selected.step = current.step.clone();
+    protected["process"] = json!(process.id);
+    protected["root"] = json!(root);
+    protected["steps"] = steps;
+    protected["ancestorProofs"] = ancestors;
+    protected["findings"] = findings;
+    protected["occurrenceRoles"] = expected;
+    protected["roles"] = json!(consumer.roles);
+    selected.protected = protected;
     Ok(selected)
 }

@@ -467,10 +467,20 @@ fn the_decision_sends_only_the_exact_permitted_answer_reference() {
     let binding = group::Group::Question {
         decision_policy: decision_policy.clone(),
         role: "sample".to_owned(),
+        rule: Box::new(serde_json::from_value(rule.clone()).unwrap()),
     };
     let raw = config
         .body("ask", "op-1", None, &values, &protected, "source")
         .unwrap();
+    let mut unexpected = protected.clone();
+    unexpected["member"] = json!({"key":Uuid::new_v4(),"version":1});
+    let wrong = config
+        .body("ask", "op-1", None, &values, &unexpected, "source")
+        .unwrap();
+    assert!(
+        binding.bind(wrong, &config, &unexpected).is_err(),
+        "an item-scoped visit cannot supply the file role"
+    );
     let answer = binding.bind(raw, &config, &protected).unwrap();
     let receipt = acceptance(&config, &answer);
     let result = ReviewResult {
