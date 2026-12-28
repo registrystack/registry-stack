@@ -4182,6 +4182,72 @@ mod tests {
     }
 
     #[test]
+    fn formal_return_is_a_closed_public_list_only_on_the_selected_outcome() {
+        let mut policy = approval_policy(vec![stage("review", 1)]);
+        policy.display_schema["x-registry-office"] = json!({
+            "procedure":"filing","step":"review",
+            "formalReturn":{"recipient":"initiator","codes":{
+                "summary":{"input":"summary","kind":"field","instruction":"Correct the summary.","example":"A short summary."}
+            }}
+        });
+        let closure = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .expect("pinned office may return a declared correction");
+        let body = json!({"version":1,"corrections":[{"code":"summary","instruction":"Correct the summary.","example":"A short summary."}]});
+        let accepted = |result: Option<&Value>| {
+            closure
+                .validate_outcome("changes-requested", Some("private"), None, result, None)
+                .is_ok()
+        };
+        assert!(accepted(Some(&body)));
+        assert!(!accepted(None));
+        assert!(closure
+            .validate_outcome("rejected", Some("private"), None, Some(&body), None)
+            .is_err());
+        assert!(closure
+            .validate_approval("approved", None, Some(&body), None)
+            .is_err());
+        for (name, value) in [
+            ("code", json!("unknown")),
+            ("instruction", json!("private")),
+            ("example", json!("unapproved")),
+            ("reason", json!("private")),
+            ("evidence", json!("private")),
+            ("approval", json!({})),
+        ] {
+            let mut invalid = body.clone();
+            invalid["corrections"][0][name] = value;
+            assert!(!accepted(Some(&invalid)), "{name}");
+        }
+        let mut duplicate = body.clone();
+        duplicate["corrections"]
+            .as_array_mut()
+            .unwrap()
+            .push(body["corrections"][0].clone());
+        assert!(!accepted(Some(&duplicate)));
+        for replacement in [
+            json!({"version":1,"corrections":[]}),
+            json!({"version":2,"corrections":body["corrections"]}),
+            json!({"version":1,"corrections":[["summary","Correct the summary."]]}),
+        ] {
+            assert!(!accepted(Some(&replacement)));
+        }
+        for (pointer, value) in [
+            ("/recipient", json!("reviewer")),
+            ("/codes/summary/input", json!("private")),
+            ("/codes/summary/instruction", json!("a".repeat(513))),
+            ("/codes/summary/kind", json!("evidence")),
+            ("/codes/summary/example", Value::Null),
+        ] {
+            let mut wrong = policy.clone();
+            *wrong.display_schema["x-registry-office"]["formalReturn"]
+                .pointer_mut(pointer)
+                .unwrap() = value;
+            assert!(wrong.check().is_err(), "{pointer}");
+        }
+    }
+
+    #[test]
     fn stage_outcomes_limit_decisions_on_the_frozen_policy() {
         let snapshot = policy_with_final_outcomes(&["approved", "rejected"])
             .closure_with(crate::ReviewPolicyDependencies::default())

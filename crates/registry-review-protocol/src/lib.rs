@@ -1199,6 +1199,56 @@ mod tests {
     }
 
     #[test]
+    fn formal_return_round_binds_one_exact_predecessor_and_keeps_v1_independent() {
+        let mut request = request();
+        request.first_submitted_at = Some(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
+        request.work = Some(ReviewWork {
+            procedure: "filing".into(),
+            step: "correct".into(),
+            round: 2,
+        });
+        let mut prior = request.subject.clone();
+        prior.version = "2".into();
+        prior.digest = ContentDigest::for_bytes(b"earlier");
+        let body = json!({"display":{}, "returnReview":{"version":1,"previous":{
+            "requestId":Uuid::from_u128(10),"resultId":Uuid::from_u128(20),
+            "submissionDigest":ContentDigest::for_bytes(b"returned"),"subject":prior
+        }}});
+        let digest = |snapshot: Value| {
+            let mut request = request.clone();
+            request.context = ReviewContext::Submitted { snapshot };
+            work_submission_digest(
+                "requester",
+                "registry",
+                &ReviewWorkSubmission {
+                    request,
+                    work_id: Uuid::from_u128(1),
+                    expires_after_seconds: None,
+                },
+            )
+        };
+        let expected = digest(body.clone()).expect("a bound corrected filing has a review digest");
+        assert!(digest(json!({})).is_err());
+        assert!(digest(json!({"display":{},"returnReview":{"version":1}})).is_err());
+        for (path, value) in [
+            ("/returnReview/version", json!(2)),
+            ("/returnReview/previous", Value::Null),
+            ("/returnReview/previous/requestId", json!(Uuid::nil())),
+            ("/returnReview/previous/resultId", json!(Uuid::nil())),
+            ("/returnReview/previous/subject/id", json!("different")),
+            ("/returnReview/previous/subject/version", json!("3")),
+            ("/returnReview/previous/subject/version", json!("02")),
+        ] {
+            let mut changed = body.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(digest(changed).is_err(), "{path}");
+        }
+        let mut other = body;
+        other["returnReview"]["previous"]["resultId"] = json!(Uuid::from_u128(21));
+        assert_ne!(expected, digest(other).unwrap());
+    }
+
+    #[test]
     fn a_request_without_optional_members_keeps_its_submission_digest() {
         // Pinned before `changedInputs` existed: an absent optional member
         // must leave every retained submission digest unchanged.
