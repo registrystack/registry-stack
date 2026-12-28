@@ -832,7 +832,9 @@ impl Plan {
                     {
                         return Err(origin_error(&at));
                     }
-                    if !f.accepts_type(from) {
+                    if self.composition.is_some() && from.is_nested() {
+                        crate::nested::projection_shape(from, f, &at)?;
+                    } else if !f.accepts_type(from) {
                         return Err(invalid(&at));
                     }
                 }

@@ -725,8 +725,7 @@ impl Execution {
         let occurrence = scope.occurrence(&self.run);
         let key = occurrence.key()?;
         let op = plan.operation(step).ok_or_else(error)?;
-        let values = json!(project(step, &scope.values, Some(&op.inputs))?);
-        validate(&op.inputs, &values, &step.id)?;
+        let values = plan.operation_values(p, step, &scope.values, &op.inputs)?;
         let initiator = step
             .initiator_source()
             .map(|k| {

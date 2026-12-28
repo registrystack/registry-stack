@@ -72,6 +72,44 @@ pub(crate) fn project(
 }
 
 impl Plan {
+    /// Only the checked operation's recipient projection crosses an owner boundary.
+    /// Keep the complete observation in its originating scope for other approved uses.
+    pub(crate) fn operation_values(
+        &self,
+        process: &crate::Process,
+        step: &Step,
+        observed: &Index<Value>,
+        inputs: &Fields,
+    ) -> Checked<Value> {
+        let mut mapped = project(step, observed, Some(inputs))?;
+        if self.composition.is_some() {
+            for (name, to) in inputs {
+                if to.kind != crate::Type::Collection {
+                    continue;
+                }
+                let Some(Mapping::From(path)) = step.inputs.get(name) else {
+                    continue;
+                };
+                let Some(from) =
+                    crate::local::source_field(self, process, path).filter(|f| f.is_nested())
+                else {
+                    continue;
+                };
+                if let Some(selected) = crate::nested::project(
+                    from,
+                    observed.get(path),
+                    to,
+                    &format!("{}.{name}", step.id),
+                )? {
+                    mapped.insert(name.clone(), selected.value);
+                }
+            }
+        }
+        let values = json!(mapped);
+        validate(inputs, &values, &step.id)?;
+        Ok(values)
+    }
+
     /// Check a machine request against the configured caller list and closed
     /// start projection. The host authenticates the role, issuer and audience.
     /// Events require their separate authenticated event-source admission.
@@ -187,8 +225,8 @@ impl Plan {
                     }
                     Kind::Service | Kind::User => {
                         let operation = self.operation(step).ok_or_else(|| invalid(current))?;
-                        let values = json!(project(step, &observed, Some(&operation.inputs))?);
-                        validate(&operation.inputs, &values, current)?;
+                        let values =
+                            self.operation_values(p, step, &observed, &operation.inputs)?;
                         let initiator = step
                             .initiator
                             .as_ref()

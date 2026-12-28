@@ -541,7 +541,11 @@ pub(crate) fn check(
 pub(crate) type Paths = Index<Vec<nested::KeyPath>>;
 type IndexRef<'a> = std::collections::BTreeMap<&'a str, &'a Value>;
 
-fn source_field<'a>(plan: &'a Plan, process: &'a Process, path: &str) -> Option<&'a Field> {
+pub(crate) fn source_field<'a>(
+    plan: &'a Plan,
+    process: &'a Process,
+    path: &str,
+) -> Option<&'a Field> {
     let (id, name) = path.split_once('.')?;
     let step = process.source_step(id)?;
     match step.kind {
