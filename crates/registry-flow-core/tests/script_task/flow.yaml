@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: attendance, version: "1"}
+processes:
+  account:
+    file: processes/account.bpmn
+    callers: {machine: {roles: [accounting]}}
+connections: {office: desk.attendance}
+scripts:
+  credit_days:
+    runtime: rhai
+    file: scripts/credit_days.rhai
+    inputs:
+      attended: {type: integer, minimum: 0, maximum: 31, basis: confirmed}
+      excused: {type: integer, minimum: 0, maximum: 31, basis: confirmed}
+    outputs:
+      credited: {type: integer, minimum: 0, maximum: 31}

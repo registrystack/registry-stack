@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: Apache-2.0
+//! File-only local calculations through the same reader and evaluator used by the host.
+use registry_flow_core::{load, load_sources, verify, Basis, Execution, Index, Project, Stimulus};
+use serde_json::{json, Value};
+use std::path::Path;
+
+const ROOT: &str = "flow.yaml";
+const XML: &str = "processes/account.bpmn";
+const RH: &str = "scripts/credit_days.rhai";
+const CONTRACT: &str = "contracts/providers/desk.attendance.json";
+
+fn project() -> Project {
+    load(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/script_task")).unwrap()
+}
+
+fn replace(files: &mut Index<Vec<u8>>, file: &str, old: &str, new: &str) {
+    let source = std::str::from_utf8(&files[file]).unwrap();
+    assert!(source.contains(old), "{old}");
+    files.insert(file.into(), source.replace(old, new).into_bytes());
+}
+
+#[test]
+fn checked_calculation_is_local_bounded_and_survives_a_wait() {
+    let project = project();
+    let plan = &project.plan;
+    let process = &plan.processes["account"];
+    let credit = &process.steps["credit"];
+    assert_eq!(credit.local_outputs["credited"].basis, Basis::Derived);
+    assert!(!credit.local_outputs["credited"].publish);
+    assert_eq!(
+        process.direct_source("record.days"),
+        Some("credit.credited")
+    );
+    let c = plan.composition.as_ref().unwrap();
+    assert!(c.requirements["account"].features.contains("local-script"));
+    assert!(c.requirements["account"].operations.is_empty());
+    assert_eq!(c.scripts["credit_days"].entry.as_str(), "transform");
+    let objects = project.objects();
+    for dependency in ["account.attendance", "account.leave", "script/credit_days"] {
+        assert!(objects["account.credit"]["dependencies"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(dependency)));
+    }
+    assert_eq!(
+        objects["script/credit_days"]["usedBy"],
+        json!(["account.credit"])
+    );
+    assert!(project.test().diagnostics.is_empty());
+    for (days, excused, expected) in [(0, 0, 0), (12, 3, 15), (31, 31, 31)] {
+        let start = plan
+            .begin("run", "account", &json!({"days":days,"excused":excused}), 0)
+            .unwrap();
+        let change = plan.decide(&start, 0, Stimulus::Wake).unwrap();
+        assert_eq!(change.state.progress.values["credit.credited"], expected);
+        assert!(change.intents.is_empty() && change.state.pending.is_empty());
+        assert_eq!(change.due, Some(1000));
+        let checkpoint: Execution =
+            serde_json::from_slice(&serde_json::to_vec(&change.state).unwrap()).unwrap();
+        let resume = || plan.decide(&checkpoint, 1000, Stimulus::Wake).unwrap();
+        let done = resume();
+        assert_eq!(json!(done.state), json!(resume().state));
+        assert_eq!(done.state.progress.values["record.days"], expected);
+        assert_eq!(done.state.progress.end.as_deref(), Some("done"));
+        assert_eq!(done.state.progress.output, json!({}));
+        assert_eq!(
+            done.state
+                .progress
+                .route
+                .iter()
+                .filter(|id| *id == "credit")
+                .count(),
+            1
+        );
+        assert!(done.intents.is_empty() && done.state.progress.calls.is_empty());
+        assert!(!serde_json::to_string(&done.state.progress)
+            .unwrap()
+            .contains("inputDigest"));
+    }
+    for value in [
+        json!({"days":-1,"excused":1}),
+        json!({"days":0,"excused":32}),
+        json!({"days":1}),
+        json!({"days":1,"excused":1,"proof":true}),
+    ] {
+        assert!(plan.begin("run", "account", &value, 0).is_err());
+    }
+}
+
+#[test]
+fn reviewed_package_pins_source_interpreter_helpers_and_limits_without_the_ast() {
+    let project = project();
+    let tmp = tempfile::tempdir().unwrap();
+    let package = tmp.path().join("package");
+    let approval = project.build(&package).unwrap();
+    assert_eq!(approval, project.digest().unwrap());
+    let rebuilt = verify(&package, &approval).unwrap();
+    let source = &project.sources()[RH];
+    assert_eq!(std::fs::read(package.join(RH)).unwrap(), *source);
+    let pin = &rebuilt.plan.composition.as_ref().unwrap().script_pins["credit_days"];
+    assert_eq!(
+        pin,
+        &registry_flow_core::script::Pins::new(source, Default::default())
+    );
+    let compiled = std::fs::read_to_string(package.join("plan.json")).unwrap();
+    assert!(compiled.contains("sourceDigest") && compiled.contains("maximumOperations"));
+    assert!(!compiled.contains("fn transform") && !compiled.contains("compiledScripts"));
+    std::fs::write(package.join(RH), b"fn transform(d) { #{credited: 0} }").unwrap();
+    assert!(verify(&package, &approval).is_err());
+    let mut revision = project.sources().clone();
+    replace(&mut revision, RH, "31)", "30)");
+    assert_ne!(load_sources(revision).unwrap().digest().unwrap(), approval);
+}
+
+#[test]
+fn explicit_proposed_input_is_never_upgraded_to_derived_or_confirmed() {
+    let mut files = project().sources().clone();
+    let mut provider: Value = serde_json::from_slice(&files[CONTRACT]).unwrap();
+    provider["requests"]["report"]["fields"]["excused"]["basis"] = json!("proposed");
+    files.insert(CONTRACT.into(), serde_json::to_vec(&provider).unwrap());
+    assert!(load_sources(files.clone()).is_err());
+    replace(
+        &mut files,
+        ROOT,
+        "excused: {type: integer, minimum: 0, maximum: 31, basis: confirmed}",
+        "excused: {type: integer, minimum: 0, maximum: 31, basis: proposed}",
+    );
+    let reviewed = load_sources(files.clone()).unwrap();
+    for (id, key) in [("credit", "credited"), ("record", "days")] {
+        assert_eq!(
+            reviewed.plan.processes["account"].steps[id].local_outputs[key].basis,
+            Basis::Proposed
+        );
+    }
+    assert!(reviewed.test().diagnostics.is_empty());
+    for basis in ["derived", "confirmed"] {
+        let mut bad = files.clone();
+        replace(
+            &mut bad,
+            ROOT,
+            "maximum: 31}",
+            &format!("maximum: 31, basis: {basis}}}"),
+        );
+        assert!(load_sources(bad).is_err());
+    }
+}
+
+#[test]
+fn incompatible_mappings_inline_or_mutable_code_and_injected_claims_are_refused() {
+    let fixture = project();
+    for (file, old, new) in [
+        (ROOT, "v1alpha2", "v1alpha1"),
+        (ROOT, "runtime: rhai", "runtime: js"),
+        (ROOT, "scripts/credit_days.rhai", "../credit_days.rhai"),
+        (ROOT, "maximum: 31}", "maximum: 31, publish: true}"),
+        (ROOT, "maximum: 31}", "maximum: 31, basis: confirmed}"),
+        (
+            ROOT,
+            "type: integer, minimum: 0, maximum: 31}",
+            "type: reference}",
+        ),
+        (
+            ROOT,
+            "maximum: 31, basis: confirmed",
+            "maximum: 30, basis: confirmed",
+        ),
+        (
+            ROOT,
+            "runtime: rhai",
+            "runtime: rhai\n    ownerReceipt: true",
+        ),
+        (XML, "<scriptTask", "<task"),
+        (XML, "scriptFormat=\"rhai\"", "scriptFormat=\"javascript\""),
+        (
+            XML,
+            "</scriptTask>",
+            "<script>fn transform(input) {}</script></scriptTask>",
+        ),
+        (XML, "ref=\"credit_days\"", "ref=\"missing\""),
+        (XML, "name=\"excused\"", "name=\"extra\""),
+        (XML, "name=\"excused\"", "name=\"attended\""),
+        (XML, "from=\"leave.days\"", "value=\"5\""),
+        (XML, "from=\"leave.days\"", "from=\"record.days\""),
+        (
+            XML,
+            "</flow:script>",
+            "<flow:source name=\"proof\" from=\"leave.days\"/></flow:script>",
+        ),
+        (RH, "transform(input)", "transform(a,b)"),
+        (
+            RH,
+            "fn transform",
+            "import \"mutable\" as code; fn transform",
+        ),
+        (RH, "fn transform", "fn wrong"),
+    ] {
+        let mut files = fixture.sources().clone();
+        replace(&mut files, file, old, new);
+        assert!(load_sources(files).is_err(), "{file}: {old} -> {new}");
+    }
+    let mut files = fixture.sources().clone();
+    files.insert("scripts/unused.rhai".into(), files[RH].clone());
+    assert!(load_sources(files.clone()).is_err());
+    let script = std::str::from_utf8(&files[ROOT])
+        .unwrap()
+        .split_once("scripts:\n")
+        .unwrap()
+        .1
+        .replace("credit_days", "unused");
+    files
+        .get_mut(ROOT)
+        .unwrap()
+        .extend_from_slice(script.as_bytes());
+    assert!(load_sources(files)
+        .unwrap_err()
+        .iter()
+        .any(|d| d.code == "flow.script.unused"));
+}
+
+#[test]
+fn fallible_expressions_and_malformed_outputs_produce_no_fallback_or_effect() {
+    for (expression, code) in [
+        ("#{credited: 32}", "flow.script.output"),
+        ("#{credited: 5, receipt: 1}", "flow.script.output"),
+        ("#{credited: 3 / input.excused}", "flow.script.arithmetic"),
+    ] {
+        let mut files = project().sources().clone();
+        files.insert(
+            RH.into(),
+            format!("fn transform(input) {{ {expression} }}").into_bytes(),
+        );
+        let plan = load_sources(files).unwrap().plan;
+        let before = plan
+            .begin("run", "account", &json!({"days":1,"excused":0}), 0)
+            .unwrap();
+        let failure = plan.decide(&before, 0, Stimulus::Wake).unwrap_err();
+        assert_eq!(failure.code, code);
+        assert_eq!(failure.file, RH);
+        assert!(before.progress.values.is_empty() && before.pending.is_empty());
+    }
+}
+
+#[test]
+fn callable_import_carries_only_the_reviewed_script_and_transitive_requirement() {
+    let mut files = project().sources().clone();
+    let mut supplier = files.clone();
+    supplier.remove(CONTRACT);
+    supplier.remove("examples/credit.json");
+    replace(
+        &mut supplier,
+        ROOT,
+        "    callers: {machine: {roles: [accounting]}}\nconnections: {office: desk.attendance}",
+        r#"    callable:
+      inputs:
+        days: {type: integer, minimum: 0, maximum: 31, basis: confirmed}
+        excused: {type: integer, minimum: 0, maximum: 31, basis: confirmed}
+      returns:
+        done:
+          fields:
+            credited: {type: integer, minimum: 0, maximum: 31, from: record.days}"#,
+    );
+    replace(
+        &mut supplier,
+        XML,
+        r#"<extensionElements><flow:request ref="office.report"/></extensionElements>"#,
+        "",
+    );
+    replace(&mut supplier, XML, "attendance.", "start.");
+    let child = load_sources(supplier).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("review.flowpkg");
+    let digest = child.export_callable(&path).unwrap();
+    let vendor = "vendor/review.flowpkg";
+    files.insert(vendor.into(), std::fs::read(path).unwrap());
+    files.remove(RH);
+    files.remove("examples/credit.json");
+    let manifest = std::str::from_utf8(&files[ROOT])
+        .unwrap()
+        .split_once("scripts:\n")
+        .unwrap()
+        .0;
+    files.insert(ROOT.into(),format!("{manifest}imports:\n  review: {{file: {vendor}, process: account, digest: \"{digest}\"}}\n").into_bytes());
+    let xml = std::str::from_utf8(&files[XML])
+        .unwrap()
+        .split_once("<task ")
+        .unwrap()
+        .0;
+    files.insert(
+        XML.into(),
+        format!(
+            r#"{xml}<callActivity id="assess" calledElement="review">
+        <extensionElements>
+          <flow:input name="days" from="attendance.days"/>
+          <flow:input name="excused" from="attendance.excused"/>
+        </extensionElements>
+      </callActivity>
+      <endEvent id="done"/>
+      <sequenceFlow id="entered" sourceRef="attendance" targetRef="assess"/>
+      <sequenceFlow id="finished" sourceRef="assess" targetRef="done"/>
+    </process></definitions>"#
+        )
+        .into_bytes(),
+    );
+    let reviewed = load_sources(files.clone()).unwrap();
+    let c = reviewed.plan.composition.as_ref().unwrap();
+    assert!(c.requirements["account"].features.contains("local-script"));
+    assert_eq!(
+        c.script_pins["review__credit_days"],
+        child.plan.composition.as_ref().unwrap().script_pins["credit_days"]
+    );
+    let state = reviewed
+        .plan
+        .begin("run", "account", &json!({"days":17,"excused":4}), 0)
+        .unwrap();
+    let waiting = reviewed.plan.decide(&state, 0, Stimulus::Wake).unwrap();
+    let done = reviewed
+        .plan
+        .decide(&waiting.state, 1000, Stimulus::Wake)
+        .unwrap();
+    assert_eq!(done.state.progress.values["assess.credited"], 21);
+    assert!(done.intents.is_empty() && waiting.intents.is_empty());
+    files.get_mut(vendor).unwrap().push(b' ');
+    assert!(load_sources(files).is_err());
+}

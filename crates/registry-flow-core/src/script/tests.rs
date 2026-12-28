@@ -425,3 +425,51 @@ fn the_plan_can_keep_a_compiled_program_without_printing_source() {
         "flow.script.pin"
     );
 }
+
+#[test]
+fn script_task_recovery_checks_exact_projection_and_never_reevaluates_or_defaults() {
+    use super::Run;
+    let project =
+        crate::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/script_task"))
+            .unwrap();
+    let mut plan = project.plan;
+    let step = plan.processes["account"].steps["credit"].clone();
+    let mut fields = crate::Index::from([
+        ("attendance.days".into(), json!(11)),
+        ("leave.days".into(), json!(1)),
+        ("unused.note".into(), json!("sensitive-canary")),
+    ]);
+    let result = plan.script_result(&step, &fields, Run::New).unwrap();
+    assert_eq!(result.output, json!({"credited":12}));
+    let canonical =
+        registry_platform_canonical_json::canonicalize_json(&json!({"attended":11,"excused":1}))
+            .unwrap();
+    assert_eq!(
+        result.input_digest.as_str(),
+        registry_platform_config::sha256_uri(&canonical)
+    );
+    assert!(!serde_json::to_string(&result)
+        .unwrap()
+        .contains("sensitive-canary"));
+    let saved = serde_json::from_slice(&serde_json::to_vec(&result).unwrap()).unwrap();
+    // Discard the executable cache. Recovery must use the private validated
+    // result, not call Rhai even if the script could return the same value.
+    plan.composition.as_mut().unwrap().compiled_scripts.clear();
+    assert!(plan.script_result(&step, &fields, Run::New).is_err());
+    let restore = |saved, values: &crate::Index<Value>| {
+        plan.script_result(&step, values, Run::Recover(saved))
+    };
+    assert_eq!(
+        restore(Some(&saved), &fields).unwrap().output,
+        result.output
+    );
+    assert!(restore(None, &fields).is_err());
+    let mut bad = result.clone();
+    bad.output = json!({"credited":32});
+    assert!(restore(Some(&bad), &fields).is_err());
+    let mut wrong = result.clone();
+    wrong.script = "other".into();
+    assert!(restore(Some(&wrong), &fields).is_err());
+    fields.insert("leave.days".into(), json!(2));
+    assert!(restore(Some(&saved), &fields).is_err());
+}
