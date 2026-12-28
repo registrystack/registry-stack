@@ -330,6 +330,8 @@ struct ReviewOutcomePolicyWire {
     settlement: registry_casework_core::ReviewOutcomeSettlement,
     reason_required: bool,
     public_reason: registry_casework_core::ReviewPublicReasonRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    maximum_public_reason_length: Option<u32>,
     #[serde(default)]
     result_required: bool,
 }

@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: licence_intake, version: "1"}
+processes:
+  conditional_submit:
+    file: processes/submit.bpmn
+connections:
+  source: breg.conditional-documents

@@ -57,7 +57,7 @@ def render(service):
     reject_leaks(error, PRIVATE)
     _, content, headers = call(body)
     assert headers.get_content_type() == "application/pdf"
-    assert headers["X-Registry-Document-Version"] == "2"
+    assert headers["X-Registry-Document-Version"] == "certificate v2"
     assert headers["X-Registry-Pdf-Digest"] == digest(content)
     assert headers["X-Registry-Warning-Count"] == "0"
     check_pdf(content, NAME)
@@ -143,5 +143,6 @@ def exercise(service):
     notice(service, "refused", PUBLIC, [document])
     print("Messaging receipt, delivery and exact SMS gateway fields passed", flush=True)
     service.request("documents", "/v1/document-grants/" + grant, "documents-reader",
-                    method="DELETE", expected=(204,))
+                    method="DELETE", expected=(200,))
+    assert service.request("documents", "/v1/document-grants", "documents-staff")[1]["items"] == []
     download(service, document, version, "documents-staff", expected=(404,))

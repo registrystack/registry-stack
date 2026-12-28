@@ -24,7 +24,7 @@ The commands are absolute symlinks into the cargo target directory, so a
 rebuild plus a rerun of this script refreshes every command at once.
 
 Options:
-  --only flow             Build and link flow and flow-runtime from source.
+  --only flow             Build and link flow, flow-runtime and flow-host from source.
   --only flow-checker     Build and link only flow for offline authoring.
   --profile <profile>     Cargo profile to build with. Default: release.
                           The dev profile lands in target/debug; a custom
@@ -81,7 +81,7 @@ cd "$repo_root"
 if [ -n "$only" ]; then
 	binaries=(flow)
 	if [ "$only" = flow ]; then
-		binaries+=(flow-runtime)
+		binaries+=(flow-runtime flow-host)
 	fi
 	for binary in "${binaries[@]}"; do
 		dest="$install_dir/$binary"
@@ -97,6 +97,8 @@ if [ -n "$only" ]; then
 	if [ "$only" = flow ]; then
 		cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
 			--manifest-path crates/registry-flow/Cargo.toml --bin flow-runtime
+		cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
+			--manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --bin flow-host
 	fi
 else
 	binaries=(

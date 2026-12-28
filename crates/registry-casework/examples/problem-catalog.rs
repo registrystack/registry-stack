@@ -7,9 +7,10 @@ use registry_casework::problem::{
 };
 use registry_casework::ReviewTaskDecisionRequest;
 use registry_casework_core::{
-    OwnReviewDecisionPage, ReviewCancelRequest, ReviewCancelResponse, ReviewClockCorrelation,
+    OwnReviewDecisionPage, ReviewAcceptance, ReviewCancelRequest, ReviewClockCorrelation,
     ReviewCreateRequest, ReviewDecisionReceipt, ReviewRequestAccepted, ReviewRequestView,
-    ReviewResult, ReviewResultFeedPage, ReviewTaskState,
+    ReviewResultFeedPage, ReviewTaskState, TimedReviewCancelResponse, TimedReviewCreateRequest,
+    TimedReviewRequestAccepted, TimedReviewResult,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
@@ -143,7 +144,31 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
     cancelled["status"] = json!("cancelled");
     cancelled.as_object_mut().unwrap().remove("outcome");
     cancelled.as_object_mut().unwrap().remove("result");
+    let mut expired = cancelled.clone();
+    expired["status"] = json!("expired");
+    let binding = json!({
+        "accepted":{"requestId":result["requestId"],"subject":subject,"policy":policy,"submissionDigest":digest},
+        "createdAt":"2026-09-20T00:00:00Z", "dueAt":"2026-09-20T01:00:00Z"
+    });
+    let mut acceptance = binding.clone();
+    acceptance["recoveryDeadline"] = json!("2026-10-20T00:00:00Z");
     Ok(BTreeMap::from([
+        (
+            "TimedReviewCreateRequest",
+            typed_examples::<TimedReviewCreateRequest>(vec![json!({
+                "request":{"policy":policy,"subject":subject,"requesterReference":"case-2",
+                           "context":{"mode":"submitted","snapshot":{"field":"value"}}},
+                "expiresAfterSeconds":3600
+            })])?,
+        ),
+        (
+            "TimedReviewRequestAccepted",
+            typed_examples::<TimedReviewRequestAccepted>(vec![binding])?,
+        ),
+        (
+            "ReviewAcceptance",
+            typed_examples::<ReviewAcceptance>(vec![acceptance])?,
+        ),
         (
             "ReviewCreateRequest",
             typed_examples::<ReviewCreateRequest>(vec![
@@ -170,7 +195,11 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
         ),
         (
             "ReviewResult",
-            typed_examples::<ReviewResult>(vec![result.clone(), cancelled.clone()])?,
+            typed_examples::<TimedReviewResult>(vec![
+                result.clone(),
+                cancelled.clone(),
+                expired.clone(),
+            ])?,
         ),
         (
             "ReviewResultFeedPage",
@@ -187,7 +216,8 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
         ),
         (
             "ReviewCancelResponse",
-            typed_examples::<ReviewCancelResponse>(vec![
+            typed_examples::<TimedReviewCancelResponse>(vec![
+                json!({"outcome":"already-terminal","result":expired}),
                 json!({"outcome":"cancelled","result":cancelled}),
                 json!({"outcome":"already-terminal","result":result}),
             ])?,

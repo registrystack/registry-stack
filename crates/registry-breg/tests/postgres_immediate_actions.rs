@@ -10,6 +10,9 @@ mod postgres_harness;
 #[allow(dead_code)]
 mod client_http;
 
+#[path = "support/committed_events.rs"]
+mod committed_events;
+
 #[path = "support/submitted_revisions.rs"]
 mod submitted_revisions;
 

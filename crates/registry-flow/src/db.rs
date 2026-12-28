@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{Error, Package, Result, ENGINE_VERSION, INTERPRETER_VERSION};
+use crate::{
+    ownership, Error, InstalledPlan, Package, Result, ENGINE_VERSION, INTERPRETER_VERSION,
+};
 use deadpool_postgres::{Client, Manager, Pool};
 use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
 use registry_platform_activation as activation;
@@ -13,6 +15,22 @@ use tokio_postgres::{NoTls, Transaction};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub struct Migration {
+    pub id: &'static str,
+    pub sql: &'static str,
+}
+
+impl Migration {
+    fn digest(&self) -> Result<String> {
+        registry_platform_yaml::LocalId::new(self.id).map_err(|_| Error::Invalid)?;
+        Ok(crate::model::identity(
+            b"flow-extension-v1",
+            &[self.id, self.sql],
+        ))
+    }
+}
+
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -133,9 +151,9 @@ impl Database {
                     .append_pair("sslrootcert", file.path().to_str().ok_or(Error::Invalid)?);
                 certificate = Some(Arc::new(file));
                 MakeRustlsConnect::new(
-                    rustls::ClientConfig::builder_with_provider(Arc::new(
-                        rustls::crypto::aws_lc_rs::default_provider(),
-                    ))
+                    rustls::ClientConfig::builder_with_provider(
+                        registry_platform_crypto::tls::provider(),
+                    )
                     .with_safe_default_protocol_versions()
                     .map_err(|_| Error::Invalid)?
                     .with_root_certificates(roots)
@@ -213,6 +231,40 @@ impl Database {
     /// The schema owner runs migration explicitly. Starting a worker only
     /// verifies the provider's embedded migrations.
     pub async fn migrate(&self) -> Result<()> {
+        self.migrate_with(&[]).await
+    }
+
+    /// Scoped connection for installed adapters. Callers must acquire a
+    /// session per operation and release it before the next worker turn.
+    pub async fn protected_session(&self) -> Result<Client> {
+        self.client().await
+    }
+
+    pub async fn verify_migrations(&self, migrations: &[Migration]) -> Result<()> {
+        let client = self.client().await?;
+        let state = activation::schema_state(&**client, &layout(), SCHEMA_VERSIONS)
+            .await
+            .map_err(|_| Error::Incompatible)?;
+        if state.applied != SCHEMA_VERSIONS {
+            return Err(Error::Incompatible);
+        }
+        for migration in migrations {
+            let expected = migration.digest()?;
+            if client
+                .query_opt(
+                    "SELECT 1 FROM flow_extension_migrations WHERE id=$1 AND digest=$2",
+                    &[&migration.id, &expected],
+                )
+                .await?
+                .is_none()
+            {
+                return Err(Error::Incompatible);
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn migrate_with(&self, migrations: &[Migration]) -> Result<()> {
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
         tx.batch_execute(pg::migration_lock_timeout_sql()).await?;
@@ -224,17 +276,48 @@ impl Database {
             REVOKE ALL ON SCHEMA registry_flow_engine FROM PUBLIC;",
         )
         .await?;
-        let schema = activation::schema_state(&*tx, &layout(), &[1])
+        let schema = activation::schema_state(&*tx, &layout(), SCHEMA_VERSIONS)
             .await
             .map_err(|_| Error::Incompatible)?;
+        if !SCHEMA_VERSIONS.starts_with(&schema.applied) {
+            return Err(Error::Incompatible);
+        }
         if schema.applied.is_empty() {
             tx.batch_execute(include_str!("../migrations/001.sql"))
                 .await?;
             for ddl in table().create_statements() {
                 tx.batch_execute(&ddl).await?;
             }
-        } else if schema.applied != [1] {
-            return Err(Error::Incompatible);
+        }
+        if schema.applied.is_empty() || schema.applied == [1] {
+            tx.batch_execute(include_str!("../migrations/002.sql"))
+                .await?;
+        }
+        if schema.applied.len() < SCHEMA_VERSIONS.len() {
+            tx.batch_execute(include_str!("../migrations/003.sql"))
+                .await?;
+            ownership::backfill(&tx).await?;
+        }
+        for migration in migrations {
+            let expected = migration.digest()?;
+            if let Some(row) = tx
+                .query_opt(
+                    "SELECT digest FROM flow_extension_migrations WHERE id=$1",
+                    &[&migration.id],
+                )
+                .await?
+            {
+                if row.get::<_, String>(0) != expected {
+                    return Err(Error::Incompatible);
+                }
+            } else {
+                tx.batch_execute(migration.sql).await?;
+                tx.execute(
+                    "INSERT INTO flow_extension_migrations (id,digest) VALUES ($1,$2)",
+                    &[&migration.id, &expected],
+                )
+                .await?;
+            }
         }
         tx.commit().await?;
         self.provider(true).await?;
@@ -250,12 +333,29 @@ impl Database {
         let active = activation::active_activation(&**client, &layout())
             .await
             .map_err(|_| Error::Incompatible)?;
-        let incompatible=client.query("SELECT run_id FROM flow_runs WHERE ended_at IS NULL AND (engine_version <> $1 OR interpreter_version <> $2) ORDER BY run_id",&[&ENGINE_VERSION,&INTERPRETER_VERSION]).await?
-            .into_iter().map(|r|r.get(0)).collect();
+        let mut open = Vec::new();
+        let mut incompatible = Vec::new();
+        for run in client
+            .query(
+                "SELECT run_id,engine_version,interpreter_version FROM flow_runs
+            WHERE ended_at IS NULL ORDER BY run_id",
+                &[],
+            )
+            .await?
+        {
+            let id: Uuid = run.get(0);
+            open.push(id);
+            if run.get::<_, String>(1) != ENGINE_VERSION
+                || run.get::<_, String>(2) != INTERPRETER_VERSION
+            {
+                incompatible.push(id);
+            }
+        }
         Ok(Inventory {
             ledger: row.get(0),
             role: row.get(1),
             active: active.map(|a| a.activation_id),
+            open,
             incompatible,
         })
     }
@@ -278,9 +378,7 @@ impl Database {
         {
             return Err(Error::Incompatible);
         }
-        for binding in package.bindings.values() {
-            binding.policy()?;
-        }
+        let verified = InstalledPlan::restore(package)?;
         self.provider(false).await?;
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
@@ -333,6 +431,12 @@ impl Database {
             {
                 return Err(Error::Incompatible);
             }
+            tx.execute(
+                "UPDATE flow_exclusive_targets SET released_at=clock_timestamp()
+                WHERE activation_id=$1 AND released_at IS NULL",
+                &[&previous],
+            )
+            .await?;
         }
         let id = Uuid::new_v4();
         let record = activation::NewActivation {
@@ -363,6 +467,7 @@ impl Database {
             ],
         )
         .await?;
+        ownership::reserve(&tx, id, &verified, false).await?;
         if tx.commit().await.is_err() {
             drop(client);
             let fresh = self.client().await?;
@@ -417,5 +522,6 @@ pub struct Inventory {
     pub ledger: Uuid,
     pub role: String,
     pub active: Option<Uuid>,
+    pub open: Vec<Uuid>,
     pub incompatible: Vec<Uuid>,
 }

@@ -2,17 +2,20 @@
 //! Embedded Registry Flow worker. All decisions are made by the checked
 //! project. Only Duroxide delivers activities, timers and buffered signals.
 
+mod admission;
+pub use admission::{DocumentStart, VerifiedCaller, VerifiedEvent};
 mod db;
 mod engine;
 pub mod http;
 mod model;
 mod owner;
+mod ownership;
 mod service;
 mod worker;
 
-pub use db::{Database, Inventory};
+pub use db::{Database, Inventory, Migration};
 pub use engine::{Engine, Sweep};
-pub use http::{verify_event, Api, HookField, HookSource, Machine};
+pub use http::{verify_event, Api, HookField, HookSource, HookSubject, Machine};
 pub use model::*;
 pub use owner::*;
 pub use service::Flow;
@@ -20,5 +23,9 @@ pub use service::Flow;
 pub const ENGINE_VERSION: &str = "duroxide-0.2.1/pg-0.2.0";
 pub const INTERPRETER_VERSION: &str = "1.0.0";
 mod installed;
-pub use installed::{Deployment, InstalledPlan, Standalone};
+pub use installed::{Deployment, ExclusiveTarget, InstalledPlan, Standalone};
+pub mod cli;
+pub mod client;
 pub mod runtime;
+#[cfg(feature = "schema")]
+pub mod schema;

@@ -15,6 +15,25 @@ fn embed(dir: &Path, entries: &mut Vec<String>) {
                 .to_str()
                 .unwrap()
                 .replace('\\', "/");
+            let (_, source) = relative.split_once('/').expect("starter-relative path");
+            let native = source == "flow.yaml"
+                || [
+                    ("processes/", ".bpmn"),
+                    ("decisions/", ".dmn"),
+                    ("contracts/requests/", ".schema.json"),
+                    ("contracts/providers/", ".json"),
+                    ("examples/", ".json"),
+                ]
+                .iter()
+                .any(|(prefix, suffix)| {
+                    source
+                        .strip_prefix(prefix)
+                        .and_then(|s| s.strip_suffix(suffix))
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+                });
+            if !native {
+                continue;
+            }
             entries.push(format!(
                 "({relative:?},include_bytes!({:?}) as &[u8]),",
                 path.canonicalize().unwrap()
@@ -26,7 +45,20 @@ fn main() {
     let root = Path::new("../../products/flow/examples");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut entries = Vec::new();
-    embed(root, &mut entries);
+    for id in [
+        "blank",
+        "quote",
+        "permit",
+        "permit-timed",
+        "shared",
+        "office",
+        "notify",
+        "documents",
+    ] {
+        let template = root.join(id);
+        assert!(fs::symlink_metadata(&template).unwrap().is_dir());
+        embed(&template, &mut entries);
+    }
     entries.sort();
     fs::write(
         Path::new(&env::var("OUT_DIR").unwrap()).join("starters.rs"),

@@ -1130,7 +1130,11 @@ fn current_revision_refuses_a_function_plan_that_writes_an_existing_record() {
 
 fn submitted_record_source() -> serde_json::Value {
     let source = include_bytes!("../../../products/breg/examples/event-permits/registry.yaml");
-    serde_json::to_value(registry_breg::parse_project_yaml(source).unwrap()).unwrap()
+    registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(source)
+        .unwrap()
+        .unwrap()
+        .to_json_value()
 }
 
 #[test]
@@ -1206,6 +1210,33 @@ fn approval_requires_a_pinned_policy_and_a_conditional_patch() {
                 .iter()
                 .any(|d| d.code == "breg.action.approval-invalid"),
             "{pointer}: {failure:?}"
+        );
+    }
+}
+
+#[test]
+fn approval_requires_each_filing_to_record_a_complete_trusted_identity() {
+    let mut partial = submitted_record_source();
+    partial["actions"]["resubmit_application"]["plan"]["effects"][0]["set"]
+        .as_object_mut()
+        .unwrap()
+        .remove("submitter-issuer")
+        .unwrap();
+    let mut direct = submitted_record_source();
+    let grant = &mut direct["accessProfiles"]["counter"]["permissions"]["records"][0];
+    grant["operations"] = serde_json::json!(["get", "patch"]);
+    grant["writableFields"] = serde_json::json!(["submitter-issuer"]);
+    for (case, source) in [("direct", direct), ("partial", partial)] {
+        let result = compile_json(&serde_json::to_vec(&source).unwrap());
+        let Err(failure) = result else {
+            panic!("{case} identity writer accepted")
+        };
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == "breg.action.approval-invalid"),
+            "{case}: {failure:?}"
         );
     }
 }

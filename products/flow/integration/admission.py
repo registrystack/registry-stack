@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Replay only the unmodified deliveries captured from the disposable register."""
+
+import json
+import uuid
+
+from receiver import unique_fields
+from services import exchange, loopback
+
+
+def check_single_run(admission, status, rows):
+    run = admission["run"]
+    assert str(uuid.UUID(run)) == run
+    assert str(uuid.UUID(admission["receipt"])) == admission["receipt"]
+    assert admission["statusLink"] == "/v1/runs/" + run
+    assert isinstance(rows, list) and len(rows) == 1
+    for view in (status, rows[0]):
+        assert view["run"] == run
+        assert view["version"] == admission["version"]
+        if view.get("receipt") is not None:
+            assert view["receipt"] == admission["receipt"]
+
+
+def check_admission(service, origin, operator_headers, object_type):
+    """An installed host must trust the same ephemeral source, schema and signing key."""
+    loopback(origin)
+    route, raw, headers = service.events[0]
+    event = json.loads(raw, object_pairs_hook=unique_fields)
+    subject = event["subject"]
+    reference = subject["proposalReference" if object_type == "proposal" else "recordReference"]
+    target = dict(source=event["source"], objectType=object_type, reference=reference)
+
+    def lookup():
+        return exchange(origin, "/v1/runs/lookup", operator_headers, method="POST", body=target)[1]
+
+    def send(path, body, signed, expected):
+        fields = {key: signed[key] for key in ("Content-Type", "webhook-id",
+                                               "webhook-timestamp", "webhook-signature")}
+        return exchange(origin, path, headers=fields, method="POST", body=body, expected=expected)[1]
+
+    assert lookup() == []
+    send(route, raw + b" ", headers, (401,))
+    assert lookup() == []
+    first = send(route, raw, headers, (202,))
+    for path, body, signed in service.events:
+        assert body == raw and path == route
+        assert send(path, body, signed, (202,)) == first
+    run = str(uuid.UUID(first["run"]))
+    status = exchange(origin, "/v1/runs/" + run, operator_headers)[1]
+    check_single_run(first, status, lookup())
+    print("Signed Flow admission, tamper refusal, repeated receipt and one run by reference passed",
+          flush=True)
+    return first
+
+
+def describe(delivery):
+    """Print only the verified synthetic contract, never application fields or headers."""
+    _, raw, _ = delivery
+    event = json.loads(raw, object_pairs_hook=unique_fields)
+    print(json.dumps(dict(source=event["source"], eventType=event["type"],
+                          schema=event["dataschema"], subject=sorted(event["subject"]),
+                          data=sorted(event["data"])), sort_keys=True), flush=True)

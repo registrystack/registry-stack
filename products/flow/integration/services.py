@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Launch only disposable loopback services owned by this test invocation."""
 
+import hmac
 import http.client
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import runpy
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from contextlib import contextmanager
@@ -103,6 +105,24 @@ class Owners:
         return exchange(self.origins[product], path, request, **options)
 
 
+SIGNATURE = runpy.run_path(
+    str(STACK / "products/breg/examples/webhook-receiver/sign_delivery.py")
+)["webhook_signature"]
+
+
+def verify_hook(key, headers, body):
+    fields = ("webhook-id", "webhook-timestamp", "webhook-signature")
+    if any(len(headers.get_all(name, [])) != 1 for name in fields):
+        return False
+    event_id, timestamp, signature = (headers[name] for name in fields)
+    if not (re.fullmatch(r"[a-zA-Z0-9-]{1,100}", event_id)
+            and re.fullmatch(r"[0-9]{1,12}", timestamp) and signature.isascii()):
+        return False
+    if abs(time.time() - int(timestamp)) > 300:
+        return False
+    return hmac.compare_digest(SIGNATURE([key], event_id, int(timestamp), body), signature)
+
+
 class Capture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -113,6 +133,11 @@ class Capture(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         raw = self.rfile.read(size)
+        binding = self.server.binding
+        if (not binding or binding[0] != self.path
+                or not verify_hook(binding[1], self.headers, raw)):
+            self.send_error(401)
+            return
         self.server.events.append((self.path, raw, self.headers))
         # Deliberately lose the first acknowledgement after recording the bytes.
         if len(self.server.events) > 1:
@@ -122,7 +147,7 @@ class Capture(BaseHTTPRequestHandler):
 
 @contextmanager
 def launch(variant, bin_dir, pg):
-    from projects import project
+    from projects import project, read
 
     if not __debug__:
         raise RuntimeError("tests require Python assertions")
@@ -142,6 +167,12 @@ def launch(variant, bin_dir, pg):
             listener.events = []
             origin = f"http://127.0.0.1:{listener.server_port}"
             source = project(root, variant, origin, bin_dir)
+            listener.binding = None
+            hooks = read(source / "dev.yaml").get("externalBreg", {}).get("hooks", {})
+            if hooks:
+                [(name, config)] = hooks.items()
+                key = (source / "fixture" / (name + "-key")).read_bytes()
+                listener.binding = config["path"], key
             thread = threading.Thread(target=listener.serve_forever, daemon=True)
             thread.start()
             try:

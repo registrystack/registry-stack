@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::call::{require, Review};
+use super::register::Submission;
+use super::round::{Body, Round};
+use super::*;
+use registry_casework_client::{
+    BearerToken, CaseworkAuth, CaseworkClientError, ReviewContextPolicy, ReviewPurpose,
+    ReviewResultResponse,
+};
+use registry_platform_httputil::client::TransportKind;
+use registry_review_protocol::{
+    ReviewAcceptance, ReviewCancelRequest, ReviewCancelResponse, ReviewContext,
+    ReviewCreateRequest, ReviewResult, ReviewResultStatus, TimedReviewResultStatus,
+};
+use serde::Serialize;
+use serde_json::json;
+
+fn office_error(error: CaseworkClientError) -> Error {
+    match error {
+        CaseworkClientError::Problem {
+            status: 401 | 403, ..
+        } => Error::Denied,
+        _ if error.is_outcome_unknown()
+            || matches!(error, CaseworkClientError::Transport { .. }) =>
+        {
+            Error::Unavailable
+        }
+        _ => Error::Invalid,
+    }
+}
+
+impl PermitOwner {
+    async fn office_token(&self) -> Result<BearerToken> {
+        self.config
+            .office_token
+            .bearer_token()
+            .await
+            .map_err(|_| Error::Denied)
+    }
+
+    fn auth<'a>(&'a self, token: &'a BearerToken) -> CaseworkAuth<'a> {
+        CaseworkAuth::new(token, &self.config.producer_profile)
+    }
+
+    pub(super) async fn check_policy(&self, request: &Invocation) -> Result<()> {
+        let c = &self.config;
+        let token = self.office_token().await?;
+        let policy = if request.deadline_seconds.is_some() {
+            self.office
+                .timed_review_policy(self.auth(&token), &c.policy.id)
+                .await
+        } else {
+            self.office
+                .review_policy(self.auth(&token), &c.policy.id)
+                .await
+        }
+        .map_err(office_error)?
+        .value;
+        if policy.binding() != c.policy
+            || policy.purpose != ReviewPurpose::Approval
+            || policy.context != ReviewContextPolicy::Submitted
+            || policy.stages.is_empty()
+            || !policy.stages.iter().all(|s| s.exclude_initiator)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+
+    pub(super) fn review_submission(
+        &self,
+        request: &Invocation,
+        input: &Review,
+    ) -> Result<(Submission, ReviewCreateRequest)> {
+        let original = self.submission(request, &input.subject)?;
+        require(
+            request.protected["initiator"] == original.initiator_reference()?
+                && input.venue == original.venue
+                && input.day == original.day
+                && !input.band.is_empty(),
+        )?;
+        let submission = self.create_request(&original, &input.band, &request.operation_key)?;
+        Ok((original, submission))
+    }
+
+    pub(super) fn create_request(
+        &self,
+        original: &Submission,
+        band: &str,
+        reference: &str,
+    ) -> Result<ReviewCreateRequest> {
+        let request = ReviewCreateRequest {
+            policy: self.config.policy.clone().into(),
+            subject: original.subject.clone(),
+            requester_reference: reference.to_owned(),
+            title: None,
+            first_submitted_at: Some(original.first_submitted_at),
+            initiator: Some(original.initiator.clone()),
+            context: ReviewContext::Submitted {
+                snapshot: json!({"venue":original.venue,"day":original.day,"band":band}),
+            },
+            changed_inputs: None,
+            compared_submission_digest: None,
+            work: None,
+            result_constraints: None,
+        };
+        request.check().map_err(|_| Error::Invalid)?;
+        Ok(request)
+    }
+
+    pub(super) fn round(
+        &self,
+        request: &Invocation,
+        submission: Body,
+        receipt: ReviewAcceptance,
+    ) -> Result<Round> {
+        let round = Round {
+            scope: self.scope(request, &request.step)?,
+            submission,
+            receipt,
+        };
+        round.check(&self.config)?;
+        Ok(round)
+    }
+
+    async fn open(
+        &self,
+        request: &Invocation,
+        submission: ReviewCreateRequest,
+    ) -> Result<Observation> {
+        let c = &self.config;
+        let body = Body::new(submission, request.deadline_seconds)?;
+        let digest = body.digest(c)?;
+        let token = self.office_token().await?;
+        let auth = self.auth(&token);
+        let response = match &body {
+            Body::Ordinary(create) => self
+                .office
+                .create_or_recover_review_request(auth, &request.operation_key, create, &digest)
+                .await
+                .map(|response| (response.value, None)),
+            Body::Timed(create) => self
+                .office
+                .create_or_recover_timed_review_request(
+                    auth,
+                    &request.operation_key,
+                    create,
+                    &digest,
+                )
+                .await
+                .map(|response| (response.value.accepted.clone(), Some(response.value))),
+        };
+        let (accepted, timed) = match response {
+            Ok(answer) => answer,
+            Err(CaseworkClientError::Transport {
+                kind: TransportKind::Connect,
+            }) => return Ok(Observation::NotDispatched),
+            Err(error) => return Err(office_error(error)),
+        };
+        require(
+            !accepted.request_id.is_nil()
+                && accepted.policy == c.policy
+                && accepted.subject == body.request().subject
+                && accepted.submission_digest == digest,
+        )?;
+        // A failure here occurs after a possible mutation. Never classify it as unsent.
+        let receipt = self
+            .office
+            .review_acceptance(self.auth(&self.office_token().await?), &accepted)
+            .await
+            .map_err(office_error)?
+            .value;
+        require(receipt.accepted == accepted && receipt.timed_binding() == timed)?;
+        Ok(Observation::Accepted(
+            self.round(request, body, receipt)?.acceptance()?,
+        ))
+    }
+
+    async fn close(
+        &self,
+        request: &Invocation,
+        round: &Round,
+        replacement: Option<Value>,
+    ) -> Result<Observation> {
+        let reason = if replacement.is_some() {
+            "submission-replaced"
+        } else {
+            "withdrawn"
+        };
+        let cancellation = ReviewCancelRequest {
+            subject: round.receipt.accepted.subject.clone(),
+            reason: reason.to_owned(),
+        };
+        let key = format!("{}.{reason}", request.operation_key);
+        let token = self.office_token().await?;
+        let auth = self.auth(&token);
+        if let Some(binding) = round.receipt.timed_binding() {
+            let response = self
+                .office
+                .cancel_timed_review_request(auth, &binding, &key, &cancellation)
+                .await
+                .map_err(office_error)?
+                .value;
+            return Self::closed(round, replacement, response);
+        }
+        let response = self
+            .office
+            .cancel_review_request(auth, &round.receipt.accepted, &key, &cancellation)
+            .await
+            .map_err(office_error)?
+            .value;
+        Self::closed(round, replacement, response)
+    }
+
+    fn closed<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
+        round: &Round,
+        replacement: Option<Value>,
+        response: ReviewCancelResponse<S>,
+    ) -> Result<Observation> {
+        let result = match response {
+            ReviewCancelResponse::Cancelled { result } => {
+                require(result.status.into() == ReviewResultStatus::Cancelled)?;
+                result
+            }
+            ReviewCancelResponse::AlreadyTerminal { result } if replacement.is_some() => {
+                // A cancellation from another source is not proof of replacement.
+                return round.terminal(result, None);
+            }
+            ReviewCancelResponse::AlreadyTerminal { result } => result,
+        };
+        if replacement.is_some() {
+            return round.terminal(result, replacement);
+        }
+        round.check_result(&result)?;
+        Ok(Observation::Closed {
+            evidence: json!({"round":round, "result":result}),
+        })
+    }
+
+    pub(super) async fn observe_review(
+        &self,
+        request: &Invocation,
+        input: &Review,
+        mode: Mode,
+        accepted: Option<&Acceptance>,
+    ) -> Result<Observation> {
+        let (original, submission) = self.review_submission(request, input)?;
+        let Some(accepted) = accepted else {
+            // The producer create route can start new work. No POST to that
+            // route is allowed for a lookup-only reservation or withdrawal.
+            if mode != Mode::Dispatch {
+                return Ok(Observation::Pending);
+            }
+            self.check_policy(request).await?;
+            return self.open(request, submission).await;
+        };
+        let round: Round = serde_json::from_value(accepted.binding.clone())?;
+        round.check(&self.config)?;
+        require(
+            round.scope == self.scope(request, &request.step)?
+                && round.submission == Body::new(submission, request.deadline_seconds)?
+                && round.acceptance()? == *accepted,
+        )?;
+        self.check_policy(request).await?;
+        if mode == Mode::Close {
+            return self.close(request, &round, None).await;
+        }
+        let token = self.office_token().await?;
+        if let Some(binding) = round.receipt.timed_binding() {
+            // The producer cannot decide that a deadline has passed. Casework
+            // reports an existing decision, pending, or atomic expiry.
+            let status = self
+                .office
+                .settle_review_expiry(self.auth(&token), &binding)
+                .await
+                .map_err(office_error)?;
+            return self.result(request, &original, &round, status).await;
+        }
+        let status = self
+            .office
+            .review_result(self.auth(&token), &round.receipt.accepted)
+            .await
+            .map_err(office_error)?;
+        self.result(request, &original, &round, status).await
+    }
+
+    async fn result<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
+        &self,
+        request: &Invocation,
+        original: &Submission,
+        round: &Round,
+        status: ReviewResultResponse<ReviewResult<S>>,
+    ) -> Result<Observation> {
+        match status {
+            ReviewResultResponse::Available(result) => round.terminal(result.value, None),
+            ReviewResultResponse::Pending { .. } => {
+                match self.replacement(request, original).await? {
+                    Some(evidence) => self.close(request, round, Some(evidence)).await,
+                    None => Ok(Observation::Pending),
+                }
+            }
+            ReviewResultResponse::ConcealedOrUnknown { .. } => Err(Error::Denied),
+            ReviewResultResponse::Expired { .. } => Err(Error::Invalid),
+        }
+    }
+}

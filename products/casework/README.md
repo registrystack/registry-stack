@@ -112,6 +112,47 @@ later cancellation and result access. Creation and recovery responses include
 `Registry-Review-Producer`, naming the admitted producer explicitly so a source
 can diagnose a producer-ID configuration mismatch without guessing from a digest.
 
+### Optional review deadline
+
+An ordinary review has no elapsed deadline. For a timed approval or office
+answer, first check for `Registry-Review-Expiry: registry.review.expiry.v1` on
+the authenticated single-policy response. Use the reviewed policy binding
+and the original trusted initiator. Send an idempotency key and the whole
+submission to `POST /v1/review-requests/timed`. Its body has two members,
+`request` (the ordinary submission) and `expiresAfterSeconds` (a positive
+32-bit unsigned integer). Use `timed_submission_digest` over that envelope.
+A retry must keep both members unchanged. Sending an ordinary request to
+an older provider would lose the deadline.
+
+Persist the returned `accepted` binding, `createdAt` and `dueAt` together.
+The interval starts at admission on Casework's database clock. A producer
+timestamp, assignment change, paused policy clock or new stage cannot move it.
+The task shows the earliest of its policy deadlines and the request deadline.
+The [municipal review example](examples/municipal-review/casework.yaml) has
+separate approval and answer policies. The answer policy can return a single
+structured assessment or an explicit inability to answer. Neither approves a
+request.
+
+The producer may repeat `POST /v1/review-requests/{requestId}/expire` with
+the complete original timed acceptance. Casework checks its clock while
+holding the same request lock used for decisions. An early check returns
+202 while work remains open. A decision made strictly before the deadline
+wins even if read later. At equality or later an open request settles as
+`expired`. Late staff decisions are refused and the task closes. Background
+maintenance also settles overdue requests. The producer receives the same
+retained result on each subsequent check. Only a 200 response carrying
+`status: expired` confirms timeout. Cancellation and supersession preserve
+their own meanings. A 410 means that evidence is no longer available.
+
+For either route, `GET /v1/review-requests/{requestId}/acceptance` returns
+the original binding, `createdAt`, the optional `dueAt`, and the admission
+receipt's `recoveryDeadline`. After settlement it also returns the result's
+`availableUntil`. Check the full binding before using any of these values.
+Apply database migration 0209 before serving these routes. Existing reviews
+keep their original deadlines and submission digests.
+
+### Progress and human review
+
 A stage may declare `publicProgressCode`, a lowercase local identifier such as
 `identity-check`. The code is part of the frozen policy digest. The admitted
 producer can request the current mapped code with
@@ -202,9 +243,9 @@ its own approver initiated on a stage that excludes the initiator. The subject c
 The same producer reads `GET /v1/review-requests/{requestId}/result` or its
 resumable result feed. A `ReviewResult` repeats the subject, policy, and
 submission digest and carries a terminal status such as `approved`,
-`rejected`, `answered`, `cancelled`, or `superseded`. A decided result names
-its `outcome` and any `publicReason`; a cancelled or superseded one carries
-neither. A configured completion destination receives a Standard Webhooks-signed
+`rejected`, `answered`, `cancelled`, `superseded` or `expired`. A decided result
+names its `outcome` and any `publicReason`. Cancellation, supersession and
+expiry carry no decision payload. A configured completion destination receives a Standard Webhooks-signed
 [completion wake](https://docs.registrystack.org/configure/casework-completion-receivers/)
 with event, request and result identifiers. Delivery is at-least-once. A wake carries
 no decision payload; the producer fetches the result and authorizes any later

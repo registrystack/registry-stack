@@ -5,7 +5,7 @@ use crate::*;
 use registry_flow_core as core;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::service_roles::ServiceRoles;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,8 +15,8 @@ use std::{
 /// The host obtains the capability digests from the installed providers, never
 /// from the authoring examples. The policy revision covers the authenticated
 /// clients, issuer, scopes, destinations, keys and event projections.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Deployment {
     pub institution: String,
     pub policy_revision: String,
@@ -26,7 +26,28 @@ pub struct Deployment {
     pub event_sources: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Artifact {
+    deployment: Deployment,
+    sources: BTreeMap<String, String>,
+}
+
+/// An exclusive action belongs to its installed owner. Connection aliases,
+/// start IDs and source schema versions cannot grant additional ownership.
+#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub struct ExclusiveTarget {
+    pub trigger: String,
+    pub provider: String,
+    pub action: String,
+    #[serde(skip)]
+    pub destination: String,
+    pub business_key: String,
+}
+
 pub struct InstalledPlan {
+    exclusive: BTreeSet<ExclusiveTarget>,
     package: Package,
     checked: core::Plan,
     event_sources: BTreeMap<String, String>,
@@ -36,8 +57,8 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
     use core::Activity::*;
     let kind = match op.activity {
         ReadRecord => Kind::Read,
-        AskAnOffice => Kind::Review,
-        RequestDecision => Kind::Answer,
+        AskAnOffice => Kind::Answer,
+        RequestDecision => Kind::Review,
         RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,
         NotifyASystem | SendMessage => Kind::Notification,
         _ => Kind::Other,
@@ -59,21 +80,64 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
 }
 
 impl InstalledPlan {
+    /// Resolve service authority against the same immutable plan as the worker.
+    pub fn checked(&self) -> &core::Plan {
+        &self.checked
+    }
+
     pub fn verify(
         directory: impl AsRef<Path>,
         approved_digest: &str,
         deployment: Deployment,
     ) -> Result<Self> {
         let project = core::verify(directory, approved_digest).map_err(|_| Error::Incompatible)?;
-        let plan = &project.plan;
-        plan.check_roles(&deployment.roles)
-            .map_err(|_| Error::Denied)?;
-        if deployment.institution.is_empty()
-            || deployment.policy_revision.is_empty()
-            || deployment.providers != plan.provider_digests
+        Self::assemble(project, approved_digest, deployment)
+    }
+
+    pub fn exclusive_targets(&self) -> &BTreeSet<ExclusiveTarget> {
+        &self.exclusive
+    }
+
+    /// Rebuild from the exact byte inventory before reserving responsibility.
+    /// A freshly computed binding hash alone cannot attest to a changed plan.
+    pub(crate) fn restore(package: &Package) -> Result<Self> {
+        let archive: Artifact =
+            serde_json::from_slice(&package.bytes).map_err(|_| Error::Incompatible)?;
+        let files = archive
+            .sources
+            .into_iter()
+            .map(|(name, source)| (name, source.into_bytes()))
+            .collect();
+        let project = core::load_sources(files).map_err(|_| Error::Incompatible)?;
+        if project.digest().map_err(|_| Error::Incompatible)? != package.package_digest
+            || !project.test().diagnostics.is_empty()
         {
             return Err(Error::Incompatible);
         }
+        let verified = Self::assemble(project, &package.package_digest, archive.deployment)?;
+        if &verified.package != package {
+            return Err(Error::Incompatible);
+        }
+        Ok(verified)
+    }
+
+    fn assemble(
+        project: core::Project,
+        approved_digest: &str,
+        deployment: Deployment,
+    ) -> Result<Self> {
+        let plan = &project.plan;
+        plan.check_installation(&deployment.roles, &deployment.providers)
+            .map_err(|_| Error::Denied)?;
+        if deployment.institution.is_empty()
+            || deployment.policy_revision.is_empty()
+            || deployment.providers.len() != plan.provider_digests.len()
+        {
+            return Err(Error::Incompatible);
+        }
+        let mut exclusive = BTreeSet::new();
+        let mut actions = BTreeSet::new();
+        let mut destinations = BTreeSet::new();
         let mut operations = BTreeSet::new();
         let mut events = BTreeSet::new();
         for process in plan.processes.values() {
@@ -106,6 +170,28 @@ impl InstalledPlan {
                     return Err(Error::Denied);
                 }
                 check_binding(op, binding, process.timers.contains_key(&step.id))?;
+                if let Some(key) = &op.exclusive_key {
+                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
+                    let owner = &plan.contracts[alias].provider;
+                    let action = op
+                        .settings
+                        .get("action")
+                        .filter(|id| !id.is_empty())
+                        .ok_or(Error::Incompatible)?;
+                    if binding.kind != Kind::Exclusive
+                        || !actions.insert((owner, action))
+                        || !destinations.insert((&binding.destination, action))
+                    {
+                        return Err(Error::Incompatible);
+                    }
+                    exclusive.insert(ExclusiveTarget {
+                        trigger: process.id.clone(),
+                        provider: owner.clone(),
+                        action: action.clone(),
+                        destination: binding.destination.clone(),
+                        business_key: key.clone(),
+                    });
+                }
                 operations.insert(&step.reference);
             }
         }
@@ -124,6 +210,7 @@ impl InstalledPlan {
         let bytes = canonicalize_json(&json!({"deployment":deployment,"sources":sources}))
             .map_err(|_| Error::Invalid)?;
         Ok(Self {
+            exclusive,
             package: Package {
                 institution: deployment.institution,
                 project: plan.project.id.to_string(),
@@ -146,11 +233,7 @@ impl Plan for InstalledPlan {
     fn authorize(&self, trigger: &str, role: &str) -> Result<()> {
         let p = self.checked.processes.get(trigger).ok_or(Error::Denied)?;
         let granted = match p.steps[&p.start].kind {
-            core::Kind::Request => p
-                .definition
-                .callers
-                .as_ref()
-                .is_some_and(|c| c.machine.roles.iter().any(|id| id.as_str() == role)),
+            core::Kind::Request => self.checked.admits_machine_role(trigger, role),
             core::Kind::Event => self
                 .event_sources
                 .get(trigger)

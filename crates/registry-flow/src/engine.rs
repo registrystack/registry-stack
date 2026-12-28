@@ -234,7 +234,7 @@ impl Engine {
             }
         }
         let runs=self.flow.db.client().await?.query("SELECT run_id,generation,revision,
-            check_expected_at IS NOT NULL AND check_expected_at+($1::bigint*interval '1 millisecond')<clock_timestamp()
+            wait_revision=revision AND check_expected_at IS NOT NULL AND check_expected_at+($1::bigint*interval '1 millisecond')<clock_timestamp()
             FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted AND started_at IS NOT NULL",&[&self.margin_ms]).await?;
         for row in runs {
             let ticket = Ticket {
@@ -243,7 +243,7 @@ impl Engine {
                 invocation: 1,
             };
             let revision: i64 = row.get(2);
-            let overdue: bool = row.get(3);
+            let overdue = row.get::<_, Option<bool>>(3).unwrap_or(false);
             let discrepancy = match self
                 .client
                 .get_orchestration_status(&ticket.instance())
@@ -251,9 +251,28 @@ impl Engine {
             {
                 Ok(OrchestrationStatus::Running { .. }) => overdue,
                 Ok(_) => true,
-                Err(_) => {
-                    report.unavailable += 1;
-                    overdue
+                Err(error) => {
+                    // History can be undecodable even after Duroxide has
+                    // exhausted retries and recorded a terminal execution.
+                    // Management metadata uses an independent read path.
+                    let instance = ticket.instance();
+                    if let Ok(info) = self.client.get_instance_info(&instance).await {
+                        let execution = self
+                            .client
+                            .get_execution_info(&instance, info.current_execution_id)
+                            .await;
+                        let terminal = info.status != "Running"
+                            || execution
+                                .as_ref()
+                                .is_ok_and(|e| e.status != "Running" || e.completed_at.is_some());
+                        if !terminal && error.is_retryable() {
+                            report.unavailable += 1;
+                        }
+                        overdue || terminal || !error.is_retryable()
+                    } else {
+                        report.unavailable += 1;
+                        overdue
+                    }
                 }
             };
             if discrepancy {

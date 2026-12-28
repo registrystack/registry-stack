@@ -32,6 +32,27 @@ class PackageVersionTests(unittest.TestCase):
 
 
 class PublishedReleaseContractTests(unittest.TestCase):
+    def test_timed_review_uses_owner_evidence_and_distinguishes_retention_loss(self):
+        doc = json.loads(GEN.OUTPUT.read_text())
+        paths = doc["paths"]
+        policy = paths["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]
+        self.assertEqual(policy["headers"]["Registry-Review-Expiry"]["schema"]["const"],
+                         "registry.review.expiry.v1")
+        create = paths["/v1/review-requests/timed"]["post"]
+        for code in ["200", "201"]:
+            self.assertTrue(create["responses"][code]["headers"]["Registry-Review-Producer"]["required"])
+        receipt = paths["/v1/review-requests/{requestId}/acceptance"]["get"]
+        self.assertEqual(receipt["responses"]["200"]["content"]["application/json"]["schema"],
+                         GEN.ref("ReviewAcceptance"))
+        settle = paths["/v1/review-requests/{requestId}/expire"]["post"]
+        self.assertEqual(settle["requestBody"]["content"]["application/json"]["schema"],
+                         GEN.ref("TimedReviewRequestAccepted"))
+        self.assertEqual(settle["responses"]["200"]["content"]["application/json"]["schema"],
+                         GEN.ref("ReviewResult"))
+        self.assertTrue(settle["responses"]["410"]["x-registry-empty-answer"])
+        self.assertNotIn("content", settle["responses"]["202"])
+        self.assertNotIn("Idempotency-Key", {p["name"] for p in settle["parameters"]})
+
     def test_single_redelivery_requires_a_reason_key_and_observed_generation(self):
         doc = json.loads(GEN.OUTPUT.read_text())
         route = "/v1/operator/completion-deliveries/{eventId}/redeliver"
@@ -339,7 +360,7 @@ class GeneratedContractTests(unittest.TestCase):
         for status in ["202","404","410"]:self.assertNotIn("content",responses[status])
         self.assertEqual(responses["202"]["description"],"The review result is pending.")
         self.assertEqual(responses["404"]["description"],"The review request is concealed or unknown.")
-        self.assertEqual(responses["410"]["description"],"The review result has expired.")
+        self.assertEqual(responses["410"]["description"],"The result is no longer retained. This cannot establish the outcome.")
         self.assertIs(responses["404"]["x-registry-empty-answer"], True)
         self.assertIs(responses["410"]["x-registry-empty-answer"], True)
         self.assertNotIn("x-registry-empty-answer", responses["202"])

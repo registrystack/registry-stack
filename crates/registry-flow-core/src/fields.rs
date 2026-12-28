@@ -72,7 +72,11 @@ impl Field {
         (k == Type::Integer) == numeric
             && (!numeric || self.bounds().is_some())
             && (k == Type::String) == self.maximum_length.is_some()
-            && (!self.allow_empty || k == Type::String)
+            && (k == Type::String
+                || !(self.allow_empty
+                    || self.nonblank_without_controls
+                    || self.maximum_utf8_bytes.is_some()))
+            && !(self.allow_empty && self.nonblank_without_controls)
             && (k == Type::Decimal) == self.scale.is_some()
             && (k == Type::Code) != self.codes.is_empty()
             && self.codes.len() <= 128
@@ -84,6 +88,14 @@ impl Field {
         } else {
             v.as_i64()
         }
+    }
+
+    // A Unicode scalar occupies one to four UTF-8 bytes. Both limits must
+    // hold, including when mapping a character-only source to a byte limit.
+    fn string_limits(&self) -> Option<(u32, u32)> {
+        let chars = self.maximum_length?.get();
+        let bytes = self.maximum_utf8_bytes.map_or(4 * chars, |m| m.get());
+        Some((chars.min(bytes), bytes.min(4 * chars)))
     }
 
     pub fn accepts(&self, v: &Value) -> bool {
@@ -102,9 +114,11 @@ impl Field {
             Type::String => {
                 v.is_string()
                     && (!string.is_empty() || self.allow_empty)
-                    && self
-                        .maximum_length
-                        .is_some_and(|m| string.chars().count() <= m.get() as usize)
+                    && self.string_limits().is_some_and(|(chars, bytes)| {
+                        string.len() <= bytes as usize && string.chars().count() <= chars as usize
+                    })
+                    && (!self.nonblank_without_controls
+                        || (!string.trim().is_empty() && !string.chars().any(char::is_control)))
             }
             Type::Code => self.codes.iter().any(|c| c.as_str() == string),
             Type::Decimal => self.scale.is_some_and(|scale| decimal(string, scale.get())),
@@ -129,8 +143,14 @@ impl Field {
             }
             && match self.kind {
                 Type::String => {
-                    source.maximum_length <= self.maximum_length
-                        && (self.allow_empty || !source.allow_empty)
+                    (self.allow_empty || !source.allow_empty)
+                        && (!self.nonblank_without_controls || source.nonblank_without_controls)
+                        && self
+                            .string_limits()
+                            .zip(source.string_limits())
+                            .is_some_and(|((chars, bytes), (source_chars, source_bytes))| {
+                                source_chars <= chars && source_bytes <= bytes
+                            })
                 }
                 Type::Integer => {
                     self.minimum_text.is_some() == source.minimum_text.is_some()

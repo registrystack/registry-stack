@@ -11,6 +11,7 @@ use registry_documents_client::{Digest, DocumentsClientError, PageRequest, Probl
 use registry_flow_delivery::{
     delivery::{Application, Decision, Origin, ResultKind, Reviewed, Target},
     documents::{DocumentTemplate, RecoveryWindow, Status},
+    handoff::Handoff,
     notices::{Evidence, Progress, Template, Transport},
     Effect, Failure, Mode,
 };
@@ -49,7 +50,14 @@ fn review(run: &'static str, recipient: &str, decision: Decision) -> Reviewed {
         effect(run, "review", "casework.municipal"),
         origin(),
         target,
-        [("name", json!("Ada Example"))],
+        [(
+            "name",
+            json!(if run == "c" {
+                "Second Applicant"
+            } else {
+                "Ada Example"
+            }),
+        )],
     )
     .unwrap();
     let binding = app.binding().unwrap();
@@ -77,9 +85,22 @@ fn template(kind: ResultKind) -> Template {
 
 #[tokio::test]
 async fn approval_and_refusal_use_the_bound_owner_receipts() {
+    exercise_approval(false).await;
+}
+
+#[tokio::test]
+async fn revocation_while_a_notice_is_pending_preserves_the_late_report() {
+    exercise_approval(true).await;
+}
+
+async fn exercise_approval(revoke_pending: bool) {
     let issuer = Issuer::new();
     let gateway = Gateway::start().await;
-    let docs = Deployment::start("documents", &issuer, None).await;
+    let verifier = support::Verifier::start().await;
+    let docs = Deployment::verified_documents(&issuer, &verifier).await;
+    let (db, schema) = support::flow_database().await;
+    let protected = Handoff::new(&db);
+    let budget = TimeDelta::hours(1);
     let messaging = Deployment::start("messaging", &issuer, Some(&gateway)).await;
     let render = Deployment::start("render", &issuer, None).await;
     let store = docs.store();
@@ -98,16 +119,30 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
         .prepare(effect("b", "render", "render.certificates"), &approval)
         .unwrap();
     let renderer = render.render_client();
-    let pdf = command.render(&renderer, &issuer.render()).await.unwrap();
-    assert!(pdf.bytes().starts_with(b"%PDF-"));
-    let content = pdf.reference().clone();
+    assert!(matches!(
+        protected
+            .render(&command, &renderer, &issuer.render(), Mode::Lookup)
+            .await,
+        Err(Failure::Unknown)
+    ));
+    let content = protected
+        .render(&command, &renderer, &issuer.render(), Mode::First)
+        .await
+        .unwrap();
+    let audit_after_render = render.audit();
+    assert_ne!(audit_after_render, initial_audit);
+    let saved = protected
+        .render(&command, &renderer, &issuer.render(), Mode::Lookup)
+        .await
+        .unwrap();
+    assert!(saved == content);
+    assert_eq!(render.audit(), audit_after_render);
+    let restored = protected.load(&command, &saved).await.unwrap();
+    assert!(restored.bytes().starts_with(b"%PDF-"));
     assert!(command
         .restore(content.clone(), b"%PDF-not-the-same".to_vec())
         .is_err());
-    let restored = command
-        .restore(content.clone(), pdf.bytes().to_vec())
-        .unwrap();
-    drop(pdf);
+    verifier.approve(content.digest());
     let Reviewed::Approved(other) = review("c", "reader-a", Decision::Approved) else {
         panic!()
     };
@@ -132,27 +167,50 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
         TimeDelta::days(1),
     )
     .unwrap();
-    let first = store
-        .reserve(&reserve, &issuer.store(), window)
+    assert!(matches!(
+        protected
+            .store(
+                &command,
+                &reserve,
+                &store,
+                &issuer.store(),
+                Mode::Lookup,
+                budget
+            )
+            .await,
+        Err(Failure::Unknown)
+    ));
+    assert_eq!(docs.count("documents_documents").await, 0);
+    let _ = protected
+        .store(
+            &command,
+            &reserve,
+            &store,
+            &issuer.store(),
+            Mode::First,
+            budget,
+        )
         .await
         .unwrap();
+    // Repeat creation under the original key and unchanged caller. No second resource may appear.
     let reserved = store
         .reserve(&reserve, &issuer.store(), window)
         .await
         .unwrap();
-    assert_eq!(first.document(), reserved.document());
-    assert_eq!(first.version(), reserved.version());
-    assert!(matches!(
-        store.observe(&reserved, &issuer.store()).await.unwrap(),
-        Status::AwaitingContent
-    ));
-    let _ = store
-        .upload(&reserved, &restored, &issuer.store())
-        .await
-        .unwrap();
     let ready = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
-            match store.observe(&reserved, &issuer.store()).await.unwrap() {
+            match protected
+                .store(
+                    &command,
+                    &reserve,
+                    &store,
+                    &issuer.store(),
+                    Mode::Lookup,
+                    budget,
+                )
+                .await
+                .unwrap()
+            {
                 Status::Pending => sleep(Duration::from_millis(100)).await,
                 Status::Ready(ready) => break ready,
                 _ => panic!("owner did not accept the uploaded content"),
@@ -161,6 +219,10 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
     })
     .await
     .unwrap();
+    assert!(matches!(
+        protected.load(&command, &content).await,
+        Err(Failure::Expired)
+    ));
     assert_eq!(ready.document(), reserved.document());
     assert!(store
         .prepare_grant(effect("c", "grant", "documents.municipal"), &other, &ready)
@@ -172,10 +234,24 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
             &ready,
         )
         .unwrap();
-    let issued = store
-        .grant(&request, &issuer.store(), window)
+    let issued = protected
+        .grant(&request, &store, &issuer.store(), Mode::First, budget)
         .await
         .unwrap();
+    let recovered = protected
+        .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
+        .await
+        .unwrap();
+    assert_eq!(issued.id(), recovered.id());
+    let count: i64 = db
+        .query_one(
+            "SELECT count(*) FROM flow_delivery_attempts WHERE receipt IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 3);
     let grant = store
         .grant(&request, &issuer.store(), window)
         .await
@@ -275,6 +351,23 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
         .unwrap();
     assert_eq!(pending.progress, Progress::Waiting);
     assert_ne!(pending.status, MessageStatus::Delivered);
+    if revoke_pending {
+        client
+            .revoke_grant(&issuer.store(), grant.id())
+            .await
+            .unwrap();
+        let revoked = sender
+            .observe(
+                &notice,
+                &ack,
+                &issuer.notices(),
+                Some((&store, &issuer.store())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(revoked.progress, Progress::InactiveGrant);
+        assert_ne!(revoked.status, MessageStatus::Delivered);
+    }
     assert!(gateway.report(&messaging, &sms, true).await.is_success());
     let observed = sender
         .observe(
@@ -286,15 +379,30 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
         .await
         .unwrap();
     assert_eq!(observed.status, MessageStatus::Delivered);
-    assert_eq!(observed.progress, Progress::Confirmed);
+    assert_eq!(
+        observed.progress,
+        if revoke_pending {
+            Progress::InactiveGrant
+        } else {
+            Progress::Confirmed
+        }
+    );
     assert_eq!(messaging.count("messaging_messages").await, 2);
     assert_eq!(messaging.count("messaging_attempts").await, 2);
     assert_eq!(messaging.count("messaging_receipts").await, 2);
     assert_eq!(gateway.len(), 2);
-    let _ = client
-        .revoke_grant(&issuer.store(), grant.id())
-        .await
-        .unwrap();
+    if !revoke_pending {
+        client
+            .revoke_grant(&issuer.store(), grant.id())
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        protected
+            .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
+            .await,
+        Err(Failure::InactiveGrant)
+    ));
     assert!(matches!(
         sender
             .exchange(
@@ -316,6 +424,70 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
         )
         .await
         .is_err());
+    if !revoke_pending {
+        // A different certificate is outside this installation's allow-list.
+        let refused_template = document
+            .prepare(effect("c", "render", "render.certificates"), &other)
+            .unwrap();
+        let invalid = protected
+            .render(&refused_template, &renderer, &issuer.render(), Mode::First)
+            .await
+            .unwrap();
+        assert_ne!(content.digest(), invalid.digest());
+        let task = store
+            .prepare_reservation(
+                effect("c", "reserve_and_upload", "documents.municipal"),
+                &other,
+                &invalid,
+            )
+            .unwrap();
+        let _ = protected
+            .store(
+                &refused_template,
+                &task,
+                &store,
+                &issuer.store(),
+                Mode::First,
+                budget,
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                match protected
+                    .store(
+                        &refused_template,
+                        &task,
+                        &store,
+                        &issuer.store(),
+                        Mode::Lookup,
+                        budget,
+                    )
+                    .await
+                    .unwrap()
+                {
+                    Status::Pending => sleep(Duration::from_millis(100)).await,
+                    Status::Rejected => break,
+                    _ => panic!("unexpected verdict on unapproved bytes"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            protected.load(&refused_template, &invalid).await,
+            Err(Failure::Expired)
+        ));
+        assert_eq!(docs.count("documents_grants").await, 1);
+        assert_eq!(messaging.count("messaging_messages").await, 2);
+        assert_eq!(gateway.len(), 2);
+        println!(
+            "The owner rejected the different certificate. No further grant or SMS was issued."
+        );
+    }
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
     for audit in [docs.audit(), messaging.audit(), render.audit()] {
         assert!(!audit.is_empty());
         for private in [
