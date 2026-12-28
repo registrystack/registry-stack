@@ -514,6 +514,24 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                         "links": {"$ref": "#/components/schemas/MessageLinks"}
                     }
                 },
+                "MessageSettlement": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["outcome", "binding"],
+                    "properties": {
+                        "outcome": {"type": "string", "enum": ["accepted", "prevented"]},
+                        "binding": {
+                            "type": "string",
+                            "pattern": "^sha256:[0-9a-f]{64}$",
+                            "description": "Correlates this reply only. SHA-256 over ASCII registry-messaging-settlement-v1, a zero byte, the original visible ASCII key, a zero byte and the exact request body bytes. Never log the binding."
+                        },
+                        "receipt": {"$ref": "#/components/schemas/MessageReceipt"}
+                    },
+                    "oneOf": [
+                        {"properties": {"outcome": {"const": "accepted"}}, "required": ["receipt"]},
+                        {"properties": {"outcome": {"const": "prevented"}}, "not": {"required": ["receipt"]}}
+                    ]
+                },
                 "AttemptSummary": {
                     "type": "object",
                     "additionalProperties": false,
@@ -1080,7 +1098,7 @@ mod tests {
             codes.sort_unstable();
             assert_eq!(codes, expected, "{id} {status}");
         };
-        for id in ["submitMessage", "readMessageReceipt"] {
+        for id in ["submitMessage", "readMessageReceipt", "settleMessage"] {
             assert_codes(
                 id,
                 "400",
@@ -1096,7 +1114,7 @@ mod tests {
             "400",
             &["call-context.invalid", "request.invalid"],
         );
-        for id in ["submitMessage", "previewTemplate"] {
+        for id in ["submitMessage", "previewTemplate", "settleMessage"] {
             assert_codes(
                 id,
                 "403",

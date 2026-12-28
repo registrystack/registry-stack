@@ -47,10 +47,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use registry_messaging_core::{
-    type_uri, ActsAs, Caller, ContentRefusal, MessageView, Package, ProblemCode, TemplatePreview,
-    TemplatePreviewRequest, HEALTH_PATH, MESSAGES_PATH, MESSAGE_CANCEL_PATH, MESSAGE_PATH,
-    MESSAGE_RECEIPT_PATH, METRICS_PATH, PROVIDER_CALLBACK_PATH, PROVIDER_CALLBACK_TOKEN_PATH,
-    READY_PATH, TEMPLATE_PREVIEW_PATH,
+    type_uri, ActsAs, Caller, ContentRefusal, MessageSettlement, MessageView, Package, ProblemCode,
+    TemplatePreview, TemplatePreviewRequest, HEALTH_PATH, MESSAGES_PATH, MESSAGE_CANCEL_PATH,
+    MESSAGE_PATH, MESSAGE_RECEIPT_PATH, MESSAGE_SETTLEMENT_PATH, METRICS_PATH,
+    PROVIDER_CALLBACK_PATH, PROVIDER_CALLBACK_TOKEN_PATH, READY_PATH, TEMPLATE_PREVIEW_PATH,
 };
 use registry_platform_authcommon::{
     parse_bearer_token, record_refusal, BearerParseError, DeclaredScope, FailedCheck, RefusalClass,
@@ -277,6 +277,40 @@ pub const OPERATIONS: &[Operation] = &[
         ],
     },
     Operation {
+        method: "post",
+        path: MESSAGE_SETTLEMENT_PATH,
+        operation_id: "settleMessage",
+        summary: "Return the original acceptance or permanently prevent a future submission under this sender's key. Requires the same authorized request. Never submits, dispatches or cancels a message. An unresolved answer proves neither outcome.",
+        authenticated: true,
+        success_status: 200,
+        idempotency_key: true,
+        request_body: RequestBody::Json("SubmitMessageRequest"),
+        response_body: Some("MessageSettlement"),
+        problems: &[
+            ProblemCode::RequestInvalid,
+            ProblemCode::AuthenticationRefused,
+            ProblemCode::CallContextInvalid,
+            ProblemCode::ActingForUnsupported,
+            ProblemCode::OperationNotAuthorized,
+            ProblemCode::ProfileNotAuthorized,
+            ProblemCode::TemplateNotFound,
+            ProblemCode::RequestMethodNotAllowed,
+            ProblemCode::IdempotencyKeyInvalid,
+            ProblemCode::ReceiptUnresolved,
+            ProblemCode::RequestBodyTooLarge,
+            ProblemCode::RequestUnsupportedMediaType,
+            ProblemCode::RequestUnprocessable,
+            ProblemCode::ContentInvalid,
+            ProblemCode::ContentTooLarge,
+            ProblemCode::ContentTooManySegments,
+            ProblemCode::TemplateDataInvalid,
+            ProblemCode::TemplateLocaleUnavailable,
+            ProblemCode::TemplateRenderRefused,
+            ProblemCode::RateLimitExceeded,
+            ProblemCode::ServiceUnavailable,
+        ],
+    },
+    Operation {
         method: "get",
         path: MESSAGE_PATH,
         operation_id: "getMessage",
@@ -409,6 +443,7 @@ pub fn router(state: HttpState) -> Router {
             .route(READY_PATH, get(ready))
             .route(MESSAGES_PATH, post(submit_message))
             .route(MESSAGE_RECEIPT_PATH, post(message_receipt))
+            .route(MESSAGE_SETTLEMENT_PATH, post(settle_message))
             .route(MESSAGE_PATH, get(get_message))
             .route(MESSAGE_CANCEL_PATH, post(cancel_message))
             .route(TEMPLATE_PREVIEW_PATH, post(preview_template))
@@ -723,6 +758,55 @@ async fn message_receipt(
             .map_err(HttpError::problem)?,
     )
     .into_response())
+}
+
+async fn settle_message(
+    State(state): State<HttpState>,
+    request: Request,
+) -> Result<Response, HttpError> {
+    let caller = authenticate_audited(&state, request.headers()).await?;
+    let mut record =
+        SubmissionRecord::new(&state, &caller, "messaging.message.settlement-requested")?;
+    let unavailable = HttpError::problem(ProblemCode::ServiceUnavailable);
+    let mut audit = state
+        .audit
+        .begin(serde_json::to_value(&record).map_err(|_| unavailable)?)
+        .await
+        .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?;
+    let result: Result<MessageSettlement, SubmissionRefusal> = async {
+        let key = admit_submission(&state, &caller, request.headers()).await?;
+        let body = read_request_body(request)
+            .await
+            .map_err(|error| error.code())?;
+        message_service(&state)?
+            .settle_message(&state.package, &caller, &key, &body)
+            .await
+            .map_err(Into::into)
+    }
+    .await;
+    record.event = match &result {
+        Ok(MessageSettlement::Accepted { receipt, .. }) => {
+            record.message_id = Some(receipt.id.clone());
+            "messaging.message.acceptance-observed"
+        }
+        Ok(MessageSettlement::Prevented { .. }) => "messaging.message.prevented",
+        Err(refusal) => {
+            count_limit_refusal(&state.metrics, refusal.problem);
+            record.problem = Some(refusal.problem.code());
+            "messaging.message.settlement-unresolved"
+        }
+    };
+    audit
+        .respond(
+            serde_json::to_value(record)
+                .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?,
+        )
+        .await
+        .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?;
+    Ok(match result {
+        Ok(answer) => Json(answer).into_response(),
+        Err(refusal) => refusal_response(refusal),
+    })
 }
 
 async fn cancel_message(
@@ -2377,6 +2461,7 @@ mod tests {
             for (method, path) in [
                 ("POST", MESSAGES_PATH),
                 ("POST", MESSAGE_RECEIPT_PATH),
+                ("POST", MESSAGE_SETTLEMENT_PATH),
                 ("GET", "/v1/messages/not-an-id"),
                 ("POST", "/v1/messages/not-an-id/cancel"),
                 ("POST", PREVIEW),
