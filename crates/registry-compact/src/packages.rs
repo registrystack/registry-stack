@@ -1027,8 +1027,8 @@ mod tests {
         );
     }
 
-    const UNUSED_DATABASE: &str = "database:\n  runtimeUrlRef: secret:file/runtime-url\n  \
-         migrationUrlRef: secret:file/migration-url\n";
+    const UNUSED_DATABASE: &str = "database:\n  runtimeUrlRef: secret:env/RUNTIME_URL\n  \
+         migrationUrlRef: secret:env/MIGRATION_URL\n";
 
     fn adapter() -> Prepared {
         let example = "adapter/examples/opencrvs-events";
