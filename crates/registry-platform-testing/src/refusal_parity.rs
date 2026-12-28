@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jsonschema::{Draft, JSONSchema};
-use registry_platform_yaml::{Diagnostic, Severity};
+use registry_platform_yaml::{Diagnostic, Reader, Severity};
 use serde_json::{json, Map, Value};
 
 /// The error codes one side answered. An empty set accepts the input.
@@ -35,14 +35,13 @@ pub fn refusals(diagnostics: &[Diagnostic]) -> Refusals {
 ///
 /// When `path` is no readable document.
 #[must_use]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "a test reads a committed example to build its input; it reads no operator configuration"
-)]
 pub fn example_document(path: &Path) -> Value {
-    let text =
-        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_norway::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    Reader::new(path.display().to_string())
+        .scan(&bytes)
+        .unwrap_or_else(|report| panic!("{}: {report:?}", path.display()))
+        .unwrap_or_else(|| panic!("{}: an empty document", path.display()))
+        .to_json_value()
 }
 
 /// Write `document` as `runtime.yaml` below `directory`. Each thread has a
