@@ -280,6 +280,15 @@
             "kind": {"enum": ["verify", "doctor", "status", "plan", "apply-initial", "apply-successor", "claim-status", "claim-adopt", "reconcile"]},
             "expectedDatabaseId": {"type": "string", "minLength": 1},
             "operatorReference": {"type": "string", "maxLength": 256},
+            "activeRuntimeConfig": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["configMapName"],
+              "properties": {
+                "configMapName": {"$ref": "#/definitions/requiredDnsName"},
+                "key": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+              }
+            },
             "candidate": {
               "type": "object", "additionalProperties": false, "required": ["existingClaim", "expectedDigest"],
               "properties": {

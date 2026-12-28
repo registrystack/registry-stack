@@ -4493,6 +4493,16 @@ class OperatorRenderTest(OperatorValues):
                 self.assertEqual(volumes["runtime-source"]["configMap"]["name"], active_runtime)
                 self.assertEqual(volumes["package"]["persistentVolumeClaim"]["claimName"], active_claim)
                 self.assertEqual(volumes["candidate"]["persistentVolumeClaim"]["claimName"], "candidate-package")
+        written = {"configMapName": "active-runtime-for-target", "key": "runtime.yaml"}
+        self.target["breg"].setdefault("operation", {})["activeRuntimeConfig"] = written
+        self.args.values.write_text(json.dumps(self.target))
+        overrides = self.operator.successor_job_values(deployed, self.target["breg"]["package"], written)
+        for kind in ("plan", "apply-successor"):
+            with self.subTest(kind=kind, runtime="written for the target release"):
+                job, _, _ = self.installation().render_job(kind, overrides)
+                volumes = {volume["name"]: volume for volume in job["spec"]["template"]["spec"]["volumes"]}
+                self.assertEqual(volumes["runtime-source"]["configMap"]["name"], "active-runtime-for-target")
+                self.assertEqual(volumes["package"]["persistentVolumeClaim"]["claimName"], active_claim)
 
     def test_every_release_state_renders(self):
         serving = self.operator.release_values(self.target, serve=True)

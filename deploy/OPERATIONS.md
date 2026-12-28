@@ -246,6 +246,28 @@ that keeps the active package and its digest, after the checks in
 That pass activates nothing. Then upgrade to the successor package with the
 steps below.
 
+An upgrade from v0.62.0 or earlier to v0.63.0 or later needs one more input.
+The target BReg requires `listener.tlsTermination`, and the active runtime file
+lacks it. The v0.62.0 Pods refuse that member, so do not change their ConfigMap.
+Run the commands of step 1 up to the last `mv`. Before `prepare_local.py`, run
+this block in the same shell. It adds the members to the successor's runtime
+file, writes the active runtime file with the same members to a ConfigMap of its
+own, and names that ConfigMap for the plan and apply Jobs:
+
+```bash
+sed -i '/^listener:$/a\  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private' "$NEW/runtime.yaml"
+sed "s/$NEW_DIGEST/$OLD_DIGEST/" "$NEW/runtime.yaml" > "$NEW/active-runtime.yaml"
+KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl --context default --namespace directory \
+  create configmap directory-runtime-v1-target --from-file=runtime.yaml="$NEW/active-runtime.yaml"
+jq '.breg.operation.activeRuntimeConfig = {configMapName: "directory-runtime-v1-target"}' \
+  "$NEW/values.json" > "$NEW/values.json.new"
+mv "$NEW/values.json.new" "$NEW/values.json"
+```
+
+After you accept the upgrade in step 4, remove `breg.operation.activeRuntimeConfig`
+from the values and delete the ConfigMap. The next upgrade reads the deployed
+runtime file again.
+
 1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` and [`policy-roles.json`](README.md#prepare-and-start-breg) files, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
 
    ```bash
@@ -296,7 +318,7 @@ steps below.
    sudo mv -T /srv/registry-directory/successor /srv/registry-directory/inputs
    ```
 
-The operator supplies the active runtime config and package to BReg, mounts the candidate separately, and checks the exact successor plan before stopping old Pods. It runs apply with the candidate digest, then starts the target workloads after the ledger and doctor checks pass. It refuses migrations that require product-specific backup bindings. Use the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/) for those changes.
+The operator supplies the active runtime config, or the one that `breg.operation.activeRuntimeConfig` names, and the active package to BReg, mounts the candidate separately, and checks the exact successor plan before stopping old Pods. It runs apply with the candidate digest, then starts the target workloads after the ledger and doctor checks pass. It refuses migrations that require product-specific backup bindings. Use the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/) for those changes.
 
 ### Resolve an interrupted upgrade
 

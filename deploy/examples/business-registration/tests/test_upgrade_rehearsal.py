@@ -22,6 +22,16 @@ DIGEST = "sha256:" + "a" * 64
 PRODUCTS = ("breg", "casework", "coordinator", "messaging")
 
 
+def without_tls_termination(*files):
+    """Leave the runtime files as v0.62.0 and earlier read them."""
+    for path in files:
+        text = path.read_text()
+        lines = [line for line in text.splitlines(keepends=True) if not re.match(r"  (tlsTermination|networkExposure): ", line)]
+        path.write_text("".join(lines))
+        if path.read_text() == text:
+            raise AssertionError(f"{path} had no member to remove")
+
+
 def run_blocks(root, names, prelude="", **environment):
     """Run blocks of the page as the rehearsal does, with its page_block."""
     script = f'''set -euo pipefail
@@ -262,7 +272,7 @@ class FileSteps(unittest.TestCase):
             admin = self.config / product / "admin"
             (admin / "package").mkdir(parents=True)
             (admin / "package/name").write_text("old")
-            (admin / "runtime.yaml").write_text("namespace: coordinator_review\ndeployment:\n  workflows:\n"
+            (admin / "runtime.yaml").write_text("listener:\n  bind: 127.0.0.1:8100\nnamespace: coordinator_review\ndeployment:\n  workflows:\n"
                                                 "    reviewed-notice:\n      package:\n        expectedDigest: old\n")
             (admin / "secrets").mkdir()
             for secret in ("runtime-database-url", "database-ca", "audit-key", "cursor-key", "review-completion-key",
@@ -316,6 +326,9 @@ class FileSteps(unittest.TestCase):
         runtime = (self.config / "coordinator/admin/runtime.yaml").read_text()
         self.assertIn("namespace: other", runtime)
         self.assertIn(DIGEST, runtime)
+        self.assertIn("  tlsTermination: loopback-plaintext\n", (self.config / "breg/admin/runtime.yaml").read_text())
+        for product in ("casework", "coordinator", "messaging"):
+            self.assertNotIn("tlsTermination", (self.config / product / "admin/runtime.yaml").read_text())
 
         # The way back must find the values of the old release, so a second switch changes nothing.
         result = run_blocks(self.root, ["same-instance", "shell", "switch"], self.prelude, **self.values)
@@ -346,6 +359,7 @@ class FileSteps(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Nothing changed: breg/admin/successor already exists.", result.stderr)
         self.assertEqual({self.name(f"{product}/admin/package") for product in PRODUCTS}, {"old"})
+        self.assertNotIn("tlsTermination", (self.config / "breg/admin/runtime.yaml").read_text())
 
 
 def shell(root, commands, **environment):
@@ -810,6 +824,22 @@ class BuildStep(unittest.TestCase):
             self.assertEqual((self.rehearsal / "secrets" / name).stat().st_mode & 0o777, 0o600)
             self.assertNotIn(new[name], result.stdout + result.stderr)
 
+    def test_the_new_tools_read_copies_that_say_where_tls_ends(self):
+        runtimes = [self.config / "breg" / name / "runtime.yaml" for name in ("admin", "rehearsal")]
+        without_tls_termination(*runtimes)
+        before = [path.read_bytes() for path in runtimes]
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([path.read_bytes() for path in runtimes], before, "The running release still reads these files.")
+        for source, name in zip(runtimes, ("breg-runtime.yaml", "breg-rehearsal-runtime.yaml")):
+            copy = self.root / "new-work" / name
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.listener(copy), {**self.listener(source), "tlsTermination": "loopback-plaintext"})
+
+    def listener(self, path):
+        script = "import{readFileSync as r}from'node:fs';const{parse}=await import(process.argv[1]);console.log(JSON.stringify(parse(r(process.argv[2],'utf8')).listener))"
+        return json.loads(subprocess.run(["node", "--input-type=module", "-e", script, YAML, str(path)], check=True, capture_output=True, text=True).stdout)
+
     def test_the_packages_are_built_from_the_projects_of_the_running_instance(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -850,14 +880,14 @@ class BasePackage(unittest.TestCase):
     def node(self, script, *arguments):
         subprocess.run(["node", str(RECIPE / "tests" / script), *map(str, arguments)], check=True, capture_output=True, text=True)
 
-    def package(self):
+    def package(self, *before):
         stub = f'node "{RECIPE}/tests/upgrade-build-stub.mjs" "{YAML}"'
         prelude = f"""compose_stub() {{
   if [[ "$1" == run ]]; then shift 3; set -- run "$@"; else set -- compose "$@"; fi
   {stub} "$@"
 }}
 compose=(compose_stub)"""
-        return run_blocks(self.root, ["base-package"], prelude, RECIPE=RECIPE, PREVIEW=self.preview, REFERENCE_CONFIG=self.config,
+        return run_blocks(self.root, [*before, "base-package"], prelude, RECIPE=RECIPE, PREVIEW=self.preview, REFERENCE_CONFIG=self.config,
                           rehearsal=self.work, STUB_TEST_DATABASE=self.database)
 
     def test_the_package_is_built_after_the_tokens_of_the_installation_ended(self):
@@ -871,6 +901,18 @@ compose=(compose_stub)"""
         for token in (self.rehearsal / "secrets").glob("token-*"):
             self.assertEqual(token.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(token.read_text(), result.stdout + result.stderr)
+
+    def test_an_older_instance_first_says_where_tls_ends(self):
+        runtimes = [self.config / "breg" / name / "runtime.yaml" for name in ("admin", "rehearsal")]
+        without_tls_termination(*runtimes)
+        self.database.write_text("used")
+        self.assertIn("`tlsTermination` is missing", self.package().stderr)
+        self.database.write_text("used")
+        result = self.package("base-listener")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in runtimes:
+            self.assertEqual(path.read_text().count("tlsTermination: loopback-plaintext"), 1)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_a_leftover_successor_stops_the_step(self):
         (self.config / "breg/admin/successor").mkdir(parents=True)
