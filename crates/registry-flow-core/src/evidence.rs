@@ -7,7 +7,7 @@ use crate::{
 use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Evidence {
@@ -51,6 +51,14 @@ pub struct Evidence {
         skip_serializing_if = "Option::is_none"
     )]
     pub credential: Option<LocalId>,
+}
+
+// A diagnostic can name the reviewed activity without exposing the
+// approved authority, audience, channel or protected reference roles.
+impl std::fmt::Debug for Evidence {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Evidence([REDACTED])")
+    }
 }
 
 fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
