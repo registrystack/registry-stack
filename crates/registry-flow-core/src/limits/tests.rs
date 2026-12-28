@@ -119,7 +119,7 @@ fn repeat(maximum: u32, delay_days: u32) -> Control {
 }
 
 #[test]
-fn items_charge_all_rows_and_partial_batches_with_bounded_slots() {
+fn items_charge_serial_time_and_limit_peak_slots() {
     let mut plan = plan();
     let mut p = caller(
         &mut plan,
@@ -128,7 +128,7 @@ fn items_charge_all_rows_and_partial_batches_with_bounded_slots() {
             ..REQUEST
         },
     );
-    for (slots, batches) in [(1, 5), (2, 3), (5, 1), (8, 1)] {
+    for slots in [1, 2, 5, 8] {
         items(p.steps.get_mut("invoke").unwrap(), 5, slots);
         assert_eq!(
             plan.bounds_for(&p).unwrap(),
@@ -141,7 +141,7 @@ fn items_charge_all_rows_and_partial_batches_with_bounded_slots() {
                 requests: 5,
                 attempts: 10,
                 waits: u64::from(slots.min(5)),
-                duration_seconds: batches * 60,
+                duration_seconds: 5 * 60,
                 recovery_seconds: 60,
             }
         );
@@ -184,7 +184,7 @@ fn renewal_charges_seven_findings_four_delays_and_one_decision_and_write() {
             requests: 7 + 1 + 1,
             attempts: 18,
             waits: 3,
-            duration_seconds: 3 * 60 + 2 * 2 * 86400 + 2 * 60,
+            duration_seconds: 2 * (3 * 60 + 2 * 2 * 86400) + 2 * 60,
             recovery_seconds: 60,
         }
     );
