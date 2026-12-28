@@ -436,6 +436,10 @@ fn component(
     if choice.notification.is_some() {
         return Ok(Handler::Notification);
     }
+    if op.activity == Activity::SendMessage && op.recovery.settlement.is_some() {
+        crate::delivery::check_message(choice.delivery.as_ref().ok_or(Error::Incompatible)?, op)?;
+        return Ok(Handler::Independent);
+    }
     // Delivery pins also depend on a protected directory and handoff store.
     Ok(Handler::Unresolved)
 }

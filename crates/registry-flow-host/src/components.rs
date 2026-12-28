@@ -170,6 +170,10 @@ impl Variant {
         if let Some(method) = op.recovery.settlement {
             if method != registry_flow_core::Settlement::ByKey
                 || !(op.activity.human()
+                    || (op.activity == SendMessage
+                        && self.delivery.as_ref().is_some_and(|config| {
+                            crate::delivery::check_message(config, op).is_ok()
+                        }))
                     || matches!(
                         op.activity,
                         RunRegistryAction
