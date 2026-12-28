@@ -42,13 +42,13 @@ BINARIES = CHECKERS + ("flow-host", "rstack", "breg", "casework")
 
 # Reviewed supplier exports and complete callers. Both releases use interpreter v2.
 SUPPLIER = {
-    "1": "sha256:bcf27e54ef5b77c9ac1e3c6ccb7713dd2a67ad4ef933cb5dbb064c3c585ea4b7",
-    "2": "sha256:d7426c11e2919395b3c8a0dcf2f5cb95d92c0d97ab9ae6772e51e37f9004eaee",
+    "1": "sha256:d8271f7c21c28b6637a47dd99f39354cad4b8d97153cb65806addc1a4c4a0534",
+    "2": "sha256:39ef2e22e2b1ef988894f361ee60e01517b119b70fe1958ca0d1871ff7c0e1d8",
 }
 CALLER = {
-    ("screen", "1"): "sha256:2f068e54bf3b54904553c390c21416abdc5fb9e4ce4358597eba410144e13acc",
-    ("screen", "2"): "sha256:aacd22cf228f7aed20d899a11115d0411ac4d65139e3dea0bb7b3910ad326a1d",
-    ("district_screen", "1"): "sha256:5b558397a868167c0e5691e2fb34789de3e33c34ae1acbb1066cb734f03be179",
+    ("screen", "1"): "sha256:f49bed4d1ee0639e07d95aaefda3e38f9da4ce6e9172ce95253c095df3e2e92b",
+    ("screen", "2"): "sha256:cfc9b08a297d2c429a938efb1d71f3304363bf3ab41e7aece45d1384063b3cdf",
+    ("district_screen", "1"): "sha256:cb1eaf297059f8b21748512557e4a4dd8066ea15f9f088ca3430309639395040",
 }
 
 

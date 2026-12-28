@@ -3564,6 +3564,7 @@ jobs:
           FLOW_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
           export FLOW_BIN_DIR TMPDIR="$RUNNER_TEMP"
           tools=(uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' --with 'psycopg[binary]==3.3.11' python)
+          "${tools[@]}" -B products/flow/integration/evidence_journey/build_fixture.py --output "$FLOW_BIN_DIR/evidence-flow-fixture"
           "${tools[@]}" -m unittest discover -s products/flow/integration -v
           "${tools[@]}" products/breg/scripts/test-approval-conditions.py --bin-dir "$FLOW_BIN_DIR"
 

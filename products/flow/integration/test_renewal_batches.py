@@ -49,7 +49,7 @@ class RenewalBatches(unittest.TestCase):
         self.assertEqual(set(checked["processes"]), {"renewal", "check_file", "inspect_site", "visit"})
         service = checked["processes"]["renewal"]
         self.assertEqual(service["steps"]["survey"]["control"], dict(
-            kind="items", source="members.sites", item="site", output="results", concurrency=2))
+            type="items", source="members.sites", item="site", output="results", concurrency=2))
         self.assertEqual(service["steps"]["survey"]["localOutputs"]["results"]["maximumItems"], 8)
         self.assertEqual(service["steps"]["decide"]["sources"], {"file": "file", "sites": "survey"})
         self.assertEqual(service["steps"]["decide"]["sourceNames"], {"file": "finding", "sites": "finding"})
