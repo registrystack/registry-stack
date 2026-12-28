@@ -1021,6 +1021,22 @@ setup`), and a rule the schema cannot express (an `http` issuer allowed only
 on development loopback, a cross-file reference) is stated in the member's
 `description`.
 
+**CFG-SCHEMA-10 (MUST). The schema and the reader agree on every limit.** A
+text length, a text pattern, a list of values, an item count or an entry count
+that the schema states is refused by the check command too, and a value the
+shared reader refuses for one of them is refused by the schema. A rule that
+only a product applies, and that the schema can express, belongs in the schema
+as well.
+
+*Why:* an editor that accepts what the check refuses, or the reverse, sends the
+author to the wrong place.
+*Enforced by:* the conformance corpus sweeps `text-length-sweep`,
+`text-pattern-sweep`, `enumeration-sweep`, `item-count-sweep` and
+`entry-count-sweep`, derived from each registered format's schema and example,
+with no list of cases per member. They do not fail on a product rule that
+refuses a value the schema accepts; `run-config-conformance.sh --unstated`
+prints those for review.
+
 ## 12. Checking commands
 
 **CFG-CHECK-1 (MUST). Every read format has an offline check command** that
@@ -1391,6 +1407,7 @@ Each MUST rule appears once; SHOULD rules are in the last row.
 | CFG-SCHEMA-8; CFG-CHANGE-1 | source lint over the reader-type closure (`flatten`, `untagged`, `tag`, `alias`, set types); the corpus unknown-key sweep |
 | CFG-SCHEMA-2 | each product's schema drift check, in a job that runs on every pull request touching the product; the convention lint (a format with no generated schema) |
 | CFG-CHECK-1 to 3; CFG-DIAG-3, 4, 6; CFG-ID-4, 5; CFG-VAL-8, 9; CFG-SCHEMA-7 | product CLI tests and the corpus runner; for CFG-ID-4, CFG-ID-5, CFG-VAL-8 and CFG-VAL-9 the cases at the registry's `conformance` roles (dangling reference, duplicate id, escaping path, mistyped operand); for CFG-SCHEMA-7 the runner's `init` mode (the modeline each product's init command writes); for CFG-CHECK-1 also the convention lint (the registry's `check` field) |
+| CFG-SCHEMA-10 | the corpus limit sweeps over the limits each format's registered schema states; review for a rule only a product applies |
 | CFG-ID-8 | shared separator-collision helper tests; product tests enumerating typed definition namespaces and exact related source locations; the corpus's fixture and scenario case-definition collisions |
 | CFG-CHANGE-5 | the convention lint compares the exceptions register with the base entry by entry (rule, format, location): an added entry outside the growth classes fails, and so does a class change, so deletion is the only other change and a moved entry counts as added; an explicit `--base` without the register fails |
 | CFG-CLI-1 to 4 | CLI command-tree and product CLI tests, and review citing the rule |

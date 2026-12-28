@@ -11,7 +11,10 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use registry_adapter_core::{AdapterEndpointBindings, EvidenceConnectionPolicy, RuntimeCredential};
+use registry_adapter_core::{
+    AdapterEndpointBindings, EvidenceAuthenticationPolicy, EvidenceConnectionPolicy,
+    RuntimeCredential,
+};
 use registry_evidence_client::{DefinitionDisplay, DisplayLogo, IssuerDisplay};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
 pub use registry_platform_config::SecretReference;
@@ -1531,6 +1534,9 @@ impl EvidenceConfig {
             check_named_map_collisions,
             |_| Ok(()),
         )?;
+        for (name, connection) in self.source_connections.iter() {
+            connection.validate(&named("/sourceConnections", name))?;
+        }
         for (source_id, source) in self.sources.iter() {
             let at = format!("{}/connection", named("/sources", source_id));
             self.source_connections
@@ -4424,6 +4430,14 @@ impl EvidenceCallerIssuer {
         let jwks_uri = Url::parse(self.jwks_uri())
             .map_err(|_| ConfigError::Invalid("authentication JWKS URI is invalid"))
             .at(member("jwksSource/uri"))?;
+        for (name, value) in [
+            ("issuer", self.issuer()),
+            ("jwksSource/uri", self.jwks_uri()),
+        ] {
+            if value.chars().count() > 512 {
+                return invalid("string length is outside Version 1 bounds").at(member(name));
+            }
+        }
         let plain_http = issuer.scheme() == "http" || jwks_uri.scheme() == "http";
         if assurance_profile != AssuranceProfile::Local && self.core.provider.allow_insecure_http {
             return invalid("production and evidence-grade authentication permits HTTP only on loopback; remove allowInsecureHttp, which only the local assurance profile accepts")
@@ -5018,6 +5032,42 @@ fn valid_artifact_path(value: &str) -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceConnectionPolicies {
     pub endpoints: UniqueIdList<EvidenceConnectionPolicy>,
+}
+
+impl SourceConnectionPolicies {
+    fn validate(&self, pointer: &str) -> Result<(), Violation> {
+        for (index, endpoint) in self.endpoints.iter().enumerate() {
+            let at = format!("{pointer}/endpoints/{index}");
+            let (assertion_audience, scope, audience, resource) = match &endpoint.authentication {
+                EvidenceAuthenticationPolicy::Oauth2ClientCredentials {
+                    scope,
+                    audience,
+                    resource,
+                    ..
+                } => (None, scope, audience, resource),
+                EvidenceAuthenticationPolicy::Oauth2PrivateKeyJwt {
+                    client_assertion_audience,
+                    scope,
+                    audience,
+                    resource,
+                    ..
+                } => (Some(client_assertion_audience), scope, audience, resource),
+                _ => continue,
+            };
+            for (member, value) in [
+                ("clientAssertionAudience", assertion_audience),
+                ("scope", scope.as_ref()),
+                ("audience", audience.as_ref()),
+                ("resource", resource.as_ref()),
+            ] {
+                if value.is_some_and(|value| !(1..=512).contains(&value.chars().count())) {
+                    return invalid("string length is outside Version 1 bounds")
+                        .at(format!("{at}/authentication/{member}"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One pinned Adapter pack selected by an Evidence Source.
@@ -13121,6 +13171,41 @@ outboundTls:
             .replace("secret:env/SOURCE_MTLS_KEY", "secret:file/source-mtls-key");
         RuntimeConfig::parse_yaml(file_bound.as_bytes())
             .expect("the existing file provider admits source credential and mTLS references");
+    }
+
+    #[test]
+    fn source_connection_oauth_text_stays_within_the_published_bounds() {
+        let policies = |member: &str, length: usize| -> SourceConnectionPolicies {
+            let mut authentication = serde_json::json!({
+                "type": "oauth2-private-key-jwt",
+                "tokenEndpoint": "https://identity.invalid/token",
+                "clientAssertionAudience": "https://identity.invalid",
+            });
+            authentication[member] = "a".repeat(length).into();
+            serde_json::from_value(serde_json::json!({"endpoints": [{
+                "endpoint": "provider",
+                "baseUrl": "https://source.invalid",
+                "clientIdentity": "forbidden",
+                "authentication": authentication,
+            }]}))
+            .expect("the policy decodes")
+        };
+        for member in ["clientAssertionAudience", "scope", "audience", "resource"] {
+            for length in [1, 512] {
+                policies(member, length)
+                    .validate("/sourceConnections/register")
+                    .unwrap_or_else(|_| panic!("{member} admits {length} characters"));
+            }
+            for length in [0, 513] {
+                let violation = policies(member, length)
+                    .validate("/sourceConnections/register")
+                    .expect_err("the published schema refuses this length");
+                assert_eq!(
+                    violation.pointer,
+                    format!("/sourceConnections/register/endpoints/0/authentication/{member}")
+                );
+            }
+        }
     }
 
     #[test]

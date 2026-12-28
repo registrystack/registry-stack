@@ -557,8 +557,9 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
     if let Some(path) = target.as_deref() {
         let bytes = authored::read_authored_file(path, "Evidence target")?;
         let target =
-            registry_evidence_authoring::target::read_target(&path.to_string_lossy(), &bytes)?
-                .value;
+            registry_evidence_authoring::target::read_target(&path.to_string_lossy(), &bytes)?;
+        registry_evidence_authoring::target::check_issuers(&target)?;
+        let target = target.value;
         if target.project != project.project.id {
             bail!("target must name this EvidenceProject");
         }

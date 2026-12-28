@@ -7,6 +7,8 @@
   that is not a whole number in range, as `invalid-request` before any request.
   Before, it truncated a fraction and wrapped a large limit or submission
   version, so `2 ** 32 + 2` read submission 2.
+- The runtime schema no longer limits `package.root` to 512 characters. `breg`
+  never had that limit.
 - Fixed: a registry restored with `pg_dump` and `pg_restore` can be adopted
   when the restore changed how PostgreSQL writes some of its definitions. The
   row policies of many Proposal Actions and of `disclosureConditions` with

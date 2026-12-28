@@ -1535,6 +1535,36 @@ fn check_requires_the_file_provider_for_call_context() {
 }
 
 #[test]
+fn check_refuses_a_database_reference_the_runtime_could_not_resolve() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime.yaml");
+    for (reference, code) in [
+        ("planted-marker", "config.invalid-value"),
+        (
+            "secret:file/planted-marker",
+            "config.secret-provider-disabled",
+        ),
+    ] {
+        let text =
+            runtime_with_expressions("90").replace("secret:env/CASE_DB_MIGRATION", reference);
+        std::fs::write(&runtime, text).unwrap();
+        let (exit, report, _) = run_json(&[
+            "check",
+            &minimal_project(),
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ]);
+        assert_refused(exit, &report, code);
+        assert_eq!(
+            diagnostic_path(&report, code),
+            "/database/migrationUrlRef",
+            "{reference}"
+        );
+        assert!(!report.to_string().contains("planted-marker"));
+    }
+}
+
+#[test]
 fn check_validates_call_context_without_mounted_keys() {
     let root = tempfile::tempdir().unwrap();
     let providers = format!(

@@ -253,6 +253,24 @@ pub fn read_target(file: &str, bytes: &[u8]) -> Result<Decoded<EvidenceTarget>, 
         Ok(decoded)
     }
 }
+
+/// Refuse a target that names no token issuer. The schema refuses it too;
+/// `read_target` does not, because the identity tooling answers it in its own
+/// words.
+pub fn check_issuers(decoded: &Decoded<EvidenceTarget>) -> Result<(), Report> {
+    if !decoded.value.authentication.oidc.issuers.is_empty() {
+        return Ok(());
+    }
+    let diagnostic = decoded.document.diagnostic_at_value(
+        Severity::Error,
+        "evidence.target.no-issuers",
+        "/authentication/oidc/issuers",
+        "the target names no token issuer, so no caller could authenticate",
+        "Add at least one issuer whose access tokens the deployment accepts.",
+    );
+    Err(decoded.document.report_with(vec![diagnostic]))
+}
+
 pub fn read_authority(
     file: &str,
     bytes: &[u8],

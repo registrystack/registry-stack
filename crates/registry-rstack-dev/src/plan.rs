@@ -3165,7 +3165,10 @@ impl JourneyFile {
 }
 
 pub(super) fn issuer_url(value: &str) -> bool {
+    // The parser drops surrounding spaces and turns `\` into `/`; the issuer
+    // is compared as written, so the shared type refuses those texts first.
     value.len() <= 512
+        && registry_platform_yaml::Url::new(value).is_ok()
         && ParsedUrl::parse(value).is_ok_and(|url| {
             url.scheme() == "https"
                 && url.host().is_some()
@@ -3408,6 +3411,18 @@ pub(super) fn paired_test_plan() -> Plan {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_issuer_the_url_parser_would_rewrite_is_refused() {
+        assert!(issuer_url("https://issuer.example.test"));
+        for value in [
+            " https://issuer.example.test",
+            "https://issuer.example.test ",
+            "https://issuer.example.test\\",
+        ] {
+            assert!(!issuer_url(value), "{value:?}");
+        }
+    }
 
     #[test]
     fn scope_free_profiles_reject_duplicates_and_serialize_in_order() {

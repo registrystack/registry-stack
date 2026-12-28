@@ -92,7 +92,7 @@ impl schemars::JsonSchema for Cidr {
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
             "type": "string",
-            "pattern": "^[0-9a-fA-F.:]+/[0-9]{1,3}$",
+            "pattern": "^(?:[0-9.]+/(?:3[0-2]|[12]?[0-9])|[0-9a-fA-F.]*:[0-9a-fA-F.:]*/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))$",
             "description": "A private network range in `addr/prefix` form, for example 10.0.0.0/8.",
         })
     }
@@ -637,6 +637,45 @@ impl AdapterRuntimeConfig {
             "Set secretProviders.file.root to the absolute directory holding Session's public JWKS. \
              Include environment: {} under secretProviders if you use secret:env/ references.",
         ))
+    }
+
+    /// Refuse a `database` secret reference that is malformed or names a
+    /// provider the document does not enable. The runtime refuses it when it
+    /// connects; the check says so before the deployment starts.
+    #[must_use]
+    pub fn check_database_references(
+        &self,
+        file: &registry_platform_config::RuntimeFileCheck<Self>,
+    ) -> Vec<registry_platform_yaml::Diagnostic> {
+        let default_providers = SecretProvidersConfig {
+            environment: Some(registry_platform_config::EnvironmentSecretProviderConfig {}),
+            file: None,
+        };
+        let providers = self.secret_providers.as_ref().unwrap_or(&default_providers);
+        self.database
+            .iter()
+            .flat_map(PooledDatabaseConfig::references)
+            .filter_map(|(field, reference)| {
+                let error = providers.check_reference(field, reference).err()?;
+                let (code, action) = match error.kind() {
+                    registry_platform_config::ConfigBlockErrorKind::InvalidSecretReference => (
+                        "config.invalid-value",
+                        "Write secret:env/NAME or secret:file/name.",
+                    ),
+                    _ => (
+                        "config.secret-provider-disabled",
+                        "Declare the provider under secretProviders, or write a reference to a provider it already enables.",
+                    ),
+                };
+                Some(file.error_at(
+                    crate::ADAPTER_RUNTIME_KIND,
+                    code,
+                    &format!("/{}", field.replace('.', "/")),
+                    error.to_string(),
+                    action,
+                ))
+            })
+            .collect()
     }
 
     /// The endpoint bindings this facade configuration carries, in the

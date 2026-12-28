@@ -5,6 +5,19 @@
 - Fixed: `credentialForHolderKey` in the Node.js client refuses a position that
   is not a whole number, as a `configuration` error. Before, `1.5` and
   `2 ** 32 + 1` read as 1 and answered another holder key's credential.
+- `evidence` refuses a package whose bundle has an access-token issuer or JWKS
+  URI above 512 characters, or an empty OAuth `scope`, `audience`, `resource` or
+  `clientAssertionAudience`, or one above 512 characters, in a reviewed source
+  connection. The published bundle schema already refused them.
+- `evidence-oid4vp` refuses a policy list outside its published size with
+  `evidence.oid4vp.invalid-count`: 1 to 8 `credentials`, 1 to 16 `vctValues`,
+  1 to 4 `trustedAuthorities` with 1 to 16 `values` each, and 1 to 2
+  `acceptedResponseEncryption`. Split a longer list over several policies.
+- `evidence check` names a source connection `baseUrl` with a query or fragment,
+  and `evidencectl check` a target with no issuer. Before, only a later step
+  refused them.
+- `evidencectl source mock` refuses a dataset name in a plan that is no local
+  identifier.
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that

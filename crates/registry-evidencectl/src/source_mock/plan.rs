@@ -266,7 +266,7 @@ fn validate_plan_structure(plan: &MockPlan) -> Result<()> {
         if generation
             .datasets
             .keys()
-            .any(|identifier| !valid_local_identifier(identifier))
+            .any(|identifier| registry_platform_yaml::LocalId::new(identifier.as_str()).is_err())
         {
             bail!("generation.datasets contains an invalid local identifier");
         }

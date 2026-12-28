@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `adapterctl check --runtime-config` refuses a `database` secret reference that
+  is malformed or names a provider that is not enabled. Before, only the start
+  of the runtime refused it.
+- The payment host refuses a provider pack whose `id` is longer than 64
+  characters or starts with a digit, as its schema already did.
 - The receipt lookup of a disbursement answers
   `adapter.payment.receipt-unresolved` when the caller has no saved command
   under the key, as the lookup of a collection does. Before, it answered
