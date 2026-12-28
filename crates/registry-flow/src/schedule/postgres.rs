@@ -167,6 +167,27 @@ async fn calendar_ledger() {
         role: "clerk".into(),
         permissions: vec![Permission::Start, Permission::ReadAll, Permission::Cancel],
     };
+    let restricted = Principal {
+        permissions: vec![Permission::ReadOwn, Permission::ReadResult],
+        ..actor.clone()
+    };
+    assert!(matches!(
+        flow.schedule_history(&restricted, ID, None).await,
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        flow.schedule_history(&actor, "absent", None).await,
+        Err(Error::Missing)
+    ));
+    assert!(matches!(
+        flow.schedule_history(&actor, "malformed/id", None).await,
+        Err(Error::Invalid)
+    ));
+    let earlier = flow
+        .schedule_history(&actor, ID, Some("2027-03-07".parse().unwrap()))
+        .await
+        .unwrap();
+    assert!(earlier.slots.is_empty() && earlier.next_before.is_none());
     let input = json!({"scheduledAt":"2027-03-21T06:30:00Z","localDate":"2027-03-21"});
     assert_eq!(
         flow.admit(&actor, "weekly_check", "manual", input.clone(), None)
@@ -254,6 +275,48 @@ async fn calendar_ledger() {
     .unwrap();
     clock(&db, &stamp, "2027-03-28T06:30:00Z").await;
     sweep(&flow).await.unwrap();
+    // Both the pausing grant and the missed cutover remain visible after
+    // handover. The overlap action comes from the operator's current view.
+    let history = flow.schedule_history(&actor, ID, None).await.unwrap();
+    assert_eq!(history.slots.len(), 4);
+    let page = json!(history);
+    assert_eq!(page["scheduleId"], ID);
+    let slots = &page["slots"];
+    let pending = flow.status(&actor, run).await.unwrap();
+    assert!(pending.next_action.is_some());
+    assert_eq!(slots[0]["outcome"], "overlap");
+    assert_eq!(slots[0]["blockingRun"], json!(run));
+    assert_eq!(slots[0]["blockingState"], pending.state);
+    assert_eq!(slots[0]["nextAction"], json!(pending.next_action));
+    assert_eq!(slots[1]["runId"], json!(run));
+    assert_eq!(slots[1]["outcome"], "admitted");
+    assert_eq!(slots[1]["activationId"], json!(d));
+    assert_eq!(slots[1]["processId"], "weekly_check");
+    assert_eq!(slots[1]["recordedAt"], "2027-03-21T06:30:00Z");
+    assert_eq!(slots[2]["outcome"], "cutover");
+    assert_eq!(slots[2]["scheduledAt"], "2027-03-14T07:00:00Z");
+    assert_eq!(slots[2]["offsetSeconds"], -14400);
+    assert_eq!(slots[2]["rulesRevision"], RULES_REVISION);
+    assert_eq!(slots[3]["outcome"], "paused");
+    assert_eq!(slots[3]["localDate"], "2027-03-07");
+    assert_eq!(slots[3]["offsetSeconds"], -18000);
+    for row in slots.as_array().unwrap() {
+        assert_eq!(row.get("runId").is_some(), row["outcome"] == "admitted");
+        assert_eq!(
+            row.get("blockingRun").is_some(),
+            row["outcome"] == "overlap"
+        );
+        for field in [
+            "input",
+            "output",
+            "sourceKey",
+            "receipt",
+            "occurrences",
+            "admissionKey",
+        ] {
+            assert!(row.get(field).is_none());
+        }
+    }
     assert_eq!(
         read.query_one(
             "SELECT blocking_run FROM flow_schedule_slots WHERE outcome='overlap'",
@@ -281,6 +344,10 @@ async fn calendar_ledger() {
             .unwrap(),
         Turn::Done(_)
     ));
+    let closed = json!(flow.schedule_history(&actor, ID, None).await.unwrap());
+    assert_eq!(closed["slots"][0]["blockingRun"], json!(run));
+    assert_eq!(closed["slots"][0]["blockingState"], "cancelled");
+    assert!(closed["slots"][0].get("nextAction").is_none());
     clock(&db, &stamp, "2027-11-07T05:29:59Z").await;
     let folded = installed(State::Enabled, "01:30");
     let e = apply(&db, &folded, Some(d)).await.unwrap();
@@ -318,6 +385,35 @@ async fn calendar_ledger() {
         .get::<_, i64>(0)
             > 0
     );
+    // More than one page of dates over both plans, using only the actual
+    // database clock and sweeper. The exclusive boundary drops no slot.
+    clock(&db, &stamp, "2028-07-01T00:00:00Z").await;
+    sweep(&flow).await.unwrap();
+    let first = flow.schedule_history(&actor, ID, None).await.unwrap();
+    assert_eq!(first.slots.len(), PAGE);
+    assert_eq!(first.slots[0].outcome, "late");
+    assert_eq!(first.next_before, first.slots.last().map(|s| s.local_date));
+    let second = flow
+        .schedule_history(&actor, ID, first.next_before)
+        .await
+        .unwrap();
+    assert!(!second.slots.is_empty() && second.next_before.is_none());
+    let dates: Vec<_> = first
+        .slots
+        .iter()
+        .chain(&second.slots)
+        .map(|s| s.local_date)
+        .collect();
+    assert!(dates.windows(2).all(|pair| pair[0] > pair[1]));
+    let expected = read
+        .query_one(
+            "SELECT count(*) FROM flow_schedule_slots WHERE schedule_id=$1",
+            &[&ID],
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0);
+    assert_eq!(dates.len() as i64, expected);
     let retired = installed(State::Retired, "01:30");
     let package = retired.package();
     let f = db
