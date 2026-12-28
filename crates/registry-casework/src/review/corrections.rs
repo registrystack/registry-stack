@@ -160,8 +160,10 @@ pub(super) async fn check_fresh(
         || prior.subject.id != request.subject.id
         || prior.subject.digest == request.subject.digest
         || revision(&prior.subject.version).is_none_or(|old| old >= version)
-        || prior.first_submitted_at.map(|t| t.timestamp_micros())
-            != request.first_submitted_at.map(|t| t.timestamp_micros())
+        || !prior
+            .filing_time(tx)
+            .await?
+            .matches(FilingTime::submitted(request)?)
         || !prior
             .initiator
             .as_ref()

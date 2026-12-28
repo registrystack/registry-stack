@@ -545,11 +545,11 @@ impl Fixture {
     }
 
     async fn expire(&self, request: Uuid) {
+        // End result retention without moving a timed decision before admission.
         self.db
             .execute(
                 "UPDATE casework_review_requests
-                    SET terminal_at=now()-interval '2 seconds',
-                        result_available_until=now()-interval '1 second'
+                    SET result_available_until=now()
                   WHERE request_id=$1",
                 &[&request],
             )

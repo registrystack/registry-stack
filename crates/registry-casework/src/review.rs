@@ -3695,7 +3695,7 @@ impl PostgresStore {
                 initiator: initiator
                     .as_ref()
                     .ok_or(ReviewRuntimeError::InitiatorRequired)?,
-                first_submitted_at: request.first_submitted_at,
+                filing_time: FilingTime::submitted(&request)?,
                 display: &proof.display,
                 answers: &proof.answers,
             };
@@ -3867,6 +3867,19 @@ impl PostgresStore {
                 "recipientBinding": completion.recipient_binding,
             })
         });
+        // Keep the original instant with the retained evidence. The queue
+        // column is bounded by receipt and has only PostgreSQL precision.
+        let mut creation = json!({"completion": completion});
+        if let Some(at) = request.first_submitted_at {
+            if policy.purpose == ReviewPurpose::Answer
+                || !policy.required_answers.is_empty()
+                || policy
+                    .office_controls()
+                    .is_some_and(|office| office.corrections)
+            {
+                creation["producerFirstSubmittedAt"] = json!(at);
+            }
+        }
         transaction
             .execute(
                 "INSERT INTO casework_review_history(event_id,request_id,task_id,kind,actor_ref,detail,occurred_at)
@@ -3876,7 +3889,7 @@ impl PostgresStore {
                 &[
                     &Uuid::new_v4(),
                     &request_id,
-                    &json!({"completion": completion}),
+                    &creation,
                     &Uuid::new_v4(),
                     &now,
                 ],
@@ -5051,7 +5064,9 @@ impl PostgresStore {
         let query_limit = i64::try_from(limit + 1).map_err(|_| ReviewRuntimeError::Invalid)?;
         let rows = client
             .query(
-                "SELECT event_id,request_id,task_id,kind,actor_ref,detail,occurred_at
+                "SELECT event_id,request_id,task_id,kind,actor_ref,
+                        CASE WHEN kind='review-created' THEN detail - 'producerFirstSubmittedAt'
+                             ELSE detail END AS detail,occurred_at
                  FROM casework_review_history
                  WHERE request_id=$1 AND (
                     NOT $2 OR kind IN ('request-created','stage-advanced','review-settled','review-cancelled')
@@ -5753,7 +5768,7 @@ impl PostgresStore {
                 | DecisionKind::ApproveForm { .. }
                 | DecisionKind::Answer { .. }
         ) {
-            followups::ensure_answered(&transaction, policy, request_id).await?;
+            followups::ensure_answered(&transaction, policy, request_id, None).await?;
         }
         let mut progress = ReviewProgress::new(
             request_id,
@@ -5776,6 +5791,17 @@ impl PostgresStore {
         };
         let transition = record_review_decision(policy, &mut progress, &task, decision.clone())
             .map_err(map_review_decision_error)?;
+        if matches!(
+            decision.decision,
+            DecisionKind::Reject { .. } | DecisionKind::ChangesRequested { .. }
+        ) && !matches!(transition, ReviewTransition::Settled { .. })
+        {
+            // Advice closes this task, or the whole stage at its threshold.
+            // A required reply can only be given on its original open task.
+            let only_task =
+                matches!(transition, ReviewTransition::Recorded { .. }).then_some(task_id);
+            followups::ensure_answered(&transaction, policy, request_id, only_task).await?;
+        }
         let (decision_name, outcome, result, reason, public_reason) =
             decision_columns(&decision.decision);
         files::ensure_named_file(
@@ -6671,6 +6697,51 @@ async fn load_request_client(
     Ok(record)
 }
 
+#[derive(Clone, Copy)]
+enum FilingTime {
+    Producer(DateTime<Utc>),
+    Legacy(DateTime<Utc>),
+}
+
+impl FilingTime {
+    fn submitted(request: &ReviewCreateRequest) -> Result<Self, ReviewRuntimeError> {
+        request
+            .first_submitted_at
+            .map(Self::Producer)
+            .ok_or(ReviewRuntimeError::Invalid)
+    }
+
+    fn matches(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Producer(a), Self::Producer(b)) => a == b,
+            (Self::Legacy(a), Self::Producer(b))
+            | (Self::Producer(a), Self::Legacy(b))
+            | (Self::Legacy(a), Self::Legacy(b)) => a.timestamp_micros() == b.timestamp_micros(),
+        }
+    }
+}
+
+impl ReviewRequestRecord {
+    /// Read only under the request lock. Older creation events lack the
+    /// producer time, so preserve their original microsecond comparison.
+    async fn filing_time(&self, tx: &Transaction<'_>) -> Result<FilingTime, ReviewRuntimeError> {
+        let stored = self.first_submitted_at.ok_or(ReviewRuntimeError::Invalid)?;
+        let row = tx
+            .query_one(
+                "SELECT detail->'producerFirstSubmittedAt' FROM casework_review_history
+                 WHERE request_id=$1 AND kind='review-created'",
+                &[&self.request_id],
+            )
+            .await?;
+        match row.get::<_, Option<Value>>(0) {
+            Some(value) => serde_json::from_value(value)
+                .map(FilingTime::Producer)
+                .map_err(|_| ReviewRuntimeError::Corrupt),
+            None => Ok(FilingTime::Legacy(stored)),
+        }
+    }
+}
+
 /// When the producer says the application was first submitted, or
 /// `received_at` when the producer's clock runs ahead, because nothing is
 /// submitted after it is received. The time only orders lists, so a clock that
@@ -6683,7 +6754,7 @@ fn first_submission(
         if submitted_at > received_at + PRODUCER_CLOCK_SKEW {
             tracing::warn!(
                 ahead_seconds = (submitted_at - received_at).num_seconds(),
-                "a review producer's clock runs ahead; its first submission time is stored as the receipt time"
+                "a review producer's clock runs ahead; its queue position uses the receipt time"
             );
         }
         submitted_at.min(received_at)
@@ -8142,6 +8213,17 @@ mod tests {
         .map(binding_digest);
         let distinct = digests.iter().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(distinct.len(), digests.len());
+    }
+
+    #[test]
+    fn filing_time_keeps_exact_evidence_and_reads_older_database_precision() {
+        let at: DateTime<Utc> = "2026-03-02T10:00:00.123456Z".parse().unwrap();
+        let producer = FilingTime::Producer(at + TimeDelta::nanoseconds(1));
+        assert!(producer.matches(producer));
+        assert!(!producer.matches(FilingTime::Producer(at)));
+        assert!(producer.matches(FilingTime::Legacy(at)));
+        assert!(FilingTime::Legacy(at).matches(producer));
+        assert!(!producer.matches(FilingTime::Legacy(at + TimeDelta::microseconds(1))));
     }
 
     #[test]

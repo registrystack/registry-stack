@@ -305,7 +305,7 @@ Self::RequestUnsupportedMediaType=>{
                 "Send a JSON request body with Content-Type application/json."
             },
 Self::ReviewAskAlreadyOpen=>"Wait for the open ask on this request to be answered or closed before asking again.",
-Self::ReviewAskAnswerRequired=>"Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
+Self::ReviewAskAnswerRequired=>"Wait for the required reply before advancing the review. You can still end the review with a rejection or a request for changes if the policy allows it.",
 Self::ReviewAskLimitReached=>"This review request has reached its limit of 50 asks. Continue the review without opening another ask.",
 Self::ReviewAskAnswerTimeInvalid=>"Report the time the applicant's answer was committed: not before the ask was made and no more than five minutes ahead of Casework's clock.",
 Self::ReviewAskNotOffered=>"The active stage of this review policy does not let a reviewer ask the applicant.",

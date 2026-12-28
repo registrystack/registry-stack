@@ -510,7 +510,7 @@ impl CaseworkProblemCode {
             ),
             Self::ReviewAskAnswerRequired => (
                 "Review ask answer required",
-                "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
+                "Wait for the required reply before advancing the review. You can still end the review with a rejection or a request for changes if the policy allows it.",
             ),
             Self::ReviewAskAnswerTimeInvalid => (
                 "Review ask answer time invalid",
@@ -1228,7 +1228,7 @@ mod tests {
                 CaseworkProblemCode::ReviewAskAnswerRequired,
                 409,
                 "Review ask answer required",
-                "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
+                "Wait for the required reply before advancing the review. You can still end the review with a rejection or a request for changes if the policy allows it.",
             ),
             (
                 "review.ask-not-offered",
