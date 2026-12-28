@@ -374,3 +374,54 @@ fn closed_schemas_share_the_field_type_and_document_the_default() {
     assert_eq!(pins["additionalProperties"], false);
     assert_eq!(pins["$defs"]["Limits"]["additionalProperties"], false);
 }
+
+#[test]
+fn an_elapsed_guard_stops_evaluation_without_exposing_a_clock() {
+    let limits = Limits::default();
+    let script = attendance();
+    let program = script.compile(CREDIT, &Pins::new(CREDIT, limits)).unwrap();
+    let argument = rhai::serde::to_dynamic(json!({"attended": 1, "excused": 2})).unwrap();
+    let engine = limits.engine(Some(std::time::Instant::now()));
+    let failure =
+        super::platform::call_with_fresh_scope(&engine, &program.ast, &script.entry, (argument,))
+            .unwrap_err();
+    assert_eq!(
+        script.evaluation_error(&failure).code,
+        "flow.script.resource-limit"
+    );
+}
+
+#[test]
+fn guard_against_missing_properties_and_undeclared_data() {
+    let source = b"fn transform(days) { #{credited: days.missing} }";
+    let input = json!({"attended": 1, "excused": 2});
+    assert_eq!(
+        run(source, Limits::default(), input.clone())
+            .unwrap_err()
+            .code,
+        "flow.script.execution"
+    );
+    for name in ["variables", "proof", "secret"] {
+        let mut extra = input.clone();
+        extra[name] = json!({"additional":true});
+        assert_eq!(
+            run(CREDIT, Limits::default(), extra).unwrap_err().code,
+            "flow.script.input"
+        );
+    }
+}
+
+#[test]
+fn the_plan_can_keep_a_compiled_program_without_printing_source() {
+    let source = br#"fn transform(input) { let text = "MARKER"; #{credited: text.len()} }"#;
+    let script = attendance();
+    let pins = Pins::new(source, Limits::default());
+    let compiled = script.compile(source, &pins).unwrap();
+    let description = format!("{compiled:?}");
+    assert!(description.contains(&script.file));
+    assert!(!description.contains("MARKER"));
+    assert_eq!(
+        script.compile(CREDIT, &pins).unwrap_err().code,
+        "flow.script.pin"
+    );
+}
