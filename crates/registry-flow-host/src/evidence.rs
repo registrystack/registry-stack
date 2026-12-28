@@ -241,8 +241,22 @@ impl Owner for RelyingParty {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        if mode != Mode::Dispatch || accepted.is_some() || r.protected.get("prepared").is_none() {
+        if accepted.is_some() || r.protected.get("prepared").is_none() {
             return Observation::Invalid;
+        }
+        match mode {
+            Mode::Dispatch => {}
+            // There is no durable answer receipt for a synchronous read.
+            // A crash cannot prove absence. Only the worker may decide whether
+            // this unchanged invocation has budget for another dispatch.
+            Mode::Lookup => {
+                return match self.context(r) {
+                    Ok(_) => Observation::Unknown,
+                    Err(Error::Denied) => Observation::Denied,
+                    Err(_) => Observation::Invalid,
+                }
+            }
+            Mode::Close | Mode::ResumeUpload => return Observation::Invalid,
         }
         match self.assertion(r).await {
             Ok(observed) => observed,
