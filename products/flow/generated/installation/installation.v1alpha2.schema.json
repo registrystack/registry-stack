@@ -1877,6 +1877,18 @@
       ],
       "type": "object"
     },
+    "ScheduleGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/State"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "SecretMountPolicy": {
       "enum": [
         "compose-native"
@@ -1952,6 +1964,15 @@
         "source"
       ],
       "type": "object"
+    },
+    "State": {
+      "description": "An operator grant on a stable schedule ID. Omission never enables a start.",
+      "enum": [
+        "enabled",
+        "paused",
+        "retired"
+      ],
+      "type": "string"
     },
     "Url": {
       "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
@@ -2109,6 +2130,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "allowLocalScripts": {
+      "default": true,
+      "type": "boolean"
+    },
     "apiVersion": {
       "const": "id.registrystack.org/formats/flow/installation/v1alpha2",
       "type": "string"
@@ -2174,6 +2199,19 @@
           "type": "null"
         }
       ]
+    },
+    "schedules": {
+      "additionalProperties": false,
+      "maxProperties": 64,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/ScheduleGrant"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"

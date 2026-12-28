@@ -635,10 +635,30 @@
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
+        },
+        "scriptPins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Pins"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "scripts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Script"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "required": [
         "requirements",
+        "scripts",
+        "scriptPins",
         "interfaces",
         "imports",
         "deadlinesDays",
@@ -1747,6 +1767,85 @@
       ],
       "type": "string"
     },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "Effective limits are part of the reviewed execution identity. No zero or\nomitted setting may silently disable a bound. Rhai counts aggregate array\nentries, map values and string bytes within each structured value.",
+      "properties": {
+        "maximumArrayItems": {
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumCallLevels": {
+          "format": "uint32",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumEvaluationMilliseconds": {
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumExpressionDepth": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumInputBytes": {
+          "format": "uint32",
+          "maximum": 131072,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumMapEntries": {
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumOperations": {
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumOutputBytes": {
+          "format": "uint32",
+          "maximum": 131072,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumSourceBytes": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumStringBytes": {
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maximumOperations",
+        "maximumCallLevels",
+        "maximumExpressionDepth",
+        "maximumStringBytes",
+        "maximumArrayItems",
+        "maximumMapEntries",
+        "maximumSourceBytes",
+        "maximumInputBytes",
+        "maximumOutputBytes",
+        "maximumEvaluationMilliseconds"
+      ],
+      "type": "object"
+    },
     "Local": {
       "oneOf": [
         {
@@ -1823,6 +1922,18 @@
           },
           "required": [
             "each"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "script": {
+              "$ref": "#/$defs/LocalId"
+            }
+          },
+          "required": [
+            "script"
           ],
           "type": "object"
         }
@@ -2349,6 +2460,30 @@
         "queued"
       ],
       "type": "string"
+    },
+    "Pins": {
+      "additionalProperties": false,
+      "properties": {
+        "engine": {
+          "type": "string"
+        },
+        "helpers": {
+          "type": "string"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "sourceDigest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "sourceDigest",
+        "engine",
+        "helpers",
+        "limits"
+      ],
+      "type": "object"
     },
     "Plan": {
       "additionalProperties": false,
@@ -3485,6 +3620,12 @@
       ],
       "type": "object"
     },
+    "Runtime": {
+      "enum": [
+        "rhai"
+      ],
+      "type": "string"
+    },
     "Schedule": {
       "additionalProperties": false,
       "properties": {
@@ -3528,6 +3669,47 @@
         "at",
         "timezone",
         "lateStartMinutes"
+      ],
+      "type": "object"
+    },
+    "Script": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/LocalId",
+          "default": "transform"
+        },
+        "file": {
+          "description": "Relative `scripts/<local-id>.rhai` file inside this project.",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "runtime": {
+          "$ref": "#/$defs/Runtime"
+        }
+      },
+      "required": [
+        "runtime",
+        "file",
+        "inputs",
+        "outputs"
       ],
       "type": "object"
     },

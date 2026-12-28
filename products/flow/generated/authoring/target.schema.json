@@ -28,7 +28,7 @@
           "items": {
             "$ref": "#/$defs/Control"
           },
-          "maxItems": 11,
+          "maxItems": 12,
           "type": "array",
           "uniqueItems": true
         },
@@ -311,6 +311,15 @@
       ],
       "type": "string"
     },
+    "State": {
+      "description": "An operator grant on a stable schedule ID. Omission never enables a start.",
+      "enum": [
+        "enabled",
+        "paused",
+        "retired"
+      ],
+      "type": "string"
+    },
     "Unresolved": {
       "additionalProperties": false,
       "description": "An unavailable check has a fixed identifier and a service-local scope.\nOmit the provider, operation or process when the entire service is affected.",
@@ -531,6 +540,19 @@
       "patternProperties": {
         "^[a-z][a-z0-9_-]{0,63}$": {
           "$ref": "#/$defs/Provider"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "schedules": {
+      "additionalProperties": false,
+      "maxProperties": 64,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/State"
         }
       },
       "propertyNames": {

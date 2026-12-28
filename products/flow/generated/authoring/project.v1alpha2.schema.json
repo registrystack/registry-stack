@@ -565,6 +565,12 @@
       ],
       "type": "object"
     },
+    "Runtime": {
+      "enum": [
+        "rhai"
+      ],
+      "type": "string"
+    },
     "Schedule": {
       "additionalProperties": false,
       "properties": {
@@ -608,6 +614,47 @@
         "at",
         "timezone",
         "lateStartMinutes"
+      ],
+      "type": "object"
+    },
+    "Script": {
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/LocalId",
+          "default": "transform"
+        },
+        "file": {
+          "description": "Relative `scripts/<local-id>.rhai` file inside this project.",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "outputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Field"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "runtime": {
+          "$ref": "#/$defs/Runtime"
+        }
+      },
+      "required": [
+        "runtime",
+        "file",
+        "inputs",
+        "outputs"
       ],
       "type": "object"
     },
@@ -734,6 +781,18 @@
     },
     "project": {
       "$ref": "#/$defs/ProjectIdentity"
+    },
+    "scripts": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/Script"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     }
   },
   "required": [

@@ -3033,6 +3033,7 @@ dependencies = [
  "registry-platform-yaml",
  "rhai",
  "roxmltree",
+ "schemars",
  "serde",
  "serde_json",
  "time",
