@@ -329,3 +329,118 @@ fn same_exit_name_below_different_parents_retains_private_identity_after_join_an
     assert_eq!(keys(value), direct);
     assert!(keys(json!({"buildings":[]})).is_empty());
 }
+
+#[test]
+fn keyed_child_lists_keep_scalar_keys_and_distinct_parent_scopes() {
+    use registry_flow_core::Frame;
+    let mut files = items_project();
+    replace(
+        &mut files,
+        "flow.yaml",
+        "connections:",
+        r#"  site:
+    file: processes/site.bpmn
+    callable:
+      inputs:
+        exits:
+          type: collection
+          basis: confirmed
+          identity: exit
+          maximumItems: 32
+          maximumBytes: 4096
+          items:
+            exit: {type: reference, resource: {source: desk.facilities, kind: record, name: exit}, basis: confirmed}
+            accessible: {type: boolean, basis: confirmed}
+      returns: {finished: {}}
+connections:"#,
+    );
+    let list = |id: &str, start: &str, source: &str, target: &str, field: &str, end: &str| {
+        format!(r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:site">
+    <process id="{id}" isExecutable="true">
+      <startEvent id="begin">{start}</startEvent>
+      <callActivity id="visit" calledElement="{target}">
+        <extensionElements>
+          <flow:items from="{source}" item="row" output="results" concurrency="2"/>
+          <flow:input name="{field}" from="row.{field}"/>
+        </extensionElements>
+        <multiInstanceLoopCharacteristics/>
+      </callActivity>
+      <endEvent id="{end}"/>
+      <sequenceFlow id="arrive" sourceRef="begin" targetRef="visit"/>
+      <sequenceFlow id="depart" sourceRef="visit" targetRef="{end}"/>
+    </process></definitions>"#).into_bytes()
+    };
+    files.insert(
+        XML.into(),
+        list(
+            "inspect",
+            r#"<extensionElements><flow:request ref="office.inspect"/></extensionElements>"#,
+            "begin.buildings",
+            "site",
+            "exits",
+            "done",
+        ),
+    );
+    files.insert(
+        "processes/site.bpmn".into(),
+        list(
+            "site",
+            "",
+            "start.exits",
+            "visitor",
+            "accessible",
+            "finished",
+        ),
+    );
+    let p = load_sources(files).unwrap().plan;
+    assert_eq!(
+        p.processes["inspect"].steps["visit"].item_identity(),
+        Some("building")
+    );
+    assert_eq!(
+        p.processes["site"].steps["visit"].item_identity(),
+        Some("exit")
+    );
+    let start = p.begin("nested-run", "inspect", &input(), 0).unwrap();
+    let waiting = wake(&p, &start, 0);
+    let mut seen = Index::new();
+    for (key, completion) in &waiting.completed {
+        let [Frame::Item { key: site, .. }, Frame::Call { .. }, Frame::Item { key: exit, .. }, Frame::Call { .. }] =
+            &completion.occurrence.scope[..]
+        else {
+            continue;
+        };
+        assert_eq!(key, &completion.occurrence.key().unwrap());
+        assert!(seen.insert(format!("{site}/{exit}"), key.clone()).is_none());
+    }
+    assert_eq!(seen.len(), 3);
+    assert_ne!(seen["A/1"], seen["B/1"]);
+    assert!(seen.contains_key("B/2"));
+    let checkpoint = json!(waiting);
+    let sites = checkpoint["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["process"] == "site")
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 2);
+    for site in sites {
+        let building = &site["path"][0]["key"];
+        let paths = site["paths"]["start.exits"].as_array().unwrap();
+        assert_eq!(
+            paths.len(),
+            site["values"]["start.exits"].as_array().unwrap().len()
+        );
+        for (i, path) in paths.iter().enumerate() {
+            assert_eq!(
+                path,
+                &json!([
+                    ["", building],
+                    ["exits", site["values"]["start.exits"][i]["exit"]]
+                ])
+            );
+        }
+    }
+    let done = wake(&p, &waiting, 1000);
+    assert_eq!(done.progress.end.as_deref(), Some("done"));
+}
