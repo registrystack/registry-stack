@@ -149,6 +149,51 @@ class FormalReturn(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 journey.check_marker([altered, dict(operation, accessProfile="another")], "licensing_membership")
 
+    def test_a_fresh_receipt_cannot_make_a_different_case_or_skip_a_round(self):
+        work = "24330939-f98a-4177-ae52-3d5eb0e006de"
+        previous = dict(requestId="request", resultId="result", subject={"version": "2"},
+                        submissionDigest="sha256:" + "1" * 64, status=journey.RETURN)
+        filed = dict(subject={"version": "3"}, initiator={"subject":"licensing-clerk"},
+                     firstSubmittedAt="2026-01-01T10:00:00Z")
+        proof = dict(workId=work, requesterReference="original", round=2, returnReview=journey.marker(previous))
+        display = dict(proposedExpiry="2029-01-31")
+        snapshot = dict(display=display, returnReview=proof["returnReview"])
+        request = dict(**filed, requesterReference="original", work=dict(procedure="renewal", step="decide", round=2),
+                       context=dict(mode="submitted", snapshot=snapshot))
+
+        def verify(body, protected):
+            result = dict(subject=filed["subject"], submissionDigest=journey.renewal_sites.submission_digest(body))
+            journey.check_submission(body, protected, result, filed, display, 2, previous, work, "original")
+
+        body = dict(workId=work, request=request)
+        verify(body, proof)
+        for field, value in [("round", 3), ("requesterReference", "next"),
+                             ("workId", "a075e488-ae82-4ed8-b2c9-34c58ee8cc78"), ("returnReview", {"version":1})]:
+            other, altered = copy.deepcopy(body), dict(proof, **{field:value})
+            if field == "round":
+                other["request"]["work"]["round"] = value
+            elif field == "returnReview":
+                other["request"]["context"]["snapshot"]["returnReview"] = value
+            elif field == "workId":
+                other["workId"] = value
+            else:
+                other["request"][field] = value
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                verify(other, altered)
+
+    def test_return_is_not_an_approval_even_for_the_original_filing(self):
+        result = dict(status=journey.RETURN, completedAt="2026-01-01T10:00:00Z", outcome="revise",
+                      publicReason=journey.REASON, resultId="result")
+        output = {k: result[k] for k in ("status", "completedAt", "outcome", "publicReason")}
+        journey.check_projection(output, result)
+        for delta in [dict(receipt="result"), dict(publicReason="internal"), dict(result={}), dict(outcome="renew")]:
+            with self.subTest(field=next(iter(delta))), self.assertRaises(AssertionError):
+                journey.check_projection(dict(output, **delta), result)
+        approval = dict(status="approved", completedAt=result["completedAt"], outcome="renew")
+        journey.check_projection(dict(approval, receipt="fresh"), dict(approval, resultId="fresh"))
+        with self.assertRaises(AssertionError):
+            journey.check_projection(dict(approval, receipt="result"), dict(approval, resultId="fresh"))
+
     def test_public_operator_view_cannot_contain_instructions_or_identity(self):
         rules = {"codes":{"expiry":{"instruction":"Correct the date.","example":"2029-01-31"}}}
         decision = journey.changes(rules, ("expiry",))

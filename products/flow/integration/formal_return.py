@@ -406,3 +406,128 @@ def prepare(args, root, stack, channel, loss):
     host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
     print("Activated protected corrections", plan["planDigest"], flush=True)
     return owners, sms, host, pin, rules, record
+
+
+def submit(owners, record, revision, previous):
+    action = "amend_renewal" if previous else "file_renewal"
+    route = "/v1/actions/" + action
+    target = dict(licenceId=record)
+    conditions = owners.request("breg", route + "/target-conditions", "clerk", method="POST",
+                                body=dict(input=target))[1]["preconditions"]
+    expiry = {2: register.CASES[0][2], 3: "2029-01-31", 4: "2030-01-31"}[revision]
+    fields = dict(target, proposedExpiry=expiry)
+    if previous:
+        fields["category"] = "professional"
+    command = dict(input=fields, preconditions=conditions)
+    key = f"file-revision-{revision}"
+    receipt = owners.request("breg", route, "clerk", method="POST", key=key, body=command)[1]
+    assert receipt == owners.request("breg", route, "clerk", method="POST", key=key,
+                                     body=dict(lookupReceipt=command))[1]
+    filed = receipt["results"]["licence"]
+    assert (filed["recordId"], filed["revision"]) == (record, revision)
+    selected = f"/v1/records/licences/{record}?accessProfile=licensing_read"
+    row = owners.request("breg", selected, "read-worker")[1]["data"]
+    assert row["recordId"] == record
+    binding = identity(row, revision, previous)
+    display = {name: row["domainData"][name] for name in register.FILED}
+    assert display == dict(registrationNumber=register.CASES[0][0], currentExpiry=register.CURRENT,
+                           category=fields.get("category", register.CASES[0][1]), proposedExpiry=expiry)
+    print("BReg confirmed filing revision", revision, "with original applicant and filing time", flush=True)
+    return binding, display
+
+
+def check_submission(body, proof, result, filed, display, number, previous, work, requester):
+    assert body["workId"] == proof["workId"] == work and UUID(work).int
+    assert renewal_sites.submission_digest(body) == result["submissionDigest"]
+    request = body["request"]
+    assert request["subject"] == result["subject"] == filed["subject"]
+    assert request["initiator"] == filed["initiator"]
+    assert datetime.fromisoformat(request["firstSubmittedAt"]) == datetime.fromisoformat(filed["firstSubmittedAt"])
+    assert request["work"] == dict(procedure="renewal", step="decide", round=number)
+    assert proof["round"] == number
+    assert proof["requesterReference"] == request["requesterReference"] == requester
+    assert proof["returnReview"] == marker(previous)
+    snapshot = dict(display=display, returnReview=marker(previous))
+    assert request["context"] == dict(mode="submitted", snapshot=snapshot)
+
+
+def check_projection(output, result):
+    expected = {key: result[key] for key in ("status", "completedAt", "outcome")}
+    if result["status"] == RETURN:
+        expected["publicReason"] = result["publicReason"]
+    else:
+        assert result["status"] == "approved"
+        expected["receipt"] = result["resultId"]
+    assert output == expected
+
+
+def recover_acceptance(loss, ledger, run, stop, start):
+    """Stop after the live owner accepted the successor and before recording its reply."""
+    assert loss.accepted.wait(70)
+    stop()
+    assert not loss.lookups
+    [(phase, attempts, missing)] = ledger.execute(
+        "SELECT phase,attempts,acceptance IS NULL FROM registry_flow.flow_effects "
+        "WHERE run_id=%s AND operation_key=%s", (run, loss.key)).fetchall()
+    assert phase in ("unknown", "reserved") and attempts == 1 and missing
+    print("Casework accepted the correction. Flow stopped without its acknowledgement.", flush=True)
+    start()
+
+
+def claim(owners, host, ledger, admission, queue, person, pin, filed, display, lost):
+    def pending():
+        status = host.status(admission)
+        assert status["state"] not in ("failed", "cancelled", "completed")
+        if status["state"] == "blocked":
+            assert lost and status["reason"] == "unknown", status["reason"]
+            return False
+        return owners.request("casework", "/v1/review-tasks?queue=" + queue, person)[1]["items"]
+
+    [task] = wait_for(pending, 75)
+    assert task["subject"] == filed["subject"]
+    # The same human is deliberately rostered, but has no right to decide
+    # their own submission. Only an independent officer can claim this task.
+    path = "/v1/review-tasks/" + task["taskId"] + "/claim"
+    refusal = owners.request("casework", path, "licensing-clerk", method="POST",
+                             key="self-" + task["taskId"], revision=task["revision"], expected=(403,))[1]
+    assert refusal["code"] == "review.initiator-excluded"
+    held = rich_reviews.Held(owners, person, task, pin)
+    assert held.snapshot == display
+    delivery.reject_leaks(held.context, "returnReview", "requesterReference", "replacesRevision", delivery.PRIVATE)
+
+    def accepted():
+        return ledger.execute(
+            "SELECT acceptance #> '{binding,receipt,accepted}' FROM registry_flow.flow_effects "
+            "WHERE run_id=%s AND kind='review' AND phase='accepted'", (admission["run"],)).fetchall()
+
+    [(receipt,)] = wait_for(accepted, 75)
+    assert receipt == held.accepted
+    if lost:
+        lost.verified(held.accepted, lost.lookups)
+        print("Recovered one acceptance by its original key and digest, with no second submission.", flush=True)
+    print("Independent reviewer claimed", queue, "task. Self-review excluded.", flush=True)
+    return held
+
+
+def decide(held, rules, number, returns):
+    if number <= returns:
+        decision = changes(rules, ("expiry", "category") if number == 1 else ("expiry",))
+        if number == 1:
+            altered = deepcopy(decision)
+            altered["result"]["corrections"][0]["instruction"] += " Extra wording."
+            held.settle(altered, refusal="altered-instruction")
+        result = held.settle(decision)
+        check_release(decision, result)
+    else:
+        if number > rules["limit"]["maximumReturns"]:
+            task = held.call("")
+            refusal = held.call("/decisions", method="POST", key="exhausted-" + task["taskId"],
+                                revision=task["revision"], body=dict(decision=changes(rules, ("expiry",))),
+                                expected=(409,))
+            assert refusal["code"] == "review.submission-conflict"
+            held.producer("/result", expected=(202,))
+            print("Escalation queue refused a third return, leaving the decision pending.", flush=True)
+        decision = dict(type="approve", outcome="renew")
+        result = held.settle(decision)
+        assert result["status"] == "approved"
+    return decision, result
