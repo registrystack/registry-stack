@@ -556,7 +556,7 @@ class KeycloakRecipe(unittest.TestCase):
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
             ("coordinator", "coordinator-producer", "from-access-profiles"),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
-            ("evidence", "evidence-client", None),
+            ("evidence", "evidence-client", "unrestricted"),
             ("render", "portal", ["portal"]),
         )
         for product, client, clients in cases:
@@ -567,8 +567,7 @@ class KeycloakRecipe(unittest.TestCase):
                     "jwksSource": {"type": "discovery"},
                 }
                 entry = {**original, "scopeClaim": "scp", "accessTokenType": "at+jwt"}
-                if clients is not None:
-                    entry["allowedClients"] = clients
+                entry["allowedClients"] = clients
                 oidc = {"issuers": {"main": entry}}
                 if product == "adapter":
                     runtime = {"oidc": oidc}
@@ -599,7 +598,7 @@ class KeycloakRecipe(unittest.TestCase):
                 )
                 entry.clear()
                 entry.update(original, accessTokenType="JWT", scopeClaim="scope",
-                             allowedClients=clients or [client], clientActorKinds={client: "service"})
+                             allowedClients=[client] if clients == "unrestricted" else clients, clientActorKinds={client: "service"})
                 if product == "documents":
                     entry["clientActorKinds"]["case-portal"] = "service"
                 entry["issuer"] = "https://keycloak.example.test"
@@ -1389,7 +1388,7 @@ class ThunderIdRecipe(unittest.TestCase):
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
             ("coordinator", "coordinator-producer", "from-access-profiles"),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
-            ("evidence", "evidence-client", None),
+            ("evidence", "evidence-client", "unrestricted"),
             ("render", "portal", ["portal"]),
         )
         edit = """edit() {
@@ -1406,8 +1405,7 @@ class ThunderIdRecipe(unittest.TestCase):
                     "jwksSource": {"type": "discovery"},
                 }
                 entry = {**original, "scopeClaim": "scp", "accessTokenType": "JWT"}
-                if clients is not None:
-                    entry["allowedClients"] = clients
+                entry["allowedClients"] = clients
                 oidc = {"issuers": {"main": entry}}
                 if product == "adapter":
                     runtime = {"oidc": oidc}
@@ -1432,7 +1430,7 @@ class ThunderIdRecipe(unittest.TestCase):
                 )
                 entry.clear()
                 entry.update(original, accessTokenType="at+jwt", scopeClaim="scope",
-                             allowedClients=clients or [client])
+                             allowedClients=[client] if clients == "unrestricted" else clients)
                 entry["issuer"] = "http://127.0.0.1:41234"
                 loaded = yaml.safe_load(runtime_file.read_text(encoding="utf-8"))
                 self.assertEqual(loaded, runtime)

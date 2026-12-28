@@ -4288,7 +4288,7 @@ impl<'a> ProductRunner<'a> {
                     // The Adapter policy requires a nonempty list. The authored
                     // endpoints above must still be numeric loopback addresses.
                     "allowedPrivateCidrs": ["10.0.0.1/32"],
-                    "listener": {"bind": bind},
+                    "listener": {"bind": bind, "tlsTermination": "loopback-plaintext"},
                     "database": config["database"],
                     "secretProviders": config["secretProviders"],
                     "oidc": issuer_set(oidc),
@@ -4422,7 +4422,7 @@ impl<'a> ProductRunner<'a> {
                 });
                 config["audit"]["destination"] = json!("file");
                 config["audit"]["retentionDays"] = json!(90);
-                config["listener"] = json!({"bind": bind});
+                config["listener"] = json!({"bind": bind, "tlsTermination": "loopback-plaintext"});
                 if name == entry.resource_name() && authority.requires_postgis {
                     config["listener"]["publicOrigin"] = json!(format!("http://{bind}"));
                 }
@@ -13066,7 +13066,8 @@ exit 1
                     assert!(config.get("mandateChecks").is_none());
                 }
                 Product::Adapter => {
-                    assert_eq!(config["allowedPrivateCidrs"], json!(["10.0.0.1/32"]))
+                    assert_eq!(config["allowedPrivateCidrs"], json!(["10.0.0.1/32"]));
+                    assert_eq!(listener["tlsTermination"], "loopback-plaintext");
                 }
                 Product::Discovery => assert_eq!(listener["requestTimeoutMilliseconds"], 10_000),
                 _ => {}

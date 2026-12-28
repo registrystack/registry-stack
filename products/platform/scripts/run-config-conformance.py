@@ -2310,7 +2310,7 @@ def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> lis
             duplicate_member = f'{member}, "maximumConnections": "{OPERATOR_WARNING_CANARY}"'
             runtime.write_text(operator_text.replace(member, duplicate_member), encoding="utf-8")
             duplicate = breg_duplicate_key(
-                runtime, "BRegRuntimeConfig", "/database/pool/maximumConnections", (22, 7), (22, 32),
+                runtime, "BRegRuntimeConfig", "/database/pool/maximumConnections", (23, 7), (23, 32),
             )
             problems += check_breg_warning_answer(
                 command, work, env, "operator duplicate refusal", [*warnings, duplicate], refusal=True,

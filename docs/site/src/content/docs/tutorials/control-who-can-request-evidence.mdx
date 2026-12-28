@@ -126,8 +126,8 @@ Production refuses this setting.
 
 ## Add a person for each profile
 
-Three files connect a local test identity to its grants.
-`dev.yaml` defines each test caller, `service.yaml` maps its role to an access profile, and `dev-authority.yaml` lists the grants for that profile.
+Four files connect a local test identity to its grants.
+`dev.yaml` defines each test caller, `local-target.yaml` admits its client, `service.yaml` maps its role to an access profile, and `dev-authority.yaml` lists the grants for that profile.
 The local development issuer mints short-lived tokens carrying the caller's requester tag.
 
 Add the two application roles at the end of `service.yaml` under `roles`.
@@ -167,6 +167,16 @@ Add one test identity per application to `dev.yaml`.
  journeyFile: dev-journeys.yaml
 ```
 
+Admit both clients in `local-target.yaml`.
+Evidence refuses a token from a client that `allowedClients` does not list.
+
+```diff lang="yaml" title="local-target.yaml" test-edit
+         allowedClients:
+         - example-caller
++        - age-checker
++        - region-router
+```
+
 ## Restart Evidence
 
 Stop the current run to load the changed access rules.
@@ -192,6 +202,7 @@ Run <run-id> ready
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs, people and grants;
     crates/registry-rstack-dev/src/issuer.rs, evidence_tags;
     crates/registry-rstack-dev/src/lib.rs, emit and token_from_report;
+    products/evidence/examples/standalone/local-target.yaml, allowedClients;
     products/evidence/examples/standalone/dev-authority.yaml, requesterTags. */}
 
 ## Compare the two applications

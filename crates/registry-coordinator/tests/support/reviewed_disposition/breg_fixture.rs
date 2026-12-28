@@ -536,7 +536,7 @@ impl DispositionBreg {
         json!({
             "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
             "kind": "BRegRuntimeConfig",
-            "listener": {"bind": bind},
+            "listener": {"bind": bind, "tlsTermination": "loopback-plaintext"},
             "identity": {
                 "environment": "test",
                 "instanceId": "reviewed-disposition-breg",

@@ -1575,7 +1575,7 @@ class Journey:
                 "kind": "BRegRuntimeConfig",
                 "identity": {"environment": "local", "instanceId": f"coordinator-{label}", "databaseId": f"coordinator-{label}"},
                 "package": {"root": str(package_dir)},
-                "listener": {"bind": bind},
+                "listener": {"bind": bind, "tlsTermination": "loopback-plaintext"},
                 "secretProviders": {"file": {"root": str(secrets_dir)}},
                 "database": {
                     "runtimeUrlRef": f"secret:file/{label}-runtime-url",

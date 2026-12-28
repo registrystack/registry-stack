@@ -1343,8 +1343,9 @@ PY
 }
 
 # Point the starter's issuer entry at Keycloak and apply its token type,
-# scope claim and declared caller kind. Keep the starter's client rule where
-# it has one. Evidence's local starter needs an explicit client list.
+# scope claim and declared caller kind. Keep the starter's client list or
+# package rule. Evidence's local starter writes unrestricted, which gives way
+# to an explicit client list.
 write_keycloak_recipe() {
 	local issuer=$1 entry recipe
 	entry=$(perl -0777 -ne '
@@ -1360,6 +1361,7 @@ write_keycloak_recipe() {
 		s/^\Q$indent\Eissuer:[^\n]*/${indent}issuer: $issuer/m;
 		s/^\Q$indent\E(?:accessTokenType|scopeClaim):[^\n]*\n//mg;
 		s/\n$/\n${indent}accessTokenType: JWT\n${indent}scopeClaim: scope\n/;
+		s/^\Q$indent\EallowedClients: unrestricted\n//m;
 		$_ .= "${indent}allowedClients: [$client]\n" unless /^\Q$indent\EallowedClients:/m;
 		$_ .= "${indent}clientActorKinds:\n$indent  $client: service\n";
 		$_ .= "$indent  case-portal: service\n" if $product eq "documents";' -- "$CLIENT" "$KC_ISSUER" "$CELL") ||
@@ -1387,6 +1389,7 @@ write_thunderid_recipe() {
 		s/^\Q$indent\Eissuer:[^\n]*/${indent}issuer: $issuer/m;
 		s/^\Q$indent\E(?:accessTokenType|scopeClaim):[^\n]*\n//mg;
 		s/\n$/\n${indent}accessTokenType: at+jwt\n${indent}scopeClaim: scope\n/;
+		s/^\Q$indent\EallowedClients: unrestricted\n//m;
 		$_ .= "${indent}allowedClients: [$client]\n" unless /^\Q$indent\EallowedClients:/m;' -- "$CLIENT" "$TID_ISSUER" "$CELL") ||
 		journey_harness_failure "cannot write the stock ThunderID recipe for $CELL"
 	edit "$RUNTIME_FILE" "$entry" "$recipe" issuer-url,token-type,scope-claim,allowed-clients

@@ -806,7 +806,7 @@ fn runtime_for_facts(
             }
             return Ok(json!({
                 "apiVersion": version, "kind": kind, "id": "dev-facts", "endpoints": endpoints,
-                "allowedPrivateCidrs": ["10.0.0.1/32"], "listener": {"bind": "127.0.0.1:1"},
+                "allowedPrivateCidrs": ["10.0.0.1/32"], "listener": listener,
                 "database": database, "secretProviders": secret_providers, "oidc": issuer_set(oidc),
                 "audit": audit, "idempotency": {"responseRetentionSeconds": 3600},
                 "cursorKeyRef": "secret:file/cursor-key",

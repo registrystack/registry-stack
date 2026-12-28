@@ -250,6 +250,9 @@ The startup report shows the verified answer and the command to repeat the reque
 For other values, such as [a residence region](../../tutorials/control-who-can-request-evidence/#check-the-allowed-regions),
 run `rstack evidence ask` after startup.
 
+If `local-target.yaml` lists `allowedClients`, add the `client` of each person who calls Evidence.
+Evidence refuses a token from a client that is not in the list.
+
 To use BReg as the Evidence source in the same run, declare both projects in `service.yaml` and add [the Evidence source binding](../breg-evidence/#add-evidence-after-local-registry-use) on an `oauth2-private-key-jwt` connection.
 
 Like the other products, Evidence gets the run's Session call context verifier automatically, replacing any authored `authentication.callContext` in the generated target.

@@ -524,6 +524,10 @@ formats:
     securityMembers:
       - pointer: /listener/bind
         whenOmitted: refused
+      - pointer: /listener/tlsTermination
+        whenOmitted: refused
+      - pointer: /listener/networkExposure
+        whenOmitted: closed
       - pointer: /metricsListener/bind
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
@@ -3440,6 +3444,8 @@ formats:
     securityMembers:
       - pointer: /authentication
         whenOmitted: refused
+      - pointer: /authentication/oidc/issuers/*/allowedClients
+        whenOmitted: refused
       - pointer: /connections
         whenOmitted: refused
       - pointer: /signer
@@ -3450,7 +3456,7 @@ formats:
         whenOmitted: refused
     # Connections grant named HTTP bindings; an empty map grants none and is
     # valid for extract-only projects. Omission is still refused above.
-    restrictingMembers: [/authentication, /signer, /subjectBinding, /audit]
+    restrictingMembers: [/authentication, '/authentication/oidc/issuers/*/allowedClients', /signer, /subjectBinding, /audit]
   - id: evidence/target-authority
     product: evidence
     title: Evidence target authority
@@ -3784,6 +3790,10 @@ formats:
     securityMembers:
       - pointer: /listener/bind
         whenOmitted: refused
+      - pointer: /listener/tlsTermination
+        whenOmitted: refused
+      - pointer: /listener/networkExposure
+        whenOmitted: closed
       - pointer: /metricsListener/bind
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
@@ -3838,6 +3848,10 @@ formats:
     securityMembers:
       - pointer: /listener/bind
         whenOmitted: refused
+      - pointer: /listener/tlsTermination
+        whenOmitted: refused
+      - pointer: /listener/networkExposure
+        whenOmitted: closed
       - pointer: /metricsListener/bind
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
@@ -5420,6 +5434,10 @@ formats:
     securityMembers:
       - pointer: /listener/bind
         whenOmitted: refused
+      - pointer: /listener/tlsTermination
+        whenOmitted: refused
+      - pointer: /listener/networkExposure
+        whenOmitted: closed
       - pointer: /metricsListener
         whenOmitted: closed
       - pointer: /metricsListener/bind

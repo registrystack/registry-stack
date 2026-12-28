@@ -65,6 +65,7 @@ kind: EvidenceOid4vpRuntimeConfig
 publicBaseUrl: https://verifier.example.org
 listener:
   bind: 127.0.0.1:8095
+  tlsTermination: loopback-plaintext
 secretProviders:
   file:
     root: /run/secrets/evidence-oid4vp
@@ -108,9 +109,18 @@ policies:
           - path: [family_name]
 ```
 
+`listener.tlsTermination` states where TLS ends:
+
+- Use `loopback-plaintext` when the proxy runs on the same host and `bind` is a loopback address.
+- Use `operator-controlled-upstream` for a private address behind your TLS proxy.
+- To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `listener.networkExposure: container-private`.
+
+`check` and startup refuse any other address with `evidence.oid4vp.public-bind`.
+
 Startup refuses unknown or unused `clientIdentifiers`, duplicate IDs, colliding `client_id` values, and empty `claims: []` lists (omit `claims` for possession-only checks).
 
 {/* Evidence: products/evidence/examples/oid4vp-runtime/runtime.yaml;
+    crates/registry-evidence-oid4vp/src/config.rs, evidence.oid4vp.public-bind;
     crates/registry-evidence-oid4vp/tests/startup.rs. */}
 
 ## Pair it with an Evidence definition

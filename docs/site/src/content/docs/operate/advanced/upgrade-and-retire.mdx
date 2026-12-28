@@ -16,6 +16,8 @@ check which versions can read its sealed package before you schedule downtime.
 Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
 A release that needs a fresh database cannot carry your pending work across the switch.
 For v0.63.0, [build your BReg package again](#upgrade-breg-to-v0630), also if your project did not change.
+If you use Evidence, also [state the clients in each target](#upgrade-evidence-targets-to-v0630).
+The runtime files of the [wallet services](#upgrade-the-wallet-services-to-v0630) and the [Adapter](#upgrade-the-adapter-to-v0630) also need one more line.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
 If you run Coordinator, finish its open cases first. They do not survive the upgrade [to a new database](#protect-open-coordinator-cases-before-upgrading), [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
@@ -322,17 +324,32 @@ A Registry Flow project cannot resume a Coordinator case.
 BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again with the new `bregctl`, plan and apply, and only then start the new `breg`.
 
 1. Start from v0.62.0. If an activation is still in maintenance, finish it with the v0.62.0 tools.
-2. With the v0.63.0 tools, [build a successor](../../breg-changes/#test-and-package-the-successor) from the same project. Name the active package as `--baseline-package`.
+2. Copy the runtime file and add `listener.tlsTermination` to the copy. The v0.63.0 tools and `breg` require the key, and v0.62.0 refuses it:
+
+   ```yaml
+   listener:
+     bind: 127.0.0.1:8080
+     tlsTermination: loopback-plaintext
+   ```
+
+   Use `loopback-plaintext` for a loopback `bind`, or `operator-controlled-upstream` for a private address behind your TLS proxy.
+   To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `networkExposure: container-private`.
+   Confirm with the new `bregctl check PROJECT --runtime-config FILE`. It reports `breg.runtime.public-bind` for an address that does not fit.
+   Use the copy in every step below. Keep the old file with v0.62.0.
+3. With the v0.63.0 tools, [build a successor](../../breg-changes/#test-and-package-the-successor) from the same project. Name the active package as `--baseline-package`.
    Build a package that already waits again too. `plan` and `apply` refuse one that v0.62.0 built with `apply.package.build-mismatch`, and change nothing.
    `plan` says that a person decides, for every project, because v0.63.0 writes other files and adds a table. `apply --unattended` refuses. Read the reasons and run `apply` without that option.
    While v0.62.0 still serves, let the open events end that `plan` counts under `openHookAnswers`. BReg refuses their answers after the activation.
-3. Stop `breg` and [activate the successor](../../breg-changes/#activate-the-successor). Your Records and open Proposals stay.
-4. Point the runtime file at the new package, and start `breg` v0.63.0.
+4. Stop `breg` and [activate the successor](../../breg-changes/#activate-the-successor). Your Records and open Proposals stay.
+5. Point the new runtime file at the new package, and start `breg` v0.63.0.
 
 {/* Evidence: crates/registry-breg/src/package.rs rederive, REBUILD_SUCCESSOR_PATH;
     crates/registry-bregctl/tests/provision_postgres.rs
     an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades,
-    a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table. */}
+    a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table;
+    crates/registry-breg/tests/runtime_config.rs
+    a_listener_without_tls_termination_is_refused_at_the_listener,
+    a_listener_address_its_placement_does_not_allow_is_refused. */}
 
 ## Upgrade Casework to v0.63.0
 
@@ -360,6 +377,81 @@ The same check applies when you go back to an older package that lacks a newer p
 {/* Evidence: crates/registry-documents/src/activation.rs, undeclared_policies;
     crates/registry-documents/tests/postgres_operator.rs,
     a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again. */}
+
+## Upgrade Evidence targets to v0.63.0
+
+`evidencectl` v0.63.0 refuses an Evidence target when an entry of `authentication.oidc.issuers` has no `allowedClients`.
+Before, such an entry admitted every client of the issuer.
+A package that you already built keeps working. v0.62.0 also reads the member, so you can add it before you upgrade.
+
+1. In each target file, list the clients that each issuer entry admits:
+
+   ```yaml
+   authentication:
+     oidc:
+       issuers:
+         primary:
+           issuer: https://issuer.example.org
+           allowedClients: [records-reader]
+   ```
+
+   Include every client that the authority file names under `requesterClients`.
+   To keep admitting every client, write `allowedClients: unrestricted`. The package stays the same, and `check` reports the setting.
+2. Run the v0.63.0 `evidencectl check PROJECT --target FILE` for each target.
+   If it reports `config.missing-key`, add `allowedClients` to the entry it names.
+
+{/* Evidence: crates/registry-evidence-authoring/src/target_binding.rs, TargetCallerIssuer;
+    crates/registry-evidence-authoring/tests/authoring_schema.rs, a_target_issuer_states_its_allowed_clients;
+    crates/registry-evidencectl/tests/identity_facts.rs, target_check_refuses_an_issuer_without_allowed_clients. */}
+
+## Upgrade the wallet services to v0.63.0
+
+`evidence-oid4vci` and `evidence-oid4vp` v0.63.0 require `listener.tlsTermination`, and v0.62.0 refuses it.
+Change each binary and its runtime file together. Keep the old file, and restore it with the old binary if you roll back.
+
+1. Add `tlsTermination` to the `listener` of each runtime file:
+
+   ```yaml
+   listener:
+     bind: 127.0.0.1:8090
+     tlsTermination: loopback-plaintext
+   ```
+
+   Use `loopback-plaintext` for a loopback `bind`, or `operator-controlled-upstream` for a private address behind your TLS proxy.
+   To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `networkExposure: container-private`.
+   Move a public address to one of these layouts.
+2. Before you start each service, run the v0.63.0 `evidence-oid4vci check --runtime-config FILE` or `evidence-oid4vp check --runtime-config FILE`.
+   If it reports `public-bind`, correct `bind`, `tlsTermination` or `networkExposure` and check again.
+
+{/* Evidence: crates/registry-evidence-oid4vci/src/config.rs, evidence.oid4vci.public-bind;
+    crates/registry-evidence-oid4vp/src/config.rs, evidence.oid4vp.public-bind;
+    crates/registry-evidence-oid4vp/tests/startup.rs,
+    serve_revalidates_the_listener_address_before_any_socket_is_bound. */}
+
+## Upgrade the Adapter to v0.63.0
+
+The Adapter v0.63.0 requires `listener.tlsTermination` in its runtime file, and v0.62.0 refuses it.
+Change the binaries and the file together. Keep the old file, and restore it with the old binaries if you roll back.
+The job runtime file does not change.
+
+1. Add `tlsTermination` to `listener`:
+
+   ```yaml
+   listener:
+     bind: 127.0.0.1:8080
+     tlsTermination: loopback-plaintext
+   ```
+
+   Use `loopback-plaintext` for a loopback `bind`, or `operator-controlled-upstream` for a private address behind your TLS proxy.
+   To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `networkExposure: container-private`.
+   Move a public address to one of these layouts.
+2. Before you start `adapter`, run the v0.63.0 `adapterctl check PROJECT --runtime-config FILE`.
+   If it reports `adapter.runtime.public-bind`, correct `bind`, `tlsTermination` or `networkExposure` and check again.
+   For a payment service without a project, `adapter serve` makes the same check when it starts.
+
+{/* Evidence: crates/registry-adapter-core/src/runtime.rs, check_listener;
+    crates/registry-adapterctl/tests/check.rs, a_listener_address_its_placement_does_not_allow_is_refused;
+    crates/registry-adapter/tests/listener_placement.rs, both_hosts_refuse_an_address_the_placement_does_not_allow. */}
 
 ## Upgrade from v0.60.x to v0.61.0
 
