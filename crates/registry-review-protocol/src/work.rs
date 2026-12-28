@@ -7,8 +7,8 @@ pub const REVIEW_WORK_HEADER: &str = "registry-review-work";
 pub const REVIEW_WORK_CONTRACT: &str = "registry.review.work.v1";
 pub const REVIEW_WORK_SUBMISSION_PATH: &str = "/v1/review-submissions/work";
 
-/// Supply a fresh opaque ID for each independent piece of work, retaining
-/// the real subject and the original procedure, step and first round.
+/// Supply a fresh opaque ID for each independent piece of work. Only an
+/// explicitly supported formal return permits another round of the same ID.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,15 +33,21 @@ impl ReviewWorkSubmission {
         if self.request.policy.digest.is_none() {
             return Err(ProtocolError::PolicySelection);
         }
-        if self
-            .request
-            .work
-            .as_ref()
-            .is_none_or(|work| work.round != 1)
+        if self.request.work.as_ref().is_none()
             || self.request.changed_inputs.is_some()
             || self.request.compared_submission_digest.is_some()
         {
             return Err(ProtocolError::Work);
+        }
+        // Do not interpret any existing first-round display as protected
+        // correlation. The pinned policy opts that round into the contract.
+        if self
+            .request
+            .work
+            .as_ref()
+            .is_some_and(|work| work.round > 1)
+        {
+            ReviewReturnSnapshot::read(&self.request)?;
         }
         if self.expires_after_seconds == Some(0) {
             return Err(ProtocolError::Deadline);

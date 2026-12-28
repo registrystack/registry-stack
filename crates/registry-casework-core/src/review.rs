@@ -1,5 +1,7 @@
 mod answer_roles;
 pub use answer_roles::*;
+mod formal_return;
+pub use formal_return::*;
 mod office;
 pub use office::*;
 mod required_answers;
@@ -1656,6 +1658,56 @@ impl ReviewPolicyClosure {
             )
             .into());
         }
+        Self::validate_public_reason(outcome_policy, public_reason)?;
+        if outcome_policy.settlement == ReviewOutcomeSettlement::ChangesRequested {
+            if let Some(policy) = self.formal_return() {
+                let value = result.ok_or_else(|| {
+                    ReviewValidationError::new(RESULT_PATH, ReviewValidationReason::ResultRequired)
+                })?;
+                policy.read_corrections(value)?;
+                return Ok(());
+            }
+        }
+        if result.is_some()
+            && outcome_policy.settlement == ReviewOutcomeSettlement::Approved
+            && (!outcome_policy.result_required || !self.format.supports_forms())
+        {
+            return Err(ReviewValidationError::new(
+                RESULT_PATH,
+                ReviewValidationReason::ResultNotDeclared,
+            )
+            .into());
+        }
+        match (result, self.result_schema.as_ref()) {
+            (Some(result), Some(schema)) => {
+                validate_result(schema, result)?;
+                if let Some(constraints) = constraints {
+                    validate_result_narrowing(constraints, result)?;
+                }
+            }
+            (Some(_), None) => {
+                return Err(ReviewValidationError::new(
+                    RESULT_PATH,
+                    ReviewValidationReason::ResultNotDeclared,
+                )
+                .into());
+            }
+            (None, Some(_)) if outcome_policy.result_required => {
+                return Err(ReviewValidationError::new(
+                    RESULT_PATH,
+                    ReviewValidationReason::ResultRequired,
+                )
+                .into());
+            }
+            (None, _) => {}
+        }
+        Ok(())
+    }
+
+    fn validate_public_reason(
+        outcome_policy: &ReviewOutcomePolicy,
+        public_reason: Option<&str>,
+    ) -> Result<(), ReviewDecisionValidationError> {
         if public_reason.is_some_and(|text| text.len() > MAXIMUM_PUBLIC_REASON_BYTES) {
             return Err(ReviewValidationError::new(
                 PUBLIC_REASON_PATH,
@@ -1697,39 +1749,6 @@ impl ReviewPolicyClosure {
                 .into());
             }
             _ => {}
-        }
-        if result.is_some()
-            && outcome_policy.settlement == ReviewOutcomeSettlement::Approved
-            && (!outcome_policy.result_required || !self.format.supports_forms())
-        {
-            return Err(ReviewValidationError::new(
-                RESULT_PATH,
-                ReviewValidationReason::ResultNotDeclared,
-            )
-            .into());
-        }
-        match (result, self.result_schema.as_ref()) {
-            (Some(result), Some(schema)) => {
-                validate_result(schema, result)?;
-                if let Some(constraints) = constraints {
-                    validate_result_narrowing(constraints, result)?;
-                }
-            }
-            (Some(_), None) => {
-                return Err(ReviewValidationError::new(
-                    RESULT_PATH,
-                    ReviewValidationReason::ResultNotDeclared,
-                )
-                .into());
-            }
-            (None, Some(_)) if outcome_policy.result_required => {
-                return Err(ReviewValidationError::new(
-                    RESULT_PATH,
-                    ReviewValidationReason::ResultRequired,
-                )
-                .into());
-            }
-            (None, _) => {}
         }
         Ok(())
     }
@@ -4182,11 +4201,64 @@ mod tests {
     }
 
     #[test]
+    fn formal_return_file_codes_and_public_reason_are_explicit_policy_choices() {
+        let mut policy = approval_policy(vec![stage("review", 1)]);
+        policy.display_schema["properties"]["report"] = file_property();
+        policy.display_schema["x-registry-office"] = json!({
+            "procedure":"filing","step":"review",
+            "formalReturn":{"recipient":"initiator","replacementField":"replacesRevision","codes":{
+                "report":{"input":"report","kind":"file","instruction":"Provide a legible report."}
+            }}
+        });
+        policy.outcomes.last_mut().unwrap().public_reason = ReviewPublicReasonRule::Required;
+        let closure = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let body = json!({"version":1,"corrections":[{"code":"report","instruction":"Provide a legible report."}]});
+        let read = |reason| {
+            closure
+                .validate_return(Some("changes-requested"), reason, Some(&body))
+                .is_ok()
+        };
+        assert!(!read(None));
+        assert!(read(Some("Please replace the report.")));
+        assert!(closure
+            .validate_return(Some("approved"), None, Some(&body))
+            .is_err());
+        let mut wrong = policy.clone();
+        wrong.purpose = ReviewPurpose::Answer;
+        assert!(wrong.check().is_err());
+        for (name, value) in [
+            (
+                "limit",
+                json!({"maximumReturns":0,"escalationQueue":"staff"}),
+            ),
+            (
+                "limit",
+                json!({"maximumReturns":65,"escalationQueue":"staff"}),
+            ),
+            ("limit", json!({"maximumReturns":1})),
+            ("replacementField", json!("report")),
+            ("replacementField", Value::Null),
+        ] {
+            let mut wrong = policy.clone();
+            wrong.display_schema["x-registry-office"]["formalReturn"][name] = value;
+            assert!(wrong.check().is_err(), "{name}");
+        }
+        let mut wrong = policy.clone();
+        wrong.display_schema["x-registry-office"]["formalReturn"]["codes"]["report"]["kind"] =
+            json!("field");
+        assert!(wrong.check().is_err());
+        policy.display_schema["x-registry-office"]["corrections"] = json!(true);
+        assert!(policy.check().is_err());
+    }
+
+    #[test]
     fn formal_return_is_a_closed_public_list_only_on_the_selected_outcome() {
         let mut policy = approval_policy(vec![stage("review", 1)]);
         policy.display_schema["x-registry-office"] = json!({
             "procedure":"filing","step":"review",
-            "formalReturn":{"recipient":"initiator","codes":{
+            "formalReturn":{"recipient":"initiator","replacementField":"replacesRevision","codes":{
                 "summary":{"input":"summary","kind":"field","instruction":"Correct the summary.","example":"A short summary."}
             }}
         });

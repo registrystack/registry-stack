@@ -791,11 +791,17 @@ impl CaseworkProject {
                 producer
             })
             .collect();
+        let office = policy.office_controls();
+        let limit = office
+            .as_ref()
+            .and_then(|c| c.formal_return.as_ref())
+            .and_then(|f| f.limit.as_ref());
         let used_queues: BTreeSet<&str> = policy
             .stages
             .iter()
             .map(|stage| stage.queue.as_str())
             .chain(policy.routing.iter().map(|rule| rule.queue.as_str()))
+            .chain(limit.map(|limit| limit.escalation_queue.as_str()))
             .chain(clocks.iter().flat_map(|clock| {
                 match clock {
                     ClockPolicy::Subject { .. } => Vec::new(),
@@ -827,9 +833,9 @@ impl CaseworkProject {
                     .map(|producer| producer.profile.as_str()),
             )
             .collect();
-        if policy
-            .office_controls()
-            .is_some_and(|c| !c.questions.is_empty())
+        if office
+            .as_ref()
+            .is_some_and(|c| !c.questions.is_empty() || c.formal_return.is_some())
         {
             used_profiles.extend(
                 trusted_producers

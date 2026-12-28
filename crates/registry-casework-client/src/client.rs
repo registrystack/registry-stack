@@ -809,6 +809,35 @@ impl CaseworkClient {
         .await
     }
 
+    /// Verify formal return, lookup and withdrawal support. Pin the approved
+    /// policy independently before creating or consuming a round.
+    pub async fn formal_return_policy(
+        &self,
+        auth: CaseworkAuth<'_>,
+        policy_id: &str,
+    ) -> Result<CaseworkComplete<ReviewPolicyClosure>, CaseworkClientError> {
+        let policy = self
+            .read_review_policy(
+                auth,
+                policy_id,
+                &[
+                    (crate::REVIEW_RETURN_HEADER, crate::REVIEW_RETURN_CONTRACT),
+                    (crate::REVIEW_CLOSE_HEADER, crate::REVIEW_CLOSE_CONTRACT),
+                    (crate::REVIEW_WORK_HEADER, crate::REVIEW_WORK_CONTRACT),
+                    (REVIEW_EXPIRY_HEADER, REVIEW_EXPIRY_CONTRACT),
+                ],
+            )
+            .await?;
+        if policy.value.formal_return().is_none() {
+            return Err(protocol(
+                StatusCode::OK,
+                CaseworkProtocolFailure::Body,
+                Some(policy.trace_id),
+            ));
+        }
+        Ok(policy)
+    }
+
     /// Require the owner to verify group membership and earlier answer
     /// evidence on this policy. The caller must also check its reviewed pin.
     pub async fn group_review_policy(
