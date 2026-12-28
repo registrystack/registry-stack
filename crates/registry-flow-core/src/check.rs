@@ -242,9 +242,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                         || op.settings.len() != 1 + usize::from(adapter || generic)
                         || !op.settings.contains_key("version")
                         || generic
-                            && (op.fixed_read().is_some()
-                                || !local(&op.settings["request"])
-                                || op.outputs.values().any(|f| f.basis != Basis::Proposed))
+                            && (op.fixed_read().is_some() || !local(&op.settings["request"]))
                         || adapter
                             && (read
                                 || r.method != Method::Lookup
@@ -266,16 +264,16 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 http.validate_settings(&op.settings)?;
                 http.validate(&op.inputs, &op.outputs)?;
             }
+            if generic && op.outputs.values().any(|f| f.basis != Basis::Proposed) {
+                return Err(problem(
+                    "external.authority",
+                    name,
+                    "A generic HTTP result carries no owner authority.",
+                    "Declare all HTTP results as proposed.",
+                ));
+            }
             if let Some(http) = op.direct_http() {
                 http.validate(&op.inputs, &op.outputs, r)?;
-                if generic && op.outputs.values().any(|f| f.basis != Basis::Proposed) {
-                    return Err(problem(
-                        "external.authority",
-                        name,
-                        "A generic HTTP result carries no owner authority.",
-                        "Declare all HTTP results as proposed.",
-                    ));
-                }
             }
             if provider.capability_version.is_some()
                 && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
