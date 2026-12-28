@@ -44,6 +44,57 @@ class Booking(unittest.TestCase):
         self.assertEqual(op["directHttp"]["body"]["json"]["/requestKey"], {"from": "operationKey"})
         self.assertEqual(op["recovery"]["settlement"], "by-key")
 
+    def test_loss_then_miss_and_conflict_still_recovers_exactly_one_visit(self):
+        office = booking.Partner(self.path)
+        office.drop.add("case")
+        office.miss.add("case")
+        request = dict(requestKey=ONE, application="case")
+        path = "/visits/by-request/" + ONE
+        self.assertIsNone(office.exchange("POST", "/visits", request, DIGEST))
+        self.assertEqual(office.exchange("GET", path, None), (404, {"requestKey": ONE}))
+        self.assertEqual(office.exchange("POST", "/visits", request, DIGEST),
+                         (409, dict(requestKey=ONE, code="slot_taken")))
+        original = dict(requestKey=ONE, id="visit-1")
+        self.assertEqual(office.exchange("GET", path, None), (200, original))
+        self.assertEqual(office.record(ONE), (DIGEST, "case", "visit-1"))
+        self.assertEqual(office.events[ONE], [("send", DIGEST, None), ("lookup", DIGEST, 404),
+                                              ("send", DIGEST, 409), ("lookup", DIGEST, 200)])
+        self.assertEqual(booking.Partner(self.path).exchange("GET", path, None), (200, original))
+
+    def test_stop_fences_the_original_key_or_recovers_a_real_commit(self):
+        for committed, key in [(False, ONE), (True, TWO)]:
+            partner = booking.Partner(self.path)
+            partner.drop.add("case")
+            if not committed:
+                partner.defer.add("case")
+            request = dict(requestKey=key, application="case")
+            self.assertIsNone(partner.exchange("POST", "/visits", request, DIGEST))
+            path = f"/visits/by-request/{key}/settle"
+            proof = dict(requestKey=key, requestDigest=DIGEST)
+            with self.assertRaises(ValueError):
+                partner.exchange("POST", path, dict(proof, requestKey="other"))
+            result = partner.exchange("POST", path, proof)
+            fresh = booking.Partner(self.path)
+            self.assertEqual(fresh.exchange("POST", path, proof), result)
+            if committed:
+                self.assertEqual(result, (200, dict(requestKey=key, id="visit-1")))
+                self.assertEqual(fresh.record(key), (DIGEST, "case", "visit-1"))
+            else:
+                self.assertEqual(result, (410, dict(proof, code="key_retired")))
+                self.assertEqual(fresh.send(key, DIGEST, "case"), result)
+                self.assertIsNone(fresh.record(key))
+            with self.assertRaises(ValueError):
+                fresh.exchange("POST", path, dict(proof, requestDigest=ONE))
+
+    def test_reject_undeclared_release_or_changed_binding(self):
+        office = booking.Partner(self.path)
+        for body in [dict(application="case", requestKey=ONE, privateTag="local-only"), dict(application="case")]:
+            with self.assertRaises(ValueError):
+                office.exchange("POST", "/visits", body, DIGEST)
+        self.assertIsNone(office.record(ONE))
+        with self.assertRaises(ValueError):
+            booking.grant("127.0.0.1")
+
     @unittest.skipUnless(os.getenv("FLOW_BIN_DIR"), "Set FLOW_BIN_DIR for the integrated native CLI")
     def test_installed_checker(self):
         flow = Path(os.environ["FLOW_BIN_DIR"]) / "flow"
