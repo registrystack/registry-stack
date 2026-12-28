@@ -24,6 +24,14 @@
       ],
       "type": "object"
     },
+    "AssuranceProfile": {
+      "enum": [
+        "local",
+        "production",
+        "evidence-grade"
+      ],
+      "type": "string"
+    },
     "DataLiteral": {
       "description": "A record value: null, a boolean, a number, or text.",
       "type": [
@@ -500,6 +508,324 @@
       "additionalProperties": false,
       "description": "The environment secret provider. It takes no settings.",
       "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "answerType": {
+          "$ref": "#/$defs/EvidenceAnswerType"
+        },
+        "applicant": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "audience": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Expected signed audience. This is separate from the token's resource."
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The installed authenticated delivery channel for a wallet interaction."
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Protected proof group supplying the credential reference, never its bytes."
+        },
+        "expirySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "filing": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "issuer": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "maximumAgeSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId",
+          "description": "One required proof group. Both references come from the same read."
+        },
+        "statusPolicy": {
+          "$ref": "#/$defs/EvidenceStatusPolicy"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceUntil"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only offers select between creation and redemption."
+        },
+        "verifier": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "profile",
+        "audience",
+        "issuer",
+        "purpose",
+        "maximumAgeSeconds",
+        "statusPolicy",
+        "source",
+        "applicant",
+        "filing",
+        "answerType",
+        "verifier"
+      ],
+      "type": "object"
+    },
+    "EvidenceAnswerType": {
+      "enum": [
+        "boolean"
+      ],
+      "type": "string"
+    },
+    "EvidenceConfig": {
+      "additionalProperties": false,
+      "description": "Independent operator approval. Neither service discovery nor the process\ncan replace the key set, selector mapping or question revision.",
+      "properties": {
+        "accessProfile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "assuranceProfile": {
+          "$ref": "#/$defs/AssuranceProfile"
+        },
+        "concept": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "evidenceType": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "freshnessSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "jwksDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "jwksRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "maximumLifetimeSeconds": {
+          "format": "uint32",
+          "maximum": 315360000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "operations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceOperations"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "owner": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "provider": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "question": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "questionDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "read": {
+          "$ref": "#/$defs/EvidenceRead"
+        },
+        "revokedKeyIds": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "selection": {
+          "$ref": "#/$defs/Evidence"
+        },
+        "selectorProfile": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "subjectRole": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "provider",
+        "accessProfile",
+        "selection",
+        "read",
+        "question",
+        "questionDigest",
+        "owner",
+        "evidenceType",
+        "concept",
+        "subjectRole",
+        "selectorProfile",
+        "assuranceProfile",
+        "maximumLifetimeSeconds",
+        "freshnessSeconds",
+        "jwksRef",
+        "jwksDigest",
+        "revokedKeyIds"
+      ],
+      "type": "object"
+    },
+    "EvidenceOperations": {
+      "additionalProperties": false,
+      "description": "Operator approval of the owner's installed generation. The generation\npins the posted grant, participant, policy, trust and store lifetime.\navailableUntil is the independently guaranteed recovery horizon.",
+      "properties": {
+        "availableUntil": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expirySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "generation": {
+          "$ref": "#/$defs/Digest"
+        },
+        "purpose": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "purpose",
+        "generation",
+        "availableUntil"
+      ],
+      "type": "object"
+    },
+    "EvidenceProjection": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "output": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "output",
+        "field"
+      ],
+      "type": "object"
+    },
+    "EvidenceRead": {
+      "additionalProperties": false,
+      "properties": {
+        "applicantIssuer": {
+          "$ref": "#/$defs/Url"
+        },
+        "bindingField": {
+          "$ref": "#/$defs/EvidenceProjection",
+          "description": "Owner API field carrying a previously approved subject binding."
+        },
+        "filingDigest": {
+          "$ref": "#/$defs/Digest",
+          "description": "Trusted filing descriptor checked by the register reader."
+        },
+        "principalClaim": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "registry": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "selectors": {
+          "additionalProperties": false,
+          "description": "Owner selector name to exact API field in the protected filing.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/EvidenceProjection"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "registry",
+        "recordType",
+        "applicantIssuer",
+        "principalClaim",
+        "filingDigest",
+        "bindingField",
+        "selectors"
+      ],
+      "type": "object"
+    },
+    "EvidenceStatusPolicy": {
+      "enum": [
+        "not-checked",
+        "required"
+      ],
+      "type": "string"
+    },
+    "EvidenceUntil": {
+      "enum": [
+        "offered",
+        "issued"
+      ],
+      "type": "string"
     },
     "ExternalId": {
       "description": "An identifier another system issues, written exactly as its issuer gives it.",
@@ -1220,6 +1546,46 @@
         "id",
         "version",
         "digest"
+      ],
+      "type": "object"
+    },
+    "ProposalBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "definitionRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "operation": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Exact exported command name, or wait for a read-only observation."
+        },
+        "registryRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "source",
+        "registryRevision",
+        "action",
+        "definitionRevision",
+        "version",
+        "operation",
+        "maximumBytes"
       ],
       "type": "object"
     },
@@ -2453,11 +2819,24 @@
           "required": [
             "adapter"
           ]
+        },
+        {
+          "required": [
+            "commands"
+          ]
+        },
+        {
+          "required": [
+            "evidence"
+          ]
         }
       ],
       "properties": {
         "adapter": {
           "$ref": "#/$defs/AdapterConfig"
+        },
+        "commands": {
+          "$ref": "#/$defs/ProposalBinding"
         },
         "delivery": {
           "anyOf": [
@@ -2471,6 +2850,9 @@
         },
         "directHttp": {
           "$ref": "#/$defs/DirectHttp"
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceConfig"
         },
         "external": {
           "$ref": "#/$defs/ExternalRead"
