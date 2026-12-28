@@ -7755,7 +7755,7 @@
       "description": "Registry Casework caseworkctl JSON report schemas, generated and held to caseworkctl's output by its contract test.",
       "source": {
         "path": "products/casework/scripts/generate_cli_schemas.py",
-        "sha256": "1af0958150a6476245c5019f6bc55ae2b3fbe87e88b43900bb75cac4786f0674"
+        "sha256": "eb466881652adfa863a3e027d54caf0063314c550e53a8f62a2522e3dbce9495"
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
