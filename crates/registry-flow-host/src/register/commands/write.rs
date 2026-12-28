@@ -138,15 +138,11 @@ pub(super) fn successor(
 
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegIdempotencyKey, BRegPreparedProposal,
-    BRegProposalAnswerRequest, BRegProposalMessageOutcome, BRegProposalMessageTarget,
 };
 
 enum Authorized {
     Start(Box<BRegActionBinding>, Box<BRegActionInvocationRequest>),
     Transition(BRegPreparedProposal),
-    Add(Box<BRegProposal>, String, String, String),
-    Answer(Box<BRegProposal>, String, BRegProposalAnswerRequest),
-    Message(Box<BRegProposal>, String),
 }
 
 /// Inert bytes are compared before any dispatch. A freshly authorized
@@ -190,18 +186,16 @@ impl Commands {
             });
         }
         let held = held.ok_or(Error::Invalid)?;
-        let item = Box::new(
-            client
-                .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
-                .map_err(|_| Error::Invalid)?
-                .get_proposal(get, &held.id)
-                .await
-                .map_err(breg_error)?
-                .value,
-        );
+        let item = client
+            .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
+            .map_err(|_| Error::Invalid)?
+            .get_proposal(get, &held.id)
+            .await
+            .map_err(breg_error)?
+            .value;
         self.check_owner(&item)?;
         let prior = Some(item.state());
-        let link = authorize(cmd, held, &item, values)?;
+        authorize(cmd, held, &item, values)?;
         let text = |field: &str| {
             values[field]
                 .as_str()
@@ -209,55 +203,30 @@ impl Commands {
                 .map(str::to_owned)
                 .ok_or(Error::Invalid)
         };
-        let (bytes, operation) = match cmd.command {
-            Verb::Add => {
-                let slot = cmd.slot.as_ref().ok_or(Error::Invalid)?.to_string();
-                let media = cmd.content_type.as_ref().ok_or(Error::Invalid)?.to_string();
-                let content = text("content")?;
-                let bytes = serde_json::to_string(
-                    &json!({"link":link,"slot":slot,"contentType":media,"content":content}),
-                )?;
-                (bytes, Authorized::Add(item, slot, media, content))
-            }
+        // These are arguments to the client preparer. BReg selects the
+        // actual promoted path and encodes the conditional request. The
+        // caller cannot supply a path, condition or credential here.
+        let body = match cmd.command {
+            Verb::Start => return Err(Error::Invalid),
+            Verb::Revise if inputs.is_empty() => json!({}),
+            Verb::Edit | Verb::Rebase | Verb::Revise => json!({"input":inputs}),
+            Verb::Apply => json!({"submissionVersion":held.version,"effectDigest":held.effect}),
+            Verb::Submit | Verb::Retry | Verb::Cancel => json!({}),
+            Verb::Message => json!({"text":text("text")?}),
             Verb::Answer => {
-                let id = text("askId")?;
-                check_id(&id)?;
-                let body = BRegProposalAnswerRequest {
-                    text: Some(text("text")?),
-                    additions: vec![],
-                    form_entries: vec![],
-                };
-                let bytes = serde_json::to_string(
-                    &json!({"link":link,"askId":id,"body":serde_json::to_string(&body)?}),
-                )?;
-                (bytes, Authorized::Answer(item, id, body))
+                let ask = text("askId")?;
+                check_id(&ask)?;
+                json!({"askId":ask,"text":text("text")?})
             }
-            Verb::Message => {
-                let message = text("text")?;
-                let bytes = serde_json::to_string(
-                    &json!({"link":link,"body":serde_json::to_string(&json!({"text":message}))?}),
-                )?;
-                (bytes, Authorized::Message(item, message))
-            }
-            verb => {
-                let body = match verb {
-                    Verb::Revise if inputs.is_empty() => json!({}),
-                    Verb::Edit | Verb::Rebase | Verb::Revise => json!({"input":inputs}),
-                    Verb::Apply => {
-                        json!({"submissionVersion":held.version,"effectDigest":held.effect})
-                    }
-                    Verb::Submit | Verb::Retry | Verb::Cancel => json!({}),
-                    _ => return Err(Error::Invalid),
-                };
-                let frozen = client
-                    .prepare_proposal(&item, verb.as_str(), body, &key)
-                    .map_err(breg_error)?;
-                (
-                    String::from_utf8(frozen.as_bytes().to_vec()).map_err(|_| Error::Invalid)?,
-                    Authorized::Transition(frozen),
-                )
+            Verb::Add => {
+                json!({"slot":cmd.slot,"contentType":cmd.content_type,"content":text("content")?})
             }
         };
+        let frozen = client
+            .prepare_proposal(&item, cmd.command.as_str(), body, &key)
+            .map_err(breg_error)?;
+        let bytes = String::from_utf8(frozen.as_bytes().to_vec()).map_err(|_| Error::Invalid)?;
+        let operation = Authorized::Transition(frozen);
         Ok(Reviewed {
             bytes,
             key,
@@ -319,24 +288,6 @@ impl Reviewed {
         let result = match self.operation {
             Authorized::Start(action, call) => client.start_proposal(&action, &call, key).await,
             Authorized::Transition(frozen) => client.execute_proposal(&frozen).await,
-            Authorized::Add(item, slot, media, content) => {
-                client
-                    .add_proposal_addition(&item, &slot, &media, content.as_bytes(), key)
-                    .await
-            }
-            Authorized::Answer(item, id, body) => {
-                client.answer_proposal_ask(&item, &id, &body, key).await
-            }
-            Authorized::Message(item, text) => {
-                let result = client
-                    .send_proposal_message(BRegProposalMessageTarget::Proposal(&item), &text, key)
-                    .await
-                    .map_err(SendError::from_client)?;
-                return match result.value {
-                    BRegProposalMessageOutcome::Proposal(p) => Ok(*p),
-                    _ => Err(SendError::Unknown),
-                };
-            }
         };
         result
             .map(|response| response.value)
