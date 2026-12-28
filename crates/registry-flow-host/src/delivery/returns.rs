@@ -198,7 +198,7 @@ impl Notice {
                     .iter()
                     .all(|k| !output[*k].is_null() && output[*k] == proof[*k])
                 && event["objectType"] == "proposal"
-                && event["reference"] == output["proposalId"]
+                && event["reference"] == format!("/v1/proposals/{}", text(output, "proposalId")?)
                 && event["submissionVersion"] == output["submissionVersion"]
                 && event["actionId"] == proof["action"]
                 && event["actionRevision"] == proof["actionRevision"]
