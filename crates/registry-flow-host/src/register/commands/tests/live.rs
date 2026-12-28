@@ -439,6 +439,12 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
         .review(&req, &edit.client, meta, &get, held.as_ref())
         .await
         .is_err());
+    let rebase = owner(Verb::Rebase);
+    let rebased = transition(&rebase, invocation(&rebase, &second)).await;
+    assert_eq!(rebased.state(), BRegProposalState::Draft);
+    assert_eq!(rebased.revision(), second.revision() + 1);
+    assert_eq!(rebased.submission_version(), second.submission_version());
+    let second = rebased;
     let submit = owner(Verb::Submit);
     let req = invocation(&submit, &second);
     let held = submit.check(&req).unwrap();
@@ -475,6 +481,13 @@ async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegPropos
     let req = invocation(&submit, &draft);
     let submitted = transition(&submit, req).await;
     assert!(submitted.effect_digest().is_some());
+    let revise = owner(Verb::Revise);
+    assert!(revise
+        .prepare(&invocation(&revise, &submitted))
+        .await
+        .is_err());
+    let retry = owner(Verb::Retry);
+    assert!(matches!(retry.preflight().await, Err(Error::Denied)));
     let message = owner(Verb::Message);
     let mut req = invocation(&message, &submitted);
     req.call["values"]["text"] = json!("Synthetic extra message");

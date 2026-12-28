@@ -469,3 +469,23 @@ fn the_locked_owner_revision_and_exact_submission_gate_manual_apply() {
         observation[field] = prior;
     }
 }
+
+#[test]
+fn an_older_submission_does_not_keep_a_recovery_action_for_the_new_draft() {
+    let mut new = current();
+    new["state"] = json!("draft");
+    new["submissionVersion"] = json!(2);
+    new["revision"] = json!(5);
+    new["effectDigest"] = Value::Null;
+    let mut prior = submission();
+    prior["current"] = json!(false);
+    prior["application"] = json!({"state":"blocked","mode":"manual","reason":"application-refused","recovery":"revise"});
+    let candidate = classify_pair(selection(), new, prior).unwrap();
+    let result = wait::reconcile(
+        selection(),
+        candidate,
+        registry_breg_client::BRegProposalDisposition::Superseded,
+        None,
+    );
+    assert_eq!(result.ok(), Some(Resolution::Done("superseded", None)));
+}
