@@ -12,6 +12,7 @@ mod model;
 mod owner;
 mod ownership;
 mod retention;
+pub mod schedule;
 mod service;
 mod worker;
 
