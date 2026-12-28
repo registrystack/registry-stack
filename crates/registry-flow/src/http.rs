@@ -382,7 +382,7 @@ async fn start(
     body: Bytes,
 ) -> Result<(StatusCode, Json<Admission>)> {
     let (caller, verified) = api.authenticate(&headers).await?;
-    let key = http::extract_idempotency_key(&headers).map_err(|_| Error::Malformed)?;
+    let key = http::extract_idempotency_key(&headers).map_err(|_| Error::IdempotencyKeyInvalid)?;
     if api.hooks.contains_key(&trigger) {
         return Err(Error::Denied);
     }
@@ -531,7 +531,7 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
-            Error::Malformed => StatusCode::BAD_REQUEST,
+            Error::Malformed | Error::IdempotencyKeyInvalid => StatusCode::BAD_REQUEST,
             Error::Invalid => StatusCode::UNPROCESSABLE_ENTITY,
             Error::Unauthenticated => StatusCode::UNAUTHORIZED,
             Error::Denied => StatusCode::FORBIDDEN,
@@ -546,7 +546,9 @@ impl IntoResponse for Error {
             status.canonical_reason().unwrap_or("Flow request failed"),
             status,
         )
-        .detail(if status == StatusCode::SERVICE_UNAVAILABLE {
+        .detail(if self == Error::IdempotencyKeyInvalid {
+            "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces."
+        } else if status == StatusCode::SERVICE_UNAVAILABLE {
             "Retry with the same request identity."
         } else {
             "Check current authority, the request contract and the expected revision."

@@ -43,6 +43,29 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
 }
 
 #[test]
+fn start_declares_the_idempotency_key_bounds_and_refusal() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let start = &api["paths"]["/v1/flows/{flow}/runs"]["post"];
+    let key = start["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|param| param["name"] == "Idempotency-Key")
+        .unwrap();
+    assert_eq!(key["in"], "header");
+    assert_eq!(key["required"], true);
+    assert_eq!(key["schema"]["minLength"], 1);
+    assert_eq!(key["schema"]["maxLength"], 256);
+    assert_eq!(key["schema"]["pattern"], "^[!-~]+$");
+    assert!(start["responses"]["400"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("idempotency.key-invalid"));
+}
+
+#[test]
 fn installed_wire_hook_has_an_empty_ack_and_event_receipts_remain_available() {
     let docs = registry_flow::schema::documents().unwrap();
     let api: serde_json::Value =

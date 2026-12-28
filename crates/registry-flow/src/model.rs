@@ -14,6 +14,8 @@ use uuid::Uuid;
 pub enum Error {
     #[error("flow.request.malformed")]
     Malformed,
+    #[error("idempotency.key-invalid")]
+    IdempotencyKeyInvalid,
     #[error("flow.request.invalid")]
     Invalid,
     #[error("flow.access.unauthenticated")]

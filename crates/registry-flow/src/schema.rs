@@ -124,16 +124,15 @@ fn openapi() -> serde_json::Result<Value> {
         if path == COMMAND || path == STATUS {
             params.push(json!({"name":"run","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
         }
-        let required_headers: &[&str] = match path {
-            START => &["Idempotency-Key"],
-            EVENT | HOOK => {
-                op["security"] = json!([{"signature":[]}]);
-                &["webhook-id", "webhook-timestamp"]
+        if path == START {
+            params.push(json!({"name":"Idempotency-Key","in":"header","required":true,
+                "schema":{"type":"string","minLength":1,"maxLength":registry_platform_httpsec::MAXIMUM_IDEMPOTENCY_KEY_BYTES,"pattern":"^[!-~]+$"}}));
+        }
+        if matches!(path, EVENT | HOOK) {
+            op["security"] = json!([{"signature":[]}]);
+            for header in ["webhook-id", "webhook-timestamp"] {
+                params.push(json!({"name":header,"in":"header","required":true,"schema":{"type":"string","minLength":1}}));
             }
-            _ => &[],
-        };
-        for header in required_headers {
-            params.push(json!({"name":header,"in":"header","required":true,"schema":{"type":"string","minLength":1}}));
         }
         if !params.is_empty() {
             op["parameters"] = json!(params);
@@ -151,6 +150,13 @@ fn openapi() -> serde_json::Result<Value> {
         };
         for code in ["400", "401", "403", "404", "409", "422", "503"] {
             op["responses"][code] = json!({"description":"Request refused","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}});
+        }
+        if path == START {
+            op["responses"]["400"]["description"] = json!(format!(
+                "A missing, repeated or invalid Idempotency-Key returns {}. Malformed JSON returns {}.",
+                crate::Error::IdempotencyKeyInvalid,
+                crate::Error::Malformed,
+            ));
         }
         let method = if body.is_some() { "post" } else { "get" };
         doc["paths"][path][method] = op;

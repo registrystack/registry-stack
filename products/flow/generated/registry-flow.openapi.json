@@ -630,7 +630,9 @@
             "name": "Idempotency-Key",
             "required": true,
             "schema": {
+              "maxLength": 256,
               "minLength": 1,
+              "pattern": "^[!-~]+$",
               "type": "string"
             }
           }
@@ -664,7 +666,7 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "A missing, repeated or invalid Idempotency-Key returns idempotency.key-invalid. Malformed JSON returns flow.request.malformed."
           },
           "401": {
             "content": {

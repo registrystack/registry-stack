@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `POST /v1/flows/{flow}/runs` now returns HTTP 400 with
+  `idempotency.key-invalid` for a missing or invalid `Idempotency-Key`.
+  Send the header once with 1 to 256 visible ASCII characters and no spaces.
+  Malformed JSON still returns `flow.request.malformed`. The Rust client
+  distinguishes invalid keys with `Error::IdempotencyKeyInvalid`.
 - BREAKING: Rebuild projects with a collection map and update the nested installation types before replacing an earlier Flow source preview.
   Work on a copy. In affected installation variants, rename `kind` to `type`
   inside `delivery`, `register.collection.request` and `register.proposal.request`.
