@@ -76,7 +76,6 @@ fn normalize(schema: &mut Value, key: &str) {
                 | "routes"
                 | "timers"
                 | "decisions"
-                | "rule"
                 | "contracts"
                 | "providerDigests"
         ) {
@@ -88,6 +87,13 @@ fn normalize(schema: &mut Value, key: &str) {
             "propertyNames".into(),
             json!({"$ref":format!("#/$defs/{key_type}")}),
         );
+        if key == "rule" {
+            // Each evaluated row has a zero-based occurrence, e.g. classes[0].
+            m["propertyNames"] = json!({"anyOf":[
+                {"$ref":"#/$defs/LocalId"},
+                {"type":"string","pattern":r"^[a-z][a-z0-9_-]{0,63}\[(0|[1-9][0-9]{0,3})\]$"}
+            ]});
+        }
         if m["additionalProperties"] == true {
             m.insert("additionalProperties".into(),json!({"x-registry-passthrough":"Projected values are checked against the referenced contract."}));
         }
@@ -135,6 +141,20 @@ fn document<T: JsonSchema>(name: &str, kind: &str) -> Result<Vec<u8>, serde_json
     normalize(&mut v, "");
     if name == "report" {
         v["properties"]["status"] = json!({"type":"string","enum":["complete","domain-refusal","usage-error","operational-failure"]});
+        // A shared reader error can precede a compiled process. The CLI
+        // supplies mapping and example context only for Flow findings.
+        let diagnostic = &mut v["$defs"]["Diagnostic"];
+        let context = ["objectId", "field", "file", "examples"];
+        diagnostic["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|field| !context.iter().any(|key| field == key));
+        diagnostic["if"] = json!({"properties":{"code":{"pattern":"^flow[.]"}}});
+        diagnostic["then"] = json!({"required":context});
+        diagnostic["else"] = json!({"properties":{
+            "objectId":false, "field":false, "file":false, "examples":false,
+            "affected":false, "counterexample":false
+        }});
     }
     if name == "project" {
         v["properties"]["processes"]["minProperties"] = json!(1);

@@ -25,6 +25,83 @@ fn edit(file: &Path, before: &str, after: &str) {
 }
 
 #[test]
+fn project_map_keys_are_closed_but_invalid_values_remain_value_errors() {
+    for (before, after, code, path) in [
+        (
+            "  permit_issue:",
+            "  extraProcess:",
+            "config.unknown-key",
+            "/processes/extraProcess",
+        ),
+        (
+            "  register:",
+            "  extraAlias:",
+            "config.unknown-key",
+            "/connections/extraAlias",
+        ),
+        (
+            "role: permit-worker",
+            "role: BadRole",
+            "config.invalid-value",
+            "/processes/permit_issue/asService/role",
+        ),
+    ] {
+        let project = copy("permit");
+        edit(&project.path().join("flow.yaml"), before, after);
+        let errors = load(project.path()).unwrap_err();
+        assert_eq!(
+            (errors[0].code.as_str(), errors[0].path.as_str()),
+            (code, path)
+        );
+    }
+}
+
+#[test]
+fn project_file_errors_point_to_the_reference() {
+    let check = |root: &Path| {
+        let errors = load(root).unwrap_err();
+        assert_eq!(errors[0].path, "/processes/quote/file");
+        let source = errors[0].source.as_ref().unwrap();
+        assert_eq!(source.file, root.join("flow.yaml").to_string_lossy());
+        assert_eq!((source.line, source.column), (Some(7), Some(11)));
+    };
+    let project = copy("quote");
+    edit(
+        &project.path().join("flow.yaml"),
+        "processes/quote.bpmn",
+        "../quote.bpmn",
+    );
+    check(project.path());
+    #[cfg(unix)]
+    {
+        let project = copy("quote");
+        let file = project.path().join("processes/quote.bpmn");
+        let outside = tempfile::tempdir().unwrap();
+        let moved = outside.path().join("quote.bpmn");
+        std::fs::rename(&file, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, file).unwrap();
+        check(project.path());
+    }
+}
+
+#[test]
+fn oversized_document_keeps_its_project_path() {
+    let project = copy("quote");
+    let manifest = project.path().join("flow.yaml");
+    std::fs::write(
+        &manifest,
+        vec![b' '; registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES + 1],
+    )
+    .unwrap();
+    let errors = load(project.path()).unwrap_err();
+    assert_eq!(errors[0].code, "yaml.too-large");
+    assert_eq!(
+        errors[0].source.as_ref().unwrap().file,
+        manifest.to_string_lossy()
+    );
+}
+
+#[test]
 fn replay_the_native_refusal_and_stop_for_real_observations() {
     let project = load(starter("permit")).unwrap();
     let example = &project.examples["examples/refused.json"];

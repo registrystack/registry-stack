@@ -13,9 +13,13 @@ use roxmltree::Node;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+// An authored field begins with a lowercase letter. This reserved key keeps
+// the collection edge visible to receipt traversal and report consumers.
+const ITEMS_INPUT: &str = "$items";
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Local {
     Prepare(Index<Transform>),
     Each {
@@ -152,10 +156,8 @@ pub(crate) fn parse(ext: Node<'_, '_>, step: &mut Step) -> Checked<()> {
             .filter(|v| (1..=limit).contains(v) && v.to_string() == s)
             .ok_or_else(|| reject(n))
     };
-    // Empty key cannot collide with an authored input. It records the
-    // collection edge for receipt traversal, independently of item mappings.
     step.inputs
-        .insert(String::new(), Mapping::From(list.into()));
+        .insert(ITEMS_INPUT.into(), Mapping::From(list.into()));
     let mut bodies = children(n).filter(|c| c.tag_name().name() != "input");
     let body = bodies.next().ok_or_else(|| reject(n))?;
     if bodies.next().is_some() {
@@ -317,7 +319,7 @@ fn infer(plan: &Plan, process: &Process, step: &Step, inputs: &Fields) -> Option
             columns,
             projections,
         } => {
-            let source = inputs.get("")?;
+            let source = inputs.get(ITEMS_INPUT)?;
             let row = source.items.as_ref()?;
             if process.steps.contains_key(item)
                 || source.optional
@@ -325,7 +327,7 @@ fn infer(plan: &Plan, process: &Process, step: &Step, inputs: &Fields) -> Option
                 || source.maximum_bytes?.get() > *maximum_bytes
                 || inputs
                     .iter()
-                    .any(|(k, f)| !k.is_empty() && f.kind == Type::Collection)
+                    .any(|(k, f)| k != ITEMS_INPUT && f.kind == Type::Collection)
             {
                 return None;
             }
@@ -481,7 +483,7 @@ pub(crate) fn execute(
             ..
         } => {
             let rows = inputs
-                .get("")
+                .get(ITEMS_INPUT)
                 .and_then(|v| v.as_array())
                 .ok_or_else(error)?;
             let mut values = Vec::new();

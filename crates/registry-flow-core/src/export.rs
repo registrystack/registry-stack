@@ -384,7 +384,7 @@ pub struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_digest: Option<String>,
+    pub previous_digest: Option<Digest>,
     pub changed_operations: Vec<String>,
 }
 
@@ -453,7 +453,8 @@ pub fn export(
         let prior_digest = sha256_uri(&previous);
         let prior = verify_provider(&previous, provider, &prior_digest)?;
         comparison.changed = Some(digest != prior_digest);
-        comparison.previous_digest = Some(prior_digest);
+        comparison.previous_digest =
+            Some(Digest::new(prior_digest).map_err(|_| invalid("against"))?);
         comparison.changed_operations = prior
             .operations
             .keys()

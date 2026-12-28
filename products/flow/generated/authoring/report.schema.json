@@ -123,7 +123,7 @@
           "type": "array"
         },
         "previousDigest": {
-          "type": "string"
+          "$ref": "#/$defs/Digest"
         },
         "provider": {
           "type": "string"
@@ -218,6 +218,23 @@
     "Diagnostic": {
       "additionalProperties": false,
       "description": "One problem, in the shape every checking command reports (CFG-DIAG-1).\n\nMessages name keys, paths, accepted values, bounds, and the expected\nenvelope without repeating rejected scalar values (CFG-SEC-3). Warning\nacceptance metadata separately identifies the resource and carries the\nproject's deliberately authored reason.",
+      "else": {
+        "properties": {
+          "affected": false,
+          "counterexample": false,
+          "examples": false,
+          "field": false,
+          "file": false,
+          "objectId": false
+        }
+      },
+      "if": {
+        "properties": {
+          "code": {
+            "pattern": "^flow[.]"
+          }
+        }
+      },
       "properties": {
         "acceptedReason": {
           "description": "The project's reason for accepting this advisory warning.",
@@ -287,12 +304,16 @@
         "code",
         "path",
         "message",
-        "suggestedAction",
-        "objectId",
-        "field",
-        "file",
-        "examples"
+        "suggestedAction"
       ],
+      "then": {
+        "required": [
+          "objectId",
+          "field",
+          "file",
+          "examples"
+        ]
+      },
       "type": "object"
     },
     "Digest": {
@@ -546,13 +567,13 @@
                 "item": {
                   "type": "string"
                 },
-                "maximum_bytes": {
+                "maximumBytes": {
                   "format": "uint32",
                   "maximum": 9007199254740991,
                   "minimum": -9007199254740991,
                   "type": "integer"
                 },
-                "maximum_items": {
+                "maximumItems": {
                   "format": "uint32",
                   "maximum": 9007199254740991,
                   "minimum": -9007199254740991,
@@ -574,8 +595,8 @@
               "required": [
                 "item",
                 "output",
-                "maximum_items",
-                "maximum_bytes",
+                "maximumItems",
+                "maximumBytes",
                 "columns",
                 "projections"
               ],
@@ -1126,7 +1147,15 @@
             "type": "string"
           },
           "propertyNames": {
-            "$ref": "#/$defs/LocalId"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LocalId"
+              },
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}\\[(0|[1-9][0-9]{0,3})\\]$",
+                "type": "string"
+              }
+            ]
           },
           "type": "object"
         },
@@ -1546,8 +1575,6 @@
         "reference",
         "settings",
         "inputs",
-        "sources",
-        "localOutputs",
         "outgoing",
         "incoming"
       ],

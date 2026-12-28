@@ -37,6 +37,28 @@ fn edit(dir: &Path, file: &str, before: &str, after: &str) {
 }
 
 #[test]
+fn project_reader_diagnostics_have_standard_members_and_related_paths() {
+    let dir = starter("quote");
+    edit(
+        dir.path(),
+        "flow.yaml",
+        "kind: FlowProject",
+        "kind: FlowProject\nkind: FlowProject",
+    );
+    let args = ["check", "draft"];
+    let r = report(dir.path(), &args, 1);
+    let d = &r["diagnostics"][0];
+    assert_eq!(d["code"], "yaml.duplicate-key");
+    let finding: registry_platform_yaml::Diagnostic = serde_json::from_value(d.clone()).unwrap();
+    assert_eq!(d, &json!(finding));
+    assert_eq!(d["source"]["file"], "draft/flow.yaml");
+    assert_eq!(d["related"][0]["file"], "draft/flow.yaml");
+    let (out, err) = flow(dir.path(), &args, 1);
+    assert!(err.contains("note: draft/flow.yaml"), "{err}");
+    assert!(out.ends_with("1 error, 0 warnings in 1 file\n"), "{out}");
+}
+
+#[test]
 fn blank_starter_tests_the_request_through_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

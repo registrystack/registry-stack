@@ -122,7 +122,19 @@ fn output(
         });
         body["apiVersion"] = json!(ID.api_version);
         body["kind"] = json!(ID.kind);
-        body["diagnostics"] = json!(diagnostics);
+        // Only Flow's own findings carry process, mapping and simulation context.
+        body["diagnostics"] = Value::Array(
+            diagnostics
+                .iter()
+                .map(|d| {
+                    if d.code.starts_with("flow.") {
+                        json!(d)
+                    } else {
+                        json!(d.finding)
+                    }
+                })
+                .collect(),
+        );
         let report = Report::new(&body, DISPLAY_VERSION).expect("flow report");
         let mut writer = io::stdout().lock();
         if serde_json::to_writer(&mut writer, &report).is_err() || writeln!(writer).is_err() {
@@ -166,7 +178,13 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
     for d in diagnostics {
         display::diagnostic(&mut io::stderr().lock(), d)?;
     }
-    writeln!(out, "{} errors, 0 warnings", diagnostics.len())
+    let report = registry_platform_yaml::Report::new(
+        diagnostics
+            .iter()
+            .map(|d| d.finding.as_ref().clone())
+            .collect(),
+    );
+    writeln!(out, "{}", report.summary())
 }
 
 fn main() -> ExitCode {
