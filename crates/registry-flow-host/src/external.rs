@@ -526,3 +526,6 @@ fn project(rule: &ReadResponse, mime: Option<&str>, body: &[u8], output: &mut Va
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
