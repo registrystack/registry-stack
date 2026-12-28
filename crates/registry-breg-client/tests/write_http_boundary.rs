@@ -2355,6 +2355,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::ActionEvidenceFailed => "The declared Evidence dependency could not be accepted.",
         Code::ActionGuardFailed => "The action guard was not satisfied.",
         Code::ActionHandlerFailed => "The action handler could not produce an accepted result.",
+        Code::ActionReceiptAbsent => "No receipt is currently held for the specified action request.",
         Code::ActionRefused => REFUSAL_LABEL,
         Code::AttachmentContentType => {
             "The file media type is not one the attachment slot accepts."

@@ -1,15 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib.util
 import unittest
-from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location("client_capabilities", Path(__file__).with_name("check_client_capabilities.py"))
-CHECK = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(CHECK)
+if __package__:
+    from . import check_client_capabilities as CHECK
+else:
+    import check_client_capabilities as CHECK
 
 
 class CapabilityInventoryTests(unittest.TestCase):
+    def test_rust_query_bindings_ignore_non_code_braces_and_declarations(self):
+        inventory = {
+            "queryOptions": ["id"],
+            "queryOptionBindings": {"id": {
+                "rust": ["Client.read.id"],
+                "node": ["Client.read.id"],
+                "python": ["Client.read.id"],
+            }},
+        }
+        fragments = '''impl Client {
+    fn body() {
+        let part = if ready { br#"{"first":"# } else { br#"{"other":"# };
+        let end = b"}";
+    }
+    // pub fn read(id: usize) {}
+    const HELP: &str = "pub fn read(id: usize) {}";
+}'''
+        method = "impl Client { pub fn read(id: usize) {} }"
+        node = "export class Client {\n  read(id: number): void\n}"
+        python = "class Client:\n    def read(self, id: int): ..."
+        for rust in (fragments + method, method + fragments):
+            with self.subTest(rust=rust):
+                self.assertEqual(CHECK.check_query_option_bindings(inventory, rust, node, python), [])
+                missing = rust.replace(method, "impl Client { pub fn read(other: usize) {} }")
+                self.assertEqual(
+                    CHECK.check_query_option_bindings(inventory, missing, node, python),
+                    ["id: missing rust query-option declaration Client.read.id"],
+                )
+
     def query_binding_inputs(self):
         root = CHECK.ROOT
         inventory = CHECK.json.loads(CHECK.INVENTORY.read_text())
