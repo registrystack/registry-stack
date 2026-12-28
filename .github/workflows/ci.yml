@@ -1255,7 +1255,7 @@ jobs:
         run: python3 .github/scripts/run_cargo_packages.py test
 
       - name: Flow schemas, installation, receiver and worker
-        if: matrix.name == 'flow'
+        if: ${{ !cancelled() && contains(matrix.shards, 'flow') }}
         run: |
           python3 -m unittest scripts/test_install_local.py
           cargo test --locked -p registry-flow-core --features schema --test schema

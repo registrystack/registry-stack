@@ -210,6 +210,8 @@ RUST_TEST_JOBS: tuple[tuple[str, ...], ...] = (
     ("evidence", "platform", "discovery", "mcp", "stack-client"),
     ("adapter", "render", "scheduling", "messaging", "documents", "manifest"),
     ("developer-tools",),
+    # Flow also builds the separately locked worker and the delivery owners.
+    ("flow",),
     ("coordinator",),
     ("casework",),
     ("coordinator-drafts", "coordinator-clients"),

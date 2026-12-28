@@ -886,10 +886,10 @@ class RustGateInventoryTest(unittest.TestCase):
     def test_flow_carry_runs_alone_on_fresh_databases(self) -> None:
         runner = "products/flow/scripts/test-host-carry.sh"
         steps = self.workflow["jobs"]["rust-tests"]["steps"]
-        self.assertEqual(
-            [step.get("if") for step in steps if runner in step.get("run", "").splitlines()],
-            ["matrix.name == 'flow'"],
-        )
+        [step] = [step for step in steps if runner in step.get("run", "").splitlines()]
+        # A sibling shard can fail before the separate Flow workspace runs.
+        self.assertEqual("${{ !cancelled() && contains(matrix.shards, 'flow') }}", step["if"])
+        self.assertIs(step.get("continue-on-error", False), False)
         # Exercise the runner's database and test selection without starting Docker.
         trace = r"""
             docker() {
@@ -1057,7 +1057,7 @@ class CiChangesTest(unittest.TestCase):
         # journeys and the Casework development runs await the shared binaries
         # before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(53, slots)
+        self.assertEqual(54, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -2169,10 +2169,10 @@ class CiChangesTest(unittest.TestCase):
             "scripts/test_install_local.py",
         ):
             with self.subTest(path=path):
-                matrix = classify(self.workspace, (path,))["rust_matrix"]["include"]
-                self.assertEqual(["developer-tools", "flow"], [row["name"] for row in matrix])
-                self.assertEqual(["registry-cli-docs"], matrix[0]["packages"])
-                self.assertCountEqual(SHARDS["flow"], matrix[1]["packages"])
+                shards = rust_shards(classify(self.workspace, (path,)))
+                self.assertEqual(["developer-tools", "flow"], [row["name"] for row in shards])
+                self.assertEqual(["registry-cli-docs"], shards[0]["packages"])
+                self.assertCountEqual(SHARDS["flow"], shards[1]["packages"])
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
