@@ -16,6 +16,11 @@ ceiling remains 1 MiB and can be configured up to 8 MiB. The server owns documen
 schema and locale selection. Successful `documentVersion` must name the
 requested type and its unsigned version.
 
+Use `RenderClient::render_pinned` for an installation bound to one package
+digest and document version. It also checks `requestDigest` against the
+exact JSON bytes sent. A missing or mismatched digest returns a protocol
+error. The existing `render` method still works with earlier deployments.
+
 `RenderClientError` exposes the shared `TransportKind` and `is_outcome_unknown()`.
 A refused connection establishes no exchange; a timeout, broken response or
 invalid protocol response may follow a completed render. Rendering remains a

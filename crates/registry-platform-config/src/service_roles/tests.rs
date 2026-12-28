@@ -106,6 +106,27 @@ fn validates_profiles_for_supplied_products_and_requires_facts_for_assigned_role
 }
 
 #[test]
+fn a_flow_role_requires_identity_facts_before_assignment() {
+    let source = format!(
+        "{HEADER}roles:\n  intake:\n    actorKind: service\n    accessProfiles: {{flow: [submit]}}\n"
+    );
+    let roles = decode_role_document("service.yaml", source.as_bytes()).unwrap();
+    roles
+        .validate_references(&BTreeSet::new(), |_, _| None)
+        .unwrap();
+    let assigned = BTreeSet::from(["intake"]);
+    assert!(roles.validate_references(&assigned, |_, _| None).is_err());
+    assert!(roles
+        .validate_references(&assigned, |_, _| Some(false))
+        .is_err());
+    roles
+        .validate_references(&assigned, |product, profile| {
+            (product == "flow").then_some(profile == "submit")
+        })
+        .unwrap();
+}
+
+#[test]
 fn an_unassigned_role_requires_a_known_product_or_supplied_facts() {
     let authored = |product| {
         format!(

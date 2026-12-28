@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: venue_check, version: "1"}
+processes:
+  inspection:
+    file: processes/inspection.bpmn
+    callers: {machine: {roles: [inspection-intake]}}
+    asService: {role: inspection-worker, products: [offices]}
+connections:
+  intake: service.counter
+  offices: casework.municipal

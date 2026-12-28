@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build every Registry Stack command from this checkout and link it into an
+# Build Registry Stack commands from this checkout and link it into an
 # install directory, so unreleased changes are testable as plain commands.
 # The published product installers only install tagged release assets; this
 # script covers the gap for local working-tree builds.
@@ -10,20 +10,22 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
 
 profile="release"
+only=""
 install_dir="${REGISTRY_INSTALL_DIR:-$HOME/.local/bin}"
 
 usage() {
 	cat <<'EOF'
-Build every Registry Stack binary from this checkout and link it as plain
-commands, for testing unreleased versions.
+Build Registry Stack binaries from source and link them as local commands.
 
 Usage:
-  scripts/install-local.sh [--profile <profile>] [--install-dir <dir>]
+  scripts/install-local.sh [--only flow|flow-checker] [--profile <profile>] [--install-dir <dir>]
 
 The commands are absolute symlinks into the cargo target directory, so a
 rebuild plus a rerun of this script refreshes every command at once.
 
 Options:
+  --only flow             Build and link flow and flow-runtime from source.
+  --only flow-checker     Build and link only flow for offline authoring.
   --profile <profile>     Cargo profile to build with. Default: release.
                           The dev profile lands in target/debug; a custom
                           profile such as ci lands in target/<profile>.
@@ -31,7 +33,7 @@ Options:
                           Default: $HOME/.local/bin, or $REGISTRY_INSTALL_DIR
                           when set.
 
-Installed commands:
+Default commands:
   breg bregctl casework caseworkctl discovery discoveryctl evidence
   evidence-oid4vci evidencectl registry-manifest
 EOF
@@ -39,16 +41,21 @@ EOF
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-	--profile | --install-dir)
+	--profile | --install-dir | --only)
 		if [ "$#" -lt 2 ]; then
 			printf '%s needs a value.\n' "$1" >&2
 			exit 2
 		fi
-		if [ "$1" = "--profile" ]; then
-			profile="$2"
-		else
-			install_dir="$2"
-		fi
+		case "$1" in
+		--profile) profile="$2" ;;
+		--install-dir) install_dir="$2" ;;
+		--only)
+			case "$2" in
+			flow | flow-checker) only="$2" ;;
+			*) printf '%s\n' 'Use --only flow or --only flow-checker.' >&2; exit 2 ;;
+			esac
+			;;
+		esac
 		shift 2
 		;;
 	-h | --help)
@@ -57,7 +64,7 @@ while [ "$#" -gt 0 ]; do
 		;;
 	*)
 		printf 'unknown argument: %s\n' "$1" >&2
-		printf 'usage: scripts/install-local.sh [--profile <profile>] [--install-dir <dir>]\n' >&2
+		printf 'usage: scripts/install-local.sh [--only flow|flow-checker] [--profile <profile>] [--install-dir <dir>]\n' >&2
 		exit 2
 		;;
 	esac
@@ -69,39 +76,61 @@ dev) target_subdir="debug" ;;
 esac
 bin_dir="$repo_root/target/$target_subdir"
 
-binaries=(
-	breg
-	bregctl
-	casework
-	caseworkctl
-	discovery
-	discoveryctl
-	evidence
-	evidence-oid4vci
-	evidencectl
-	registry-manifest
-)
-
 cd "$repo_root"
 
-# The invocation grouping follows release/scripts/build-release-binaries.sh.
-# bregctl enables authoring-only tooling features on its server library.
-# Build the server separately to keep its production feature set.
-cargo build --locked --profile "$profile" \
-	-p registry-manifest-cli \
-	-p registry-evidence \
-	-p registry-evidencectl \
-	-p registry-evidence-oid4vci \
-	-p registry-discovery \
-	-p registry-discoveryctl \
-	-p registry-casework \
-	-p registry-caseworkctl
+if [ -n "$only" ]; then
+	binaries=(flow)
+	if [ "$only" = flow ]; then
+		binaries+=(flow-runtime)
+	fi
+	for binary in "${binaries[@]}"; do
+		dest="$install_dir/$binary"
+		if [ -e "$dest" ] || [ -L "$dest" ]; then
+			if [ ! -L "$dest" ] || [ "$(readlink "$dest")" != "$bin_dir/$binary" ]; then
+				printf 'Already installed at %s. Choose a separate --install-dir.\n' "$dest" >&2
+				exit 1
+			fi
+		fi
+	done
+	cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
+		-p registry-flowctl --bin flow
+	if [ "$only" = flow ]; then
+		cargo build --locked --profile "$profile" --target-dir "$repo_root/target" \
+			--manifest-path crates/registry-flow/Cargo.toml --bin flow-runtime
+	fi
+else
+	binaries=(
+		breg
+		bregctl
+		casework
+		caseworkctl
+		discovery
+		discoveryctl
+		evidence
+		evidence-oid4vci
+		evidencectl
+		registry-manifest
+	)
 
-cargo build --locked --profile "$profile" \
-	-p registry-breg --bin breg --features runtime
+	# The invocation grouping follows release/scripts/build-release-binaries.sh.
+	# bregctl enables authoring-only tooling features on its server library.
+	# Build the server separately to keep its production feature set.
+	cargo build --locked --profile "$profile" \
+		-p registry-manifest-cli \
+		-p registry-evidence \
+		-p registry-evidencectl \
+		-p registry-evidence-oid4vci \
+		-p registry-discovery \
+		-p registry-discoveryctl \
+		-p registry-casework \
+		-p registry-caseworkctl
 
-cargo build --locked --profile "$profile" \
-	-p registry-bregctl
+	cargo build --locked --profile "$profile" \
+		-p registry-breg --bin breg --features runtime
+
+	cargo build --locked --profile "$profile" \
+		-p registry-bregctl
+fi
 
 for binary in "${binaries[@]}"; do
 	if [ ! -x "$bin_dir/$binary" ]; then

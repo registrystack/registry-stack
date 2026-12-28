@@ -617,6 +617,8 @@ pub struct CompiledAction {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<crate::action_evidence_contracts::CompiledEvidenceCapability>,
     pub commit_evidence: Vec<CompiledCommitEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<crate::contract::ApprovalGuardSource>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler: Option<CompiledPlanFunction>,
@@ -1201,6 +1203,12 @@ pub enum CompiledPlanMutation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "kind")]
 pub enum CompiledPlanValue {
+    FromSystem {
+        source: crate::contract::SystemValueSource,
+    },
+    FromInputOrClear {
+        input: String,
+    },
     Literal {
         value: serde_json::Value,
     },

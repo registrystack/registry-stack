@@ -20,6 +20,8 @@ use crate::api::{
 };
 use crate::postgres::GuardedTransaction;
 
+mod approval;
+
 type ActionInputs = Map<String, Value>;
 
 /// The budget one hook-proposal application runs under. The delivery-scoped
@@ -292,6 +294,7 @@ impl MutationTransaction {
                 deadline,
                 trusted_now,
                 &mut candidate,
+                None,
                 None,
                 None,
                 None,
@@ -700,6 +703,7 @@ impl MutationTransaction {
                     deadline,
                     trusted_now,
                     &mut candidate,
+                    None,
                     None,
                     None,
                     None,
@@ -1526,6 +1530,7 @@ impl MutationTransaction {
                     &mut candidate,
                     None,
                     None,
+                    None,
                     Some(&causation),
                     None,
                     &[],
@@ -1749,6 +1754,7 @@ impl MutationTransaction {
         candidate: &mut Option<Vec<CompiledPlanEffect>>,
         frozen: Option<&FrozenEvidenceEvaluation>,
         commit_requests: Option<&[(CompiledEvidenceCapability, EvidenceSubjects)]>,
+        decision: Option<&approval::Decision>,
         causation: Option<&Causation>,
         timer_authority: Option<&TimerActionAuthority>,
         attachments: &[ActionRequestAttachment],
@@ -2126,6 +2132,9 @@ impl MutationTransaction {
                 }
             }
         }
+        let resolved =
+            approval::materialize(effects, &patch_bases, claims, input_values, trusted_now)?;
+        let effects = resolved.as_ref();
         let timer_attempt_number = match timer_authority {
             Some(timer) => Some(timer.start_attempt(transaction.transaction()).await?),
             None => None,
@@ -2158,6 +2167,14 @@ impl MutationTransaction {
         if let Some(input) = locked_targets.guard_failure {
             check_current_action_grant(claims)?;
             return Err(MutationError::FieldGuardFailed { input });
+        }
+        if let Some(expected) =
+            self.expected_approval(registry, action, input_values, &patch_bases)?
+        {
+            let proof = decision
+                .filter(|proof| proof.expected == expected)
+                .ok_or(MutationError::PreconditionFailed)?;
+            proof.verify_fresh()?;
         }
         let ordered = ordered_action_effects(effects)?;
         let groups = ordered_action_effect_groups(&ordered, &patch_bases, reserved_creates)?;
@@ -2570,6 +2587,9 @@ impl MutationTransaction {
             verify_action_commit_evidence(action, input_values, frozen)?;
         }
 
+        if let Some(decision) = decision {
+            decision.verify_fresh()?;
+        }
         check_current_action_grant(claims)?;
         self.commit_and_answer(
             transaction,
@@ -4348,6 +4368,10 @@ fn action_effect_document(
                     .get(field)
                     .ok_or(MutationError::InvalidRequest)?;
                 let value = match value {
+                    CompiledPlanValue::FromSystem { .. }
+                    | CompiledPlanValue::FromInputOrClear { .. } => {
+                        return Err(MutationError::InvalidRequest)
+                    }
                     CompiledPlanValue::Literal { value } => value.clone(),
                     CompiledPlanValue::FromInput { input } => input_values
                         .get(input)
@@ -4748,6 +4772,7 @@ pub(crate) fn validate_action_attachments(
 // Admission state is created once, before protected external processing. It
 // retains all identity and request bindings across confirmed SQL aborts.
 pub(crate) struct PreparedEvidenceAction {
+    approval: Option<approval::Decision>,
     pub(crate) action: CompiledAction,
     pub(crate) inputs: ActionInputs,
     pub(crate) commit_requests: Vec<(CompiledEvidenceCapability, EvidenceSubjects)>,
@@ -5183,11 +5208,18 @@ impl MutationTransaction {
             }
             (writes, _) => writes?,
         }
+        let approval = self
+            .expected_approval(registry, action, &normalized, &patch_bases)?
+            .map(|expected| approval::Decision {
+                expected,
+                evidence: None,
+            });
         transaction
             .commit()
             .await
             .map_err(|_| MutationError::Unavailable)?;
         Ok(Ok(PreparedEvidenceAction {
+            approval,
             action: action.clone(),
             inputs: normalized,
             commit_requests,
@@ -5241,6 +5273,7 @@ impl MutationTransaction {
                     &mut candidate,
                     Some(frozen),
                     Some(&prepared.commit_requests),
+                    prepared.approval.as_ref(),
                     None,
                     None,
                     &[],

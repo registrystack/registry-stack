@@ -64,6 +64,11 @@ SHARDS = {
         "registry-manifest-cli",
         "registry-manifest-core",
     ),
+    "flow": (
+        "registry-flow-core",
+        "registry-flow-delivery",
+        "registry-flowctl",
+    ),
     "breg": (
         "registry-breg",
         "registry-breg-client",
@@ -2191,6 +2196,12 @@ def classify(
                 continue
             if path.startswith("products/evidence/"):
                 seeds.update(EVIDENCE_PACKAGES)
+            elif path.startswith(("products/flow/", "crates/registry-flow/", "crates/registry-flow-host/")) or path in {
+                "scripts/install-local.sh",
+                "scripts/test_install_local.py",
+            }:
+                # The separately locked worker runs alongside its checker.
+                seeds.update(SHARDS["flow"])
             elif path.startswith("products/discovery/"):
                 seeds.update(DISCOVERY_PACKAGES)
             elif path.startswith("products/manifest/"):

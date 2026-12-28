@@ -15,6 +15,7 @@ use crate::contract::{
 };
 use crate::diagnostics::Diagnostic;
 use crate::logical_names::{default_api_name, reserved_logical_name, valid_api_name};
+mod approval;
 mod commit_evidence;
 use crate::model::{
     ActionRouteKind, CompiledAction, CompiledActionAccessEntry, CompiledActionAttachment,
@@ -102,6 +103,7 @@ pub(crate) fn compile_immediate_actions(
             );
         }
     }
+    approval::validate_writers(&compiled_actions, entities, &mut errors);
     routes.sort_by(|left, right| {
         (&left.path, left.method, &left.id).cmp(&(&right.path, right.method, &right.id))
     });
@@ -275,6 +277,17 @@ fn compile_action(
             });
         }
     }
+    if let Some(approval) = &action.commit_guards.approval {
+        approval::validate(
+            action,
+            approval,
+            &input_map,
+            entities,
+            review_authorities,
+            &mut target_uses,
+            errors,
+        );
+    }
     let commit_evidence = commit_evidence::compile(
         project,
         action,
@@ -402,6 +415,7 @@ fn compile_action(
         definition_revision: String::new(),
         evidence: Vec::new(),
         commit_evidence,
+        approval: action.commit_guards.approval.clone(),
         id: action.id.clone(),
         source_module: collected.source_module.clone(),
         route: format!(
@@ -427,6 +441,7 @@ fn compile_action(
         maximum_snapshot_bytes: MAX_PLAN_SNAPSHOT_BYTES,
         consent_issuer: action.consent_issuer,
     };
+    approval::validate_sources(&compiled, errors);
     validate_identifier_allocation(&compiled, entities, errors);
     Some(compiled)
 }
@@ -2056,15 +2071,20 @@ fn compile_effects(
                     errors,
                 );
             }
-            if let Some(compiled) = compile_value(
-                inputs,
-                field,
-                &target_field.field_type,
-                target_field.required,
-                value,
-                &create_targets,
-                errors,
-            ) {
+            let compiled = if value.from_system.is_some() || value.on_missing.is_some() {
+                approval::compile_patch_value(action, effect, target_field, value, inputs, errors)
+            } else {
+                compile_value(
+                    inputs,
+                    field,
+                    &target_field.field_type,
+                    target_field.required,
+                    value,
+                    &create_targets,
+                    errors,
+                )
+            };
+            if let Some(compiled) = compiled {
                 if let CompiledPlanValue::FromEffect { effect, .. } = &compiled {
                     depends_on.insert(effect.clone());
                 }
@@ -4837,6 +4857,9 @@ pub(crate) fn definition_revision(
     // identity, and every Proposal frozen against it, unchanged.
     let requires = crate::model::without_labels(&action.requires);
     let mut payload = json!({"id":action.id,"apiName":action.api_name,"inputs":inputs,"plan":{"effects":action.effects,"function":function},"commitGuards":{"targets":requires,"evidence":action.commit_evidence},"planEvidence":action.evidence,"targets":targets,"execution":policy,"consentIssuer":action.consent_issuer});
+    if let Some(approval) = &action.approval {
+        payload["commitGuards"]["approval"] = json!(approval);
+    }
     // Request-file bindings decide which request part fills which record
     // slot, so they are part of the Action's identity. Omitting an empty map
     // keeps the revision of every Action without request files unchanged.

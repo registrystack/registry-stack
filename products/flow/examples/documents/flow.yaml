@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: documents, version: "1"}
+processes:
+  approve_document:
+    file: processes/approve_document.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+    asService:
+      role: certificate-worker
+      products: [offices, renderer, store, notices]
+connections:
+  intake: service.counter
+  offices: casework.municipal
+  renderer: render.certificates
+  store: documents.municipal
+  notices: messaging.counter

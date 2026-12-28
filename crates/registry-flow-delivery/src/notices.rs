@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A notice submits once. Reconciliation reads the same request's receipt,
+//! then observes the owner's message by ID. No transport retry or second
+//! submission can be triggered by an unresolved receipt.
+use registry_messaging_client::{
+    BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
+    MessageStatus, MessagingClient, MessagingClientConfig, MessagingClientError, ProblemCode,
+    SubmitMessageRequest, TemplateReference,
+};
+use registry_platform_yaml::{ExternalId, LocalId};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::{
+    delivery::{identifier, instant, local, valid_id, Application, Approval, Refusal, ResultKind},
+    digest,
+    documents::{Grant, Store},
+    Effect, Failure, Mode,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Evidence {
+    Accepted,
+    Delivered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Transport {
+    Smtp,
+    Sms,
+    SmsReports,
+}
+
+/// An installer-supplied template. An author cannot change the sender or
+/// turn a submission-only channel into a delivery-confirming channel.
+#[derive(Serialize)]
+pub struct Template {
+    sender: LocalId,
+    template: TemplateReference,
+    locale: ExternalId,
+    kind: ResultKind,
+    transport: Transport,
+    evidence: Evidence,
+}
+
+impl Template {
+    pub fn new(
+        sender: &str,
+        id: &str,
+        version: &str,
+        locale: &str,
+        kind: ResultKind,
+        transport: Transport,
+        evidence: Evidence,
+    ) -> Result<Self, Failure> {
+        if evidence == Evidence::Delivered && transport != Transport::SmsReports {
+            return Err(Failure::Unavailable);
+        }
+        Ok(Self {
+            sender: local(sender)?,
+            template: TemplateReference {
+                id: local(id)?.to_string(),
+                version: identifier(version)?.to_string(),
+            },
+            locale: identifier(locale)?,
+            kind,
+            transport,
+            evidence,
+        })
+    }
+
+    pub fn refusal(
+        &self,
+        effect: Effect<'_>,
+        refusal: &Refusal,
+    ) -> Result<Notice<'static>, Failure> {
+        if self.kind != ResultKind::Refusal {
+            return Err(Failure::Binding);
+        }
+        self.prepare(
+            effect,
+            &refusal.application,
+            &refusal.identity,
+            None,
+            json!({"publicReason":refusal.reason}),
+        )
+    }
+
+    pub fn ready<'a>(
+        &self,
+        effect: Effect<'_>,
+        approval: &Approval,
+        grant: &'a Grant,
+    ) -> Result<Notice<'a>, Failure> {
+        if self.kind != ResultKind::Ready || !grant.matches(approval) {
+            return Err(Failure::Binding);
+        }
+        self.prepare(
+            effect,
+            &approval.application,
+            &approval.identity,
+            Some(grant),
+            json!({"document":grant.document()}),
+        )
+    }
+
+    fn prepare<'a>(
+        &self,
+        effect: Effect<'_>,
+        application: &Application,
+        subject: &str,
+        grant: Option<&'a Grant>,
+        data: Value,
+    ) -> Result<Notice<'a>, Failure> {
+        application.check(effect)?;
+        let channel = if self.transport == Transport::Smtp {
+            Channel::Email
+        } else {
+            Channel::Sms
+        };
+        if channel != application.target.contact.channel() {
+            return Err(Failure::Binding);
+        }
+        let key = effect.key("message")?;
+        let request = SubmitMessageRequest {
+            sender_profile: self.sender.to_string(),
+            to: application.target.contact.clone(),
+            template: Some(self.template.clone()),
+            locale: Some(self.locale.to_string()),
+            data: Some(data),
+            content: None,
+            not_before: None,
+            expires_at: grant.map(|g| g.receipt.expires_at.clone()),
+            correlation_id: Some(key.clone()),
+        };
+        request.content().map_err(|_| Failure::Binding)?;
+        let binding = digest(&(&key, &request, subject, self, grant))?;
+        Ok(Notice {
+            key,
+            binding,
+            request,
+            grant,
+            evidence: self.evidence,
+            destination: identifier(effect.destination)?,
+        })
+    }
+}
+
+pub struct Notice<'a> {
+    key: String,
+    binding: String,
+    destination: ExternalId,
+    request: SubmitMessageRequest,
+    grant: Option<&'a Grant>,
+    evidence: Evidence,
+}
+
+impl Notice<'_> {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+    pub fn digest(&self) -> &str {
+        &self.binding
+    }
+    pub fn request(&self) -> &SubmitMessageRequest {
+        &self.request
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accepted {
+    binding: String,
+    receipt: MessageReceipt,
+}
+
+impl Accepted {
+    pub fn id(&self) -> &str {
+        &self.receipt.id
+    }
+    pub fn status(&self) -> MessageStatus {
+        self.receipt.status
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    Waiting,
+    Confirmed,
+    /// Retain the observed status and require an authorised remedy.
+    InactiveGrant,
+    Unresolved,
+}
+
+pub struct Observation {
+    pub status: MessageStatus,
+    pub progress: Progress,
+}
+
+pub struct Sender {
+    destination: ExternalId,
+    client: MessagingClient,
+}
+
+impl Sender {
+    pub fn new(destination: &str, config: MessagingClientConfig) -> Result<Self, Failure> {
+        let client = MessagingClient::new(config.with_maximum_mutation_retries(0))
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(Self {
+            destination: identifier(destination)?,
+            client,
+        })
+    }
+
+    /// Access uses the Document Store credential only. Messaging receives
+    /// its own bearer and the permitted phone/email and template data.
+    pub async fn exchange(
+        &self,
+        notice: &Notice<'_>,
+        token: &BearerToken,
+        mode: Mode,
+        access: Option<(&Store, &BearerToken)>,
+    ) -> Result<Accepted, Failure> {
+        if self.destination != notice.destination {
+            return Err(Failure::Binding);
+        }
+        let answer = match mode {
+            Mode::First => {
+                if let Some(grant) = notice.grant {
+                    let (store, authority) = access.ok_or(Failure::Denied)?;
+                    store.check_access(grant, authority).await?;
+                }
+                self.client
+                    .submit(token, notice.key(), notice.request())
+                    .await
+            }
+            Mode::Lookup => {
+                self.client
+                    .message_receipt(token, notice.key(), notice.request())
+                    .await
+            }
+            Mode::Repeat => return Err(Failure::UnsafeRepeat),
+        };
+        let receipt = answer.map_err(failure)?.value;
+        if !valid_id(&receipt.id)
+            || receipt.links != MessageLinks::for_message(&receipt.id)
+            || receipt.status != MessageStatus::Queued
+        {
+            return Err(Failure::InvalidEvidence);
+        }
+        Ok(Accepted {
+            binding: notice.binding.clone(),
+            receipt,
+        })
+    }
+
+    /// Always preserve the owner's latest status independently of an
+    /// expired or withdrawn grant. A delayed result cannot restore access.
+    pub async fn observe(
+        &self,
+        notice: &Notice<'_>,
+        accepted: &Accepted,
+        token: &BearerToken,
+        access: Option<(&Store, &BearerToken)>,
+    ) -> Result<Observation, Failure> {
+        if self.destination != notice.destination || accepted.binding != notice.binding {
+            return Err(Failure::Binding);
+        }
+        let view = self
+            .client
+            .message(token, accepted.id())
+            .await
+            .map_err(failure)?
+            .value;
+        let request = notice.request();
+        if view.id != accepted.id()
+            || view.links != accepted.receipt.links
+            || view.template != request.template
+            || view.sender_profile != request.sender_profile
+            || view.channel != request.to.channel()
+            || view.correlation_id != request.correlation_id
+            || view.to.channel() != view.channel
+        {
+            return Err(Failure::InvalidEvidence);
+        }
+        if let Some(grant) = notice.grant {
+            if instant(&view.expires_at)? > grant.expires_at()? {
+                return Err(Failure::InvalidEvidence);
+            }
+            let (store, authority) = access.ok_or(Failure::Denied)?;
+            match store.check_access(grant, authority).await {
+                Ok(()) => (),
+                Err(Failure::InactiveGrant) => {
+                    return Ok(Observation {
+                        status: view.status,
+                        progress: Progress::InactiveGrant,
+                    })
+                }
+                Err(_) => {
+                    return Ok(Observation {
+                        status: view.status,
+                        progress: Progress::Unresolved,
+                    })
+                }
+            }
+        }
+        let status = view.status;
+        let progress = if notice.evidence == Evidence::Accepted {
+            Progress::Confirmed
+        } else if view.report == MessageReport::Unavailable {
+            return Err(Failure::InvalidEvidence);
+        } else {
+            match status {
+                MessageStatus::Delivered
+                    if view.dispatch == MessageDispatch::Submitted
+                        && view.report == MessageReport::Delivered
+                        && view
+                            .reported_at
+                            .as_deref()
+                            .is_some_and(|at| instant(at).is_ok()) =>
+                {
+                    Progress::Confirmed
+                }
+                MessageStatus::Delivered => return Err(Failure::InvalidEvidence),
+                MessageStatus::Queued | MessageStatus::Sending | MessageStatus::Submitted => {
+                    Progress::Waiting
+                }
+                _ => Progress::Unresolved,
+            }
+        };
+        Ok(Observation { status, progress })
+    }
+}
+
+fn failure(error: MessagingClientError) -> Failure {
+    match error {
+        MessagingClientError::Problem {
+            status: 401 | 403, ..
+        } => Failure::Denied,
+        MessagingClientError::Problem {
+            code: ProblemCode::ReceiptUnresolved,
+            ..
+        } => Failure::Unknown,
+        MessagingClientError::Problem { status: 410, .. } => Failure::Expired,
+        MessagingClientError::Problem { status: 409, .. } => Failure::Binding,
+        _ if error.is_outcome_unknown() => Failure::Unknown,
+        _ => Failure::Unavailable,
+    }
+}

@@ -1,0 +1,31 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "inspection",
+  "input": {
+    "subject": "fixture:opaque-v2",
+    "venue": "East Hall",
+    "day": "2027-05-04"
+  },
+  "responses": {
+    "fire": {
+      "status": "unable"
+    }
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "fire",
+        "operation": "offices.ask",
+        "values": {
+          "subject": "fixture:opaque-v2",
+          "venue": "East Hall",
+          "day": "2027-05-04"
+        },
+        "policy": "fire_access"
+      }
+    ],
+    "end": "unavailable",
+    "output": {}
+  }
+}

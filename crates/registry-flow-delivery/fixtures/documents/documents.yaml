@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
+kind: DocumentsProject
+project:
+  id: municipal
+  version: "1"
+accessProfiles:
+  office:
+    principalClaim: sub
+    requiredScopes: [documents:custody]
+    requesterClients: [certificate-worker]
+    actorKind: service
+    actsAs: custodian
+    institution: city
+  citizen:
+    principalClaim: sub
+    requiredScopes: [documents:own]
+    requesterClients: [resident-portal]
+    actorKind: human
+    actsAs: person
+  reader:
+    principalClaim: sub
+    requiredScopes: [documents:read]
+    requesterClients: [counter-portal]
+    actorKind: human
+    actsAs: recipient
+documentPolicies:
+  issued_certificates:
+    version: "1"
+    label: Issued certificates
+    custodyProfiles: [office]
+    grantingProfiles: [office]
+    personProfile: citizen
+    personGrants: refused
+    custodian: institution
+    recipientProfiles: [reader]
+    operatorProfiles: []
+    recoveryProfiles: []
+    mandatoryRestrictions:
+      maximumDocumentBytes: 8388608
+      maximumCustodianBytes: 1073741824
+      allowedContentTypes: [application/pdf]
+      grantExpiryHours: 48
+      maximumGrantExpiryHours: 48
+      cleanupGraceHours: 24

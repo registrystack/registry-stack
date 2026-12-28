@@ -721,7 +721,7 @@ impl ReviewAuthorityRegistry {
             .is_some_and(|configured| configured.producer_id == producer_id)
     }
 
-    fn submission_binding(&self, authority: &str) -> Option<(&str, u32)> {
+    pub(crate) fn submission_binding(&self, authority: &str) -> Option<(&str, u32)> {
         self.authorities
             .get(authority)
             .map(|configured| (configured.producer_id.as_str(), configured.recovery_days))

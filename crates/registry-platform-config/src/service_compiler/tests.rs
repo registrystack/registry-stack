@@ -94,6 +94,75 @@ fn source_file(diagnostic: &Diagnostic) -> String {
 }
 
 #[test]
+fn flow_projects_are_named_native_references_without_implicit_service_access() {
+    let directory = Directory::new("").service(
+        "products:
+  flow:
+    projects:
+      permits: {path: permits}
+      notices: {path: notices}
+",
+    );
+    for project in ["notices", "permits"] {
+        fs::create_dir(directory.root.join(project)).unwrap();
+        fs::write(directory.root.join(project).join("flow.yaml"), "").unwrap();
+    }
+    let service = plan(&directory.root.join("service.yaml"), Options::default()).unwrap();
+    assert_eq!(service.products.len(), 2);
+    for (product, id) in service.products.iter().zip(["notices", "permits"]) {
+        assert_eq!(product.id.as_str(), id);
+        assert_eq!(product.product, "flow");
+        assert_eq!(product.project, directory.root.join(id));
+        assert!(product.member.is_none());
+    }
+    assert!(service.client_arguments.is_none());
+    assert!(service.compiled_functions.is_empty());
+}
+
+#[test]
+fn flow_has_no_implicit_development_runner() {
+    let directory = Directory::new("audiences: {permits: urn:example:permits}\n")
+        .service("products:\n  flow:\n    projects:\n      permits: {path: permits}\n");
+    fs::create_dir(directory.root.join("permits")).unwrap();
+    fs::write(directory.root.join("permits/flow.yaml"), "").unwrap();
+    let report = directory.plan().err().unwrap();
+    let diagnostic = refusal(report);
+    assert_eq!(diagnostic.code, "rstack.service.dev-product");
+    assert_eq!(diagnostic.path, "/products/flow/projects/permits/path");
+}
+
+#[test]
+fn a_flow_project_requires_its_own_manifest() {
+    let directory = Directory::new("")
+        .service("products:\n  flow:\n    projects:\n      permits: {path: registry}\n");
+    let report = plan(&directory.root.join("service.yaml"), Options::default())
+        .err()
+        .unwrap();
+    assert_eq!(refusal(report).path, "/products/flow/projects/permits/path");
+}
+
+#[test]
+fn declaring_flow_in_the_inventory_does_not_make_it_a_function_target() {
+    let service = FUNCTION_SERVICE.replace(
+        "  casework: {path: casework}",
+        "  flow:\n    projects:\n      orders: {path: flow}",
+    );
+    let report = function_plan_with(
+        &service,
+        "functions:\n  review-inbox:\n    callers: {machine: {roles: [intake]}}\n    asService: {role: intake, products: [flow]}\n",
+    )
+    .err()
+    .unwrap();
+    assert!(
+        report
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "rstack.service.function-product-not-callable"),
+        "{report}"
+    );
+}
+
+#[test]
 fn licensing_example_projects_the_same_service_inventory_for_plan_and_dev() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/platform/examples/licensing")
@@ -193,7 +262,7 @@ fn the_retired_product_list_is_refused_with_the_mapping_named() {
     assert_eq!(diagnostic.path, "/products");
     assert_eq!(
         diagnostic.suggested_action,
-        "Write each product as products.<kind>.projects.<member>.path for breg, coordinator and evidence, or products.<kind>.path for every other kind, and move its audience to audiences.<member>."
+        "Write each product as products.<kind>.projects.<member>.path for breg, coordinator, evidence and flow, or products.<kind>.path for every other kind, and move its audience to audiences.<member>."
     );
     let source = diagnostic.source.as_ref().expect("a located diagnostic");
     assert_eq!((source.line, source.column), (Some(6), Some(3)));
@@ -397,6 +466,7 @@ fn function_plan_with(service: &str, functions: &str) -> Result<ServicePlan, Rep
         ("casework", "casework.yaml"),
         ("coordinator", "workflow.yaml"),
         ("evidence", "evidence.yaml"),
+        ("flow", "flow.yaml"),
     ] {
         fs::create_dir(root.join(project)).unwrap();
         fs::write(root.join(project).join(manifest), "").unwrap();

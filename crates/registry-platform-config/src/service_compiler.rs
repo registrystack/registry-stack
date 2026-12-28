@@ -643,6 +643,8 @@ struct ProductReferences {
     discovery: Option<ProjectReference>,
     documents: Option<ProjectReference>,
     evidence: Option<NamedProjects>,
+    /// Named Flow project directories. Each contains its own flow.yaml.
+    flow: Option<NamedProjects>,
     messaging: Option<ProjectReference>,
     render: Option<ProjectReference>,
     scheduling: Option<ProjectReference>,
@@ -2287,7 +2289,7 @@ fn product_spelling(product: &Product, products: &[Product]) -> String {
     };
     match product.product {
         "breg" => product.id.as_str().to_owned(),
-        "coordinator" | "evidence" if several() => product.id.as_str().to_owned(),
+        "coordinator" | "evidence" | "flow" if several() => product.id.as_str().to_owned(),
         kind => kind.to_owned(),
     }
 }
@@ -2485,7 +2487,7 @@ fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Repor
             "rstack.dev.products-list",
             "/products",
             "The development products are a mapping of product kinds, not a list.",
-            "Write each product as products.<kind>.projects.<member>.path for breg, coordinator and evidence, or products.<kind>.path for every other kind, and move its audience to audiences.<member>.",
+            "Write each product as products.<kind>.projects.<member>.path for breg, coordinator, evidence and flow, or products.<kind>.path for every other kind, and move its audience to audiences.<member>.",
         ));
     }
     let workspace = root.canonicalize().map_err(|_| unreadable(root))?;
@@ -2596,6 +2598,7 @@ fn compile_products(
             references.coordinator,
         ),
         ("evidence", "Evidence", "evidence.yaml", references.evidence),
+        ("flow", "Flow", "flow.yaml", references.flow),
     ] {
         if let Some(named) = named {
             let pointer = format!("/products/{kind}/projects");
@@ -2610,7 +2613,7 @@ fn compile_products(
             }
             for (id, reference) in named.projects {
                 let pointer = format!("{pointer}/{}", id.as_str());
-                let member = if kind == "breg" || id.as_str() != kind {
+                let member = if kind != "flow" && (kind == "breg" || id.as_str() != kind) {
                     let member = client_member(&id, label, doc, &pointer, &mut members)?;
                     (kind == "breg").then_some(member)
                 } else {
@@ -2840,6 +2843,15 @@ fn project_dev(
     let mut sources = Vec::new();
     let mut keys = BTreeSet::new();
     for product in products {
+        if product.product == "flow" {
+            return Err(problem(
+                inventory,
+                "rstack.service.dev-product",
+                &product.source,
+                "This development runner cannot start a Flow project.",
+                "Start Flow separately and keep the service inventory for planning.",
+            ));
+        }
         let repeated = kinds[product.product] > 1;
         if repeated && !matches!(product.product, "breg" | "coordinator" | "evidence") {
             return Err(problem(

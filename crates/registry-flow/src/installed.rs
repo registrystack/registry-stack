@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Bind the native checked plan to a separately approved installation.
+
+use crate::*;
+use registry_flow_core as core;
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::service_roles::ServiceRoles;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+/// The host obtains the capability digests from the installed providers, never
+/// from the authoring examples. The policy revision covers the authenticated
+/// clients, issuer, scopes, destinations, keys and event projections.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deployment {
+    pub institution: String,
+    pub policy_revision: String,
+    pub roles: ServiceRoles,
+    pub bindings: BTreeMap<String, Binding>,
+    pub providers: BTreeMap<String, String>,
+    pub event_sources: BTreeMap<String, String>,
+}
+
+pub struct InstalledPlan {
+    package: Package,
+    checked: core::Plan,
+    event_sources: BTreeMap<String, String>,
+}
+
+fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
+    use core::Activity::*;
+    let kind = match op.activity {
+        ReadRecord => Kind::Read,
+        AskAnOffice => Kind::Review,
+        RequestDecision => Kind::Answer,
+        RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,
+        NotifyASystem | SendMessage => Kind::Notification,
+        _ => Kind::Other,
+    };
+    let recovery = &op.recovery;
+    if b.kind != kind
+        || timed && !(op.enforces_expiry && b.owner_expiry)
+        || b.owner_expiry && !op.enforces_expiry
+        || b.business_uniqueness != (recovery.protection == core::Protection::BusinessKey)
+        || i64::from(recovery.maximum_attempts.get()) != i64::from(b.maximum_attempts)
+        || i64::from(recovery.retry_delay_seconds.get()) != b.retry_delay_seconds
+        || i64::from(recovery.window_seconds.get()) != b.recovery_seconds
+        || i64::from(recovery.evidence_seconds.get()) != b.receipt_seconds
+    {
+        return Err(Error::Incompatible);
+    }
+    b.policy()?;
+    Ok(())
+}
+
+impl InstalledPlan {
+    pub fn verify(
+        directory: impl AsRef<Path>,
+        approved_digest: &str,
+        deployment: Deployment,
+    ) -> Result<Self> {
+        let project = core::verify(directory, approved_digest).map_err(|_| Error::Incompatible)?;
+        let plan = &project.plan;
+        plan.check_roles(&deployment.roles)
+            .map_err(|_| Error::Denied)?;
+        if deployment.institution.is_empty()
+            || deployment.policy_revision.is_empty()
+            || deployment.providers != plan.provider_digests
+        {
+            return Err(Error::Incompatible);
+        }
+        let mut operations = BTreeSet::new();
+        let mut events = BTreeSet::new();
+        for process in plan.processes.values() {
+            if process.steps[&process.start].kind == core::Kind::Event {
+                if deployment
+                    .event_sources
+                    .get(&process.id)
+                    .is_none_or(String::is_empty)
+                {
+                    return Err(Error::Incompatible);
+                }
+                events.insert(&process.id);
+            }
+            for step in process
+                .steps
+                .values()
+                .filter(|s| matches!(s.kind, core::Kind::User | core::Kind::Service))
+            {
+                let op = plan.operation(step).ok_or(Error::Incompatible)?;
+                let binding = deployment
+                    .bindings
+                    .get(&step.reference)
+                    .ok_or(Error::Incompatible)?;
+                let service = process
+                    .definition
+                    .as_service
+                    .as_ref()
+                    .ok_or(Error::Denied)?;
+                if service.role.as_str() != binding.role {
+                    return Err(Error::Denied);
+                }
+                check_binding(op, binding, process.timers.contains_key(&step.id))?;
+                operations.insert(&step.reference);
+            }
+        }
+        if deployment.bindings.len() != operations.len()
+            || deployment.event_sources.len() != events.len()
+        {
+            return Err(Error::Incompatible);
+        }
+        // Keep the exact verified UTF-8 bytes even if the package directory
+        // changes after activation. All replays use the same core plan.
+        let sources = project
+            .sources()
+            .iter()
+            .map(|(k, v)| Ok((k, std::str::from_utf8(v).map_err(|_| Error::Invalid)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let bytes = canonicalize_json(&json!({"deployment":deployment,"sources":sources}))
+            .map_err(|_| Error::Invalid)?;
+        Ok(Self {
+            package: Package {
+                institution: deployment.institution,
+                project: plan.project.id.to_string(),
+                version: plan.project.version.clone(),
+                package_digest: approved_digest.to_owned(),
+                bytes,
+                bindings: deployment.bindings,
+            },
+            checked: project.plan,
+            event_sources: deployment.event_sources,
+        })
+    }
+}
+
+impl Plan for InstalledPlan {
+    fn package(&self) -> &Package {
+        &self.package
+    }
+
+    fn authorize(&self, trigger: &str, role: &str) -> Result<()> {
+        let p = self.checked.processes.get(trigger).ok_or(Error::Denied)?;
+        let granted = match p.steps[&p.start].kind {
+            core::Kind::Request => p
+                .definition
+                .callers
+                .as_ref()
+                .is_some_and(|c| c.machine.roles.iter().any(|id| id.as_str() == role)),
+            core::Kind::Event => self
+                .event_sources
+                .get(trigger)
+                .is_some_and(|s| role.strip_prefix("source:") == Some(s.as_str())),
+            _ => false,
+        };
+        if !granted {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
+
+    fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()> {
+        self.authorize(trigger, role)?;
+        self.checked
+            .advance(trigger, input, &BTreeMap::new())
+            .map_err(|_| Error::Invalid)?;
+        Ok(())
+    }
+
+    fn advance(
+        &self,
+        trigger: &str,
+        input: &Value,
+        replies: &BTreeMap<String, Value>,
+    ) -> Result<Advance> {
+        let progress = self
+            .checked
+            .advance(trigger, input, replies)
+            .map_err(|_| Error::Invalid)?;
+        match (progress.next, progress.end) {
+            (Some(c), None) => {
+                let step = &self.checked.processes[trigger].steps[&c.step];
+                let mut call = serde_json::to_value(&step.settings)?;
+                call["step"] = json!(c.step);
+                call["operation"] = json!(c.operation);
+                call["values"] = c.values;
+                let mut protected = json!({});
+                if let Some(initiator) = c.initiator {
+                    protected["initiator"] = json!(initiator);
+                }
+                Ok(Advance::Call(Call {
+                    step: c.step,
+                    operation: c.operation,
+                    call,
+                    protected,
+                    deadline_seconds: c
+                        .deadline_seconds
+                        .map(i64::try_from)
+                        .transpose()
+                        .map_err(|_| Error::Invalid)?,
+                }))
+            }
+            (None, Some(outcome)) => Ok(Advance::End {
+                outcome,
+                output: progress.output,
+            }),
+            _ => Err(Error::Invalid),
+        }
+    }
+}
+
+/// A standalone installation can only run processes with no product calls.
+pub struct Standalone;
+#[async_trait::async_trait]
+impl Owner for Standalone {
+    async fn permits(&self, _: &Invocation) -> bool {
+        false
+    }
+    async fn observe(&self, _: &Invocation, _: Mode, _: Option<&Acceptance>) -> Observation {
+        Observation::Denied
+    }
+}

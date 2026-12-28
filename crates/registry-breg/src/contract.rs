@@ -553,7 +553,39 @@ pub struct CommitGuardsSource {
     pub targets: Vec<ActionRequirementSource>,
     #[serde(default)]
     pub evidence: Vec<CommitEvidenceSource>,
+    /// Require a matching approval from the named review authority. Omit for an Action with no external decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalGuardSource>,
 }
+
+/// A decision over one conditional patch. References are local field and
+/// input ids. The review snapshot uses their public API names.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApprovalGuardSource {
+    pub authority: String,
+    pub policy: PolicySelectionSource,
+    pub target: String,
+    pub request: String,
+    pub result: String,
+    pub submission: String,
+    pub initiator: ApprovalInitiatorSource,
+    pub first_submitted_at: String,
+    pub subject_fields: UniqueSet<String>,
+    pub context_fields: UniqueSet<String>,
+    pub context_inputs: UniqueSet<String>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApprovalInitiatorSource {
+    pub issuer: String,
+    pub principal_claim: String,
+    pub subject: String,
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -3822,6 +3854,12 @@ pub struct ActionTargetSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionValueSource {
+    /// A trusted value for a conditional immediate patch. Omit when copying an input or writing a literal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_system: Option<SystemValueSource>,
+    /// Clear an optional patch field when its named input is absent. Omitting this keeps its prior value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_missing: Option<MissingInputSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "fromInput")]
     pub from_field: Option<String>,
@@ -6476,6 +6514,24 @@ pub struct AccessRequirementsSource {
 pub enum BoundaryOperator {
     Equals,
     In,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SystemValueSource {
+    HumanIssuer,
+    HumanPrincipalClaim,
+    HumanSubject,
+    RequestTime,
+    PreviousRevision,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MissingInputSource {
+    Clear,
 }
 
 /// One declared hook on an entity.

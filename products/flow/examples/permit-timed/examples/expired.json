@@ -1,0 +1,73 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "permit_issue",
+  "input": {
+    "recordId": "00000000-0000-4000-8000-000000000017",
+    "revision": 2
+  },
+  "responses": {
+    "read": {
+      "status": "current",
+      "initiator": "fixture:clerk-8",
+      "application": "fixture:application-17-v2",
+      "venue": "East Hall",
+      "day": "2027-05-04",
+      "socialLevel": 3
+    },
+    "review": {
+      "status": "expired"
+    }
+  },
+  "expect": {
+    "rule": {
+      "fee": "standard"
+    },
+    "values": {
+      "fee.band": "higher"
+    },
+    "calls": [
+      {
+        "step": "read",
+        "operation": "register.read",
+        "values": {
+          "recordId": "00000000-0000-4000-8000-000000000017",
+          "revision": 2
+        }
+      },
+      {
+        "step": "review",
+        "operation": "offices.review",
+        "policy": "street_event",
+        "initiator": "fixture:clerk-8",
+        "values": {
+          "subject": "fixture:application-17-v2",
+          "venue": "East Hall",
+          "day": "2027-05-04",
+          "band": "higher"
+        },
+        "deadlineSeconds": 2592000
+      }
+    ],
+    "end": "timed_out",
+    "output": {},
+    "route": [
+      "start",
+      "read",
+      "submitted",
+      "fee",
+      "rate",
+      "known",
+      "review",
+      "limit",
+      "timed_out"
+    ]
+  },
+  "clock": [
+    {
+      "step": "review",
+      "advanceSeconds": 2592000,
+      "state": "waiting"
+    }
+  ]
+}

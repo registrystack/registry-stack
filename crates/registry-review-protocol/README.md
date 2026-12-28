@@ -15,6 +15,16 @@ Problem type URIs may belong to the provider. Clients treat them as opaque
 identifiers, never dereference them, and conservatively classify unknown failures.
 Provider-specific human task and policy-evaluation APIs remain provider-owned.
 
+`TimedReviewCreateRequest` binds a positive elapsed interval in seconds to
+the complete original submission. Use `timed_submission_digest`, retain the
+authenticated producer ID and store the entire `TimedReviewRequestAccepted`.
+The original submission digest for ordinary requests is unchanged.
+`TimedReviewResult::check_for` rejects a different accepted tuple, a decision
+outside the interval or a premature expiry. The terminal status `expired` is
+payload-free and is distinct from HTTP 410, which means the evidence is no
+longer retained. `ReviewAcceptance` separates the original receipt recovery
+deadline from result retention, which starts at settlement.
+
 Successful creation and recovery responses may include `Registry-Review-Producer`.
 It names the authenticated producer selected by the provider, not an identity
 inferred from a digest. The header has one value of 1 to 128 ASCII letters,

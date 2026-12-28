@@ -47,6 +47,10 @@ actions:
           mode: manual
         retention:
           mode: operator-erase
+        hooks:
+          - id: notify-submitted
+            transitions: [submitted]
+            handler: {type: url, destinationId: submissions}
         attachments:
           - id: proof-of-identity
             label: Proof of identity

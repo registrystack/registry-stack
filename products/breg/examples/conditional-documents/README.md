@@ -21,3 +21,19 @@ From the repository root:
 cargo run --locked -p registry-bregctl -- check products/breg/examples/conditional-documents
 cargo run --locked -p registry-bregctl -- explain proposals products/breg/examples/conditional-documents
 ```
+
+## Notify a service on submission
+
+Bind the `submissions` destination to an authenticated URL in the runtime
+settings before activating this project. To inspect the synthetic request
+without sending it, run this command from the repository root.
+
+```sh
+cargo run --locked -p registry-bregctl -- hook sample products/breg/examples/conditional-documents --event notify-submitted --format json
+```
+
+Upload and edit requests leave the Proposal in draft. A successful Submit
+commits one `proposal.submitted` event with the Proposal ID and submission
+version. Replay the same Submit link, condition, body and idempotency key
+after a lost response. Receivers verify the signed envelope and deduplicate
+by source and event ID. The event carries no attachment contents.

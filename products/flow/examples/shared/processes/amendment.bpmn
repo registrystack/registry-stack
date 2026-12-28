@@ -1,0 +1,20 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:quote">
+  <process id="amendment" isExecutable="true">
+    <startEvent id="start" name="Quote requested">
+      <extensionElements><flow:request ref="local.quote"/></extensionElements>
+    </startEvent>
+    <businessRuleTask id="fee" name="Determine fee band">
+      <extensionElements>
+        <flow:decision ref="fee_band">
+          <flow:input name="level" from="start.level"/>
+        </flow:decision>
+      </extensionElements>
+    </businessRuleTask>
+    <endEvent id="quoted" name="Fee classified">
+      <extensionElements><flow:output name="band" from="fee.band"/></extensionElements>
+    </endEvent>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="fee"/>
+    <sequenceFlow id="s1" sourceRef="fee" targetRef="quoted"/>
+  </process>
+</definitions>

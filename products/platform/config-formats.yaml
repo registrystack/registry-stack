@@ -2857,6 +2857,154 @@ formats:
     securityMembers: []
     restrictingMembers: []
 
+  # flow
+  - id: flow/project
+    product: flow
+    title: Registry Flow project
+    files: [flow.yaml]
+    syntax: yaml
+    audience: authored
+    stability: experimental
+    topLevel: project
+    current:
+      apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+      kind: FlowProject
+      checkedBy:
+        file: crates/registry-flow-core/src/native.rs
+        symbol: PROJECT_FORMAT
+    target:
+      apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+      kind: FlowProject
+    schema:
+      path: products/flow/generated/authoring/project.schema.json
+      id: https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+      driftCheck: crates/registry-flow-core/tests/schema.rs
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/native.rs
+      function: load_sources
+      type: FlowProject
+    check: flow check {project}
+    example: products/flow/examples/permit/flow.yaml
+    conformance:
+      requiredText: /project/id
+      optionalText: none
+      integer: none
+      boolean: none
+      relativePath: /processes/permit_issue/file
+      set: /processes/permit_issue/asService/products
+    securityMembers:
+      - pointer: /processes/*/callers/machine/roles
+        whenOmitted: refused
+      - pointer: /processes/*/asService/products
+        whenOmitted: refused
+    restrictingMembers: [/processes/*/callers/machine/roles, /processes/*/asService/products]
+  - id: flow/provider
+    product: flow
+    title: Installed provider contract export
+    files: [contracts/providers/*.json]
+    syntax: json
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/provider/v1alpha1
+      kind: FlowProvider
+      checkedBy:
+        file: crates/registry-flow-core/src/native.rs
+        symbol: PROVIDER_FORMAT
+    target:
+      apiVersion: id.registrystack.org/formats/flow/provider/v1alpha1
+      kind: FlowProvider
+    schema:
+      path: products/flow/generated/authoring/provider.schema.json
+      id: https://id.registrystack.org/schemas/flow/provider/provider.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+      driftCheck: crates/registry-flow-core/tests/schema.rs
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/native.rs
+      function: load_sources
+      type: FlowProvider
+    check: flow check {project}
+    example: products/flow/examples/permit/contracts/providers/breg.events.json
+    conformance:
+      requiredText: /provider
+      optionalText: none
+      integer: /events/application_submitted/fields/revision/minimum
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: flow/example
+    product: flow
+    title: Registry Flow simulation
+    files: [examples/*.json]
+    syntax: json
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/example/v1alpha1
+      kind: FlowExample
+      checkedBy:
+        file: crates/registry-flow-core/src/native.rs
+        symbol: EXAMPLE_FORMAT
+    target:
+      apiVersion: id.registrystack.org/formats/flow/example/v1alpha1
+      kind: FlowExample
+    schema:
+      path: products/flow/generated/authoring/example.schema.json
+      id: https://id.registrystack.org/schemas/flow/example/example.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+      driftCheck: crates/registry-flow-core/tests/schema.rs
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/native.rs
+      function: load_sources
+      type: FlowExample
+    check: flow check {project}
+    example: products/flow/examples/permit/examples/approved.json
+    conformance:
+      requiredText: /process
+      optionalText: none
+      integer: /input/revision
+      boolean: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: flow/report
+    product: flow
+    title: Flow command report
+    files: []
+    syntax: json
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/flow/report/v1alpha1
+      kind: FlowReport
+      checkedBy:
+        file: crates/registry-flowctl/src/main.rs
+        symbol: ID
+    target:
+      apiVersion: id.registrystack.org/formats/flow/report/v1alpha1
+      kind: FlowReport
+    schema:
+      path: products/flow/generated/authoring/report.schema.json
+      id: https://id.registrystack.org/schemas/flow/report/report.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
+      driftCheck: crates/registry-flow-core/tests/schema.rs
+    reader: none
+    emittedBy:
+      file: crates/registry-flowctl/src/main.rs
+      symbol: output
+    check: none
+    example: products/flow/examples/ctl-report/init.json
+    conformance: none
+    securityMembers: []
+    restrictingMembers: []
+
   # evidence
   - id: evidence/bundle
     product: evidence

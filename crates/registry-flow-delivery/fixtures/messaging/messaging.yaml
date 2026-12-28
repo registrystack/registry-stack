@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/messaging/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
+kind: MessagingProject
+project: {id: counter, version: "1"}
+providers:
+  sms-gateway:
+    type: http
+    idempotentSubmit: true
+senderProfiles:
+  counter:
+    channel: sms
+    provider: sms-gateway
+    sender: Registry
+    maximumSegments: 3
+templates:
+  - {id: ready, version: "2"}
+  - {id: refused, version: "1"}
+accessProfiles:
+  office:
+    principalClaim: sub
+    requiredScopes: [messaging:send]
+    requesterClients: [certificate-worker]
+    actorKind: service
+    actsAs: sender
+    senderProfiles: [counter]
+    templates: [ready, refused]
+    requestsPerMinute: 60
+    burst: 10

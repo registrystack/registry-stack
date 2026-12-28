@@ -1,0 +1,191 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "documents.municipal",
+  "version": "1",
+  "operations": {
+    "reserve_and_upload": [
+      {
+        "activity": "store-document",
+        "recipient": "certificate-office",
+        "purpose": "hold-certificate",
+        "inputs": {
+          "content": {
+            "type": "reference"
+          },
+          "digest": {
+            "type": "string",
+            "maximumLength": 128
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16777216
+          },
+          "mediaType": {
+            "type": "code",
+            "codes": [
+              "pdf"
+            ]
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "ready",
+              "rejected"
+            ],
+            "basis": "confirmed"
+          },
+          "document": {
+            "type": "reference",
+            "on": [
+              "ready"
+            ],
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "reference",
+            "on": [
+              "ready"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "content": {
+            "group": "rendered",
+            "field": "content",
+            "provider": "render.certificates",
+            "operation": "render",
+            "settings": {
+              "template": "certificate",
+              "version": "2",
+              "documentType": "certificate"
+            }
+          },
+          "digest": {
+            "group": "rendered",
+            "field": "digest",
+            "provider": "render.certificates",
+            "operation": "render",
+            "settings": {
+              "template": "certificate",
+              "version": "2",
+              "documentType": "certificate"
+            }
+          },
+          "length": {
+            "group": "rendered",
+            "field": "length",
+            "provider": "render.certificates",
+            "operation": "render",
+            "settings": {
+              "template": "certificate",
+              "version": "2",
+              "documentType": "certificate"
+            }
+          },
+          "mediaType": {
+            "group": "rendered",
+            "field": "mediaType",
+            "provider": "render.certificates",
+            "operation": "render",
+            "settings": {
+              "template": "certificate",
+              "version": "2",
+              "documentType": "certificate"
+            }
+          }
+        },
+        "settings": {
+          "policy": "issued_certificates",
+          "custodian": "office"
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "grant": [
+      {
+        "activity": "grant-document-access",
+        "recipient": "certificate-office",
+        "purpose": "allow-recipient",
+        "inputs": {
+          "document": {
+            "type": "reference"
+          },
+          "version": {
+            "type": "reference"
+          },
+          "recipient": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "active"
+            ],
+            "basis": "confirmed"
+          },
+          "grant": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "expiry": {
+            "type": "instant",
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "document": {
+            "group": "stored",
+            "field": "document",
+            "provider": "documents.municipal",
+            "operation": "reserve_and_upload",
+            "settings": {
+              "policy": "issued_certificates",
+              "custodian": "office"
+            }
+          },
+          "version": {
+            "group": "stored",
+            "field": "version",
+            "provider": "documents.municipal",
+            "operation": "reserve_and_upload",
+            "settings": {
+              "policy": "issued_certificates",
+              "custodian": "office"
+            }
+          },
+          "recipient": {
+            "group": "source",
+            "field": "recipient",
+            "start": true
+          }
+        },
+        "settings": {
+          "granteeKind": "human",
+          "expiryHours": "48"
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}
