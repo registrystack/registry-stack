@@ -747,7 +747,7 @@ impl ReviewAuthorityRegistry {
             .token_provider
             .bearer_token()
             .await
-            .map_err(|_| MutationError::Unavailable)?;
+            .map_err(|_credential_failure| MutationError::Unavailable)?;
         let auth = || ReviewAuth::new(&token, &configured.profile);
         // The form is opt-in and bound to the policy from the compiled
         // guard. A caller never supplies the policy used to decode a result.
@@ -758,27 +758,30 @@ impl ReviewAuthorityRegistry {
                 .with_approval_form(expected.policy.clone())
         });
         let client = scoped.as_ref().unwrap_or(&configured.client);
+        // A failed owner lookup supplies no evidence for or against approval.
+        // Only a checked reply below can establish a failed precondition.
+        let unavailable_review = |_owner_exchange: ReviewClientError| MutationError::Unavailable;
         let acceptance = client
             .acceptance(auth(), expected)
             .await
-            .map_err(|_| MutationError::Unavailable)?
+            .map_err(unavailable_review)?
             .value;
         match (seconds, acceptance.timed_binding()) {
             (Some(seconds), Some(binding)) => {
                 binding
                     .check_duration(seconds)
-                    .map_err(|_| MutationError::PreconditionFailed)?;
+                    .map_err(|_interval_mismatch| MutationError::PreconditionFailed)?;
                 let result = client
                     .timed_result(auth(), &binding)
                     .await
-                    .map_err(|_| MutationError::Unavailable)?;
+                    .map_err(unavailable_review)?;
                 Self::check_action_result(authority, &acceptance, result, form)
             }
             (None, None) => {
                 let result = client
                     .result(auth(), expected)
                     .await
-                    .map_err(|_| MutationError::Unavailable)?;
+                    .map_err(unavailable_review)?;
                 Self::check_action_result(authority, &acceptance, result, form)
             }
             _ => Err(MutationError::PreconditionFailed),
@@ -806,7 +809,7 @@ impl ReviewAuthorityRegistry {
             &acceptance.accepted,
             &result.value,
         )
-        .map_err(|_| MutationError::PreconditionFailed)
+        .map_err(|_mismatched_approval| MutationError::PreconditionFailed)
     }
 
     pub(crate) fn recovery_days(&self, authority: &str) -> Option<u32> {

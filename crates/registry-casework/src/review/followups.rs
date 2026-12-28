@@ -77,8 +77,8 @@ fn entry(
     controls: &OfficeControls,
     row: &tokio_postgres::Row,
 ) -> Result<ReviewFollowUp> {
-    let question =
-        LocalId::new(row.get::<_, String>("question")).map_err(|_| ReviewRuntimeError::Corrupt)?;
+    let question = LocalId::new(row.get::<_, String>("question"))
+        .map_err(|_invalid_stored_question| ReviewRuntimeError::Corrupt)?;
     let rule = controls
         .questions
         .get(&question)
@@ -140,7 +140,8 @@ pub(super) async fn ensure_answered(
         )
         .await?
     {
-        let key = LocalId::new(row.get::<_, String>(0)).map_err(|_| ReviewRuntimeError::Corrupt)?;
+        let key = LocalId::new(row.get::<_, String>(0))
+            .map_err(|_invalid_stored_question| ReviewRuntimeError::Corrupt)?;
         if !office.questions.get(&key).is_some_and(|p| p.optional) {
             return Err(ReviewRuntimeError::ReviewAskAnswerRequired);
         }

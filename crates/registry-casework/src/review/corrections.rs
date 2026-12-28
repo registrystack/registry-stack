@@ -25,7 +25,7 @@ impl CaseworkService {
         {
             return Err(ReviewRuntimeError::Invalid);
         }
-        request.check().map_err(|_| ReviewRuntimeError::Invalid)?;
+        request.check().map_err(invalid_review_input)?;
         let admission = self.producer_for_create(actor, &request)?;
         let producer = &admission.producer;
         // Keep the accepted request digest interoperable with existing reads.
@@ -36,12 +36,12 @@ impl CaseworkService {
                     request: request.clone(),
                     expires_after_seconds: seconds,
                 };
-                timed.check().map_err(|_| ReviewRuntimeError::Invalid)?;
+                timed.check().map_err(invalid_review_input)?;
                 timed_submission_digest(&producer.id, &request.subject.source, &timed)
             }
             None => submission_digest(&producer.id, &request.subject.source, &request),
         }
-        .map_err(|_| ReviewRuntimeError::Invalid)?;
+        .map_err(invalid_review_input)?;
         let previous = ReviewAnswerReference {
             request_id: previous_request_id,
             result_id: previous.result_id,

@@ -602,9 +602,7 @@ impl ReviewClient {
         request: &TimedReviewCreateRequest,
         expected_submission_digest: &SubmissionDigest,
     ) -> Result<ReviewComplete<TimedReviewRequestAccepted>, ReviewClientError> {
-        request.check().map_err(|_| {
-            ReviewClientError::invalid_request("the timed review request is invalid")
-        })?;
+        request.check().map_err(invalid_timed_request)?;
         let (value, status, trace_id, producer) = self
             .send_create::<TimedReviewRequestAccepted>(
                 auth,
@@ -650,9 +648,9 @@ impl ReviewClient {
         request: &ReviewCreateRequest,
         expected_submission_digest: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
-        request
-            .check()
-            .map_err(|_| ReviewClientError::invalid_request("the review request is invalid"))?;
+        request.check().map_err(|_invalid_submission| {
+            ReviewClientError::invalid_request("the review request is invalid")
+        })?;
         self.lookup_submission(
             auth,
             idempotency_key,
@@ -671,9 +669,7 @@ impl ReviewClient {
         request: &TimedReviewCreateRequest,
         expected_submission_digest: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
-        request.check().map_err(|_| {
-            ReviewClientError::invalid_request("the timed review request is invalid")
-        })?;
+        request.check().map_err(invalid_timed_request)?;
         self.lookup_submission(
             auth,
             idempotency_key,
@@ -693,8 +689,10 @@ impl ReviewClient {
         expected: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
         let url = self.url_from_constant(REVIEW_SUBMISSION_ACCEPTANCE_PATH)?;
-        let mut digest = HeaderValue::from_str(expected.as_str())
-            .map_err(|_| ReviewClientError::invalid_request("the submission digest is invalid"))?;
+        let mut digest =
+            HeaderValue::from_str(expected.as_str()).map_err(|_invalid_digest_header| {
+                ReviewClientError::invalid_request("the submission digest is invalid")
+            })?;
         digest.set_sensitive(true);
         let outgoing = self
             .authorized(self.http.get(url), &auth)?
@@ -870,9 +868,7 @@ impl ReviewClient {
         request: RequestBuilder,
         expected: &TimedReviewRequestAccepted,
     ) -> Result<TimedReviewResultResponse, ReviewClientError> {
-        expected.check().map_err(|_| {
-            ReviewClientError::invalid_request("the timed review binding is invalid")
-        })?;
+        expected.check().map_err(invalid_timed_binding)?;
         let mut retry_after = registry_platform_httputil::client::RetryAfter::Absent;
         let reply: TimedReviewResultResponse = self
             .result_exchange(
@@ -916,7 +912,7 @@ impl ReviewClient {
                 let result: ReviewResult<S> = self.read_json(response, status, &trace_id).await?;
                 result
                     .check_with_approval_form(self.approval_form.as_ref())
-                    .map_err(|_| {
+                    .map_err(|_invalid_result_body| {
                         protocol(status, ReviewProtocolFailure::Body, Some(trace_id.clone()))
                     })?;
                 if result.request_id != request_id
@@ -985,9 +981,7 @@ impl ReviewClient {
         idempotency_key: &str,
         cancellation: &ReviewCancelRequest,
     ) -> Result<ReviewComplete<TimedReviewCancelResponse>, ReviewClientError> {
-        expected.check().map_err(|_| {
-            ReviewClientError::invalid_request("the timed review binding is invalid")
-        })?;
+        expected.check().map_err(invalid_timed_binding)?;
         let reply: ReviewComplete<TimedReviewCancelResponse> = self
             .send_cancel(auth, &expected.accepted, idempotency_key, cancellation)
             .await?;
@@ -1034,7 +1028,7 @@ impl ReviewClient {
         };
         result
             .check_with_approval_form(self.approval_form.as_ref())
-            .map_err(|_| {
+            .map_err(|_invalid_cancellation_body| {
                 protocol(
                     StatusCode::OK,
                     ReviewProtocolFailure::Body,
@@ -1523,6 +1517,14 @@ fn valid_problem_type(value: &str) -> bool {
     })
 }
 
+fn invalid_timed_request(_rejected_input: crate::ProtocolError) -> ReviewClientError {
+    ReviewClientError::invalid_request("the timed review request is invalid")
+}
+
+fn invalid_timed_binding(_rejected_binding: crate::ProtocolError) -> ReviewClientError {
+    ReviewClientError::invalid_request("the timed review binding is invalid")
+}
+
 fn accepted_producer(
     headers: &reqwest::header::HeaderMap,
     status: StatusCode,
@@ -1557,7 +1559,7 @@ fn check_timed_result(
 ) -> Result<(), ReviewClientError> {
     result
         .check_for_with_approval_form(expected, form)
-        .map_err(|_| {
+        .map_err(|_invalid_timed_result| {
             protocol(
                 StatusCode::OK,
                 ReviewProtocolFailure::Body,

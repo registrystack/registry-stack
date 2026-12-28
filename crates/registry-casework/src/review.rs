@@ -34,6 +34,12 @@ use crate::open_work::{
 };
 use crate::{CaseworkService, PostgresStore, StoreError};
 
+// A rejected submission or acceptance describes the producer's input.
+// The same protocol check on an already stored result means corruption.
+fn invalid_review_input(_invalid_binding: ProtocolError) -> ReviewRuntimeError {
+    ReviewRuntimeError::Invalid
+}
+
 const MAXIMUM_REVIEW_FEED_PAGE: usize = 100;
 const MAXIMUM_REVIEW_DRAFT_BYTES: usize = 16 * 1024;
 const REVIEW_RETENTION_BATCH_SIZE: i64 = 100;
@@ -6736,7 +6742,7 @@ impl ReviewRequestRecord {
         match row.get::<_, Option<Value>>(0) {
             Some(value) => serde_json::from_value(value)
                 .map(FilingTime::Producer)
-                .map_err(|_| ReviewRuntimeError::Corrupt),
+                .map_err(|_invalid_stored_timestamp| ReviewRuntimeError::Corrupt),
             None => Ok(FilingTime::Legacy(stored)),
         }
     }
@@ -6803,7 +6809,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
         match context_strategy.as_str() {
             "submitted" if policy.document.requires_answers() => {
                 let proof = required_answers::submitted(&context_value)
-                    .map_err(|_| ReviewRuntimeError::Corrupt)?;
+                    .map_err(|_invalid_stored_answers| ReviewRuntimeError::Corrupt)?;
                 answer_references = proof.answers;
                 Some(ReviewContext::Submitted {
                     snapshot: proof.display,

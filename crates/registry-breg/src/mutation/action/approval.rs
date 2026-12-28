@@ -14,6 +14,18 @@ use std::borrow::Cow;
 
 mod answers;
 
+// The envelope may carry restricted form and file values. An Action caller
+// gets the same refusal for a bad representation and an invalid binding.
+fn invalid_envelope_json(_may_quote_submission: serde_json::Error) -> MutationError {
+    MutationError::InvalidRequest
+}
+
+fn invalid_approval_input(
+    _invalid_binding: registry_review_protocol::ProtocolError,
+) -> MutationError {
+    MutationError::InvalidRequest
+}
+
 pub(super) fn materialize<'a>(
     effects: &'a [CompiledPlanEffect],
     bases: &BTreeMap<String, CurrentRow>,
@@ -80,10 +92,10 @@ fn system_value(
             // projection must equal the one a later read observes.
             let now = now
                 .replace_nanosecond(now.microsecond() * 1000)
-                .map_err(|_| MutationError::Unavailable)?;
+                .map_err(|_unsupported_clock_precision| MutationError::Unavailable)?;
             Value::String(
                 now.format(&time::format_description::well_known::Rfc3339)
-                    .map_err(|_| MutationError::Unavailable)?,
+                    .map_err(|_unsupported_clock_range| MutationError::Unavailable)?,
             )
         }
         SystemValueSource::HumanIssuer => Value::String(human()?.issuer.clone()),
@@ -131,12 +143,12 @@ fn check_envelope(raw: &Value, mut serialized: Value, request: &str) -> Result<(
         return Err(MutationError::InvalidRequest);
     }
     let instant = chrono::DateTime::parse_from_rfc3339(wire)
-        .map_err(|_| MutationError::InvalidRequest)?
+        .map_err(|_invalid_filing_time| MutationError::InvalidRequest)?
         .to_utc();
     let field = serialized
         .pointer_mut(&filed_at)
         .ok_or(MutationError::InvalidRequest)?;
-    if *field != serde_json::to_value(instant).map_err(|_| MutationError::InvalidRequest)? {
+    if *field != serde_json::to_value(instant).map_err(invalid_envelope_json)? {
         return Err(MutationError::InvalidRequest);
     }
     *field = Value::String(wire.to_owned());
@@ -154,28 +166,28 @@ fn submission(
     namespace: &str,
 ) -> Result<(ReviewCreateRequest, SubmissionDigest, Option<u32>), MutationError> {
     let raw = registry_platform_canonical_json::parse_json_strict(bytes)
-        .map_err(|_| MutationError::InvalidRequest)?;
+        .map_err(|_may_quote_submission| MutationError::InvalidRequest)?;
     if raw.get("request").is_some() {
         let timed: TimedReviewCreateRequest =
-            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
+            serde_json::from_value(raw.clone()).map_err(invalid_envelope_json)?;
         check_envelope(
             &raw,
-            serde_json::to_value(&timed).map_err(|_| MutationError::InvalidRequest)?,
+            serde_json::to_value(&timed).map_err(invalid_envelope_json)?,
             "/request",
         )?;
-        let digest = timed_submission_digest(producer, namespace, &timed)
-            .map_err(|_| MutationError::InvalidRequest)?;
+        let digest =
+            timed_submission_digest(producer, namespace, &timed).map_err(invalid_approval_input)?;
         Ok((timed.request, digest, Some(timed.expires_after_seconds)))
     } else {
         let request: ReviewCreateRequest =
-            serde_json::from_value(raw.clone()).map_err(|_| MutationError::InvalidRequest)?;
+            serde_json::from_value(raw.clone()).map_err(invalid_envelope_json)?;
         check_envelope(
             &raw,
-            serde_json::to_value(&request).map_err(|_| MutationError::InvalidRequest)?,
+            serde_json::to_value(&request).map_err(invalid_envelope_json)?,
             "",
         )?;
-        let digest = submission_digest(producer, namespace, &request)
-            .map_err(|_| MutationError::InvalidRequest)?;
+        let digest =
+            submission_digest(producer, namespace, &request).map_err(invalid_approval_input)?;
         Ok((request, digest, None))
     }
 }
@@ -195,8 +207,8 @@ fn file_input(
         return Err(MutationError::InvalidRequest);
     }
     let files = registry_platform_canonical_json::parse_json_strict(bytes)
-        .map_err(|_| MutationError::InvalidRequest)?;
-    if canonical_bytes(&files).map_err(|_| MutationError::InvalidRequest)? != bytes
+        .map_err(|_may_quote_file_reference| MutationError::InvalidRequest)?;
+    if canonical_bytes(&files).map_err(invalid_approval_input)? != bytes
         || !answers::valid_file_set(&files, seen)
     {
         return Err(MutationError::PreconditionFailed);
@@ -280,8 +292,9 @@ impl MutationTransaction {
                 .and_then(Value::as_str)
                 .ok_or(MutationError::InvalidRequest)
         };
-        let uuid =
-            |id: &str| Uuid::parse_str(input(id)?).map_err(|_| MutationError::InvalidRequest);
+        let uuid = |id: &str| {
+            Uuid::parse_str(input(id)?).map_err(|_invalid_target_id| MutationError::InvalidRequest)
+        };
         if uuid(&guard.target)? != row.record_uuid {
             return Err(MutationError::PreconditionFailed);
         }
@@ -305,7 +318,7 @@ impl MutationTransaction {
                     .ok_or(MutationError::Unavailable)?
                     .as_str(),
             )
-            .map_err(|_| MutationError::Unavailable)?,
+            .map_err(|_invalid_compiled_digest| MutationError::Unavailable)?,
         };
         let field = |id: &str| {
             row.data
@@ -319,7 +332,7 @@ impl MutationTransaction {
             subject: field(&guard.initiator.subject)?.to_owned(),
         };
         let first = chrono::DateTime::parse_from_rfc3339(field(&guard.first_submitted_at)?)
-            .map_err(|_| MutationError::PreconditionFailed)?
+            .map_err(|_invalid_stored_filing_time| MutationError::PreconditionFailed)?
             .to_utc();
         let mut document =
             serde_json::json!({"recordId":row.record_uuid,"revision":row.record_revision});
@@ -367,7 +380,8 @@ impl MutationTransaction {
             id: row.record_uuid.to_string(),
             version: row.record_revision.to_string(),
             digest: ContentDigest::for_bytes(
-                &canonical_bytes(&document).map_err(|_| MutationError::PreconditionFailed)?,
+                &canonical_bytes(&document)
+                    .map_err(|_uncanonicalizable_subject| MutationError::PreconditionFailed)?,
             ),
         };
         if request.policy.version.is_none()
@@ -407,7 +421,7 @@ impl MutationTransaction {
                 }
             }
             if canonical_bytes(&form)
-                .map_err(|_| MutationError::InvalidRequest)?
+                .map_err(invalid_approval_input)?
                 .len()
                 > registry_review_protocol::MAXIMUM_RESULT_BYTES
             {

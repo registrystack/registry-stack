@@ -453,7 +453,7 @@ impl DocumentsClient {
         body: &impl serde::Serialize,
     ) -> Result<DocumentsComplete<Receipt<T>>, DocumentsClientError> {
         require_idempotency_key(key)?;
-        let bytes = serde_json::to_vec(body).map_err(|_| {
+        let bytes = serde_json::to_vec(body).map_err(|_may_quote_receipt| {
             DocumentsClientError::invalid_request("the receipt request could not be encoded")
         })?;
         let request = self
