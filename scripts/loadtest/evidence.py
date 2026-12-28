@@ -225,6 +225,7 @@ def _sample_summary(path: Path) -> dict[str, Any]:
         lambda: {"operations": 0, "httpRequests": 0, "droppedOperations": 0, "failedRequests": 0, "timeouts504": 0}
     )
     phase_windows: dict[str, list[float]] = {}
+    incomplete_windows: set[str] = set()
     statuses: dict[str, int] = defaultdict(int)
     allowed_tag_violation: str | None = None
     if not path.exists():
@@ -267,28 +268,35 @@ def _sample_summary(path: Path) -> dict[str, Any]:
                 if status == "504":
                     phase_counts[phase]["timeouts504"] += count
             elif metric == "iterations":
-                phase_counts[phase]["operations"] += int(float(data.get("value", 0)))
+                count = int(float(data.get("value", 0)))
+                phase_counts[phase]["operations"] += count
+                if count <= 0:
+                    continue
                 seconds = _sample_seconds(data.get("time"))
-                if seconds is not None:
-                    window = phase_windows.setdefault(phase, [seconds, seconds])
-                    window[0] = min(window[0], seconds)
-                    window[1] = max(window[1], seconds)
+                if seconds is None:
+                    incomplete_windows.add(phase)
+                    continue
+                window = phase_windows.setdefault(phase, [seconds, seconds])
+                window[0] = min(window[0], seconds)
+                window[1] = max(window[1], seconds)
             elif metric == "dropped_iterations":
                 phase_counts[phase]["droppedOperations"] += int(float(data.get("value", 0)))
             elif metric == "http_req_failed":
                 phase_counts[phase]["failedRequests"] += int(float(data.get("value", 0)))
     phases = {}
     for name in sorted(set(phase_latencies) | set(phase_counts) | set(iteration_latencies)):
-        # The window runs from the first to the last completed operation, so a
-        # phase with a single operation has no measurable rate.
+        # The first completion starts the window. N completions span N - 1
+        # intervals. Keep the microsecond precision of the parsed timestamps.
         first, last = phase_windows.get(name, (0.0, 0.0))
-        window_seconds = round(last - first, 3)
+        window_seconds = round(last - first, 6)
+        intervals = phase_counts[name]["operations"] - 1
+        rate = None
+        if intervals > 0 and window_seconds > 0 and name not in incomplete_windows:
+            rate = round(intervals / window_seconds, 3)
         phases[name] = {
             **phase_counts[name],
             "windowSeconds": window_seconds,
-            "operationsPerSecond": (
-                round(phase_counts[name]["operations"] / window_seconds, 3) if window_seconds > 0 else None
-            ),
+            "operationsPerSecond": rate,
             "latency": _latency_summary(phase_latencies[name]),
             "iterationLatency": _latency_summary(iteration_latencies[name]),
         }

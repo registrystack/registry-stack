@@ -55,6 +55,31 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(phases["inbox"]["iterationLatency"]["p50Ms"], 5)
         self.assertIsNone(phases["legacy"]["iterationLatency"]["p99Ms"])
 
+    def test_phase_rate_uses_only_complete_windows_at_sample_precision(self) -> None:
+        early = "2026-09-24T18:00:00.000100Z"
+        late = "2026-09-24T18:00:00.000500Z"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "samples.json"
+            with path.open("w", encoding="utf-8") as samples:
+                for scenario, time, count in (
+                    ("short", late, 1),
+                    ("short", early, 1),
+                    ("short", "2026-09-24T18:00:01Z", 0),
+                    ("incomplete", early, 1),
+                    ("incomplete", None, 1),
+                    ("incomplete", late, 1),
+                    ("simultaneous", early, 1),
+                    ("simultaneous", early, 1),
+                ):
+                    data = {"time": time, "value": count, "tags": {"scenario": scenario}}
+                    samples.write(json.dumps({"type": "Point", "metric": "iterations", "data": data}) + "\n")
+            phases = evidence._sample_summary(path)["phaseResults"]
+        self.assertEqual(phases["short"]["windowSeconds"], 0.0004)
+        self.assertEqual(phases["short"]["operationsPerSecond"], 2500)
+        self.assertEqual(phases["incomplete"]["operations"], 3)
+        self.assertIsNone(phases["incomplete"]["operationsPerSecond"])
+        self.assertIsNone(phases["simultaneous"]["operationsPerSecond"])
+
     def test_empty_db_wait_samples_do_not_claim_zero_waits(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "waits.jsonl"
@@ -426,7 +451,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result["phases"]["steady"]["httpRequests"], 3)
             self.assertEqual(result["phases"]["steady"]["timeouts504"], 1)
             self.assertEqual(result["phases"]["steady"]["windowSeconds"], 2)
-            self.assertEqual(result["phases"]["steady"]["operationsPerSecond"], 1.5)
+            self.assertEqual(result["phases"]["steady"]["operationsPerSecond"], 1)
             self.assertIsNone(result["phases"]["recovery"]["operationsPerSecond"])
             self.assertEqual(result["phases"]["steady"]["latency"]["count"], 4)
             self.assertNotIn("byPhase", result["latency"])
