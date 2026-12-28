@@ -548,9 +548,12 @@ fn flatten_inside_a_keyed_parent_call_keeps_the_entire_prefix() {
       <sequenceFlow id="flat" sourceRef="prep" targetRef="visit"/>"#,
     );
     let p = load_sources(files).unwrap().plan;
-    let input = json!({"buildings":["A","B"].map(|building| json!({"building":building,"exits":[
-        {"exit":"1", "accessible":true,"doors":[{"door":"1","accessible":true}]}
-    ]}))});
+    let buildings = ["A", "B"].map(|building| {
+        json!({"building":building,"exits":[
+            {"exit":"1", "accessible":true,"doors":[{"door":"1","accessible":true}]}
+        ]})
+    });
+    let input = json!({"buildings":buildings});
     let start = p.begin("nested-flatten", "inspect", &input, 0).unwrap();
     let waiting = wake(&p, &start, 0);
     let checkpoint = json!(waiting);
