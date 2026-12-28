@@ -125,7 +125,12 @@ class GroupOffice(unittest.TestCase):
             self.assertTrue(code.encode() in result.stdout + result.stderr, code)
 
         office_model = read(self.location)
-        office_model["reviewPolicies"]["visit"]["label"] = "Changed visit question"
+        visit = office_model["reviewPolicies"]["visit"]
+        visit["label"] = "Changed visit question"
+        write(self.location, office_model)
+        self.assertEqual(licensing.policies(self.root, directory), bindings)
+        # The decision pins the visit's display schema, independent of its label.
+        visit["displaySchema"]["properties"]["name"]["maxLength"] -= 1
         write(self.location, office_model)
         refuses("caseworkctl", self.root / "casework", "casework.review-policy.unavailable-answer-role")
         model = read(register / "registry.yaml")
