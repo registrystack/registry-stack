@@ -1,0 +1,209 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "breg.registry",
+  "version": "2",
+  "operations": {
+    "current": [
+      {
+        "activity": "read-record",
+        "recipient": "registry",
+        "purpose": "address",
+        "settings": {"projection": "current"},
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"}
+          },
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"}
+        },
+        "outputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"}
+          },
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed"},
+          "status": {"type": "code", "basis": "confirmed", "codes": ["loaded"]},
+          "state": {"type": "code", "basis": "confirmed", "codes": ["submitted"]}
+        },
+        "origins": {
+          "proposalId": {
+            "group": "event",
+            "start": true,
+            "trigger": {"provider": "breg.registry", "event": "submitted", "version": "1"},
+            "field": "proposalId"
+          },
+          "revision": {
+            "group": "event",
+            "start": true,
+            "trigger": {"provider": "breg.registry", "event": "submitted", "version": "1"},
+            "field": "revision"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 2,
+          "windowSeconds": 86400,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "eligible": [
+      {
+        "activity": "await-proposal",
+        "recipient": "registry",
+        "purpose": "address",
+        "settings": {"action": "change-address", "version": "R2"},
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"}
+          },
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed"}
+        },
+        "origins": {
+          "proposalId": {
+            "group": "handle",
+            "provider": "breg.registry",
+            "operation": "current",
+            "field": "proposalId",
+            "settings": {"projection": "current"}
+          },
+          "revision": {
+            "group": "handle",
+            "provider": "breg.registry",
+            "operation": "current",
+            "field": "revision",
+            "settings": {"projection": "current"}
+          },
+          "submissionVersion": {
+            "group": "handle",
+            "provider": "breg.registry",
+            "operation": "current",
+            "field": "submissionVersion",
+            "settings": {"projection": "current"}
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 2,
+          "windowSeconds": 86400,
+          "evidenceSeconds": 86400
+        },
+        "outputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"}
+          },
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed"},
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "ready-to-apply",
+              "applied",
+              "rejected",
+              "cancelled",
+              "changes-requested",
+              "needs-resubmission",
+              "superseded"
+            ]
+          }
+        },
+        "wait": {
+          "applicationMode": "manual",
+          "reconciliationIntervalSeconds": 3,
+          "maximumProposalWaitSeconds": 86400,
+          "until": "resolution"
+        },
+        "correlates": {"proposalId": "proposalId", "submissionVersion": "submissionVersion"}
+      }
+    ],
+    "apply": [
+      {
+        "activity": "proposal-operation",
+        "recipient": "registry",
+        "purpose": "address",
+        "settings": {"action": "change-address", "version": "R2"},
+        "inputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"}
+          },
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed"}
+        },
+        "origins": {
+          "proposalId": {
+            "group": "handle",
+            "provider": "breg.registry",
+            "operation": "eligible",
+            "field": "proposalId",
+            "settings": {"action": "change-address", "version": "R2"}
+          },
+          "revision": {
+            "group": "handle",
+            "provider": "breg.registry",
+            "operation": "eligible",
+            "field": "revision",
+            "settings": {"action": "change-address", "version": "R2"}
+          },
+          "submissionVersion": {
+            "group": "handle",
+            "provider": "breg.registry",
+            "operation": "eligible",
+            "field": "submissionVersion",
+            "settings": {"action": "change-address", "version": "R2"}
+          }
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 2,
+          "windowSeconds": 86400,
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
+        },
+        "outputs": {
+          "proposalId": {
+            "type": "reference",
+            "basis": "confirmed",
+            "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"},
+            "on": ["committed"]
+          },
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed", "on": ["committed"]},
+          "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed", "on": ["committed"]},
+          "status": {"type": "code", "basis": "confirmed", "codes": ["committed", "refused", "conflict"]}
+        },
+        "proposal": {"command": "apply"}
+      }
+    ]
+  },
+  "events": {
+    "submitted": {
+      "version": "1",
+      "fields": {
+        "proposalId": {
+          "type": "reference",
+          "basis": "confirmed",
+          "resource": {"source": "breg.registry", "kind": "proposal", "name": "change-address"}
+        },
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+        "submissionVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295, "basis": "confirmed"}
+      }
+    }
+  }
+}

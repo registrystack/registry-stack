@@ -1,0 +1,48 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "breg.licensing",
+  "version": "1",
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "submitted-record",
+        "settings": {"projection": "filing"},
+        "inputs": {
+          "recordId": {"type": "reference"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        },
+        "origins": {
+          "recordId": {
+            "group": "admission",
+            "start": true,
+            "trigger": {"provider": "service.filing", "request": "request", "version": "1"},
+            "field": "recordId"
+          },
+          "revision": {
+            "group": "admission",
+            "start": true,
+            "trigger": {"provider": "service.filing", "request": "request", "version": "1"},
+            "field": "revision"
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 120,
+          "evidenceSeconds": 180
+        },
+        "outputs": {
+          "status": {"type": "code", "codes": ["current"], "basis": "confirmed"},
+          "filing": {"type": "reference", "basis": "confirmed"},
+          "applicant": {"type": "reference", "basis": "confirmed"},
+          "asset": {"type": "reference", "basis": "confirmed"}
+        }
+      }
+    ]
+  }
+}

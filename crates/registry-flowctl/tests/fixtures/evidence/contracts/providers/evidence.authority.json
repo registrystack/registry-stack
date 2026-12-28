@@ -1,0 +1,231 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "evidence.authority",
+  "version": "1",
+  "operations": {
+    "check": [
+      {
+        "activity": "check-evidence",
+        "recipient": "authority",
+        "purpose": "eligibility",
+        "evidence": {
+          "profile": "check",
+          "audience": "urn:example:recipient",
+          "purpose": "eligibility",
+          "maximumAgeSeconds": 120,
+          "issuer": "urn:example:issuer",
+          "statusPolicy": "not-checked",
+          "source": "record",
+          "applicant": "applicant",
+          "filing": "filing",
+          "answerType": "boolean",
+          "verifier": "approved"
+        },
+        "settings": {"evidence": "check"},
+        "inputs": {},
+        "origins": {},
+        "outputs": {
+          "status": {"type": "code", "codes": ["verified", "not-established"], "basis": "confirmed"},
+          "answer": {"type": "boolean", "on": ["verified"], "basis": "confirmed"},
+          "verifiedAt": {"type": "instant", "on": ["verified"], "basis": "confirmed"},
+          "usableUntil": {"type": "instant", "on": ["verified"], "basis": "confirmed"}
+        },
+        "requires": [
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "filing"
+          },
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "applicant"
+          }
+        ],
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 120,
+          "evidenceSeconds": 180
+        }
+      }
+    ],
+    "present": [
+      {
+        "activity": "request-presentation",
+        "recipient": "authority",
+        "purpose": "eligibility",
+        "evidence": {
+          "profile": "present",
+          "audience": "urn:example:recipient",
+          "purpose": "eligibility",
+          "maximumAgeSeconds": 120,
+          "issuer": "urn:example:issuer",
+          "statusPolicy": "not-checked",
+          "source": "record",
+          "applicant": "applicant",
+          "filing": "filing",
+          "answerType": "boolean",
+          "verifier": "approved",
+          "channel": "portal",
+          "walletExpirySeconds": 30
+        },
+        "settings": {"evidence": "present"},
+        "inputs": {},
+        "origins": {},
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": ["verified", "declined", "not-verified", "presentation-expired"],
+            "basis": "confirmed"
+          },
+          "answer": {"type": "boolean", "on": ["verified"], "basis": "confirmed"},
+          "verifiedAt": {"type": "instant", "on": ["verified"], "basis": "confirmed"},
+          "usableUntil": {"type": "instant", "on": ["verified"], "basis": "confirmed"}
+        },
+        "requires": [
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "filing"
+          },
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "applicant"
+          }
+        ],
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 120,
+          "evidenceSeconds": 180,
+          "settlement": "by-key",
+          "reconciliationIntervalSeconds": 1
+        }
+      }
+    ],
+    "offer": [
+      {
+        "activity": "offer-credential",
+        "recipient": "authority",
+        "purpose": "eligibility",
+        "evidence": {
+          "profile": "offer",
+          "audience": "urn:example:recipient",
+          "purpose": "eligibility",
+          "maximumAgeSeconds": 120,
+          "issuer": "urn:example:issuer",
+          "statusPolicy": "not-checked",
+          "source": "record",
+          "applicant": "applicant",
+          "filing": "filing",
+          "answerType": "boolean",
+          "verifier": "approved",
+          "channel": "portal",
+          "walletExpirySeconds": 30,
+          "until": "issued"
+        },
+        "settings": {"evidence": "offer"},
+        "inputs": {},
+        "origins": {},
+        "outputs": {"status": {"type": "code", "codes": ["issued", "offer-expired"], "basis": "confirmed"}},
+        "requires": [
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "filing"
+          },
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "applicant"
+          }
+        ],
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 120,
+          "evidenceSeconds": 180,
+          "settlement": "by-key",
+          "reconciliationIntervalSeconds": 1
+        }
+      }
+    ],
+    "status": [
+      {
+        "activity": "check-credential-status",
+        "recipient": "authority",
+        "purpose": "eligibility",
+        "evidence": {
+          "profile": "status",
+          "audience": "urn:example:recipient",
+          "purpose": "eligibility",
+          "maximumAgeSeconds": 120,
+          "issuer": "urn:example:issuer",
+          "statusPolicy": "required",
+          "source": "record",
+          "applicant": "applicant",
+          "filing": "filing",
+          "answerType": "boolean",
+          "verifier": "approved",
+          "credential": "record"
+        },
+        "settings": {"evidence": "status"},
+        "inputs": {},
+        "origins": {},
+        "outputs": {"status": {"type": "code", "codes": ["current", "suspended", "revoked"], "basis": "confirmed"}},
+        "requires": [
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "filing"
+          },
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "applicant"
+          },
+          {
+            "group": "record",
+            "provider": "breg.licensing",
+            "operation": "read",
+            "settings": {"projection": "filing"},
+            "field": "asset"
+          }
+        ],
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 120,
+          "evidenceSeconds": 180
+        }
+      }
+    ]
+  }
+}

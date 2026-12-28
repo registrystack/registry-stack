@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project:
+  id: address_change
+  version: '1'
+processes:
+  address_change:
+    file: processes/change.bpmn
+    asService:
+      role: address-worker
+      products:
+      - register
+connections:
+  register: breg.registry
