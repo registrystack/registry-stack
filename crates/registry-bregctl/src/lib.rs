@@ -8304,11 +8304,17 @@ fn push_open_proposals(heading: &str, impacts: &[OpenProposalImpact], lines: &mu
             );
         }
         if impact.may_be_blocked > 0 {
+            let record_types = impact
+                .may_be_blocked_by_record_type
+                .iter()
+                .map(|(record_type, count)| format!("{record_type} {count}"))
+                .collect::<Vec<_>>();
             lines.listed(
                 2,
                 &format!(
-                    "{} more may be blocked: they change a Record of a type a migration of this package rewrites",
-                    impact.may_be_blocked
+                    "{} more may be blocked: they change a Record of a type a migration of this package rewrites ({})",
+                    impact.may_be_blocked,
+                    record_types.join(", ")
                 ),
             );
         }
@@ -26441,6 +26447,7 @@ fn an_apply_reports_what_the_activation_blocked() {
         blocked_by_detail: Default::default(),
         review_requests_unsettled: 0,
         may_be_blocked: 1,
+        may_be_blocked_by_record_type: Default::default(),
         additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),
     };
@@ -26501,6 +26508,8 @@ fn open_proposals_are_reported_by_action() {
             .into(),
             review_requests_unsettled: 1,
             may_be_blocked: 3,
+            may_be_blocked_by_record_type: [("office".to_owned(), 1), ("target".to_owned(), 3)]
+                .into(),
             additional_forms_changed: 2,
             dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
                 profile_id: "clerk".to_owned(),
@@ -26517,6 +26526,7 @@ fn open_proposals_are_reported_by_action() {
             blocked_by_detail: Default::default(),
             review_requests_unsettled: 0,
             may_be_blocked: 0,
+            may_be_blocked_by_record_type: Default::default(),
             additional_forms_changed: 0,
             dropped_recovery_targets: Vec::new(),
         },
@@ -26535,7 +26545,7 @@ fn open_proposals_are_reported_by_action() {
     let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
         "no profile can start this Action, so nobody can Rebase a blocked Proposal: it can only be cancelled. Grant Start again to let its requester Rebase",
-        "3 more may be blocked: they change a Record of a type a migration of this package rewrites",
+        "3 more may be blocked: they change a Record of a type a migration of this package rewrites (office 1, target 3)",
         "1 review request(s) of continuing Proposals may have been sent under the replaced review pin, outcome not known yet",
         "2 open Proposal(s) hold an additional form entry this package asks for in another form; they continue, and the entry shows as changed without its content",
         "`clerk` can no longer read or cancel 4 open Proposal(s), drafts included, that name a `target` Record",
@@ -26552,6 +26562,7 @@ fn open_proposals_are_reported_by_action() {
             "oldestBlockedAt": "2026-03-02T08:30:00Z",
             "blockedByDetail": {"outside-ceiling": 1, "shape-changed": 2},
             "mayBeBlocked": 3,
+            "mayBeBlockedByRecordType": {"office": 1, "target": 3},
             "reviewRequestsUnsettled": 1,
             "additionalFormsChanged": 2,
             "droppedRecoveryTargets": [{"profileId": "clerk", "recordType": "target", "open": 4}],
@@ -26569,6 +26580,7 @@ fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
         oldest_blocked_at: None,
         blocked_by_detail: [("shape-changed".to_owned(), 2)].into(),
         may_be_blocked: 0,
+        may_be_blocked_by_record_type: Default::default(),
         review_requests_unsettled: 0,
         additional_forms_changed: 0,
         dropped_recovery_targets: Vec::new(),

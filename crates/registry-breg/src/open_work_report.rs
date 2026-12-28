@@ -53,6 +53,9 @@ pub struct OpenProposalImpact {
     /// whose own Record the migration rewrote, which only running it tells, so
     /// this is an upper bound.
     pub may_be_blocked: u64,
+    /// `may_be_blocked` by each Record type the migration rewrites. A
+    /// submission that changes Records of two such types counts under both.
+    pub may_be_blocked_by_record_type: BTreeMap<String, u64>,
     /// Continuing submissions under an exact review pin the candidate
     /// replaces, whose review request may have been sent with no outcome known
     /// yet.
@@ -371,6 +374,7 @@ pub(crate) async fn open_proposal_impacts_reading(
             oldest_blocked_at: counts.oldest_blocked_at,
             blocked_by_detail,
             may_be_blocked: counts.may_be_blocked,
+            may_be_blocked_by_record_type: counts.may_be_blocked_by_record_type,
             review_requests_unsettled: unsettled.remove(&action.id).unwrap_or_default(),
             additional_forms_changed: match before {
                 Some(before) => count_changed_forms(client, before, action).await?,
@@ -396,6 +400,7 @@ pub(crate) async fn open_proposal_impacts_reading(
 struct SubmissionCounts {
     continues: u64,
     may_be_blocked: u64,
+    may_be_blocked_by_record_type: BTreeMap<String, u64>,
     oldest_blocked_at: Option<DateTime<Utc>>,
 }
 
@@ -418,42 +423,80 @@ async fn count_submissions(
         .reading(reads);
     let detail = checks.detail_sql(3);
     let checks = checks.assuming_rewritten(rewritten);
+    let submissions = format!(
+        "SELECT ({detail}) AS detail,({assumed}) AS assumed,
+                s.action_revision,p.created_at,
+                p.action_id,p.proposal_id,p.submission_version
+           FROM registry_internal.registry_proposal_state s
+           JOIN registry_internal.registry_proposal_submissions p
+             USING(action_id,proposal_id,submission_version)
+          WHERE s.action_id=$1 AND s.state='submitted'
+            AND s.blocked_reason IS DISTINCT FROM 'package-changed'",
+        assumed = checks.detail_sql(3),
+    );
+    let may_be_blocked = format!(
+        "detail IS NULL AND assumed='{}'",
+        BlockDetail::TargetChanged.code()
+    );
+    let params = [
+        &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
+        &action.definition_revision,
+    ]
+    .into_iter()
+    .chain(checks.params(&replaced.package_digest, &replaced_activation))
+    .collect::<Vec<_>>();
+    let count = |row: &tokio_postgres::Row, index| {
+        u64::try_from(row.get::<_, i64>(index)).map_err(|_| ProposalRetentionError::Unavailable)
+    };
     let row = client
         .query_one(
             &format!(
                 "SELECT count(*) FILTER (WHERE detail IS NULL AND action_revision<>$2)::bigint,
                         min(created_at) FILTER (WHERE detail IS NOT NULL),
-                        count(*) FILTER (WHERE detail IS NULL
-                                           AND assumed='{target_changed}')::bigint
-                   FROM (
-                   SELECT ({detail}) AS detail,({assumed}) AS assumed,
-                          s.action_revision,p.created_at
-                     FROM registry_internal.registry_proposal_state s
-                     JOIN registry_internal.registry_proposal_submissions p
-                       USING(action_id,proposal_id,submission_version)
-                    WHERE s.action_id=$1 AND s.state='submitted'
-                      AND s.blocked_reason IS DISTINCT FROM 'package-changed') d",
-                assumed = checks.detail_sql(3),
-                target_changed = BlockDetail::TargetChanged.code(),
+                        count(*) FILTER (WHERE {may_be_blocked})::bigint
+                   FROM ({submissions}) d"
             ),
-            &[
-                &action.id as &(dyn tokio_postgres::types::ToSql + Sync),
-                &action.definition_revision,
-            ]
-            .into_iter()
-            .chain(checks.params(&replaced.package_digest, &replaced_activation))
-            .collect::<Vec<_>>(),
+            &params,
         )
         .await
         .map_err(|_| ProposalRetentionError::Unavailable)?;
-    let count = |index| {
-        u64::try_from(row.get::<_, i64>(index)).map_err(|_| ProposalRetentionError::Unavailable)
-    };
-    Ok(SubmissionCounts {
-        continues: count(0)?,
-        may_be_blocked: count(2)?,
+    let mut counts = SubmissionCounts {
+        continues: count(&row, 0)?,
+        may_be_blocked: count(&row, 2)?,
+        may_be_blocked_by_record_type: BTreeMap::new(),
         oldest_blocked_at: row.get(1),
-    })
+    };
+    if counts.may_be_blocked > 0 {
+        let types = rewritten.iter().cloned().collect::<Vec<_>>();
+        let types_parameter = params.len() + 1;
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT t.target_entity_id,
+                            count(DISTINCT (t.proposal_id,t.submission_version))::bigint
+                       FROM ({submissions}) d
+                       JOIN registry_internal.registry_proposal_targets t
+                         USING(action_id,proposal_id,submission_version)
+                      WHERE {may_be_blocked}
+                        AND t.operation='patch'
+                        AND t.target_entity_id=ANY(${types_parameter}::text[])
+                      GROUP BY t.target_entity_id"
+                ),
+                &params
+                    .into_iter()
+                    .chain([&types as &(dyn tokio_postgres::types::ToSql + Sync)])
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            // new-code: allow(discarded-cause): every query of this report gives this one refusal
+            .map_err(|_| ProposalRetentionError::Unavailable)?;
+        for row in &rows {
+            counts
+                .may_be_blocked_by_record_type
+                .insert(row.get(0), count(row, 1)?);
+        }
+    }
+    Ok(counts)
 }
 
 /// The open Proposals of `candidate` that hold an entry of an additional form
@@ -534,6 +577,7 @@ mod tests {
                 .collect(),
             review_requests_unsettled: 0,
             may_be_blocked: 0,
+            may_be_blocked_by_record_type: BTreeMap::new(),
             additional_forms_changed: 2,
             dropped_recovery_targets: Vec::new(),
         }

@@ -109,10 +109,11 @@ fn fixture_journeys() -> PackageSourceFile {
 /// reviewed migration's `openWork`; [`prepare`] moves it into the descriptor.
 const OPEN_WORK: &str = "x-fixture-open-work";
 
-/// The fixture member a test adds to a successor source to give the reviewed
-/// migration one bounded SQL update of one field whose API name the successor
-/// changes: `{"recordType": ..., "field": ..., "sql": ...}`. [`prepare`] moves
-/// it into a reviewed migration of its own.
+/// The fixture member a test adds to a successor source to give its reviewed
+/// migrations bounded SQL updates, each of one field whose API name the
+/// successor changes: `[{"recordType": ..., "field": ..., "sql": ...}]`.
+/// [`prepare`] moves each into a reviewed migration of its own, so a Record
+/// type has at most one and they are given in the order of the Record type ids.
 const MIGRATION_SQL: &str = "x-fixture-migration-sql";
 
 /// `source` whose reviewed migration runs `sql`, which updates `field` of
@@ -120,8 +121,11 @@ const MIGRATION_SQL: &str = "x-fixture-migration-sql";
 /// API name.
 pub fn migrating(source: &Value, record_type: &str, field: &str, sql: &str) -> Value {
     let mut source = source.clone();
-    source[MIGRATION_SQL] =
-        serde_json::json!({"recordType": record_type, "field": field, "sql": sql});
+    let step = serde_json::json!({"recordType": record_type, "field": field, "sql": sql});
+    match source.get_mut(MIGRATION_SQL).and_then(Value::as_array_mut) {
+        Some(steps) => steps.push(step),
+        None => source[MIGRATION_SQL] = serde_json::json!([step]),
+    }
     source
 }
 
@@ -211,10 +215,18 @@ fn prepare(
                 fingerprint,
             ));
         }
-        if let Some(step) = &migration_sql {
+        for step in migration_sql
+            .iter()
+            .flat_map(|steps| steps.as_array().unwrap())
+        {
+            let record_type = step["recordType"].as_str().unwrap();
             migrations.push(reviewed_migration(
-                "records",
-                field_covers,
+                &format!("records-{record_type}"),
+                field_covers
+                    .iter()
+                    .filter(|cover| cover.target.record_type_id.as_deref() == Some(record_type))
+                    .cloned()
+                    .collect(),
                 vec![],
                 Some(step),
                 &compiled,

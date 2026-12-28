@@ -618,6 +618,7 @@ async fn a_dropped_grant_target_is_counted_and_not_refused() {
             blocked_by_detail: Default::default(),
             review_requests_unsettled: 0,
             may_be_blocked: 0,
+            may_be_blocked_by_record_type: Default::default(),
             additional_forms_changed: 0,
             dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
                 profile_id: "clerk".into(),
