@@ -297,6 +297,7 @@ async fn waiting_child_keeps_its_reviewed_definition_across_activation() {
         command_id: Uuid::new_v4(),
         expected_revision: waiting.revision,
         reason_code: "requested".into(),
+        report: None,
     };
     for _ in 0..2 {
         counter

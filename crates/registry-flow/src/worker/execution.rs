@@ -102,7 +102,7 @@ async fn save(tx: &Transaction<'_>, run: Uuid, state: &Execution) -> Result<()> 
     Ok(())
 }
 
-fn checked_request(row: &Row, run: Uuid) -> Result<Invocation> {
+pub(crate) fn checked_request(row: &Row, run: Uuid) -> Result<Invocation> {
     let value: Value = row.get("request");
     let request: Invocation = serde_json::from_value(value.clone())?;
     if request.run != run
@@ -584,7 +584,11 @@ impl Flow {
             }
             let (outcome, output) = if state.stopping {
                 (
-                    if stop.as_deref() == Some("withdraw") {
+                    if effects.iter().any(|effect| {
+                        effect.get::<_, Option<&str>>("disposition") == Some("unverified")
+                    }) {
+                        "closed-unverified"
+                    } else if stop.as_deref() == Some("withdraw") {
                         "withdrawn"
                     } else {
                         "cancelled"
@@ -653,6 +657,12 @@ impl Flow {
             return block(tx, ticket, "binding-invalid").await;
         }
         let operation = request.selected(plan).ok_or(Error::Incompatible)?;
+        if mode == Mode::Close
+            && operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
+        {
+            // There is no owner close operation. A Stop cannot authorize a second send.
+            return hold(tx, ticket, &request.step, "unknown").await;
+        }
         if mode == Mode::Close
             && operation.recovery.settlement != Some(registry_flow_core::Settlement::ByKey)
         {

@@ -458,6 +458,67 @@ impl Flow {
         Ok(())
     }
 
+    /// The run lock serializes this decision with both dispatch and a late owner reply.
+    /// Preserve the original reservation and never feed a report to the evaluator.
+    async fn record_exception(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        row: &Row,
+        caller: &Principal,
+        report: &OfficerReport,
+    ) -> Result<()> {
+        use registry_flow_core::{Activity, Method, Protection, Settlement};
+        let run: Uuid = row.get("run_id");
+        let plan = self
+            .plans
+            .get(&row.get::<_, Uuid>("activation_id"))
+            .ok_or(Error::Incompatible)?;
+        for effect in tx
+            .query(
+                "SELECT * FROM flow_effects WHERE run_id=$1 AND occurrence_id IS NOT NULL
+             AND kind='other' AND phase IN ('unknown','reserved')
+             AND first_handed_at IS NOT NULL AND attempts=1 AND acceptance IS NULL
+             AND evidence IS NULL AND disposition IS NULL FOR UPDATE",
+                &[&run],
+            )
+            .await?
+        {
+            let key: &str = effect.get("step");
+            if self.pseudonym("occurrence-status-v1", &format!("{run}/{key}"))?
+                != report.occurrence.as_str()
+            {
+                continue;
+            }
+            let request = worker::execution::checked_request(&effect, run)?;
+            let op = request.selected(plan.as_ref()).ok_or(Error::Incompatible)?;
+            if !matches!(op.activity, Activity::HttpRequest | Activity::CallExternal)
+                || op.recovery.method != Method::Reconcile
+                || op.recovery.protection != Protection::None
+                || op.recovery.settlement != Some(Settlement::Manual)
+                || op.recovery.maximum_attempts.get() != 1
+                || request.binding_revision != plan.package().binding_revision()?
+                || self.owner.reconciliation_role(&request) != Some(caller.role.as_str())
+            {
+                return Err(Error::Denied);
+            }
+            let n = tx
+                .execute(
+                    "UPDATE flow_effects e SET phase='closed',disposition='unverified',
+                evidence=$3,reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1
+                WHERE run_id=$1 AND step=$2 AND recovery_until <= clock_timestamp()
+                AND (leased_until IS NULL OR leased_until <= clock_timestamp())
+                AND NOT EXISTS (SELECT 1 FROM flow_effect_conflicts c
+                                WHERE c.run_id=e.run_id AND c.step=e.step)",
+                    &[&run, &key, &serde_json::to_value(report)?],
+                )
+                .await?;
+            if n == 1 {
+                return Ok(());
+            }
+        }
+        Err(Error::Conflict)
+    }
+
     pub async fn command(
         &self,
         caller: &Principal,
@@ -467,8 +528,11 @@ impl Flow {
         caller.require(match command.action {
             Action::Withdraw => Permission::Withdraw,
             Action::Cancel => Permission::Cancel,
-            Action::Reconcile => Permission::Reconcile,
+            Action::Reconcile | Action::CloseUnverified => Permission::Reconcile,
         })?;
+        if (command.action == Action::CloseUnverified) != command.report.is_some() {
+            return Err(Error::Invalid);
+        }
         if !matches!(
             command.reason_code.as_str(),
             "requested" | "incident" | "receiver-recovered" | "superseded"
@@ -518,7 +582,18 @@ impl Flow {
                 Action::Withdraw => "withdraw",
                 Action::Cancel => "cancel",
                 Action::Reconcile => "reconcile",
+                Action::CloseUnverified => "close-unverified",
             };
+            if let Some(report) = &command.report {
+                if before.receipt.is_some()
+                    || before.revision != command.expected_revision
+                    || row.get::<_, bool>("upgrade_hold")
+                    || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
+                {
+                    return Err(Error::Conflict);
+                }
+                self.record_exception(&tx, &row, caller, report).await?;
+            }
             if before.state == "cancelled"
                 && before.reason.as_deref() == Some("delivery-unknown")
                 && command.action == Action::Reconcile
@@ -556,6 +631,11 @@ impl Flow {
                     generation += 1;
                 }
                 match command.action {
+                    Action::CloseUnverified => {
+                        tx.execute("UPDATE flow_runs SET stopping=coalesce(stopping,'cancel'),
+                            revision=revision+1, state=CASE WHEN interrupted THEN 'blocked' ELSE 'waiting' END,
+                            reason='withdrawal-pending' WHERE run_id=$1",&[&run]).await?;
+                    }
                     Action::Cancel if held => {}
                     Action::Reconcile => {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
@@ -692,7 +772,11 @@ impl Flow {
                 run,
                 action,
                 &actor,
-                json!({"reasonCode":command.reason_code}),
+                if let Some(report) = &command.report {
+                    json!({"reasonCode":command.reason_code, "report": report})
+                } else {
+                    json!({"reasonCode":command.reason_code})
+                },
             )
             .await?;
             tx.commit().await?;

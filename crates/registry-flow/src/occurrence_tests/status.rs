@@ -218,6 +218,7 @@ async fn lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses
         command_id: uuid::Uuid::new_v4(),
         expected_revision: flow.status(&caller, run).await.unwrap().revision,
         reason_code: "requested".into(),
+        report: None,
     };
     let original = json!(flow.command(&caller, run, &cancel).await.unwrap());
     // Simulate an earlier v2 command receipt carrying the old internal step.

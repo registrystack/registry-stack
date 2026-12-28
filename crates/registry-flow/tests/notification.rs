@@ -186,6 +186,7 @@ fn command(state: &Status, action: Action) -> Command {
     Command {
         action,
         reason_code: "incident".into(),
+        report: None,
         expected_revision: state.revision,
         command_id: Uuid::new_v4(),
     }

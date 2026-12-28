@@ -76,6 +76,7 @@ fn action(action: Action, revision: i64) -> Command {
         action,
         expected_revision: revision,
         reason_code: "incident".to_owned(),
+        report: None,
     }
 }
 

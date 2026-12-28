@@ -269,6 +269,7 @@ async fn calendar_ledger() {
             command_id: Uuid::new_v4(),
             expected_revision: status.revision,
             reason_code: "requested".into(),
+            report: None,
         },
     )
     .await

@@ -363,6 +363,7 @@ async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() 
         expected_revision: flow.status(&caller, run).await.unwrap().revision,
         action: Action::Cancel,
         reason_code: "incident".into(),
+        report: None,
     };
     let stopped = flow.command(&caller, run, &cancel).await.unwrap();
     assert_eq!(stopped.state, "blocked");
@@ -510,6 +511,7 @@ async fn stopping_between_business_end_and_finalize_cannot_mix_dispositions() {
         expected_revision: flow.status(&caller, run).await.unwrap().revision,
         action: Action::Cancel,
         reason_code: "requested".into(),
+        report: None,
     };
     let response = flow.command(&caller, run, &stop).await;
     assert!(matches!(response, Ok(_) | Err(Error::Conflict)));

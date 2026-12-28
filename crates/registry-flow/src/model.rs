@@ -388,6 +388,26 @@ pub enum Action {
     Withdraw,
     Reconcile,
     Cancel,
+    CloseUnverified,
+}
+
+/// An officer's report is never a receipt from the receiving system.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OfficerReport {
+    pub occurrence: registry_platform_yaml::ExternalId,
+    pub evidence_digest: registry_platform_yaml::Digest,
+    pub reported_disposition: ReportedDisposition,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReportedDisposition {
+    Unknown,
+    Committed,
+    NotCommitted,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -398,4 +418,6 @@ pub struct Command {
     pub action: Action,
     pub expected_revision: i64,
     pub reason_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<OfficerReport>,
 }

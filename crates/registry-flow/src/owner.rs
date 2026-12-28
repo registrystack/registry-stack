@@ -137,6 +137,11 @@ pub trait Owner: Send + Sync {
         Some("completedAt")
     }
 
+    /// Only the approved operation may identify a manual reconciliation role.
+    fn reconciliation_role(&self, _request: &Invocation) -> Option<&str> {
+        None
+    }
+
     /// Public name of the installed access profile, never a credential.
     fn access_profile(&self, _operation: &str) -> Option<&str> {
         None

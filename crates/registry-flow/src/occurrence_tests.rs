@@ -296,6 +296,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         command_id: uuid::Uuid::new_v4(),
         expected_revision: status.revision,
         reason_code: "requested".into(),
+        report: None,
     };
     assert!(
         flow.command(&caller, run, &command).await.is_ok(),
@@ -551,6 +552,7 @@ async fn command(flow: &Flow, who: &Principal, run: uuid::Uuid, action: Action) 
             command_id: uuid::Uuid::new_v4(),
             expected_revision: revision,
             reason_code: "requested".into(),
+            report: None,
         },
     )
     .await
