@@ -168,9 +168,10 @@ async fn finalize(
 async fn reserve_business(
     tx: &Transaction<'_>,
     plan: &dyn Plan,
-    trigger: &str,
+    process: &str,
     input: &Value,
     request: &Invocation,
+    occurrence: Option<&registry_flow_core::Occurrence>,
 ) -> Result<bool> {
     let Some(business) = request.protected.get("business") else {
         return Ok(true);
@@ -178,7 +179,17 @@ async fn reserve_business(
     let provider = business["provider"].as_str().ok_or(Error::Invalid)?;
     let action = business["action"].as_str().ok_or(Error::Invalid)?;
     let key = business["key"].as_str().ok_or(Error::Invalid)?;
-    let mut identities = plan.subsequent_business_keys(trigger, &request.step, input)?;
+    let local = occurrence.map_or(request.step.as_str(), |at| at.step.as_str());
+    let mut identities = plan.subsequent_business_keys(process, local, input)?;
+    if let Some(at) = occurrence {
+        // Look up neighbours by their BPMN IDs, then reserve their exact
+        // occurrence identities in this invocation, just as freeze will.
+        for (step, _) in &mut identities {
+            let mut neighbour = at.clone();
+            neighbour.step.clone_from(step);
+            *step = neighbour.key().map_err(|_| Error::Invalid)?;
+        }
+    }
     identities.push((request.step.clone(), key.to_owned()));
     // A fixed lock order also covers concurrent reversed pairs.
     identities.sort_unstable_by(|a, b| a.1.cmp(&b.1));
@@ -541,7 +552,9 @@ impl Flow {
             }
         }
         // A duplicate occurrence must not even reacquire fresh conditions.
-        if a.first && !reserve_business(&tx, plan.as_ref(), &trigger, &input, &a.request).await? {
+        if a.first
+            && !reserve_business(&tx, plan.as_ref(), &trigger, &input, &a.request, None).await?
+        {
             return block(tx, ticket, "duplicate-business-key").await;
         }
         tx.commit().await?;

@@ -104,7 +104,13 @@ fn checked_request(row: &Row, run: Uuid) -> Result<Invocation> {
 
 /// Freeze only the committed producers selected by this checked occurrence.
 /// Later completions cannot change the request on lookup or retry.
-async fn freeze(tx: &Transaction<'_>, row: &Row, plan: &dyn Plan, intent: &Intent) -> Result<()> {
+async fn freeze(
+    tx: &Transaction<'_>,
+    row: &Row,
+    plan: &dyn Plan,
+    state: &Execution,
+    intent: &Intent,
+) -> Result<()> {
     let run: Uuid = row.get("run_id");
     let compiled = plan.execution().ok_or(Error::Incompatible)?;
     let package = plan.package();
@@ -182,8 +188,22 @@ async fn freeze(tx: &Transaction<'_>, row: &Row, plan: &dyn Plan, intent: &Inten
             .transpose()
             .map_err(|_| Error::Invalid)?,
     };
-    if !reserve_business(tx, plan, row.get("trigger_id"), &input, &request).await? {
-        return Err(Error::Conflict);
+    if op.exclusive_key.is_some() {
+        let local = state
+            .scope_input(&compiled.processes[&intent.process], &intent.occurrence)
+            .map_err(|_| Error::Invalid)?;
+        if !reserve_business(
+            tx,
+            plan,
+            &intent.process,
+            &local,
+            &request,
+            Some(&intent.occurrence),
+        )
+        .await?
+        {
+            return Err(Error::Conflict);
+        }
     }
     let request_value = serde_json::to_value(&request)?;
     let kind = serde_json::to_value(binding.kind)?;
@@ -204,6 +224,15 @@ async fn freeze(tx: &Transaction<'_>, row: &Row, plan: &dyn Plan, intent: &Inten
 }
 
 async fn suppress(tx: &Transaction<'_>, run: Uuid) -> Result<()> {
+    // The run lock now fences every future reservation. Adjacent steps
+    // claimed ahead of dispatch have no effect row and could never have
+    // acquired a sender lease. An owner lookup miss cannot free a claim.
+    tx.execute(
+        "DELETE FROM flow_business_identities b WHERE run_id=$1
+           AND NOT EXISTS (SELECT 1 FROM flow_effects e WHERE e.run_id=b.run_id AND e.step=b.step)",
+        &[&run],
+    )
+    .await?;
     let effects = tx
         .query(
             "UPDATE flow_effects SET phase='closed',
@@ -413,7 +442,7 @@ impl Flow {
         }
         tx.batch_execute("SAVEPOINT occurrence_intents").await?;
         for intent in &change.intents {
-            match freeze(&tx, row, plan, intent).await {
+            match freeze(&tx, row, plan, &state, intent).await {
                 Ok(()) => {}
                 Err(Error::Conflict) => {
                     tx.batch_execute("ROLLBACK TO SAVEPOINT occurrence_intents")

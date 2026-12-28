@@ -360,6 +360,33 @@ impl Plan {
 }
 
 impl Execution {
+    /// Only admission values for the active occurrence's own invocation.
+    /// A caller's fields cannot stand in for the callable's mapped input.
+    pub fn scope_input(&self, process: &Process, occurrence: &Occurrence) -> Checked<Value> {
+        let scope = self
+            .scopes
+            .iter()
+            .find(|scope| scope.process == process.id && scope.occurrence(&self.run) == *occurrence)
+            .ok_or_else(|| invalid(&process.id))?;
+        let prefix = if process.steps[&process.start].kind == Kind::Callable {
+            "start"
+        } else {
+            &process.start
+        };
+        Ok(Value::Object(
+            process
+                .input
+                .keys()
+                .filter_map(|field| {
+                    scope
+                        .values
+                        .get(&format!("{prefix}.{field}"))
+                        .map(|v| (field.clone(), v.clone()))
+                })
+                .collect(),
+        ))
+    }
+
     fn ready(&self) -> Option<usize> {
         if self.stopping || !self.holds.is_empty() || self.progress.end.is_some() {
             return None;

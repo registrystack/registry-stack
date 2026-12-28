@@ -314,7 +314,7 @@ impl Plan for InstalledPlan {
         input: &Value,
     ) -> Result<Vec<(String, String)>> {
         let mut identities = Vec::new();
-        if self.checked.composition.is_some() || self.checked.capability_version.is_none() {
+        if self.checked.capability_version.is_none() {
             return Ok(identities);
         }
         let process = self.checked.processes.get(trigger).ok_or(Error::Invalid)?;
@@ -353,7 +353,12 @@ impl Plan for InstalledPlan {
             else {
                 break;
             };
-            if origin != process.start {
+            let start = if process.steps[&process.start].kind == core::Kind::Callable {
+                "start"
+            } else {
+                &process.start
+            };
+            if origin != start {
                 break;
             }
             let Some(value) = input.get(field).filter(|v| !v.is_null()) else {
