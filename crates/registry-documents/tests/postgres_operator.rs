@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use registry_documents::activation::{
-    ActivationChange, ActivationError, ActivationRefusal, ApplyRequest,
+    ActivationChange, ActivationError, ActivationRefusal, ApplyRequest, RefusalCode,
 };
 use registry_documents::audit::DocumentsAudit;
 use registry_documents::config::RuntimeConfig;
@@ -36,6 +36,7 @@ use registry_documents::verification::{
 use registry_documents_core::{OperatorReasonCode, OperatorReference, ProblemCode};
 use registry_platform_activation::{DatabaseIdCheck, PlanKind, RoleMode};
 use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_testing::{assert_plan_names_refusal, PlanRule, Planned, Refusals};
 use support::operator::{
     dead_letter_verifications, erase_removed, fail_hook_deliveries, hook_delivery,
     operator_deployment_of, project_with_divided_operators, uploaded, without_policy,
@@ -1246,6 +1247,108 @@ async fn a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_p
         refusal["record"]["refusals"],
         serde_json::json!([POLICY_UNDECLARED, POLICY_UNDECLARED])
     );
+}
+
+/// The codes a plan or an apply refused with.
+fn refused_with(outcome: Result<Vec<ActivationRefusal>, RuntimeError>) -> Refusals {
+    let found = match outcome {
+        Ok(found) | Err(RuntimeError::Activation(ActivationError::Refused(found))) => found,
+        Err(error) => panic!("neither an answer nor a refusal: {error}"),
+    };
+    found
+        .iter()
+        .map(|refusal| refusal.code.to_owned())
+        .collect()
+}
+
+/// Every refusal of apply is one the plan names on the same database, so an
+/// operator who read a clean plan is not refused by apply. The match has no
+/// wildcard: a new refusal does not compile until it is tried here.
+#[tokio::test]
+async fn a_plan_names_every_refusal_of_apply() {
+    const DECLARED: &str = "databaseId: registry-documents-test";
+    for code in RefusalCode::ALL {
+        let ledger = "documents_activations";
+        // Each statement is one way to raise the code. The runtime document or
+        // the package raises it where the statement is empty.
+        let (rule, statements): (PlanRule, &[&str]) = match code {
+            RefusalCode::SchemaNewer => (
+                PlanRule::BothRefuse,
+                &["INSERT INTO documents_schema_migrations(version, applied_at) VALUES (999999, now())"],
+            ),
+            RefusalCode::SchemaInvalid => (
+                PlanRule::BothRefuse,
+                &["INSERT INTO documents_schema_migrations(version, applied_at) VALUES (1, now())"],
+            ),
+            RefusalCode::PostureMismatch => (
+                PlanRule::BothRefuse,
+                &["ALTER TABLE {ledger} DISABLE TRIGGER USER; UPDATE {ledger} SET posture='production'; \
+                   ALTER TABLE {ledger} ENABLE TRIGGER USER"],
+            ),
+            RefusalCode::RoleModeWeakened => (
+                PlanRule::BothRefuse,
+                &[
+                    "GRANT CREATE ON SCHEMA {schema} TO {role}",
+                    "GRANT TRIGGER ON documents_versions TO {role}",
+                    "ALTER TABLE documents_versions OWNER TO {role}",
+                    "ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT TRIGGER ON TABLES TO {role}",
+                ],
+            ),
+            RefusalCode::PolicyUndeclared | RefusalCode::DatabaseIdMismatch => {
+                (PlanRule::BothRefuse, &[""])
+            }
+            RefusalCode::LedgerUnreadable => (
+                PlanRule::ApplyRepairs,
+                &["REVOKE SELECT ON {ledger} FROM {role}"],
+            ),
+            RefusalCode::GrantsStale => (
+                PlanRule::ApplyRepairs,
+                &["REVOKE SELECT ON documents_versions FROM {role}"],
+            ),
+            // About the arguments of apply, which a plan does not take.
+            RefusalCode::InvalidReference => continue,
+        };
+        for statement in statements {
+            let (deployment, role) = split_deployment().await;
+            match code {
+                RefusalCode::PolicyUndeclared => {
+                    let verifier = FakeVerifier::new("binding-a", APPROVE);
+                    let (_, api) = start(&deployment, &verifier).await;
+                    stored_under(&api, "named-share", &pdf(300, 1)).await;
+                    let changed = without_policy(STARTER_PROJECT, "named-share");
+                    redeploy(&deployment, "changed", &changed);
+                }
+                RefusalCode::DatabaseIdMismatch => {
+                    rewrite_runtime(
+                        &deployment,
+                        DECLARED,
+                        "databaseId: registry-documents-other",
+                    );
+                }
+                _ => {
+                    let statement = statement
+                        .replace("{schema}", &deployment.schema)
+                        .replace("{ledger}", ledger)
+                        .replace("{role}", &role);
+                    deployment.execute(&statement).await;
+                }
+            }
+            let config = config(&deployment);
+            let plan = activation_plan(&config).await.map(|plan| plan.refusals);
+            let apply = apply_activation(&config, &ApplyRequest::default())
+                .await
+                .map(|_| Vec::new());
+            let answered = Planned {
+                plan: refused_with(plan),
+                apply: refused_with(apply),
+            };
+            println!("{} after {statement:?}", code.as_str());
+            assert_plan_names_refusal(code.as_str(), rule, &answered);
+            let reassign = format!("REASSIGN OWNED BY {role} TO CURRENT_USER");
+            deployment.execute(&reassign).await;
+            drop_role(&deployment, &role).await;
+        }
+    }
 }
 
 /// Apply counts under the exclusive activation lock, so a reservation that

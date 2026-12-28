@@ -49,6 +49,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::auth::IssuerSource;
+use crate::package::policy_above_ceiling;
 
 pub(crate) use registry_platform_config::describe_secret_failure;
 
@@ -1197,11 +1198,20 @@ impl RuntimeConfig {
     /// Every rule this runtime document breaks against the project it serves:
     /// each destination the project's hooks name must be bound under
     /// `destinations.hooks`. Representation needs a bound register and
-    /// Session's call context verifier.
+    /// Session's call context verifier. No policy allows a larger document
+    /// than the storage ceiling.
     #[must_use]
     pub fn project_findings(&self, project: &DocumentsProject) -> Vec<Finding> {
         let mut findings = self.client_findings(project);
         findings.extend(self.hook_findings(project));
+        if let Some(error) = policy_above_ceiling(self, project) {
+            findings.push(Finding::new(
+                error.code(),
+                error.pointer(),
+                error.to_string(),
+                "Lower the policy maximum in documents.yaml, or raise storage.maximumDocumentBytes.",
+            ));
+        }
         let mut representations = project
             .document_policies
             .values()

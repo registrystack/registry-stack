@@ -15,7 +15,10 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use registry_messaging::activation::{ActivationChange, ActivationError, ApplyRequest};
+use registry_messaging::activation::{
+    ActivationChange, ActivationError, ActivationRefusal, ApplyRequest, RefusalCode,
+    POSTURE_MISMATCH,
+};
 use registry_messaging::config::{RuntimeConfig, RuntimeConfigError};
 use registry_messaging::package::{load_package, package_inputs, write_package_inputs};
 use registry_messaging::runtime::{
@@ -25,7 +28,9 @@ use registry_messaging::runtime::{
 use registry_messaging::store::PostgresStore;
 use registry_messaging_core::{Package, TemplatePreviewRequest};
 use registry_platform_audit::AuditDestination;
-use registry_platform_testing::ReservedPort;
+use registry_platform_testing::{
+    assert_plan_names_refusal, PlanRule, Planned, Refusals, ReservedPort,
+};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -1482,6 +1487,101 @@ fn role_mode_weakened(error: RuntimeError) -> String {
             refusals[0].message.clone()
         }
         other => panic!("expected a role-boundary refusal, got {other}"),
+    }
+}
+
+/// The codes a plan or an apply refused with.
+fn refused_with(outcome: Result<Vec<ActivationRefusal>, RuntimeError>) -> Refusals {
+    let found = match outcome {
+        Ok(found) | Err(RuntimeError::Activation(ActivationError::Refused(found))) => found,
+        Err(RuntimeError::Activation(ActivationError::PostureMismatch { .. })) => {
+            return Refusals::from([POSTURE_MISMATCH.to_owned()])
+        }
+        Err(error) => panic!("neither an answer nor a refusal: {error}"),
+    };
+    found
+        .iter()
+        .map(|refusal| refusal.code.to_owned())
+        .collect()
+}
+
+/// Every refusal of apply is one the plan names on the same database, so an
+/// operator who read a clean plan is not refused by apply. The match has no
+/// wildcard: a new refusal does not compile until it is tried here.
+#[tokio::test]
+async fn a_plan_names_every_refusal_of_apply() {
+    for code in RefusalCode::ALL {
+        // Each statement is one way to raise the code.
+        let (rule, statements): (PlanRule, &[&str]) = match code {
+            RefusalCode::SchemaNewer => (
+                PlanRule::BothRefuse,
+                &["INSERT INTO {schema}.messaging_schema_migrations(version, applied_at) VALUES (999999, now())"],
+            ),
+            RefusalCode::SchemaInvalid => (
+                PlanRule::BothRefuse,
+                &["INSERT INTO {schema}.messaging_schema_migrations(version, applied_at) VALUES (1, now())"],
+            ),
+            RefusalCode::PostureMismatch => (
+                PlanRule::BothRefuse,
+                &["ALTER TABLE {schema}.messaging_activations DISABLE TRIGGER USER; \
+                   UPDATE {schema}.messaging_activations SET posture='development'; \
+                   ALTER TABLE {schema}.messaging_activations ENABLE TRIGGER USER"],
+            ),
+            RefusalCode::DatabaseIdMismatch => (
+                PlanRule::BothRefuse,
+                &["ALTER TABLE {schema}.messaging_activations DISABLE TRIGGER USER; \
+                   UPDATE {schema}.messaging_activations SET database_id='another'; \
+                   ALTER TABLE {schema}.messaging_activations ENABLE TRIGGER USER"],
+            ),
+            RefusalCode::RoleModeWeakened => (
+                PlanRule::BothRefuse,
+                &[
+                    "GRANT CREATE ON SCHEMA {schema} TO {runtime}",
+                    "GRANT TRIGGER ON {schema}.messaging_messages TO {runtime}",
+                    "ALTER TABLE {schema}.messaging_messages OWNER TO {runtime}",
+                    "ALTER DEFAULT PRIVILEGES FOR ROLE {migration} IN SCHEMA {schema} \
+                     GRANT TRIGGER ON TABLES TO {runtime}",
+                    "ALTER DEFAULT PRIVILEGES FOR ROLE {migration} GRANT TRIGGER ON TABLES TO PUBLIC",
+                ],
+            ),
+            RefusalCode::LedgerUnreadable => (
+                PlanRule::ApplyRepairs,
+                &["REVOKE SELECT ON {schema}.messaging_activations FROM {runtime}"],
+            ),
+            RefusalCode::GrantsStale => (
+                PlanRule::ApplyRepairs,
+                &["REVOKE SELECT ON {schema}.messaging_messages FROM {runtime}"],
+            ),
+            // About the arguments of apply, which a plan does not take.
+            RefusalCode::InvalidReference => continue,
+        };
+        for statement in statements {
+            let (isolated, migration_role, runtime_role) = isolated_split_schema().await;
+            let deployment = Deployment::new(&isolated);
+            let config = deployment.config();
+            apply_activation(&config, &ApplyRequest::default())
+                .await
+                .expect("the split-role activation");
+            let statement = statement
+                .replace("{schema}", &isolated.schema)
+                .replace("{migration}", &migration_role)
+                .replace("{runtime}", &runtime_role);
+            isolated
+                .admin
+                .batch_execute(&statement)
+                .await
+                .expect("the changed database");
+            let plan = activation_plan(&config).await.map(|plan| plan.refusals);
+            let apply = apply_activation(&config, &ApplyRequest::default())
+                .await
+                .map(|_| Vec::new());
+            println!("{} after {statement:?}", code.as_str());
+            let answered = Planned {
+                plan: refused_with(plan),
+                apply: refused_with(apply),
+            };
+            assert_plan_names_refusal(code.as_str(), rule, &answered);
+        }
     }
 }
 
