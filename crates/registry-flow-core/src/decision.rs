@@ -370,3 +370,6 @@ impl Decision {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
