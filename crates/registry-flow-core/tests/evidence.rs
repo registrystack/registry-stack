@@ -236,3 +236,15 @@ fn status_may_use_a_distinct_private_reference_in_the_original_confirmed_filing(
         assert!(!valid(bad, 2), "{field}");
     }
 }
+
+#[test]
+fn diagnostic_formatting_does_not_expose_the_approved_issuer_or_participant() {
+    let source = operation("request-presentation")["evidence"].clone();
+    let profile: registry_flow_core::evidence::Evidence =
+        serde_json::from_value(source.clone()).unwrap();
+    let message = format!("{profile:?}");
+    for key in ["issuer", "audience", "channel"] {
+        assert!(!message.contains(source[key].as_str().unwrap()), "{key}");
+    }
+    assert_eq!(serde_json::to_value(profile).unwrap(), source);
+}
