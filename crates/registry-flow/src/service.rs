@@ -5,6 +5,7 @@ use crate::{
     model::{digest, identity},
     *,
 };
+use chrono::{DateTime, Utc};
 use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditWriter};
 use serde_json::{json, Value};
 use std::{
@@ -21,10 +22,24 @@ pub struct Flow {
     pub(crate) db: Database,
     pub(crate) plans: Arc<HashMap<Uuid, Arc<dyn Plan>>>,
     pub(crate) owner: Arc<dyn Owner>,
-    active: Uuid,
+    pub(crate) active: Uuid,
     scopes: BTreeMap<String, String>,
     journal: AuditWriter,
     hasher: AuditKeyHasher,
+}
+
+/// One already authorized projection under a locked active package.
+/// A calendar start has a database observation time and no caller or hook.
+pub(crate) struct AuthorizedStart<'a> {
+    pub trigger: &'a str,
+    pub scoped: &'a str,
+    pub request: &'a str,
+    pub actor: &'a str,
+    pub role: &'a str,
+    pub input: &'a Value,
+    pub reference: Option<&'a Reference>,
+    pub producer: Option<admission::Producer>,
+    pub admitted_at: Option<DateTime<Utc>>,
 }
 
 impl Flow {
@@ -190,31 +205,69 @@ impl Flow {
         {
             return Err(Error::Conflict);
         }
+        let accepted = self
+            .insert_run(
+                &tx,
+                AuthorizedStart {
+                    trigger,
+                    scoped: &scoped,
+                    request: &request,
+                    actor: &actor,
+                    role: &caller.role,
+                    input: &input,
+                    reference,
+                    producer,
+                    admitted_at: None,
+                },
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(accepted)
+    }
+
+    pub(crate) async fn insert_run(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        start: AuthorizedStart<'_>,
+    ) -> Result<Admission> {
+        let AuthorizedStart {
+            trigger,
+            scoped,
+            request,
+            actor,
+            role,
+            input,
+            reference,
+            producer,
+            admitted_at,
+        } = start;
+        let current = &self.plans[&self.active];
+        let p = current.package();
         if let Some(origin) = &producer {
-            origin.protect(&input, &mut json!({}), current.uses_legacy_document_start())?;
+            origin.protect(input, &mut json!({}), current.uses_legacy_document_start())?;
         }
         let producer = producer.map(serde_json::to_value).transpose()?;
-        let input_digest = admission::protected_digest(&input, producer.as_ref())?;
+        let input_digest = admission::protected_digest(input, producer.as_ref())?;
         let reference = reference.map(|r| self.reference_key(r)).transpose()?;
         let run = Uuid::new_v4();
         let receipt = Uuid::new_v4();
         tx.execute("INSERT INTO flow_runs (run_id,admission_key,request_digest,admission_receipt,
-            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest,producer)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",&[&run,&scoped,&request,&receipt,&self.active,
-            &trigger,&actor,&reference,&input,&ENGINE_VERSION,&current.interpreter_version(),&input_digest,&producer]).await?;
+            activation_id,trigger_id,source_key,reference_key,input,engine_version,interpreter_version,input_digest,producer,admitted_at)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::timestamptz,clock_timestamp()))",
+            &[&run,&scoped,&request,&receipt,&self.active,&trigger,&actor,&reference,input,&ENGINE_VERSION,
+              &current.interpreter_version(),&input_digest,&producer,&admitted_at]).await?;
         if let Some(compiled) = current.execution() {
-            worker::execution::admit(&tx, run, compiled, trigger, &input).await?;
+            worker::execution::admit(tx, run, compiled, trigger, input).await?;
         }
-        intent(&tx, run, "start:1").await?;
+        intent(tx, run, "start:1").await?;
         audit(
-            &tx,
+            tx,
             run,
             "admitted",
-            &actor,
-            json!({"version":p.version,"role":caller.role}),
+            actor,
+            json!({"version":p.version,"role":role}),
         )
         .await?;
-        tx.commit().await?;
         Ok(admission(run, receipt, p.version.clone()))
     }
 
@@ -607,7 +660,7 @@ impl Flow {
     }
 }
 
-fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
+pub(crate) fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
     Admission {
         run,
         receipt,
