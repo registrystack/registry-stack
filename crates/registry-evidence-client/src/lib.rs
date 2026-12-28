@@ -150,6 +150,7 @@
 
 pub mod batch;
 pub mod client;
+pub use client::operations;
 pub mod config;
 pub mod definitions;
 pub mod error;
