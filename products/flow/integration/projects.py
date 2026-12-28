@@ -2,6 +2,7 @@
 """Synthetic projects derived from the products' own local starter configurations."""
 
 import json
+import os
 import secrets
 import shutil
 from copy import deepcopy
@@ -92,13 +93,15 @@ def move(root, origin):
 
 
 def bind_hook(root, dev, destination, origin, trigger):
-    secret = root / "fixture" / (destination + "-key")
-    secret.parent.mkdir(exist_ok=True, mode=0o700)
-    secret.write_bytes(secrets.token_hex(32).encode())
-    secret.chmod(0o600)
+    filename = destination + "-key"
+    directory = root / "fixture"
+    directory.mkdir(exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    with os.fdopen(os.open(directory / filename, flags, 0o600), "wb") as key:
+        key.write(secrets.token_hex(32).encode())
     dev["externalBreg"] = {"hooks": {destination: {
         "origin": origin, "path": f"/v1/triggers/{trigger}/hooks",
-        "keyRef": f"secret:file/{secret.name}",
+        "keyRef": f"secret:file/{filename}",
     }}}
 
 

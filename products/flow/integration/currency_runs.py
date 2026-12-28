@@ -176,7 +176,8 @@ def check_file_installation(root, binaries):
     steps = host.cli("capabilities")["processes"]["inspection"]["steps"]
     assert steps["decide"]["inputBindings"]["report"]["from"] == "inspect.reportVersion"
     bad = deepcopy(config)
-    assert action_binding(bad)["approval"].pop("contextFiles") == ["report"]
+    removed = action_binding(bad)["approval"].pop("contextFiles")
+    assert removed == ["report"]
     require_refusal(host, root, bad, "scalar-only-file-guard", "capabilities")
     bad = deepcopy(config)
     ask, = bad["providers"]["offices"]["operations"]["ask"]["variants"]

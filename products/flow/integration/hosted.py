@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import sqlite3
@@ -169,8 +170,10 @@ def role(**profiles):
     return dict(actorKind="service", accessProfiles=profiles)
 
 
-def grant(profile, service_role, secret):
-    return dict(profile=profile, role=service_role, tokenRef="secret:env/" + secret,
+def grant(profile, service_role, token_env_name):
+    if not re.fullmatch(r"[A-Z_][A-Z_0-9]*", token_env_name):
+        raise ValueError("expected the environment name for the test token")
+    return dict(profile=profile, role=service_role, tokenRef="secret:env/" + token_env_name,
                 attemptTimeoutMilliseconds=5000)
 
 
@@ -375,6 +378,7 @@ class Host:
 
 
 def notify_or_submit(variant, host, service, box, replay):
+    event_id = record = None
     if variant == "move":
         (box / "lose-next-response").touch()
     if replay:
@@ -401,6 +405,7 @@ def notify_or_submit(variant, host, service, box, replay):
     if replay:
         replay_event(service, host, reference, admission, terminal)
     if variant == "move":
+        assert event_id and record
         assert not (box / "lose-next-response").exists()
         with closing(sqlite3.connect(box / "inbox.db")) as db:
             rows = db.execute("SELECT event, record, operation, acknowledgement FROM notifications").fetchall()

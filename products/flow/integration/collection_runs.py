@@ -26,7 +26,7 @@ import uuid
 from xml.etree import ElementTree as ET
 
 from projects import PRODUCTS, read, write
-from services import loopback
+from services import loopback, owner_route
 import register_runs as register
 
 
@@ -115,10 +115,17 @@ def certificates(root):
         return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
                 .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
-                .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+                .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
+                .add_extension(x509.KeyUsage(
+                    digital_signature=not ca, content_commitment=False, key_encipherment=False,
+                    data_encipherment=False, key_agreement=False, key_cert_sign=ca,
+                    crl_sign=False, encipher_only=False, decipher_only=False,
+                ), critical=True))
 
     ca = certificate(issuer, signer, True).sign(signer, hashes.SHA256())
     public = (certificate(name("127.0.0.1"), leaf, False)
+              .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), False)
               .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False)
               .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
               .sign(signer, hashes.SHA256()))
@@ -238,8 +245,8 @@ def endpoint(root, owner):
             pass
 
         def forward(self):
-            route = urlsplit(self.path)
-            if (route.netloc or route.scheme or not self.path.startswith("/v1/")
+            route = owner_route(self.path)
+            if (route is None
                     or self.headers.get("Transfer-Encoding") or not self.headers.get("Authorization")
                     or self.command == "POST" and route.path != "/v1/records/slots:get"):
                 return self.send_error(403)
@@ -251,7 +258,7 @@ def endpoint(root, owner):
             peer = HTTPConnection(local.hostname, local.port, timeout=15)
             try:
                 assert self.connection.version() in ("TLSv1.2", "TLSv1.3")
-                peer.request(self.command, self.path, raw or None, headers)
+                peer.request(self.command, route.geturl(), raw or None, headers)
                 response = peer.getresponse()
                 body = response.read(1024 * 1024 + 1)
                 assert len(body) <= 1024 * 1024

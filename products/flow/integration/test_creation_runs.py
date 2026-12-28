@@ -6,11 +6,13 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import creation_runs as creation
 from projects import read, write
-from services import STACK
+from services import exchange, STACK
 
 BIN = Path(os.environ.get("FLOW_BIN_DIR", STACK / "target/debug"))
 
@@ -45,6 +47,15 @@ class CreationTests(unittest.TestCase):
         self.assertEqual([field["id"] for field in action["inputs"]], ["serial", "label"])
         effect, = action["plan"]["effects"]
         self.assertEqual((effect["operation"], effect["target"]), ("create", {"recordType": "slot"}))
+
+    def test_wrong_profile_fails_the_exercise_before_calling_the_owner(self):
+        service = SimpleNamespace(origins={"breg": "http://127.0.0.1:1234"})
+        with patch.object(creation, "HTTPConnection") as peer, creation.channel(service) as channel:
+            origin, calls, failures = channel
+            exchange(origin, "/v1/registry?accessProfile=inventory_inspect", expected=(403,))
+            peer.assert_not_called()
+            self.assertFalse(any(calls.values()))
+            self.assertEqual(failures, ["unexpected register target"])
 
     def test_native_export_rejects_missing_required_mapping_or_effect(self):
         native = creation.explain(self.root, self.source, BIN)

@@ -88,7 +88,10 @@ def licensing_project(policy_digest, *, with_class=False, answers=()):
     model["recordTypes"] = {"licence": licence}
     create = _immediate(initial, [_effect("licence", dict(recordType="licence"), "create",
                                         status=dict(value="active"), **{f["id"]: f["id"] for f in initial})])
-    when = lambda state: [dict(input="licence", when=dict(field="status", equals=state))]
+
+    def when(state):
+        return [dict(input="licence", when=dict(field="status", equals=state))]
+
     target = dict(fromInput="licence")
     submit = _immediate([reference, proposed], [
         _effect("licence", target, "patch", status=dict(value="filed"), **{
@@ -436,6 +439,7 @@ def _exercise_register(args, variant):
     from contextlib import ExitStack
     from pathlib import Path
     import hosted
+    from register_loss import check_reads, check_recovery, interrupt
 
     with tempfile.TemporaryDirectory(prefix=variant + "-") as work, ExitStack() as stack:
         root = Path(work)
@@ -467,8 +471,8 @@ def _exercise_register(args, variant):
             body = _stocktake(service)
         else:
             body = read(project / "examples/transfer.json")["input"]
+        seen = moved = release = None
         if args.recovery or variant == "stocktaking":
-            from register_loss import check_reads, check_recovery, interrupt
             endpoint, seen, moved, release = stack.enter_context(
                 interrupt(service, body, observing=variant == "stocktaking"))
             config["providers"]["register"]["endpoint"] = endpoint
@@ -493,16 +497,20 @@ def _exercise_register(args, variant):
                 terminal = host.completed(admission, "counted", None)
                 assert host.output(terminal) == dict(current="East", former="West", latest=False)
                 assert _inventory_order(hosted, host, body, process="count") == admission
+                assert seen is not None
                 check_reads(seen, body)
                 print("Verified current, retained and grouped Record and Proposal reads", flush=True)
                 return
             admission = _inventory_order(hosted, host, body)
             if args.recovery:
-                assert moved.wait(90)
+                assert moved is not None
+                completed = moved.wait(90)
+                assert completed
             else:
                 _inventory_receipt(host, service, body, admission)
                 _conflicting_order(hosted, host, service, body)
         if args.recovery:
+            assert release is not None and seen is not None
             release.set()
             with hosted.serving(command, env, origin):
                 assert _inventory_order(hosted, host, body) == admission

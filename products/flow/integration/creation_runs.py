@@ -13,7 +13,6 @@ import secrets
 import subprocess
 import tempfile
 import threading
-from urllib.parse import urlsplit
 
 import hosted
 from licensing import report
@@ -255,16 +254,18 @@ def channel(service):
         do_POST = handle_request
 
         def forward(self):
-            path = urlsplit(self.path)
-            assert not path.netloc and not path.scheme and path.query == "accessProfile=" + PROFILE
+            operation = "/v1/registry" if self.command == "GET" else "/v1/actions/" + ACTION
+            target = operation + "?accessProfile=" + PROFILE
+            if self.path != target:
+                failures.append("unexpected register target")
+                return self.send_error(403)
             assert not self.headers.get("Transfer-Encoding")
             length = int(self.headers.get("Content-Length", "0"))
             assert 0 <= length <= 1024 * 1024
             raw = self.rfile.read(length)
             if self.command == "GET":
-                assert path.path == "/v1/registry" and not raw
+                assert not raw
             else:
-                assert path.path == "/v1/actions/" + ACTION
                 key = self.headers.get("Idempotency-Key")
                 assert key
                 payload = json.loads(raw)
@@ -289,7 +290,7 @@ def channel(service):
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
             peer = HTTPConnection(owner.hostname, owner.port, timeout=30)
             try:
-                peer.request(self.command, self.path, raw or None, headers)
+                peer.request(self.command, target, raw or None, headers)
                 reply = peer.getresponse()
                 data = reply.read(4 * 1024 * 1024 + 1)
                 assert len(data) <= 4 * 1024 * 1024

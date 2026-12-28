@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify the additional stocktaking read selectors and disclosure boundaries."""
 
+from contextlib import redirect_stdout
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +12,23 @@ from projects import read
 
 
 class ReadingRun(unittest.TestCase):
+    def test_details_preserve_both_projection_digests_for_rechecking(self):
+        current = dict(id="one", actionId="suggest", actionRevision="v1", revision=2,
+                       submissionVersion=1, state="submitted", effectDigest="saved")
+        item = dict(current, current=True)
+        output = dict(status="loaded", proposal="one", version=2, submission=1, state="submitted")
+        proof = dict(source="inventory", action="suggest", actionRevision="v1", proposalId="one",
+                     submissionVersion=1, effectDigest="saved")
+        retained = dict(proof, current=True, projectionDigest="sha256:item")
+        effects = dict(request=(output, dict(proof, revision=2, projectionDigest="sha256:current")),
+                       retained=(suite.retained_output(item), retained))
+        with redirect_stdout(None):
+            for _ in range(2):
+                suite.check_details(effects, current, item, fields={}, source="inventory", action="suggest")
+        retained["projectionDigest"] = "invalid"
+        with self.assertRaises(AssertionError):
+            suite.check_details(effects, current, item, fields={}, source="inventory", action="suggest")
+
     def test_native_decline_matches_the_retained_producer_result_without_application(self):
         with tempfile.TemporaryDirectory() as work:
             owner = reading_rejected.owner_project(Path(work), None, None)

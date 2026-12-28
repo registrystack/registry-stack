@@ -425,7 +425,7 @@ def exercise(args):
             cancelled = host.completed(admission, "cancelled", reference, terminal="cancelled")
             assert cancelled["reason"] == "delivered-access-inactive"
             assert response == exchange(host.origin, path, headers, method="POST", body=command)[1]
-            trace.verify(record, confirmed(service, record, approval), True)
+            trace.verify_issuance(record, confirmed(service, record, approval), True)
             assert len(gateway.requests) == 1
             print("Operator cancelled after delivery. One renewal and one send retained.", flush=True)
             return
@@ -451,7 +451,7 @@ def exercise(args):
             verify_report(receipt, args.scenario)
         reject_leaks([admission, status, output], MANDATE, PHONE, NAME, NUMBER)
         issued_at = confirmed(service, record, approval)
-        trace.verify(record, issued_at, not blocked)
+        trace.verify_issuance(record, issued_at, not blocked)
         verify_documents(service, output, trace, verdicts, issued_at)
         print("Verified issuance", args.scenario, "restart" if args.loss else "continuous", flush=True)
 

@@ -237,7 +237,8 @@ def exercise(args):
         host.cli("migrate")
         plan = host.cli("plan")
         bad = deepcopy(config)
-        assert currency.action_binding(bad)["approval"].pop("contextFiles") == ["report"]
+        removed = currency.action_binding(bad)["approval"].pop("contextFiles")
+        assert removed == ["report"]
         currency.require_refusal(host, root, bad, "scalar-only-file-guard", "plan")
         host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
         print("Activated file currency", checked["digest"], plan["planDigest"], flush=True)

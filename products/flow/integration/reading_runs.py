@@ -159,9 +159,10 @@ def check_details(effects, current, item, *, fields, source, action):
                                         effectDigest=item["effectDigest"]))):
         observed, evidence = effects[step]
         stock.check_output(observed, output)
-        assert evidence.pop("projectionDigest").startswith("sha256:")
+        digest = evidence["projectionDigest"]
+        assert digest.startswith("sha256:")
         stock.check_output(evidence, dict(proof, source=source, action=action, proposalId=current["id"],
-                                          actionRevision=current["actionRevision"]))
+                                          actionRevision=current["actionRevision"], projectionDigest=digest))
     print("Owner verified", current["id"], "revision", current["revision"], "state", current["state"],
           "latest submission", current["submissionVersion"], "read submission", item["submissionVersion"],
           "current", item["current"], "review", retained.get("review"), "application", retained.get("application"),

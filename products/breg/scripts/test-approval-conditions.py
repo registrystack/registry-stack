@@ -148,7 +148,8 @@ def check(service, *, seconds=None):
     applied = write("", body=command(second), key="intervening-renewal")
     result = applied["results"]["licence"]
     assert result["recordId"] == target and result["revision"] == 3
-    assert applied == write("", body=dict(observeReceipt=command(second)), key="intervening-renewal")
+    observed = write("", body=dict(observeReceipt=command(second)), key="intervening-renewal")
+    assert applied == observed
     refused(first, "old-condition")
     final = register.inspect_licence(service, target)
     data = final["domainData"]
