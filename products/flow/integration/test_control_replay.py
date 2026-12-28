@@ -20,6 +20,17 @@ CHECKER = Path(__file__).with_name("execution_replay.py")
 CAPTURE = os.environ.get("FLOW_CONTROL_REPLAY_DIR")
 
 
+def check_controls(document):
+    # Baseline the generic comparisons if both readers lost the same arrival.
+    with tempfile.TemporaryDirectory() as root:
+        case = Path(root) / "trace"
+        case.write_text(json.dumps(document))
+        r = subprocess.run([sys.executable, "-IB", CHECKER, case, case],
+                           text=True, capture_output=True, check=False)
+        if r.returncode:
+            raise AssertionError(r.stderr)
+
+
 @unittest.skipUnless(CAPTURE or __name__ == "__main__", "requires private evaluator captures")
 class ControlReplay(unittest.TestCase):
     @classmethod
@@ -68,7 +79,8 @@ class ControlReplay(unittest.TestCase):
                     arrivals["duplicate"] = copy.deepcopy(arrivals[keys[0]])
                 else:
                     first, second = [arrivals[key]["occurrence"] for key in keys]
-                    first["scope"], second["scope"] = second["scope"], first["scope"]
+                    a, b = first["scope"], second["scope"]
+                    a[0], b[0] = b[0], a[0]
                 with self.assertRaisesRegex(AssertionError, "boundary=2 contributions"):
                     check_controls(damaged)
 
