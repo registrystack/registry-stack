@@ -9,7 +9,7 @@
     </startEvent>
     <userTask id="fire" name="Ask Fire safety">
       <extensionElements>
-        <flow:call ref="offices.ask" policy="fire_access" office="fire">
+        <flow:call ref="offices.ask" policy="fire_safety" office="fire" version="1">
           <flow:input name="subject" from="start.subject"/>
           <flow:input name="venue" from="start.venue"/>
           <flow:input name="day" from="start.day"/>

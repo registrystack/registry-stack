@@ -56,7 +56,7 @@ pub struct ClientAccess {
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Retention {
     pub payload_seconds: BoundedU32<60, 315360000>,
@@ -66,7 +66,7 @@ pub struct Retention {
 }
 
 impl Retention {
-    fn check(&self, bindings: &BTreeMap<String, Binding>) -> Result<()> {
+    pub(crate) fn check(&self, bindings: &BTreeMap<String, Binding>) -> Result<()> {
         let minimum = bindings
             .values()
             .map(|b| b.recovery_seconds)
@@ -316,6 +316,14 @@ impl Runtime {
         let inventory = db.inspect().await?;
         let mut value = self.capabilities()?;
         value["inventory"] = json!(inventory);
+        let retention = &self.loaded.config.retention;
+        value["retention"] = json!({
+            "payloadSeconds": retention.payload_seconds.get(),
+            "historySeconds": retention.history_seconds.get(),
+            "auditSeconds": retention.audit_seconds.get(),
+            "backupSeconds": retention.backup_seconds.get(),
+        });
+        value["admissionKeyRetention"] = json!("indefinite");
         value["exclusiveScope"] = json!("one-ledger");
         value["exclusiveTargets"] = json!(self.plan.exclusive_targets());
         value["openRunPolicy"] = json!("retain-original-bindings");
@@ -429,7 +437,7 @@ impl Database {
         };
         let raw = resolver.resolve(reference).map_err(invalid)?;
         let url = std::str::from_utf8(raw.expose_secret()).map_err(invalid)?;
-        match c.database.declared_transport(witness).map_err(invalid)? {
+        let db = match c.database.declared_transport(witness).map_err(invalid)? {
             cfg::DatabaseTransport::LoopbackPlaintext if c.database.ca_bundle_ref.is_none() => {
                 Database::local(url).await
             }
@@ -444,6 +452,7 @@ impl Database {
                 Database::verified(url, ca.as_ref().map(|v| v.expose_secret())).await
             }
             _ => Err(Error::Incompatible),
-        }
+        }?;
+        Ok(db.with_retention(c.retention.clone()))
     }
 }

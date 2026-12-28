@@ -20,7 +20,9 @@ mod xml;
 pub use decision::{Decision, Rule};
 pub use execute::{Progress, TestReport};
 pub use model::*;
-pub use native::{load, load_sources, Project, EXAMPLE_FORMAT, PROJECT_FORMAT, PROVIDER_FORMAT};
+pub use native::{
+    load, load_sources, verify_provider, Project, EXAMPLE_FORMAT, PROJECT_FORMAT, PROVIDER_FORMAT,
+};
 pub use package::verify;
 pub use review::Review;
 

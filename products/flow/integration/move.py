@@ -9,7 +9,7 @@ from delivery import reject_leaks
 from receiver import unique_fields, wait_for
 
 
-def exercise(service):
+def change(service):
     def call(path, **options):
         return service.request("breg", "/v1/records/residents" + path, "clerk", **options)
 
@@ -26,6 +26,11 @@ def exercise(service):
     assert call(path, **request)[1] == changed
     call(path, **dict(request, key="stale-condition"), expected=(412,))
     assert call(path)[1]["data"]["domainData"] == {"street": after}
+    return record, int(changed["data"]["revisionId"]), before, after
+
+
+def exercise(service):
+    record, revision, before, after = change(service)
     wait_for(lambda: len(service.events) >= 2, 45)
     time.sleep(3)
     source = "urn:registrystack:registry:residents:instance:dev-" + service.run + "-breg"
@@ -42,7 +47,7 @@ def exercise(service):
         assert data["recordId"] == record
         assert data["trigger"] == "patched"
         assert data["values"] == {}
-        assert event["subject"]["recordRevision"] == int(changed["data"]["revisionId"])
+        assert event["subject"]["recordRevision"] == revision
         assert event["subject"]["recordReference"] != record
     describe(service.events[0])
     print("BReg conditional patch, stale refusal and signed metadata-only retry passed", flush=True)

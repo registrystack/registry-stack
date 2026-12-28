@@ -11,6 +11,8 @@ use registry_platform_httputil::PeerPolicy;
 use serde_json::Value;
 
 mod action;
+mod answers;
+pub(crate) use answers::AnswerPin;
 mod call;
 mod register;
 mod review;
@@ -25,6 +27,7 @@ pub struct PermitOwner {
     read: BaseRegistryClient,
     issue: BaseRegistryClient,
     office: CaseworkClient,
+    answers: std::collections::BTreeMap<String, AnswerPin>,
 }
 
 impl PermitOwner {
@@ -68,6 +71,7 @@ impl PermitOwner {
                     .with_maximum_mutation_retries(0),
             )
             .map_err(|_| Error::Incompatible)?,
+            answers: Default::default(),
             config,
         })
     }
@@ -75,6 +79,10 @@ impl PermitOwner {
     pub async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         match self.call(request)? {
             Call::Read(_) => Ok(None),
+            Call::Ask(fields) => {
+                self.question(request, &fields)?;
+                Ok(None)
+            }
             Call::Review(input) => {
                 self.review_submission(request, &input)?;
                 Ok(None)
@@ -93,7 +101,19 @@ impl PermitOwner {
             Call::Read(input) if accepted.is_none() && mode != Mode::Close => {
                 self.load(request, &input).await
             }
-            Call::Review(input) => self.observe_review(request, &input, mode, accepted).await,
+            Call::Review(input) => {
+                self.observe_office(
+                    request,
+                    self.review_submission(request, &input)?,
+                    mode,
+                    accepted,
+                )
+                .await
+            }
+            Call::Ask(fields) => {
+                self.observe_office(request, self.question(request, &fields)?, mode, accepted)
+                    .await
+            }
             Call::Issue(input) if accepted.is_none() && mode != Mode::Close => {
                 self.observe_action(request, &input, mode).await
             }
@@ -107,6 +127,9 @@ impl Owner for PermitOwner {
     async fn permits(&self, request: &Invocation) -> bool {
         match self.call(request) {
             Ok(Call::Read(_)) => self.check_read().await.is_ok(),
+            Ok(Call::Ask(fields)) => {
+                self.question(request, &fields).is_ok() && self.check_policy(request).await.is_ok()
+            }
             Ok(Call::Review(input)) => {
                 self.review_submission(request, &input).is_ok()
                     && self.check_policy(request).await.is_ok()

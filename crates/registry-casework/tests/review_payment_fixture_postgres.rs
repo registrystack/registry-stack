@@ -23,9 +23,9 @@ use registry_casework_core::{
     InboxPolicy, IssuerPrincipal, ProjectIdentity, QueuePolicy, ReviewCompletion,
     ReviewCompletionDestinationPolicy, ReviewCompletionType, ReviewContext, ReviewContextPolicy,
     ReviewCreateRequest, ReviewNegativeDecisionMode, ReviewPolicy, ReviewProducerPolicy,
-    ReviewPurpose, ReviewRequestAccepted, ReviewResubmissionPolicy, ReviewResult,
-    ReviewResultFeedPage, ReviewResultStatus, ReviewRetentionPolicy, ReviewStagePolicy,
-    ReviewTaskPage, SubjectBinding,
+    ReviewPurpose, ReviewRequestAccepted, ReviewResubmissionPolicy, ReviewResultFeedPage,
+    ReviewResultStatus, ReviewRetentionPolicy, ReviewStagePolicy, ReviewTaskPage, SubjectBinding,
+    TimedReviewResult,
 };
 use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
@@ -321,7 +321,7 @@ impl PaymentStore {
     fn release(
         &self,
         executor_is_currently_authorized: bool,
-        result: &ReviewResult,
+        result: &TimedReviewResult,
     ) -> Result<String, PaymentError> {
         if !executor_is_currently_authorized {
             return Err(PaymentError::NotAuthorized);
@@ -754,7 +754,7 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         .await
         .expect("read withdrawn payment result");
     assert_eq!(cancelled_result.status(), StatusCode::OK);
-    let cancelled_result: ReviewResult = cancelled_result
+    let cancelled_result: TimedReviewResult = cancelled_result
         .json()
         .await
         .expect("withdrawn payment result");
@@ -817,7 +817,7 @@ async fn payment_http_push_and_feed_recovery_preserve_receiver_and_release_bound
         .await
         .expect("poll approved payment result");
     assert_eq!(result.status(), StatusCode::OK);
-    let result: ReviewResult = result.json().await.expect("approved payment result");
+    let result: TimedReviewResult = result.json().await.expect("approved payment result");
     assert_eq!(result.status, ReviewResultStatus::Approved);
     let completion_event_id: Uuid = database
         .query_one(

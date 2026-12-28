@@ -1,14 +1,14 @@
 # Local integration tests
 
 Run as a regular user with Rust from the workspace toolchain, PostgreSQL 17
-with PostGIS, OpenSSL, Python 3.12 with PyYAML and psycopg 3, and pdftotext.
+with PostGIS, OpenSSL, Python 3.12 with PyYAML, PyJWT with its cryptography extra, psycopg 3, and pdftotext.
 Point FLOW_PG_BIN to the directory containing initdb and pg_ctl. The Registry
 runtime must be able to verify ownership of all parent directories.
 
 ```sh
 cd products/flow/integration
 ./build.sh
-python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_permits test_submission test_postgres
+python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_permits test_submission test_postgres test_hosted test_permit_runs
 python3 smoke.py move
 python3 smoke.py submission
 python3 smoke.py certificate
@@ -38,11 +38,76 @@ loopback listener checks Standard Webhooks signatures and drops the first
 reply to provoke a real retry. It prints only the synthetic event contract.
 Use the same checkout for the product projects and the binaries.
 
-An installed Flow host can be checked in the same test process. Launch the
-owner fixture with `services.launch`, bind the host to its source, hook key
-and reviewed schema, then run `move.exercise` or `submission.exercise`.
-Call `admission.check_admission(service, origin, operator_headers, object_type)`
-while the deliveries are fresh. Use a dedicated local read-all operator and
-the installed object type. This sends a damaged request, the original signed
-request and the actual redelivery. It requires a single matching run on the
-operator lookup and the same admission receipt for each replay.
+## Hosted journeys
+
+Use binaries from one candidate with the same service projects. The host uses
+its own temporary TLS database. Each invocation builds the local package,
+checks the installation, rejects a changed export and a wrong plan digest,
+migrates, activates, serves on loopback, runs the exercise and shuts down.
+All provider exports in these tests are synthetic fixtures. The permit
+exercise requires the pinned untimed example and both exact provider files.
+To require an additional package pin pass `--expected-digest sha256:...`.
+Use `--flow-bin-dir DIR` for separate Flow binaries.
+
+```sh
+python3 hosted.py move
+python3 hosted.py submission
+python3 hosted.py move --replay
+python3 hosted.py submission --replay
+python3 hosted.py permits
+```
+
+The default path configures the native URL hook to call Flow directly.
+For a record event, the test reads only the event ID, pseudonymous subject
+reference and revision from the disposable BReg outbox in a read-only TLS
+transaction. It looks up that exact reference as a Flow operator. For a
+proposal it uses the proposal link. Both paths compare HTTP and CLI receipts.
+The move exercise loses the recipient response after commit and checks one
+row and the exact acknowledgement through the recipient API.
+
+The replay variant captures real signed deliveries instead. It refuses a
+modified body, resends the original and redelivered bytes, and checks one
+admission receipt. The terminal receipt is separate.
+
+The untimed permit exercise uses distinct submission, inspection, review and
+issue credentials. It checks both fee bands, missing and unlisted levels,
+and public refusal reasons at 129 ASCII characters and 500 four-byte scalars.
+It reads each decision back as the producer and compares the register with
+the original approval IDs and the authorised Flow output. The status-only
+credential must not see the output.
+
+## Certificates
+
+Run `python3 hosted.py documents` to drive the certificate package through
+the machine start endpoint, Casework, Render, Documents and Messaging.
+It requires the checked example and provider exports. Only the authenticated
+intake identity and an exact application, recipient and contact tuple may
+start work with an owner. The test uses the same synthetic phone for two
+people to check that it cannot substitute for identity.
+
+The standard development Documents instance disables content checks.
+This exercise runs a separate Documents instance using its package and
+issuer with freshly provisioned database roles. A local HTTP test verifier
+checks the PDF digest, type and extracted text. It approves the expected
+synthetic certificate and rejects a marked test certificate. The Documents
+worker records both verdicts. This is a test of delivery and verification
+handling, with no claim about production scanning.
+
+The checks require the exact 48-hour grant, authorised download, denial
+for another reader, revocation and exact text in the local SMS gateway.
+The refusal must leave the store unchanged. Rejection by the verifier must
+create neither a grant nor a message.
+
+## Permit recovery
+
+Use `python3 hosted.py permits --recovery` for the untimed withdrawal races.
+An early withdrawal must close the active Casework review and leave the
+permit register empty. The second run lets the real issuance commit, drops
+the response, and withholds the first successful receipt lookup until the
+worker times out. Only this test enables the withdrawal scope. It checks
+that the ordinary status credential is refused.
+
+The test observes the protected retry phase using a read-only TLS query
+on the disposable Flow database. It races withdrawal there, then checks
+the real receipt, original operation key, recorded decision and the single
+issued permit. It requires a fresh receipt lookup without another issuance.

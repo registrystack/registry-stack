@@ -594,6 +594,10 @@
       "additionalProperties": false,
       "description": "Repeated group names must bind the same task occurrence. A nested constraint\nfollows a producer's actual input, not a value or a user-selected label.",
       "properties": {
+        "code": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The named provider output must be confirmed as this exact code on every route."
+        },
         "decision": {
           "$ref": "#/$defs/LocalId"
         },

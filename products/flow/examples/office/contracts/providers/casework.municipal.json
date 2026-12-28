@@ -2,7 +2,7 @@
   "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
-  "version": "1",
+  "version": "office-2",
   "operations": {
     "ask": [
       {
@@ -15,7 +15,8 @@
           },
           "venue": {
             "type": "string",
-            "maximumLength": 128
+            "maximumLength": 80,
+            "allowEmpty": true
           },
           "day": {
             "type": "date"
@@ -52,10 +53,15 @@
           },
           "conditions": {
             "type": "string",
-            "maximumLength": 128,
+            "maximumLength": 200,
             "on": [
               "answered"
             ],
+            "basis": "confirmed",
+            "allowEmpty": true
+          },
+          "subject": {
+            "type": "reference",
             "basis": "confirmed"
           }
         },
@@ -63,22 +69,41 @@
           "subject": {
             "group": "source",
             "field": "subject",
-            "start": true
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "inspection",
+              "version": "2"
+            }
           },
           "venue": {
             "group": "source",
             "field": "venue",
-            "start": true
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "inspection",
+              "version": "2"
+            }
           },
           "day": {
             "group": "source",
             "field": "day",
-            "start": true
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "inspection",
+              "version": "2"
+            }
           }
         },
         "settings": {
-          "policy": "fire_access",
-          "office": "fire"
+          "policy": "fire_safety",
+          "office": "fire",
+          "version": "1"
+        },
+        "correlates": {
+          "subject": "subject"
         },
         "recovery": {
           "method": "lookup",

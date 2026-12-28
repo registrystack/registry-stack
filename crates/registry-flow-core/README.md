@@ -20,7 +20,7 @@ FLOW="$(pwd)/target/debug/flow"
 
 Record the returned `sha256:` digest with the independent approval. Use `flow verify reviewed --digest "$APPROVED_DIGEST"` to check the file inventory, recompile the native sources, compare the canonical plan and rerun the examples. The package includes its example inputs and provider exports. Use synthetic data only. Saving or building a draft has no live effect.
 
-The bundled projects in `products/flow/examples` include `blank`, `quote`, `notify`, `documents`, `permit`, `office` and `shared`. The additional `permit-timed` fixture intentionally fails with `flow.timer.capability` until the independently approved policy can enforce and confirm expiry.
+The bundled projects in `products/flow/examples` include `blank`, `quote`, `notify`, `documents`, `permit`, `office` and `shared`. The separate `permit-timed` fixture uses a deadline-capable export. Substituting the untimed export fails with `flow.timer.capability`. At installation verify the exact provider bytes and the active policy’s expiry support. Only a matching terminal result from the owner proves expiry.
 
 ## Review a change
 
@@ -38,6 +38,12 @@ Use `--format json` for machine output. Check, inspect and test share the checke
 - `contracts/providers/*.json` contains the exact reviewed exports. The installer must compare the original bytes with independently trusted digests. An origin group binds one actual producer. Nested origins follow its selected inputs. An optional origin trigger pin names the provider, version and exactly one event or request. An attached reference never grants access.
 - `examples/*.json` supplies input, simulated responses, optional clock advances and independent expectations. Every call, field, named end and public output is checked. Assert intermediate values by qualified name in `expect.values`. Optional `expect.disclosures` compares all recipients, purposes, settings, field names and verified initiator requirements. A simulated clock advance leaves the pending operation outstanding.
 - The worker verifies the package and calls `Plan::advance` with the admitted projection and confirmed observations. `Plan::invocation` formats the next business call. The host retains verified actors, destinations and evidence separately and rechecks authority at each dispatch or lookup. Never publish full replay state, example payloads or credentials in logs or progress responses.
+
+## Inspect an office contract
+
+Run `flow init inspection --template office` and `flow test inspection` to try the Fire safety assessment. The office sees the venue and date. A separate opaque subject must match the answer. An assessment returns access, capacity and conditions together. An explicit inability to assess returns no assessment fields. Neither outcome supplies an approval receipt. The example uses a synthetic intake and cannot establish a live office binding.
+
+An installer can call `verify_provider(bytes, provider, approved_digest)` to check an original export before any process uses it. Supply the identity and digest from independent approval. Check the installed roles and all provider pins again with `Plan::check_installation`. An operation's `requires` list binds confirmed evidence without disclosing extra fields. An origin with `code` requires that exact confirmed provider value on every incoming route. The host uses `Step::evidence_sources()` in declaration order to find the corresponding protected owner receipts and verify their identity and subject. A matching field value alone cannot authenticate a receipt.
 
 ## Bounds and tests
 

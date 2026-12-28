@@ -15,7 +15,7 @@ PRODUCTS = STACK / "products"
 CASEWORK = PRODUCTS / "casework/examples/standalone-decision"
 CERTIFICATES = PRODUCTS / "casework/examples/certificate-review"
 MUNICIPAL = PRODUCTS / "casework/examples/municipal-review"
-TEXT = {"type": "string", "minLength": 1, "maxLength": 120}
+TEXT = {"type": "string", "minLength": 1, "maxLength": 128}
 NUMBER = {"type": "integer"}
 
 
@@ -38,6 +38,11 @@ def submission(root, origin):
     """Use the exact installed proposal contract, including its native hook."""
     source = PRODUCTS / "breg/examples/conditional-documents"
     shutil.copytree(source, root / "breg")
+    registry = root / "breg/registry.yaml"
+    model = read(registry)
+    if "package" not in model:
+        model["package"] = {"sourceRevision": "conditional-documents-1"}
+        write(registry, model)
     role = "clerk"
     starter = PRODUCTS / "breg/examples/minimal"
     service = read(starter / "service.yaml")
@@ -77,7 +82,7 @@ def move(root, origin):
     tests = read(starter / "tests/journeys.yaml")
     tests["journeys"] = [dict(id="create-resident", steps=[dict(
         id="create", actor="clerk", recordType="resident", accessProfile="counter",
-        claims=dict(principal="synthetic-clerk", scopes=["registry:residents:write"]),
+        claims=dict(principal="synthetic-clerk", actorKind="human", scopes=["registry:residents:write"]),
         request={"type": "create", "data": {"street": "First Way"}},
         expect=dict(outcome="success", status=201, fields={"street": "First Way"})
     )])]
@@ -113,6 +118,7 @@ def permits(root, origin, service, dev):
         service["roles"][person] = dict(actorKind="service" if machine else "human",
                                         accessProfiles={"breg": [profile]})
         dev["people"][person] = dict(subject=identity, client=identity, roles=[person])
+    dev["people"]["counter"]["purposes"] = {"breg": "event-permits"}
     starter = PRODUCTS / "breg/examples/minimal"
     tests = read(starter / "tests/journeys.yaml")
     tests["journeys"] = [dict(id="empty-permits", steps=[dict(
@@ -222,6 +228,7 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
                 for key, identity in plan["people"].items():
                     identity["roles"] = [f"{name}-{role}" for role in identity["roles"]]
                     dev["people"][f"{name}-{key}"] = identity
+            dev["people"]["documents-reader"]["subject"] = "office"
             dev["people"]["other-reader"] = dict(dev["people"]["documents-staff"],
                                                    subject="other-reader")
     product, person, path = probe

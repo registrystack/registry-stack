@@ -171,11 +171,47 @@ fn reject_ambiguous_decisions_unsafe_sources_and_extensions() {
             "{expected}: {errors:?}"
         );
     }
-    assert!(load(starter("permit-timed"))
+    let timed = copy("permit");
+    std::fs::copy(
+        starter("permit-timed").join("processes/issue.bpmn"),
+        timed.path().join("processes/issue.bpmn"),
+    )
+    .unwrap();
+    assert!(load(timed.path())
         .err()
         .unwrap()
         .iter()
         .any(|d| d.code == "flow.timer.capability"));
+}
+
+#[test]
+fn timed_permit_needs_its_own_export_and_waits_for_terminal_expiry() {
+    let timed = load(starter("permit-timed")).unwrap();
+    let ordinary = load(starter("permit")).unwrap();
+    assert_ne!(
+        timed.plan.provider_digests["offices"],
+        ordinary.plan.provider_digests["offices"]
+    );
+    assert_eq!(
+        timed.plan.provider_digests["register"],
+        ordinary.plan.provider_digests["register"]
+    );
+    let result = timed.test();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert_eq!(result.examples.len(), 5);
+    let e = &timed.examples["examples/expired.json"];
+    let mut replies = e.responses.clone();
+    replies.remove("review");
+    let waiting = timed.plan.advance(&e.process, &e.input, &replies).unwrap();
+    assert!(waiting.end.is_none());
+    assert_eq!(waiting.next.unwrap().deadline_seconds, Some(2_592_000));
+    let expired = &result.examples["examples/expired.json"];
+    assert_eq!(expired.end.as_deref(), Some("timed_out"));
+    assert!(expired
+        .calls
+        .iter()
+        .all(|call| call.operation != "register.action"));
+    assert_eq!(expired.output, json!({}));
 }
 
 #[test]

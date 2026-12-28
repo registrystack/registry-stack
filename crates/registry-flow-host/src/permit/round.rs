@@ -68,6 +68,14 @@ impl Round {
     }
 
     pub fn check(&self, c: &PermitInstallation) -> Result<()> {
+        self.check_for(c, &c.policy)
+    }
+
+    pub fn check_for(
+        &self,
+        c: &PermitInstallation,
+        policy: &registry_review_protocol::PolicyBinding,
+    ) -> Result<()> {
         self.receipt.check().map_err(|_| Error::Invalid)?;
         match (&self.submission, self.receipt.timed_binding()) {
             (Body::Timed(t), Some(binding)) => binding
@@ -78,8 +86,8 @@ impl Round {
         }
         let expected = &self.receipt.accepted;
         require(
-            expected.policy == c.policy
-                && self.submission.request().policy == c.policy.clone().into()
+            &expected.policy == policy
+                && self.submission.request().policy == policy.clone().into()
                 && expected.subject == self.submission.request().subject
                 && expected.subject.source == c.source
                 && expected.submission_digest == self.submission.digest(c)?,
@@ -118,7 +126,19 @@ impl Round {
         result: ReviewResult<S>,
         replacement: Option<Value>,
     ) -> Result<Observation> {
+        self.terminal_for(result, replacement, None)
+    }
+
+    pub fn terminal_for<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
+        &self,
+        result: ReviewResult<S>,
+        replacement: Option<Value>,
+        answer: Option<&AnswerPin>,
+    ) -> Result<Observation> {
         self.check_result(&result)?;
+        if let Some(pin) = answer {
+            require(result.policy == pin.policy)?;
+        }
         let TimedReviewResultStatus::Review(status) = result.status.into() else {
             return Ok(Observation::Expired {
                 evidence: json!({"round":self,"result":result}),
@@ -126,10 +146,13 @@ impl Round {
             });
         };
         let output = match (status, result.outcome.as_deref()) {
-            (ReviewResultStatus::Approved, Some("approved")) => {
+            (ReviewResultStatus::Answered, outcome) => answer
+                .ok_or(Error::Invalid)?
+                .project(outcome, result.result.as_ref())?,
+            (ReviewResultStatus::Approved, Some("approved")) if answer.is_none() => {
                 json!({"status":"approved","completedAt":result.completed_at,"receipt":result.result_id})
             }
-            (ReviewResultStatus::Rejected, Some("rejected")) => {
+            (ReviewResultStatus::Rejected, Some("rejected")) if answer.is_none() => {
                 let reason = result.public_reason.as_deref().ok_or(Error::Invalid)?;
                 // ReviewResult::check enforces the protocol's UTF-8 byte limit.
                 require(result.result.is_none())?;

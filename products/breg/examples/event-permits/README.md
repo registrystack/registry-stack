@@ -27,6 +27,10 @@ its new digest in the project before activation.
 
 Grant the human clerk the `counter` profile and `registry:events:file`.
 Only a clerk authorised to verify the level should receive this scope.
+For this development example the issuer must also supply the purpose
+`event-permits` in the signed `registry_purpose` claim. Map the runtime’s
+`authentication.authorityClaims.purpose` to that claim. This limits the
+clerk’s session to the purpose configured for the filing desk.
 
 1. Call `save_draft` with `venue` and `day`. Keep the returned application ID.
 2. Request the application's target condition. Invoke `submit_application`
@@ -40,9 +44,10 @@ Only a clerk authorised to verify the level should receive this scope.
    with `applicationId` and its condition.
 
 A committed submission queues `application_submitted`. Use `data.recordId` and
-`subject.revision` to locate the submitted revision. A replacement carries
-the previous revision in `data.values["replaces-revision"]`. Saving a draft,
-withdrawing and issuing do not match this hook.
+`subject.recordRevision` to locate the submitted revision. On first submission,
+`data.values["replaces-revision"]` is `null`. A replacement carries the previous
+revision number in that field. Saving a draft, withdrawing and issuing do
+not match this hook.
 
 ## Review and issue
 

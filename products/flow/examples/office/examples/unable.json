@@ -9,7 +9,8 @@
   },
   "responses": {
     "fire": {
-      "status": "unable"
+      "status": "unable",
+      "subject": "fixture:opaque-v2"
     }
   },
   "expect": {
@@ -22,7 +23,7 @@
           "venue": "East Hall",
           "day": "2027-05-04"
         },
-        "policy": "fire_access"
+        "policy": "fire_safety"
       }
     ],
     "end": "unavailable",
