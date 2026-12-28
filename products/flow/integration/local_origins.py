@@ -130,7 +130,7 @@ def verify_selection(inspection):
     objects = inspection["objects"]
     for step, port, source in (
             ("select", "rows", "batch.slots"), ("select", "choice", "start.label"),
-            ("classes", "", "select.matching"), ("total", "rows", "classes.items"),
+            ("classes", "$items", "select.matching"), ("total", "rows", "classes.items"),
             ("unrelated", "rows", "changes.proposals"), ("decide", "units", "total.amount"),
             ("search", "label", "select.label")):
         assert objects["count." + step]["inputs"][port] == {"from": source}
