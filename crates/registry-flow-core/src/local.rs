@@ -800,7 +800,7 @@ pub(crate) fn execute_with_paths(
                         let path = step.inputs[&f.items].source().ok_or_else(error)?;
                         let field = source_field(plan, process, path).ok_or_else(error)?;
                         let value = inputs.get(f.items.as_str()).ok_or_else(error)?;
-                        let flat = nested::flatten(
+                        let mut flat = nested::flatten(
                             field,
                             value,
                             &f.child,
@@ -809,8 +809,34 @@ pub(crate) fn execute_with_paths(
                             f.maximum_bytes,
                             &at,
                         )?;
-                        if let Some(frozen) = prior.get(&format!("{path}.{}", f.child)) {
-                            flat.verify_paths(frozen, &Index::new(), &at)?;
+                        let children = prior.get(&format!("{path}.{}", f.child));
+                        if let Some(parents) = prior.get(path) {
+                            // A callable can receive a list rooted in a caller's
+                            // item. Restore the complete prefix by declared key
+                            // before comparing the ordered descendants.
+                            let id = field.identity.as_deref().ok_or_else(error)?;
+                            let rows = value.as_array().ok_or_else(error)?;
+                            if parents.len() != rows.len() {
+                                return Err(error());
+                            }
+                            let mut prefixes = std::collections::BTreeMap::new();
+                            for (row, keys) in rows.iter().zip(parents) {
+                                let (_, key) = keys.last().ok_or_else(error)?;
+                                if row[id] != *key || prefixes.insert(key, keys).is_some() {
+                                    return Err(error());
+                                }
+                            }
+                            for keys in &mut flat.paths {
+                                let parent = prefixes.get(&keys[0].1).ok_or_else(error)?;
+                                keys.splice(..1, parent.iter().cloned());
+                            }
+                        }
+                        if children.is_some() || prior.contains_key(path) {
+                            flat.verify_paths(
+                                children.map_or(&[], Vec::as_slice),
+                                &Index::new(),
+                                &at,
+                            )?;
                         }
                         paths.insert(at, flat.paths);
                         flat.value

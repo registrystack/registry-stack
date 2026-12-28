@@ -445,6 +445,18 @@ fn keyed_child_lists_keep_scalar_keys_and_distinct_parent_scopes() {
             );
         }
     }
+    // Both buildings have an exit named "1". A checkpoint carrying the
+    // sibling's path for that exit cannot release the pending child.
+    let mut swapped = checkpoint;
+    let site = swapped["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["process"] == "site" && s["path"][0]["key"] == "A")
+        .unwrap();
+    site["paths"]["start.exits"][0][0][1] = json!("B");
+    let wrong = serde_json::from_value(swapped).unwrap();
+    assert!(p.decide(&wrong, 1000, Stimulus::Wake).is_err());
     let done = wake(&p, &waiting, 1000);
     assert_eq!(done.progress.end.as_deref(), Some("done"));
 }
