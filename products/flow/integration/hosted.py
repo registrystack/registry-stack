@@ -130,10 +130,10 @@ def operator(*, documents=False, recovery=False, reconcile=False, cancel=False):
 
 
 def run(command, env, *, denied=False, timeout=90):
-    result = subprocess.run(command, capture_output=True, env=env, timeout=timeout)
+    result = subprocess.run(command, capture_output=True, env=env, timeout=timeout, check=False)
     if denied:
         assert result.returncode > 0
-        return
+        return None
     if result.returncode:
         raise RuntimeError(f"{Path(command[0]).name} exited {result.returncode}")
     return json.loads(result.stdout)
@@ -636,6 +636,7 @@ def exercise(args):
         if variant != "documents":
             check_delivery(service)
     print("Flow, owners and database teardown passed")
+    return None
 
 
 if __name__ == "__main__":

@@ -140,7 +140,8 @@ def _check_plans(hosted, root, address, service, binaries, env, endpoint, pinned
         candidate = _host(hosted, root / name, address, service, binaries, env, name, endpoint)
         candidate.cli("migrate")
         pinned.clear()
-        result = subprocess.run(candidate.command + ["plan"], capture_output=True, timeout=60, env=candidate.env)
+        result = subprocess.run(candidate.command + ["plan"], capture_output=True, timeout=60,
+                                env=candidate.env, check=False)
         assert result.returncode == 1 and pinned
         refusal = json.loads(result.stderr)
         assert list(refusal) == ["code"]
@@ -245,12 +246,14 @@ def _channel(service):
         def forward(self):
             length = int(self.headers.get("Content-Length", "0"))
             if not (0 <= length <= 1048576) or self.headers.get("Transfer-Encoding"):
-                return self.send_error(400)
+                self.send_error(400)
+                return
             target = next((route for method, route in routes
                            if method == self.command and route == self.path), None)
             if target is None:
                 seen.append("unexpected")
-                return self.send_error(403)
+                self.send_error(403)
+                return
             ignore = {"content-length", "connection", "transfer-encoding", "host"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}
             if self.command == "GET":
@@ -331,6 +334,7 @@ def _check_responses(hosted, host, service, variants, seen):
             lookups = [row for row in seen if row[0] == serial and row[1]]
             if len(lookups) >= 2 and status["reason"] == "awaiting-evidence":
                 return status
+            return None
 
         refusal = hosted.wait_for(rejected, 75)
         assert register._inventory_order(hosted, host, order) == admission

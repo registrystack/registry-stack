@@ -74,7 +74,7 @@ class NotificationPair(unittest.TestCase):
                         field = f'<flow:input name="{name}" from="start.{source}"/>'
                         self.assertIn(field, after)
                         path.write_text(before + f'<flow:call ref="{operation}">' + after.replace(field, "", 1))
-                        result = subprocess.run(command, capture_output=True, timeout=30)
+                        result = subprocess.run(command, capture_output=True, timeout=30, check=False)
                         self.assertEqual(result.returncode, 1)
                         diagnostics = json.loads(result.stdout)["diagnostics"]
                         self.assertIn("flow.mapping.invalid", [d["code"] for d in diagnostics])

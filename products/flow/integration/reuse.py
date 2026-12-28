@@ -206,7 +206,8 @@ def main():
         start = time.monotonic()
         log = args.evidence / (name + ".log")
         with log.open("xb") as stream:
-            status = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT).returncode
+            status = subprocess.run(command, env=env, stdout=stream,
+                                    stderr=subprocess.STDOUT, check=False).returncode
         require_pins(args.bin_dir, pins)
         return dict(name=name, exitCode=status, seconds=round(time.monotonic() - start, 2),
                     logDigest="sha256:" + hashlib.sha256(log.read_bytes()).hexdigest(),

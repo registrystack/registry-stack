@@ -228,7 +228,7 @@ def exercise(args, *, variant="enquiry", source=sources, configure_install=confi
         plan = host.cli("plan")
         write(root / "invalid.yaml", invalid)
         refusal = subprocess.run(host.command[:-1] + [root / "invalid.yaml", "plan"],
-                                 env=env, capture_output=True, timeout=60)
+                                 env=env, capture_output=True, timeout=60, check=False)
         assert refusal.returncode == 1
         assert json.loads(refusal.stderr) == {"code": "flow.deployment.incompatible"}
         print("Rejected settlement-binding flow.deployment.incompatible", flush=True)

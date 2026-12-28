@@ -249,10 +249,12 @@ def endpoint(root, owner):
             if (route is None
                     or self.headers.get("Transfer-Encoding") or not self.headers.get("Authorization")
                     or self.command == "POST" and route.path != "/v1/records/slots:get"):
-                return self.send_error(403)
+                self.send_error(403)
+                return
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 <= size <= 65536:
-                return self.send_error(400)
+                self.send_error(400)
+                return
             raw = self.rfile.read(size)
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignored}
             peer = HTTPConnection(local.hostname, local.port, timeout=15)
@@ -620,6 +622,7 @@ class Runs:
             status = self.host.status(admission)
             if status["state"] in ("blocked", "completed", "failed"):
                 return status
+            return None
 
         final = wait_for(poll, 120)
         assert final["run"] == admission["run"] and final["version"] == admission["version"]

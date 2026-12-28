@@ -80,12 +80,12 @@ def catalogue(host):
         check_catalogue(json.loads(result.stdout))
         for key in (alias.upper() + "_EXPORT" for alias in GRANTS):
             denied = subprocess.run(command, env={**env, key: env[key] + " "}, capture_output=True,
-                                    timeout=90)
+                                    timeout=90, check=False)
             if denied.returncode <= 0 or denied.stdout:
                 raise ValueError("altered export did not fail closed")
         profiles["breg"].remove("permit_issuer")
         write(root / "service.yaml", service)
-        denied = subprocess.run(command, env=env, capture_output=True, timeout=90)
+        denied = subprocess.run(command, env=env, capture_output=True, timeout=90, check=False)
         if denied.returncode <= 0 or denied.stdout:
             raise ValueError("missing service profile did not fail closed")
         return result.stdout

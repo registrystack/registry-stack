@@ -50,10 +50,12 @@ def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=
                     review_ack and not path.path.startswith("/v1/review-") or
                     not review_ack and self.command == "POST" and path.path not in (
                         "/v1/actions/issue_permit", "/v1/actions/issue_permit/target-conditions")):
-                return self.send_error(403)
+                self.send_error(403)
+                return
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 <= size <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
-                return self.send_error(400)
+                self.send_error(400)
+                return
             raw = self.rfile.read(size)
             ignore = {"host", "connection", "content-length", "transfer-encoding"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in ignore}

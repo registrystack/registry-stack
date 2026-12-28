@@ -260,7 +260,8 @@ def author(root):
 
 
 def flow(binaries, *args, error=None):
-    run = subprocess.run([binaries / "flow", "--format", "json", *args], timeout=30, capture_output=True)
+    run = subprocess.run([binaries / "flow", "--format", "json", *args], timeout=30,
+                         capture_output=True, check=False)
     report = json.loads(run.stdout)
     codes = [item["code"] for item in report["diagnostics"]]
     assert run.returncode == int(error is not None) and report["ok"] == (error is None), (args[0], codes)
@@ -336,7 +337,8 @@ def install(root, binaries, db, digest, work):
     for field in work:
         other = root / "insufficient.yaml"
         write(other, dict(config, workLimits={**work, field: work[field] - 1}))
-        failed = subprocess.run([*command[:-1], other, "plan"], env=env, capture_output=True, timeout=30)
+        failed = subprocess.run([*command[:-1], other, "plan"], env=env, capture_output=True,
+                                timeout=30, check=False)
         assert failed.returncode == 1 and not failed.stdout
         assert json.loads(failed.stderr)["code"] == "flow.deployment.incompatible", field
     plan = host.cli("plan")

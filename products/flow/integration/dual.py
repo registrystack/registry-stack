@@ -26,7 +26,7 @@ def refused(host, config, code, label):
         # The local role permits this profile. The live owner must withhold the field.
         hosted.run(host.command[:-1] + [path, "capabilities"], host.env)
     result = subprocess.run(host.command[:-1] + [path, "plan"], capture_output=True,
-                            timeout=60, env=host.env)
+                            timeout=60, env=host.env, check=False)
     reason = json.loads(result.stderr).get("code") if result.returncode else "accepted"
     assert result.returncode == 1 and json.loads(result.stderr) == {"code": code}, (label, reason)
     print("Refused before activation", label, code)

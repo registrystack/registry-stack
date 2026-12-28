@@ -116,11 +116,12 @@ def waiting(host, admission):
     if status["waitingFor"] == "office" and status["checkExpectedAt"] and status["dueAt"]:
         assert status["reason"] == "checking-review-outcome"
         return status
+    return None
 
 
 def refuse(host, operation, code, *options):
     result = subprocess.run(host.command + [operation, *options], env=host.env,
-                            capture_output=True, timeout=30)
+                            capture_output=True, timeout=30, check=False)
     assert result.returncode == 1 and json.loads(result.stderr) == {"code": code}
     print("Without prior", operation, code, flush=True)
 

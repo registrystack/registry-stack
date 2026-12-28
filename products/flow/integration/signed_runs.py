@@ -57,7 +57,8 @@ def authority(source, owner, base, register_key):
 
         def do_GET(self):
             if self.path != "/keys":
-                return self.send_error(404)
+                self.send_error(404)
+                return
             payload = json.dumps({"keys": [jwk]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -67,10 +68,12 @@ def authority(source, owner, base, register_key):
 
         def do_POST(self):
             if self.path != "/token":
-                return self.send_error(404)
+                self.send_error(404)
+                return
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length < 16384:
-                return self.send_error(400)
+                self.send_error(400)
+                return
             try:
                 fields = parse_qs(self.rfile.read(length).decode(), strict_parsing=True)
                 claims = jwt.decode(fields["client_assertion"][0], public, algorithms=["ES256"],
@@ -78,13 +81,16 @@ def authority(source, owner, base, register_key):
                                     options={"require": ["sub", "exp", "jti"]})
                 if (claims["sub"] != office.WORKER or fields["resource"] != [AUDIENCE]
                         or fields["scope"] != [STAFF[office.WORKER]]):
-                    return self.send_error(403)
+                    self.send_error(403)
+                    return
                 with lock:
                     if claims["jti"] in seen:
-                        return self.send_error(403)
+                        self.send_error(403)
+                        return
                     seen.add(claims["jti"])
             except (KeyError, ValueError, jwt.PyJWTError):
-                return self.send_error(400)
+                self.send_error(400)
+                return
             payload = json.dumps(dict(access_token=token(base, owner, office.WORKER),
                                       token_type="Bearer", expires_in=300)).encode()
             self.send_response(200)

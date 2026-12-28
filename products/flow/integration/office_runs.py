@@ -191,6 +191,6 @@ def exercise_offices(host, service, db, committed_record, *, recovery=None):
             from permit_loss import check_lookup, check_review_recovery
             _, seen, (keys, lookups) = recovery
             assert len(seen) == len(keys) == len(set(keys)) == 4 * (index + 1)
-            for key, accepted, result in zip(keys[-4:], seen[-4:], (places, fire, other, review)):
+            for key, accepted, result in zip(keys[-4:], seen[-4:], (places, fire, other, review), strict=True):
                 check_review_recovery([accepted], result)
                 check_lookup([key], [row for row in lookups if row[2] == key], accepted)

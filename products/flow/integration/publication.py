@@ -28,7 +28,7 @@ def check(bin_dir):
                        "--output", target, "--strict", "--timeout", "45"]
             for extra in (dict(contact="private"), dict(capacity=10001), dict(conditions="x"*201)):
                 write(request, dict(sample, **extra))
-                denied = subprocess.run(command, timeout=60, capture_output=True)
+                denied = subprocess.run(command, timeout=60, capture_output=True, check=False)
                 assert denied.returncode > 0 and not target.exists()
             write(request, sample)
             subprocess.run(command, timeout=60, check=True, capture_output=True)

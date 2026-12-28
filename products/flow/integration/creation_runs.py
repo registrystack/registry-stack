@@ -258,7 +258,8 @@ def channel(service):
             target = operation + "?accessProfile=" + PROFILE
             if self.path != target:
                 failures.append("unexpected register target")
-                return self.send_error(403)
+                self.send_error(403)
+                return
             assert not self.headers.get("Transfer-Encoding")
             length = int(self.headers.get("Content-Length", "0"))
             assert 0 <= length <= 1024 * 1024

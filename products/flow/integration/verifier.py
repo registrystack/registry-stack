@@ -29,15 +29,18 @@ class CheckCertificate(BaseHTTPRequestHandler):
         authorization = self.headers.get_all("Authorization", [])
         if len(authorization) != 1 or not hmac.compare_digest(
                 authorization[0].encode(), b"Bearer " + self.server.key.encode()):
-            return self.send_error(401)
+            self.send_error(401)
+            return
         size = self.headers.get("Content-Length", "")
         if (self.path != "/verify" or self.headers.get_content_type() != "application/pdf"
                 or not size.isdigit() or not 0 < int(size) <= 16_777_216):
-            return self.send_error(400)
+            self.send_error(400)
+            return
         data = self.rfile.read(int(size))
         sha = hashlib.sha256(data).hexdigest()
         if self.headers.get_all("X-Content-Sha256") != [sha]:
-            return self.send_error(400)
+            self.send_error(400)
+            return
         # The fixture explicitly inspects the render before either verdict.
         # A parser error is not the expected rejection.
         try:
@@ -47,7 +50,8 @@ class CheckCertificate(BaseHTTPRequestHandler):
             try:
                 check_pdf(data, self.server.expected, REJECT)
             except AssertionError:
-                return self.send_error(422)
+                self.send_error(422)
+                return
             verdict = "rejected"
         self.server.results.append(("sha256:" + sha, verdict))
         body = json.dumps({"verdict": verdict}).encode()

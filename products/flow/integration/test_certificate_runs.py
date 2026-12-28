@@ -66,9 +66,9 @@ class CertificateRuns(unittest.TestCase):
         receipts = [dict(requestId=key, submissionDigest="digest-" + key, subject={"id": key},
                          policy={"id": "certificate"}) for key in keys]
         lookups = [("GET", 200, key, row["submissionDigest"], False, row)
-                   for key, row in zip(keys, receipts)]
-        results = [(key, dict(row, resultId="result-" + key)) for key, row in zip(keys, receipts)]
-        saved = dict(zip(keys, receipts))
+                   for key, row in zip(keys, receipts, strict=True)]
+        results = [(key, dict(row, resultId="result-" + key)) for key, row in zip(keys, receipts, strict=True)]
+        saved = dict(zip(keys, receipts, strict=True))
         check_receipts(keys, receipts, lookups, results, saved)
         with self.assertRaises(AssertionError):
             check_receipts(keys + ["a"], receipts + receipts[:1], lookups, results, saved)

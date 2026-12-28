@@ -78,15 +78,18 @@ def transport(origin, routes, evidence):
         def forward(self):
             path = owner_route(self.path)
             if path is None:
-                return self.send_error(403)
+                self.send_error(403)
+                return
             tag = next((name for (method, route), name in routes.items()
                         if method == self.command and re.fullmatch(route, path.path)), None)
             if not tag:
-                return self.send_error(403)
+                self.send_error(403)
+                return
             length = self.headers.get("Content-Length", "0")
             if (not length.isdecimal() or int(length) > 16_777_216
                     or self.headers.get("Transfer-Encoding")):
-                return self.send_error(400)
+                self.send_error(400)
+                return
             data = self.rfile.read(int(length))
             skip = {"host", "connection", "content-length", "transfer-encoding"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in skip}

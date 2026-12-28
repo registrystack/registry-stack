@@ -37,7 +37,7 @@ class Variations(unittest.TestCase):
 
     def author(self, *args, error=None):
         run = subprocess.run([BIN / "flow", "--format", "json", *args], env=self.env,
-                             capture_output=True, timeout=30)
+                             capture_output=True, timeout=30, check=False)
         report = json.loads(run.stdout)
         self.assertEqual(run.returncode, int(error is not None), report.get("diagnostics"))
         self.assertEqual(report["ok"], error is None)
@@ -213,7 +213,7 @@ class Variations(unittest.TestCase):
                    self.root / "installation.yaml"]
         if args[0] != "catalogue":
             command.extend(["--runtime", self.root / "runtime.yaml"])
-        result = subprocess.run([*command, *args], env=self.env, capture_output=True, timeout=30)
+        result = subprocess.run([*command, *args], env=self.env, capture_output=True, timeout=30, check=False)
         self.assertEqual(result.returncode, int(denied), (args, result.stderr))
         if denied:
             self.assertEqual(result.stdout, b"")
@@ -395,7 +395,7 @@ class Variations(unittest.TestCase):
                 self.assertIn(field, [item["id"] for item in action["inputs"]])
                 write(path, model)
                 result = subprocess.run([BIN / "bregctl", "check", path.parent, "--format", "json"],
-                                        capture_output=True, timeout=30)
+                                        capture_output=True, timeout=30, check=False)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("breg.action.approval-invalid",
                               [item["code"] for item in json.loads(result.stdout)["diagnostics"]])

@@ -211,7 +211,8 @@ class OfficeJourney(base.Journey):
             body = {"previous": previous, "request": submission(version, 2), "expiresAfterSeconds": 3600}
             return self.as_("requester", "POST", target, body)
         with ThreadPoolExecutor(max_workers=2) as pool:
-            candidates = dict(zip([2, 3], pool.map(correct, [2, 3])))
+            versions = (2, 3)
+            candidates = dict(zip(versions, pool.map(correct, versions), strict=True))
         assert sorted(value.status for value in candidates.values()) == [201, 409]
         winner = next(key for key, value in candidates.items() if value.status == 201)
         accepted = candidates[winner].json()

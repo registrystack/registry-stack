@@ -23,7 +23,8 @@ class LocalOrigins(unittest.TestCase):
         self.root = Path(work.name)
 
     def rejected(self, project, code, field):
-        result = subprocess.run([FLOW, "check", project, "--format", "json"], capture_output=True, timeout=60)
+        result = subprocess.run([FLOW, "check", project, "--format", "json"], capture_output=True,
+                                timeout=60, check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn((code, field), [(row["code"], row["field"]) for row in json.loads(result.stdout)["diagnostics"]])
 
@@ -47,7 +48,7 @@ class LocalOrigins(unittest.TestCase):
         changed = report(FLOW, "build", other, "--output", package)
         self.assertEqual(changed["digest"], substitute["digest"])
         check = subprocess.run([FLOW, "verify", package, "--digest", base["digest"], "--format", "json"],
-                               capture_output=True, timeout=60)
+                               capture_output=True, timeout=60, check=False)
         self.assertEqual(check.returncode, 1)
 
     def test_equal_labels_from_the_wrong_source_do_not_satisfy_the_recipient(self):

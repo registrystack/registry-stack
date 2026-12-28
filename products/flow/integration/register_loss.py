@@ -53,10 +53,12 @@ def interrupt(service, order, *, observing=False, inspect_read=None):
         def forward(self):
             path = owner_route(self.path)
             if path is None or self.command == "POST" and path.path not in allowed:
-                return self.send_error(403)
+                self.send_error(403)
+                return
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 <= length <= 1024 * 1024 or self.headers.get("Transfer-Encoding"):
-                return self.send_error(400)
+                self.send_error(400)
+                return
             raw = self.rfile.read(length)
             writing = self.command == "POST" and path.path in actions
             if writing:

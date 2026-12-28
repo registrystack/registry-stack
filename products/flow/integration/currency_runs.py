@@ -147,7 +147,8 @@ def action_binding(config):
 def require_refusal(host, root, bad, label, command):
     path = root / "invalid.yaml"
     write(path, bad)
-    result = subprocess.run(host.command[:-1] + [path, command], capture_output=True, timeout=60, env=host.env)
+    result = subprocess.run(host.command[:-1] + [path, command], capture_output=True, timeout=60,
+                            env=host.env, check=False)
     assert result.returncode == 1 and not result.stdout, label
     error = json.loads(result.stderr)
     assert error == {"code": "flow.deployment.incompatible"}, error

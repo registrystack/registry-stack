@@ -61,7 +61,8 @@ class NamedEvidence(unittest.TestCase):
                             reason = "unavailable-required-answer"
                         write(path, model)
                         result = subprocess.run([BIN / "caseworkctl", "check", root / "casework",
-                                                 "--format", "json"], capture_output=True, timeout=60)
+                                                 "--format", "json"], capture_output=True,
+                                                timeout=60, check=False)
                         self.assertNotEqual(result.returncode, 0)
                         code = "casework.review-policy." + reason
                         self.assertTrue(code.encode() in result.stdout + result.stderr, code)

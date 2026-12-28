@@ -220,7 +220,8 @@ def refuse_unsafe_output(root, project, flow):
         graph = "processes/service.bpmn"
         shutil.copyfile(project / graph, bad / graph)
         publish(bad, [target])
-        result = subprocess.run([flow, "check", bad, "--format", "json"], capture_output=True, timeout=60)
+        result = subprocess.run([flow, "check", bad, "--format", "json"], capture_output=True,
+                                timeout=60, check=False)
         assert result.returncode != 0
         diagnostics = json.loads(result.stdout)["diagnostics"]
         assert any(d["code"] == "flow.mapping.invalid" and d["field"] == target + ".reason"

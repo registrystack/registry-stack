@@ -61,7 +61,7 @@ class Currency(unittest.TestCase):
         guards["targets"].append(dict(input="report", revision="unchanged"))
         write(path, model)
         check = subprocess.run([BIN / "bregctl", "check", path.parent, "--format", "json"],
-                               capture_output=True, timeout=60)
+                               capture_output=True, timeout=60, check=False)
         self.assertEqual(check.returncode, 1)
         codes = [item["code"] for item in json.loads(check.stdout)["diagnostics"]]
         self.assertIn("breg.action.commit-guards.targets-reference-required", codes)
