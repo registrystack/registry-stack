@@ -129,9 +129,76 @@ pub(super) fn summary(out: &mut impl Write, report: &Value) -> io::Result<()> {
     Ok(())
 }
 
+fn offset(value: &Value) -> String {
+    let Some(seconds) = value.as_i64() else {
+        return "—".into();
+    };
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let n = seconds.unsigned_abs();
+    let hm = format!("UTC{sign}{:02}:{:02}", n / 3600, n % 3600 / 60);
+    match n % 60 {
+        0 => hm,
+        s => format!("{hm}:{s:02}"),
+    }
+}
+
+fn calendar(out: &mut impl Write, body: &Value, process: &str) -> io::Result<()> {
+    let composition = &body["plan"]["composition"];
+    let Some(schedule) = composition["schedules"].get(process) else {
+        return Ok(());
+    };
+    let days = schedule["weekdays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(label)
+        .collect::<Vec<_>>()
+        .join(", ");
+    writeln!(
+        out,
+        "  Schedule {} · {days} at {} in {} · timezone rules {}",
+        label(&schedule["id"]),
+        label(&schedule["at"]),
+        label(&schedule["timezone"]),
+        label(&composition["scheduleRulesRevision"])
+    )?;
+    let Some(preview) = body["schedulePreviews"].get(process) else {
+        return writeln!(out, "    Preview starts with --from 2027-01-01T00:00:00Z");
+    };
+    writeln!(
+        out,
+        "    Next 10 slots (offline). Live permission and open runs are unknown."
+    )?;
+    for slot in preview["slots"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "      {} local · {} ({}) · cutoff {} exclusive",
+            label(&slot["localDate"]),
+            label(&slot["instant"]),
+            offset(&slot["offsetSeconds"]),
+            label(&slot["cutoff"])
+        )?;
+    }
+    let Some(changes) = preview["transitions"].as_array().filter(|v| !v.is_empty()) else {
+        return writeln!(out, "    No clock changes in the next 366 days.");
+    };
+    writeln!(out, "    Clock changes in the next 366 days")?;
+    for change in changes {
+        writeln!(
+            out,
+            "      {} · {} → {}",
+            label(&change["instant"]),
+            offset(&change["beforeOffsetSeconds"]),
+            offset(&change["afterOffsetSeconds"])
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
     for (process, plan) in items(&body["plan"]["processes"]) {
         writeln!(out, "Process {process}")?;
+        calendar(out, body, process)?;
         let composition = &body["plan"]["composition"];
         if let Some(definition) = composition["definitions"][process].as_str() {
             writeln!(out, "  Checked definition {definition}")?;

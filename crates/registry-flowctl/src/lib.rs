@@ -24,6 +24,7 @@ pub enum Format {
 after_help="Begin with flow init draft, then flow test draft and flow inspect draft.
 Open v1alpha1 or v1alpha2 projects. Commands return FlowReport v1alpha2.
 Use flow inspect draft --at PROCESS ID --scaffold ALIAS.NAME to preview native edits.
+Use flow inspect draft --from 2027-01-01T00:00:00Z to preview calendar starts.
 Local exports describe choices. Examples use invented responses and send nothing.
 Review changes with flow review draft. Use flow check draft --target FILE to compare
 a host snapshot. The operator and product owners still check live authority.")]
@@ -70,7 +71,7 @@ pub enum Action {
         #[arg(long, value_name = "FILE")]
         target: Option<PathBuf>,
     },
-    /// Inspect checked operations, eligible inputs, recipients and consumers.
+    /// Inspect checked operations, eligible inputs, recipients, consumers and schedules.
     Inspect {
         /// Project directory or flow.yaml file to inspect.
         #[arg(default_value = ".")]
@@ -78,6 +79,9 @@ pub enum Action {
         /// Inspect the incoming state at a node or the state on a named edge.
         #[arg(long,num_args=2,value_names=["PROCESS","ID"])]
         at: Vec<String>,
+        /// Preview each schedule's next 10 slots and 366 days of clock changes from this RFC3339 instant (inclusive).
+        #[arg(long, value_name = "INSTANT")]
+        from: Option<String>,
         /// Show reviewed native edits without changing any source files.
         #[arg(long, value_name = "ALIAS.NAME")]
         scaffold: Option<String>,

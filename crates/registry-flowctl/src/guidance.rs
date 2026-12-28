@@ -51,6 +51,33 @@ pub(super) fn comparison(
     }
 }
 
+fn calendars(p: &Project, from: &str) -> Result<Value, Diagnostic> {
+    let start = from.parse().map_err(|_| {
+        Diagnostic::from(Finding::error(
+            "flow.schedule.from",
+            "/from",
+            "The --from value must be an RFC3339 instant with a UTC offset.",
+            "Supply a date and time such as --from 2027-01-01T00:00:00Z or --from 2027-01-01T08:00:00+08:00.",
+        ))
+    })?;
+    let mut previews = serde_json::Map::new();
+    if let Some(composition) = &p.plan.composition {
+        for (process, schedule) in &composition.schedules {
+            previews.insert(process.clone(), json!(schedule.preview(start)?));
+        }
+    }
+    if previews.is_empty() {
+        return Err(Finding::error(
+            "flow.schedule.none",
+            "/from",
+            "There are no checked schedules to preview in this project.",
+            "Omit --from or inspect a v1alpha2 project with a scheduled service.",
+        )
+        .into());
+    }
+    Ok(Value::Object(previews))
+}
+
 pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors {
     let (point, scaffold) = match action {
         Action::Inspect { at, scaffold, .. } => (
@@ -85,6 +112,15 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
         }
     };
     body["projectStatus"] = json!("valid");
+    if let Action::Inspect {
+        from: Some(from), ..
+    } = action
+    {
+        match calendars(&p, from) {
+            Ok(previews) => body["schedulePreviews"] = previews,
+            Err(error) => findings.push(error),
+        }
+    }
     let r = p.test();
     let mut simulation = Simulation::capture(&p, &r);
     if let Some(d) = empty_diagnostic(&p) {

@@ -54,7 +54,7 @@ fn inspect_previews_each_calendar_from_the_given_instant_without_changing_the_pl
     let path = project.to_str().unwrap();
     let before = report(&["inspect", path], 0);
     assert!(before.get("schedulePreviews").is_none());
-    let start = "2027-03-14T03:00:00-04:00";
+    let start = "2026-03-08T03:00:00-04:00";
     let args = [
         "inspect",
         path,
@@ -81,7 +81,7 @@ fn inspect_previews_each_calendar_from_the_given_instant_without_changing_the_pl
         assert_eq!(expected.slots.len(), 10);
     }
     let local = &schedules["visits"];
-    assert_eq!(local["slots"][0]["instant"], "2027-03-14T07:00:00Z");
+    assert_eq!(local["slots"][0]["instant"], "2026-03-08T07:00:00Z");
     assert_eq!(local["transitions"].as_array().unwrap().len(), 2);
     assert_eq!(
         schedules["weekly_check"]["transitions"],
@@ -95,8 +95,8 @@ fn inspect_previews_each_calendar_from_the_given_instant_without_changing_the_pl
         "Asia/Manila",
         "Next 10",
         "366 days",
-        "2027-03-14T07:00:00Z",
-        "2027-11-07T06:00:00Z",
+        "2026-03-08T07:00:00Z",
+        "2026-11-01T06:00:00Z",
         "cutoff",
         "offline",
     ] {
