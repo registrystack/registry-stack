@@ -37,3 +37,23 @@ run_case endpoint bootstrap::carry::changed_endpoint_must_not_strand_a_prior_run
 run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior_run
 run_case original bootstrap::carry::open_runs_require_the_original_installation
 run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
+
+# The runtime tests restart the worker and expect an empty run history.
+docker exec "$container" createdb -U postgres http_runtime
+FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/http_runtime" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --test http_runtime
+docker exec "$container" createdb -U postgres notification
+FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/notification" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --test notification
+docker exec "$container" createdb -U postgres postgres_recovery
+FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/postgres_recovery" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --test postgres_recovery
+
+# Each delivery test creates its own schema, including the backing owner stores.
+docker exec "$container" createdb -U postgres delivery
+FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/delivery" \
+	cargo test --locked -p registry-flow-delivery --features postgres-test \
+	--test owner_delivery --test postgres_handoff
