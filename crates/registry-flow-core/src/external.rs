@@ -416,10 +416,7 @@ impl ReadResponse {
                     if !h.is_empty()
                         && h.len() <= 128
                         && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                        && headers.insert(h.to_ascii_lowercase()) =>
-                {
-                    ()
-                }
+                        && headers.insert(h.to_ascii_lowercase()) => {}
                 (None, None, Some(Body::Text)) if !text => text = true,
                 _ => return Err(error()),
             }

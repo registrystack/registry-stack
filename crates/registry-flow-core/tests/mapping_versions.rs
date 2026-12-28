@@ -322,9 +322,7 @@ fn an_ordinary_decision_cannot_omit_a_grouped_policy_requirement() {
         "contracts/providers/casework.licensing.json".into(),
         compile(&upgraded(CASEWORK), &report).unwrap(),
     );
-    let errors = load_sources(files)
-        .err()
-        .expect("grouped approvals must bind every private role");
+    let errors = load_sources(files).expect_err("grouped approvals must bind every private role");
     assert!(
         errors
             .iter()

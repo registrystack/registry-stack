@@ -292,17 +292,11 @@ fn public(text: &str, span: Range<usize>) -> bool {
         for attr in n.attributes().filter(|a| touches(a.range())) {
             match attr.name() {
                 "id" | "sourceRef" | "targetRef" | "default" | "attachedToRef"
-                    if super::local(attr.value()) =>
-                {
-                    ()
-                }
+                    if super::local(attr.value()) => {}
                 "name" if n.has_tag_name((FLOW, "input")) && super::field_name(attr.value()) => (),
                 "ref" | "from" | "gatewayDirection" | "type" => (),
                 key if crate::model::CALL_SETTINGS.contains(&key)
-                    && super::selection(attr.value()) =>
-                {
-                    ()
-                }
+                    && super::selection(attr.value()) => {}
                 _ => return false,
             }
         }

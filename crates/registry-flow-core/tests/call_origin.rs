@@ -26,7 +26,7 @@ fn parent_filing_is_selected_privately_by_the_child() {
         .unwrap();
     let ask = &next.intents[0];
     assert_eq!(ask.process, "inspect_record");
-    assert_eq!(ask.roles["filing"], [read.clone()]);
+    assert_eq!(ask.roles["filing"], std::slice::from_ref(&read));
     assert_eq!(ask.producers.iter().collect::<Vec<_>>(), [&read]);
     assert_eq!(ask.call.initiator, Some("fixture:clerk".to_owned()));
     assert_eq!(

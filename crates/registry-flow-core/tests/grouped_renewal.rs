@@ -87,7 +87,10 @@ fn renewed_exact_final_answers_only() {
     let last = pending(&s, AGAIN);
     assert_eq!(s.pending.len(), 2);
     assert_ne!(last, first);
-    assert_eq!(s.pending[&last].roles["@previous"], [first.clone()]);
+    assert_eq!(
+        s.pending[&last].roles["@previous"],
+        std::slice::from_ref(&first)
+    );
     assert!(!s.pending[&last].producers.contains(&second));
     let s = observe(plan, &s, FILE, answer("clear"));
     assert_eq!(s.pending.len(), 1);

@@ -279,7 +279,7 @@ impl Plan {
                             .push((key.into(), command));
                     }
                 }
-                if !direct || !producer.is_some_and(|s| s.id == p.start) {
+                if !direct || producer.is_none_or(|s| s.id != p.start) {
                     command = None;
                 }
                 result
