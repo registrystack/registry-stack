@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "Call": {
+      "additionalProperties": false,
+      "properties": {
+        "deadlineSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "initiator": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "values": {
+          "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+        }
+      },
+      "required": [
+        "step",
+        "operation",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ClockAdvance": {
+      "additionalProperties": false,
+      "properties": {
+        "advanceSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/Pending"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "step",
+        "advanceSeconds",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Expectation": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/Call"
+          },
+          "type": "array"
+        },
+        "end": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "output": {
+          "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+        },
+        "route": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rule": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "values": {
+          "additionalProperties": {
+            "x-registry-passthrough": "Projected values are checked against the referenced contract."
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "calls",
+        "end",
+        "output"
+      ],
+      "type": "object"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Pending": {
+      "enum": [
+        "waiting",
+        "queued"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/flow/example/example.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/flow/example/v1alpha1",
+      "type": "string"
+    },
+    "clock": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ClockAdvance"
+      },
+      "type": "array"
+    },
+    "expect": {
+      "$ref": "#/$defs/Expectation"
+    },
+    "input": {
+      "x-registry-passthrough": "The compiled input, operation or output contract checks this projection."
+    },
+    "kind": {
+      "const": "FlowExample",
+      "type": "string"
+    },
+    "process": {
+      "$ref": "#/$defs/LocalId"
+    },
+    "responses": {
+      "additionalProperties": {
+        "x-registry-passthrough": "Projected values are checked against the referenced contract."
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "process",
+    "input",
+    "responses",
+    "expect",
+    "apiVersion",
+    "kind"
+  ],
+  "title": "FlowExample",
+  "type": "object"
+}

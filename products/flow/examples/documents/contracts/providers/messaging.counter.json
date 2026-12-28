@@ -1,0 +1,172 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "messaging.counter",
+  "version": "1",
+  "operations": {
+    "send": [
+      {
+        "activity": "send-message",
+        "recipient": "counter",
+        "purpose": "certificate-ready",
+        "inputs": {
+          "contact": {
+            "type": "reference"
+          },
+          "document": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "delivered"
+            ],
+            "basis": "confirmed"
+          },
+          "message": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "contact": {
+            "group": "source",
+            "field": "contact",
+            "start": true
+          },
+          "document": {
+            "group": "stored",
+            "field": "document",
+            "provider": "documents.municipal",
+            "operation": "reserve_and_upload",
+            "settings": {
+              "policy": "issued_certificates",
+              "custodian": "office"
+            }
+          }
+        },
+        "settings": {
+          "sender": "counter",
+          "template": "ready",
+          "version": "2",
+          "locale": "en",
+          "evidence": "delivered"
+        },
+        "requires": [
+          {
+            "group": "access",
+            "field": "grant",
+            "provider": "documents.municipal",
+            "operation": "grant",
+            "settings": {
+              "granteeKind": "human",
+              "expiryHours": "48"
+            },
+            "inputs": {
+              "document": {
+                "group": "stored",
+                "field": "document",
+                "provider": "documents.municipal",
+                "operation": "reserve_and_upload",
+                "settings": {
+                  "policy": "issued_certificates",
+                  "custodian": "office"
+                }
+              },
+              "version": {
+                "group": "stored",
+                "field": "version",
+                "provider": "documents.municipal",
+                "operation": "reserve_and_upload",
+                "settings": {
+                  "policy": "issued_certificates",
+                  "custodian": "office"
+                }
+              },
+              "recipient": {
+                "group": "source",
+                "field": "recipient",
+                "start": true
+              }
+            }
+          }
+        ],
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      },
+      {
+        "activity": "send-message",
+        "recipient": "counter",
+        "purpose": "certificate-refused",
+        "inputs": {
+          "contact": {
+            "type": "reference"
+          },
+          "reason": {
+            "type": "string",
+            "maximumLength": 128
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "delivered"
+            ],
+            "basis": "confirmed"
+          },
+          "message": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "contact": {
+            "group": "source",
+            "field": "contact",
+            "start": true
+          },
+          "reason": {
+            "group": "reviewed",
+            "field": "publicReason",
+            "provider": "casework.municipal",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate"
+            },
+            "inputs": {
+              "subject": {
+                "group": "source",
+                "field": "application",
+                "start": true
+              }
+            }
+          }
+        },
+        "settings": {
+          "sender": "counter",
+          "template": "refused",
+          "version": "1",
+          "locale": "en",
+          "evidence": "delivered"
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "none",
+          "maximumAttempts": 1,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

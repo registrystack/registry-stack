@@ -3381,3 +3381,114 @@ async fn omitted_profile_sends_no_access_profile_query_or_header() {
     assert!(headers.get("registry-casework-profile").is_none());
     server.abort();
 }
+
+#[tokio::test]
+async fn timed_review_refuses_unbound_deadlines_and_misclassified_evidence() {
+    use registry_review_client::{
+        timed_submission_digest, TimedReviewCreateRequest, TimedReviewRequestAccepted,
+        TimedReviewResultStatus,
+    };
+    let timed = TimedReviewCreateRequest {
+        request: create_request(),
+        expires_after_seconds: 60,
+    };
+    let digest = timed_submission_digest("worker", "registry", &timed).unwrap();
+    let id = Uuid::from_u128(7);
+    let mut accepted = accepted_json(id);
+    accepted["submissionDigest"] = json!(digest);
+    let accepted = json!({"accepted":accepted,"createdAt":"2026-09-18T23:59:00Z","dueAt":"2026-09-19T00:00:00Z"});
+    let binding: TimedReviewRequestAccepted = serde_json::from_value(accepted.clone()).unwrap();
+    let token = BearerToken::new("one-call-secret").unwrap();
+    let auth = || ReviewAuth::new(&token, "producer");
+    for (producer, due, allowed) in [
+        (Some("worker"), "2026-09-19T00:00:00Z", true),
+        (Some("worker"), "2026-09-19T00:00:01Z", false),
+        (Some("other"), "2026-09-19T00:00:00Z", false),
+        (None, "2026-09-19T00:00:00Z", false),
+    ] {
+        let mut reply = accepted.clone();
+        reply["dueAt"] = json!(due);
+        let app = Router::new().route(
+            "/v1/review-requests/timed",
+            post(move || async move {
+                let mut answer = json_response(StatusCode::CREATED, reply);
+                if let Some(name) = producer {
+                    answer
+                        .headers_mut()
+                        .insert("registry-review-producer", HeaderValue::from_static(name));
+                }
+                answer
+            }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client
+            .create_or_recover_timed_request(auth(), "timed", &timed, &digest)
+            .await;
+        assert_eq!(response.is_ok(), allowed);
+        server.abort();
+    }
+    let mut result = result_json(id);
+    result["submissionDigest"] = json!(digest);
+    let mut expired = result.clone();
+    expired["status"] = json!("expired");
+    expired.as_object_mut().unwrap().remove("outcome");
+    let mut early = expired.clone();
+    early["completedAt"] = json!("2026-09-18T23:59:59Z");
+    let mut foreign = expired.clone();
+    foreign["policy"]["version"] = json!("2");
+    let mut payload = expired.clone();
+    payload["result"] = json!({"capacity":240});
+    for (reply, valid) in [
+        (result, false),
+        (early, false),
+        (foreign, false),
+        (payload, false),
+        (expired, true),
+    ] {
+        let app = Router::new().route(
+            "/v1/review-requests/{id}/expire",
+            post(move || async move { json_response(StatusCode::OK, reply) }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client.settle_expiry(auth(), &binding).await;
+        if valid {
+            assert!(
+                matches!(response,Ok(ReviewResultResponse::Available(result)) if result.value.status==TimedReviewResultStatus::Expired)
+            );
+        } else {
+            assert!(matches!(response, Err(ReviewClientError::Protocol { .. })));
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn acceptance_requires_exact_id_and_separates_recovery_from_result_retention() {
+    let token = BearerToken::new("one-call-secret").unwrap();
+    let expected = expected_binding(Uuid::from_u128(7));
+    let now = "2026-09-18T23:59:00Z";
+    for (id, due, valid) in [
+        (7, None, true),
+        (7, Some("2026-09-19T00:00:00Z"), true),
+        (8, None, false),
+        (7, Some(now), false),
+    ] {
+        let wire = json!({"accepted":accepted_json(Uuid::from_u128(id)),"createdAt":now,
+            "dueAt":due,"recoveryDeadline":"2026-10-19T00:00:00Z"});
+        let app = Router::new().route(
+            "/v1/review-requests/{id}/acceptance",
+            get(move || async move { json_response(StatusCode::OK, wire) }),
+        );
+        let (client, server) = serve(app).await;
+        let response = client
+            .acceptance(ReviewAuth::new(&token, "producer"), &expected)
+            .await;
+        assert_eq!(response.is_ok(), valid);
+        if let Ok(receipt) = response {
+            assert_eq!(receipt.value.due_at.is_some(), due.is_some());
+            assert!(receipt.value.available_until.is_none());
+            assert!(receipt.value.recovery_deadline > receipt.value.created_at);
+        }
+        server.abort();
+    }
+}

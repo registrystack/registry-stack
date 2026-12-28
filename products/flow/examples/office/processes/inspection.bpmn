@@ -1,0 +1,39 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inspection"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="inspection" isExecutable="true">
+    <startEvent id="start" name="Request received">
+      <extensionElements><flow:request ref="intake.inspection"/></extensionElements>
+    </startEvent>
+    <userTask id="fire" name="Ask Fire safety">
+      <extensionElements>
+        <flow:call ref="offices.ask" policy="fire_access" office="fire">
+          <flow:input name="subject" from="start.subject"/>
+          <flow:input name="venue" from="start.venue"/>
+          <flow:input name="day" from="start.day"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <exclusiveGateway id="access" gatewayDirection="Diverging"/>
+    <endEvent id="clear" name="Access clear"/>
+    <endEvent id="blocked" name="Access blocked"/>
+    <endEvent id="unavailable" name="Unable to assess"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="fire"/>
+    <sequenceFlow id="s1" sourceRef="fire" targetRef="result"/>
+    <sequenceFlow id="s2" sourceRef="result" targetRef="access">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "answered"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s3" sourceRef="result" targetRef="unavailable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "unable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s4" sourceRef="access" targetRef="clear">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.access = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s5" sourceRef="access" targetRef="blocked">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.access = "blocked"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

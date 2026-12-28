@@ -1,0 +1,868 @@
+// SPDX-License-Identifier: Apache-2.0
+use registry_flow_core::{load, load_sources, Index, Project};
+use serde_json::{json, Value};
+use std::path::Path;
+
+fn starter(name: &str) -> Project {
+    load(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/flow/examples")
+            .join(name),
+    )
+    .unwrap()
+}
+fn replace(files: &mut Index<Vec<u8>>, name: &str, before: &str, after: &str) {
+    let text = std::str::from_utf8(&files[name]).unwrap();
+    assert!(text.contains(before), "{before}");
+    files.insert(
+        name.to_string(),
+        text.replacen(before, after, 1).into_bytes(),
+    );
+}
+fn update(files: &mut Index<Vec<u8>>, name: &str, f: impl FnOnce(&mut Value)) {
+    let mut value: Value = serde_json::from_slice(&files[name]).unwrap();
+    f(&mut value);
+    files.insert(name.to_string(), serde_json::to_vec_pretty(&value).unwrap());
+}
+const PERMIT: &str = "processes/issue.bpmn";
+const FEE: &str = "decisions/fee_band.dmn";
+const REGISTER: &str = "contracts/providers/breg.events.json";
+const OFFICES: &str = "contracts/providers/casework.municipal.json";
+
+#[test]
+fn timer_needs_authoritative_expiry_and_never_exposes_a_result_on_the_expiry_exit() {
+    let mut files = starter("permit").sources().clone();
+    replace(
+        &mut files,
+        PERMIT,
+        "</process>",
+        r#"
+    <boundaryEvent id="limit" attachedToRef="review" cancelActivity="true">
+      <timerEventDefinition><timeDuration>PT720H</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <endEvent id="timed_out" name="Timed out"/>
+    <sequenceFlow id="s8" sourceRef="limit" targetRef="timed_out"/>
+    </process>"#,
+    );
+    assert_eq!(
+        load_sources(files.clone()).unwrap_err()[0].code,
+        "flow.timer.capability"
+    );
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["enforcesExpiry"] = json!(true)
+    });
+    let p = load_sources(files.clone()).unwrap();
+    let e = &p.examples["examples/refused.json"];
+    let mut replies = e.responses.clone();
+    replies.remove("review");
+    let run = |r: &Index<Value>| p.plan.advance("permit_issue", &e.input, r);
+    assert_eq!(
+        run(&replies).unwrap().next.unwrap().deadline_seconds,
+        Some(2_592_000)
+    );
+    replies.insert("review".into(), json!({"status":"expired"}));
+    assert_eq!(run(&replies).unwrap().end.as_deref(), Some("timed_out"));
+    for status in ["cancelled", "failed", "waiting"] {
+        replies.insert("review".into(), json!({"status":status}));
+        assert!(run(&replies).is_err());
+    }
+    replies.insert(
+        "review".into(),
+        json!({"status":"expired","receipt":"fixture:stale"}),
+    );
+    assert!(run(&replies).is_err());
+    replace(
+        &mut files,
+        PERMIT,
+        r#"name="Timed out"/>"#,
+        r#"name="Timed out"><extensionElements><flow:output name="reason" from="review.publicReason"/></extensionElements></endEvent>"#,
+    );
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].field,
+        "timed_out.reason"
+    );
+}
+
+#[test]
+fn no_receipt_on_refusal_or_missing_initiator_and_no_unmodelled_calls() {
+    let p = starter("permit");
+    let e = &p.examples["examples/refused.json"];
+    for field in ["initiator", "application", "day", "venue"] {
+        let mut replies = e.responses.clone();
+        replies
+            .get_mut("read")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        let d = p
+            .plan
+            .advance("permit_issue", &e.input, &replies)
+            .unwrap_err();
+        assert_eq!(d.field, format!("read.{field}"));
+        let report = serde_json::to_string(&d).unwrap();
+        assert!(!report.contains("East Hall") && !report.contains("fixture:"));
+    }
+    let mut replies = e.responses.clone();
+    replies.get_mut("review").unwrap()["receipt"] = json!("fixture:other");
+    assert!(p.plan.advance("permit_issue", &e.input, &replies).is_err());
+    let mut files = p.sources().clone();
+    update(&mut files, "examples/refused.json", |v| {
+        v["expect"]["calls"][1]["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("day");
+        v["expect"]["calls"][0]["values"]["credential"] = json!("wrong");
+        v["expect"]["output"] = json!({});
+    });
+    let r = load_sources(files).unwrap().test();
+    for field in ["review.day", "read.credential", "refused.reason"] {
+        assert!(r.diagnostics.iter().any(|d| d.field == field), "{field}")
+    }
+    let mut extra = e.responses.clone();
+    extra.insert(
+        "issue".into(),
+        json!({"status":"committed","permit":"fixture:forbidden"}),
+    );
+    assert!(p.plan.advance("permit_issue", &e.input, &extra).is_err());
+}
+
+#[test]
+fn rejection_is_at_the_mapping_when_a_provider_changes_its_type() {
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        v["operations"]["read"][0]["outputs"]["socialLevel"] = json!({"type":"string","basis":"confirmed","on":["current"],"optional":true,"maximumLength":12})
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "fee.level");
+}
+
+#[test]
+fn origins_are_producer_identity_not_value_or_type() {
+    let base = starter("permit");
+    let mut files = base.sources().clone();
+    let xml = std::str::from_utf8(&files[PERMIT]).unwrap();
+    let task = xml[xml.find("<businessRuleTask").unwrap()
+        ..xml.find("</businessRuleTask>").unwrap() + "</businessRuleTask>".len()]
+        .replace("id=\"fee\"", "id=\"other\"");
+    replace(&mut files,PERMIT,"</process>",&format!("{task}\n<sequenceFlow id=\"next_fee\" sourceRef=\"other\" targetRef=\"rate\"/></process>"));
+    replace(
+        &mut files,
+        PERMIT,
+        "targetRef=\"rate\"",
+        "targetRef=\"other\"",
+    );
+    assert!(load_sources(files.clone()).is_ok());
+    replace(
+        &mut files,
+        PERMIT,
+        r#"name="approval" from="review.receipt"/>
+          <flow:input name="band" from="fee.band""#,
+        r#"name="approval" from="review.receipt"/>
+          <flow:input name="band" from="other.band""#,
+    );
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "issue.band");
+    for (before, after, field) in [
+        (
+            "from=\"read.application\"",
+            "from=\"start.recordId\"",
+            "review.subject",
+        ),
+        (
+            "from=\"review.receipt\"",
+            "value=\"fixture:approval\"",
+            "issue.approval",
+        ),
+        ("from=\"read.socialLevel\"", "value=\"3\"", "fee.level"),
+        ("from=\"start.revision\"", "value=\"2\"", "read.revision"),
+        (
+            "name=\"application\" from=\"read.application\"",
+            "name=\"application\" from=\"start.recordId\"",
+            "issue.application",
+        ),
+    ] {
+        let mut files = base.sources().clone();
+        replace(&mut files, PERMIT, before, after);
+        assert!(
+            load_sources(files)
+                .unwrap_err()
+                .iter()
+                .any(|d| d.field == field),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn proof_names_the_missing_or_double_covered_point_and_both_conflicting_rows() {
+    for (pattern, code, count) in [
+        ("[2..5]", "flow.decision.overlap", 2),
+        ("[4..5]", "flow.decision.gap", 0),
+    ] {
+        let mut files = starter("quote").sources().clone();
+        replace(&mut files, FEE, "[3..5]", pattern);
+        let d = load_sources(files).unwrap_err().remove(0);
+        assert_eq!(d.code, code);
+        let witness = d.counterexample.unwrap();
+        assert_eq!(witness["inputs"]["level"], if count == 0 { 3 } else { 2 });
+        assert_eq!(witness["rules"].as_array().unwrap().len(), count);
+    }
+    for (before, after) in [
+        ("[3..5]", "[3..4.5]"),
+        ("[3..5]", "(2..6) + 1"),
+        ("UNIQUE", "FIRST"),
+        ("&lt;= 1", "=&lt;= 1"),
+        ("null", "-"),
+        ("null", "1"),
+        ("null", "null or 1"),
+    ] {
+        let mut files = starter("quote").sources().clone();
+        replace(&mut files, FEE, before, after);
+        assert!(load_sources(files).is_err(), "{after}");
+    }
+}
+
+#[test]
+fn typed_multi_column_tables_include_false_zero_and_missing() {
+    let mut files = starter("quote").sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    let schema = "contracts/requests/quote.schema.json";
+    update(&mut files, schema, |v| {
+        v["properties"]["urban"] = json!({"type":"boolean"});
+        v["properties"]["zone"] = json!({"type":"string","enum":["east","west"]});
+        v["required"] = json!(["urban", "zone"]);
+    });
+    replace(
+        &mut files,
+        "processes/quote.bpmn",
+        "</flow:decision>",
+        r#"<flow:input name="urban" from="start.urban"/><flow:input name="zone" from="start.zone"/></flow:decision>"#,
+    );
+    let initial = String::from_utf8(files[FEE].clone()).unwrap();
+    let mut d=initial.split("<rule").next().unwrap().replace("<output id=",r#"<input id="urban"><inputExpression typeRef="boolean"><text>urban</text></inputExpression></input>
+    <input id="zone"><inputExpression typeRef="string"><text>zone</text></inputExpression></input>
+    <output id="#);
+    for (id, a, b, c, r) in [
+        ("none", "null", "-", "-", "missing"),
+        ("small", "&lt;= 0", "-", "-", "unlisted"),
+        ("rural", "&gt; 0", "false", "-", "lower"),
+        ("town", "&gt; 0", "true", "\"east\"", "higher"),
+        ("village", "&gt; 0", "true", "\"west\"", "lower"),
+    ] {
+        d.push_str(&format!("<rule id=\"{id}\"><inputEntry><text>{a}</text></inputEntry><inputEntry><text>{b}</text></inputEntry><inputEntry><text>{c}</text></inputEntry><outputEntry><text>\"{r}\"</text></outputEntry></rule>"));
+    }
+    d.push_str("</decisionTable></decision></definitions>");
+    files.insert(FEE.into(), d.into_bytes());
+    let p = load_sources(files.clone()).unwrap();
+    for (input, rule) in [
+        (json!({"zone":"east","urban":false}), "none"),
+        (json!({"zone":"east","urban":false,"level":0}), "small"),
+        (json!({"zone":"west","urban":false,"level":1}), "rural"),
+        (json!({"zone":"east","urban":true,"level":9}), "town"),
+    ] {
+        assert_eq!(
+            p.plan.advance("quote", &input, &Index::new()).unwrap().rule["fee"],
+            rule
+        )
+    }
+    replace(&mut files, FEE, "<text>\"west\"", "<text>\"east\"");
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.decision.overlap"
+    );
+}
+
+#[test]
+fn active_grant_cannot_be_bypassed_by_a_syntactically_valid_route() {
+    let mut files = starter("documents").sources().clone();
+    let name = "processes/approve_document.bpmn";
+    let mut xml = String::from_utf8(files[name].clone()).unwrap();
+    let start = xml.find("<serviceTask id=\"grant\"").unwrap();
+    let end = xml[start..].find("</serviceTask>").unwrap() + start + "</serviceTask>".len();
+    xml.replace_range(start..end, "");
+    xml = xml
+        .lines()
+        .filter(|s| !s.contains("sourceRef=\"grant\""))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("targetRef=\"grant\"", "targetRef=\"notice\"");
+    files.insert(name.into(), xml.into_bytes());
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "notice.access");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_sibling_cannot_supply_a_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let inside = temp.path().join("inside");
+    starter("permit").save_sources(&inside).unwrap();
+    let file = inside.join(REGISTER);
+    let outside = temp.path().join("export.json");
+    std::fs::rename(&file, &outside).unwrap();
+    std::os::unix::fs::symlink(outside, file).unwrap();
+    assert!(load(inside).is_err());
+}
+
+#[test]
+fn admission_rejects_duplicate_members_and_lossy_integers_before_identity() {
+    let p = starter("quote");
+    for bytes in [
+        br#"{"level":3, "level":3}"#.as_slice(),
+        br#"{"level":3.0}"#,
+        br#"{"level":9007199254740993}"#,
+        br#"{"level":null}"#,
+        br#"{"level":"3"}"#,
+    ] {
+        assert!(p.plan.parse_input("quote", bytes).is_err())
+    }
+    assert_eq!(
+        p.plan.parse_input("quote", br#"{"level":0}"#).unwrap(),
+        json!({"level":0})
+    );
+}
+
+#[test]
+fn installation_binds_approved_exports_and_current_service_roles() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let original = starter("permit");
+    let roles = decode_service_roles(
+        "service.yaml",
+        br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  permit-worker:
+    actorKind: service
+    accessProfiles: {breg: [events], casework: [producer]}
+"#,
+    )
+    .unwrap();
+    let exports: Index<String> = original
+        .plan
+        .contracts
+        .iter()
+        .map(|(alias, c)| {
+            (
+                c.provider.clone(),
+                original.plan.provider_digests[alias].clone(),
+            )
+        })
+        .collect();
+    original.plan.check_installation(&roles, &exports).unwrap();
+    assert!(original
+        .plan
+        .check_installation(&Default::default(), &exports)
+        .is_err());
+    let mut revoked = roles.clone();
+    revoked
+        .get_mut("permit-worker")
+        .unwrap()
+        .access_profiles
+        .remove("breg");
+    assert!(original
+        .plan
+        .check_installation(&revoked, &exports)
+        .is_err());
+    let mut files = original.sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["enforcesExpiry"] = json!(true)
+    });
+    let changed = load_sources(files).unwrap();
+    assert_ne!(original.digest().unwrap(), changed.digest().unwrap());
+    assert!(changed.plan.check_installation(&roles, &exports).is_err());
+}
+
+#[test]
+fn no_public_input_via_an_event_start_and_no_unlisted_machine_caller() {
+    let p = starter("quote");
+    assert!(p.plan.admits_machine_role("quote", "counter-intake"));
+    assert!(!p.plan.admits_machine_role("quote", "person"));
+    assert!(!starter("permit")
+        .plan
+        .admits_machine_role("permit_issue", "permit-worker"));
+    let mut files = starter("notify").sources().clone();
+    replace(
+        &mut files,
+        "flow.yaml",
+        "    asService:",
+        "    callers: {machine: {roles: [address-notifier]}}\n    asService:",
+    );
+    assert!(load_sources(files).is_err());
+}
+
+#[test]
+fn decimal_and_full_i64_domains_are_exact_without_implicit_coercion() {
+    use registry_flow_core::Field;
+    let f: Field = serde_json::from_value(json!({"type":"decimal","scale":2})).unwrap();
+    assert!(f.accepts(&json!("0.00")));
+    for val in [
+        json!("03.00"),
+        json!("3.0"),
+        json!("1e2"),
+        json!(3.0),
+        json!("+3.00"),
+        json!(" 3.00"),
+    ] {
+        assert!(!f.accepts(&val))
+    }
+    let f:Field=serde_json::from_value(json!({"type":"integer","minimumText":i64::MIN.to_string(),"maximumText":i64::MAX.to_string()})).unwrap();
+    for val in [0, 1, -1, i64::MIN, i64::MAX] {
+        assert!(f.accepts(&json!(val.to_string())));
+        assert!(!f.accepts(&json!(val)));
+    }
+    for val in ["-0", "+1", "01", "9223372036854775808"] {
+        assert!(!f.accepts(&json!(val)))
+    }
+}
+
+#[test]
+fn metadata_and_review_trace_a_policy_or_recipient_change() {
+    let before = starter("permit");
+    let mut files = before.sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["recipient"] = json!("different-office")
+    });
+    let after = load_sources(files).unwrap();
+    let review = serde_json::to_value(after.review(&before)).unwrap();
+    let at = &review["changes"]["permit_issue.review"];
+    assert_eq!(at["before"]["recipient"], "permits-office");
+    assert_eq!(at["after"]["recipient"], "different-office");
+    let objects = serde_json::to_value(after.objects()).unwrap();
+    assert_eq!(
+        objects["permit_issue.review"]["inputs"]["band"],
+        json!({"from":"fee.band"})
+    );
+    assert!(objects["permit_issue.review"]["dependencies"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("permit_issue.fee")));
+    assert!(objects["permit_issue.review"]["usedBy"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("permit_issue.issue")));
+    let shared = starter("shared");
+    let objects = serde_json::to_value(shared.objects()).unwrap();
+    assert_eq!(
+        objects["decision/fee_band"]["usedBy"],
+        json!(["amendment.fee", "issuance.fee"])
+    );
+    assert_eq!(
+        objects["decision/frozen_fee"]["usedBy"],
+        json!(["exception.fee"])
+    );
+}
+
+#[test]
+fn replay_stops_at_each_wait_and_discloses_only_mapped_fields() {
+    let p = starter("documents");
+    let report = serde_json::to_value(p.test()).unwrap();
+    let approved = &report["examples"]["examples/approved.json"];
+    assert_eq!(approved["clock"][0]["advanceSeconds"], 90);
+    assert_eq!(approved["disclosures"]["notice"]["recipient"], "counter");
+    assert_eq!(
+        approved["disclosures"]["notice"]["settings"]["evidence"],
+        "delivered"
+    );
+    assert_eq!(
+        approved["disclosures"]["notice"]["fields"],
+        json!(["contact", "document"])
+    );
+    assert_eq!(
+        approved["disclosures"]["grant"]["settings"]["expiryHours"],
+        "48"
+    );
+    let mut files = p.sources().clone();
+    update(&mut files, "examples/approved.json", |v| {
+        v["clock"][0]["step"] = json!("review");
+    });
+    let r = load_sources(files).unwrap().test();
+    assert!(!r.diagnostics.is_empty());
+}
+
+#[test]
+fn shared_venue_limit_rejects_an_oversized_record_before_review() {
+    let p = starter("permit");
+    let e = &p.examples["examples/refused.json"];
+    let mut replies = e.responses.clone();
+    replies.get_mut("read").unwrap()["venue"] = json!("v".repeat(81));
+    let err = p
+        .plan
+        .advance("permit_issue", &e.input, &replies)
+        .unwrap_err();
+    assert_eq!(err.field, "read.venue");
+}
+
+#[test]
+fn next_call_exposes_only_installed_settings_and_business_arguments() {
+    let p = starter("permit");
+    let e = &p.examples["examples/refused.json"];
+    let mut replies = e.responses.clone();
+    replies.remove("review");
+    let mut call = p
+        .plan
+        .advance("permit_issue", &e.input, &replies)
+        .unwrap()
+        .next
+        .unwrap();
+    let business = p.plan.invocation("permit_issue", &call).unwrap();
+    assert_eq!(
+        business,
+        json!({"step":"review","operation":"offices.review","policy":"street_event","values":{"subject":"fixture:application-17-v2","venue":"East Hall","day":"2027-05-04","band":"higher"}})
+    );
+    assert_ne!(call.initiator, None);
+    call.policy = Some("other".to_string());
+    assert!(p.plan.invocation("permit_issue", &call).is_err());
+    let quote = starter("quote");
+    quote
+        .plan
+        .validate_admission("quote", "counter-intake", &json!({"level":0}))
+        .unwrap();
+    assert!(quote
+        .plan
+        .validate_admission("quote", "counter-intake", &json!({"level":null}))
+        .is_err());
+    assert!(quote
+        .plan
+        .validate_admission("quote", "bad-role", &json!({}))
+        .is_err());
+    assert!(p
+        .plan
+        .validate_admission("permit_issue", "permit-worker", &e.input)
+        .is_err());
+}
+
+fn timed_fixture() -> Index<Vec<u8>> {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow/examples/permit-timed");
+    let mut files = starter("permit").sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    for e in std::fs::read_dir(source.join("examples")).unwrap() {
+        let e = e.unwrap();
+        files.insert(
+            format!("examples/{}", e.file_name().to_str().unwrap()),
+            std::fs::read(e.path()).unwrap(),
+        );
+    }
+    files.insert(PERMIT.into(), std::fs::read(source.join(PERMIT)).unwrap());
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["enforcesExpiry"] = json!(true)
+    });
+    files
+}
+
+#[test]
+fn simulated_timer_requires_a_terminal_result_even_after_the_clock_crosses_the_deadline() {
+    let p = load_sources(timed_fixture()).unwrap();
+    let result = p.test();
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let expired = &result.examples["examples/expired.json"];
+    assert_eq!(expired.end.as_deref(), Some("timed_out"));
+    assert_eq!(expired.clock.len(), 1);
+    let e = &p.examples["examples/expired.json"];
+    let mut waiting = e.responses.clone();
+    waiting.remove("review");
+    let replay = p.plan.advance(&e.process, &e.input, &waiting).unwrap();
+    assert_eq!(replay.next.unwrap().step, "review");
+    assert!(replay.end.is_none());
+}
+
+#[test]
+fn boundary_durations_are_positive_elapsed_time_not_calendar_periods() {
+    let initial = timed_fixture();
+    for (duration, seconds) in [
+        ("P1D", 86400),
+        ("PT1S", 1),
+        ("P2DT10H45M30S", 211530),
+        ("PT90M", 5400),
+        ("P365D", 31536000),
+    ] {
+        let mut files = initial.clone();
+        replace(
+            &mut files,
+            PERMIT,
+            "<timeDuration>PT720H",
+            &format!(r#"<timeDuration xsi:type="bpmn:tFormalExpression">{duration}"#),
+        );
+        replace(&mut files, PERMIT, r#" cancelActivity="true""#, "");
+        let p = load_sources(files).unwrap();
+        assert_eq!(
+            p.plan.processes["permit_issue"].timers["review"].seconds,
+            seconds
+        );
+    }
+    for duration in [
+        "P1M",
+        "P1Y",
+        "P1W",
+        "P366D",
+        "PT0S",
+        "P0D",
+        "P1DT",
+        "PT",
+        "PT1S1M",
+        "PT1M2M",
+        "PT1.0S",
+        "-PT1S",
+        "PT1H2",
+        "PT18446744073709551615H",
+    ] {
+        let mut files = initial.clone();
+        replace(&mut files, PERMIT, "PT720H", duration);
+        let d = load_sources(files).unwrap_err().remove(0);
+        assert_eq!(d.code, "flow.timer.duration", "{duration}");
+        assert_eq!(d.object_id, "limit");
+    }
+}
+
+#[test]
+fn unsupported_xml_and_bad_native_mappings_identify_the_element_and_consumers() {
+    for (before, after, object) in [
+        ("<flow:event", "<flow:secret/><flow:event", "start"),
+        ("from=\"fee.band\"", "value=\"higher\"", "review"),
+        (
+            "<conditionExpression xsi:type=",
+            "<conditionExpression language=\"custom\" xsi:type=",
+            "current",
+        ),
+    ] {
+        let mut files = starter("permit").sources().clone();
+        replace(&mut files, PERMIT, before, after);
+        let source = std::str::from_utf8(&files[PERMIT]).unwrap();
+        let wanted = source
+            .lines()
+            .position(|line| line.contains(after))
+            .unwrap()
+            + 1;
+        let d = load_sources(files).unwrap_err().remove(0);
+        assert_eq!(d.file, PERMIT);
+        assert_eq!(d.object_id, object);
+        assert_eq!(d.source.as_ref().unwrap().line, Some(wanted));
+        assert!(d.source.as_ref().unwrap().column.unwrap() > 0);
+        assert!(d.examples.contains(&"examples/refused.json".to_string()));
+    }
+}
+
+#[test]
+fn dmn_native_description_and_layout_do_not_change_evaluation() {
+    let mut files = starter("permit").sources().clone();
+    replace(
+        &mut files,
+        FEE,
+        r#"<rule id="standard">"#,
+        r#"<rule id="standard"><description>Standard rate</description>"#,
+    );
+    replace(
+        &mut files,
+        PERMIT,
+        "</definitions>",
+        r#"
+<bpmndi:BPMNDiagram xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Diagram_1">
+<bpmndi:BPMNPlane id="Plane_1" bpmnElement="permit_issue">
+<bpmndi:BPMNShape id="s_start" bpmnElement="start"><dc:Bounds x="0" y="0" width="36" height="36"/></bpmndi:BPMNShape>
+<bpmndi:BPMNShape id="s_read" bpmnElement="read"><dc:Bounds x="100" y="0" width="100" height="80"/></bpmndi:BPMNShape>
+<bpmndi:BPMNEdge id="edge_first" bpmnElement="s0" sourceElement="s_start" targetElement="s_read">
+<di:waypoint x="36" y="18"/><di:waypoint x="100" y="40"/>
+</bpmndi:BPMNEdge>
+</bpmndi:BPMNPlane>
+</bpmndi:BPMNDiagram>
+</definitions>"#,
+    );
+    let p = load_sources(files.clone()).unwrap();
+    assert!(p.test().diagnostics.is_empty());
+    assert_eq!(
+        p.plan.decisions["fee_band"].rules.last().unwrap().label,
+        "Standard rate"
+    );
+    for (before, after) in [
+        ("targetElement=\"s_read\"", "targetElement=\"s_start\""),
+        ("sourceElement=\"s_start\"", "sourceElement=\"unknown\""),
+        ("width=\"36\"", "width=\"-1\""),
+        ("bpmnElement=\"read\"", "bpmnElement=\"s0\""),
+        ("bpmnElement=\"s0\"", "bpmnElement=\"s1\""),
+        ("<di:waypoint x=\"36\" y=\"18\"/>", ""),
+    ] {
+        let mut invalid = files.clone();
+        replace(&mut invalid, PERMIT, before, after);
+        assert!(load_sources(invalid).is_err(), "{after}");
+    }
+}
+
+#[test]
+fn unused_provider_options_cannot_smuggle_destinations_or_credentials() {
+    for (name, value) in [
+        ("url", "https://example.test/"),
+        ("token", "fixture"),
+        ("headers", "x"),
+        ("policy", "https://example.test/"),
+        ("step", "other"),
+    ] {
+        let mut files = starter("permit").sources().clone();
+        update(&mut files, OFFICES, |v| {
+            let mut hidden = v["operations"]["review"][0].clone();
+            hidden["settings"][name] = json!(value);
+            v["operations"]["review"]
+                .as_array_mut()
+                .unwrap()
+                .push(hidden);
+        });
+        assert!(load_sources(files).is_err(), "{name}");
+    }
+    let mut files = starter("documents").sources().clone();
+    update(
+        &mut files,
+        "contracts/providers/messaging.counter.json",
+        |v| v["operations"]["send"][0]["outputs"]["status"]["codes"] = json!(["accepted"]),
+    );
+    assert!(load_sources(files).is_err());
+}
+
+#[test]
+fn optional_verified_actor_or_proposed_origin_never_counts_as_confirmed_evidence() {
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        v["operations"]["read"][0]["outputs"]["initiator"]["optional"] = json!(true)
+    });
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].field,
+        "review.initiator"
+    );
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        v["operations"]["read"][0]["outputs"]["socialLevel"]["basis"] = json!("proposed")
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "fee.level");
+    let mut files = starter("notify").sources().clone();
+    update(
+        &mut files,
+        "contracts/providers/partner.local_office.json",
+        |v| v["operations"]["notify"][0]["inputs"]["record"]["basis"] = json!("confirmed"),
+    );
+    update(&mut files, "contracts/providers/breg.residents.json", |v| {
+        v["events"]["address_changed"]["fields"]["recordRef"]["basis"] = json!("derived")
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "send.record");
+}
+
+#[test]
+fn a_new_result_identifies_the_gateway_and_each_consumer_even_before_examples_can_run() {
+    let mut files = starter("permit").sources().clone();
+    replace(
+        &mut files,
+        FEE,
+        "\"lower\",\"higher\"",
+        "\"lower\",\"middle\",\"higher\"",
+    );
+    replace(&mut files, FEE, "[3..5]", "[3..4]");
+    replace(
+        &mut files,
+        FEE,
+        "</decisionTable>",
+        r#"<rule id="middle"><inputEntry><text>5</text></inputEntry><outputEntry><text>"middle"</text></outputEntry></rule></decisionTable>"#,
+    );
+    let diagnostics = json!(load_sources(files).unwrap_err());
+    let d = &diagnostics[0];
+    assert_eq!(d["objectId"], "rate");
+    for id in [
+        "permit_issue.rate",
+        "permit_issue.review",
+        "permit_issue.issue",
+    ] {
+        assert!(
+            d["affected"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!(id))),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn complete_request_and_event_identity_can_be_pinned_independently_of_the_alias() {
+    let mut files = starter("permit").sources().clone();
+    update(&mut files, REGISTER, |v| {
+        let e = v["events"]["application_submitted"].clone();
+        v["events"]["draft_saved"] = e;
+        for key in ["recordId", "revision"] {
+            v["operations"]["read"][0]["origins"][key]["trigger"] =
+                json!({"provider":"breg.events","version":"1","event":"application_submitted"});
+        }
+    });
+    let pinned = load_sources(files.clone()).unwrap();
+    assert!(pinned.test().diagnostics.is_empty());
+    replace(
+        &mut files,
+        PERMIT,
+        "register.application_submitted",
+        "register.draft_saved",
+    );
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "read.recordId");
+    let mut files = starter("documents").sources().clone();
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["origins"]["subject"]["trigger"] =
+            json!({"provider":"service.counter","version":"1","request":"submission"});
+    });
+    assert!(load_sources(files.clone()).is_ok());
+    update(&mut files, OFFICES, |v| {
+        v["operations"]["review"][0]["origins"]["subject"]["trigger"]["provider"] =
+            json!("service.other");
+    });
+    assert_eq!(load_sources(files).unwrap_err()[0].field, "review.subject");
+}
+
+#[test]
+fn product_identity_facts_control_service_clients_profiles_and_scope() {
+    use registry_platform_config::{
+        identity_facts::{Admission, IdentityFacts},
+        service_roles::decode_service_roles,
+    };
+    let p = starter("permit");
+    let roles = decode_service_roles(
+        "service.yaml",
+        br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  permit-worker:
+    actorKind: service
+    accessProfiles: {breg: [permit_review, permit_issuer], casework: [producer]}
+"#,
+    )
+    .unwrap();
+    let mut facts = Index::new();
+    for (provider, product, profiles) in [
+        (
+            "breg.events",
+            "breg",
+            vec!["permit_review", "permit_issuer"],
+        ),
+        ("casework.municipal", "casework", vec!["producer"]),
+    ] {
+        let mut f = IdentityFacts::new(
+            product,
+            "https://identity.example.test",
+            "urn:example:municipal",
+            Admission::Clients(vec!["permit-worker".into()]),
+        );
+        for profile in profiles {
+            f.access_profiles.push(serde_json::from_value(json!({"id":profile,"scopes":[format!("{product}:{profile}")],"actorKind":"service"})).unwrap());
+        }
+        facts.insert(provider.to_string(), f);
+    }
+    let derive = |client: &str, facts: &Index<IdentityFacts>| {
+        p.plan
+            .service_authority("permit_issue", &roles, client, &Index::new(), facts)
+    };
+    let authorized = derive("permit-worker", &facts).unwrap();
+    assert_eq!(
+        authorized.products["casework"].scopes,
+        ["casework:producer"]
+    );
+    assert!(derive("other", &facts).is_err());
+    let mut changed = facts.clone();
+    changed
+        .get_mut("breg.events")
+        .unwrap()
+        .access_profiles
+        .pop();
+    assert!(derive("permit-worker", &changed).is_err());
+    let other = facts.remove("breg.events").unwrap();
+    facts.insert("breg.other".to_string(), other);
+    assert!(derive("permit-worker", &facts).is_err());
+}

@@ -910,3 +910,40 @@ fn the_compiled_payload_proof_measures_envelope_bytes_not_data_bytes() {
         "breg.event.hook-projection-too-large",
     );
 }
+
+#[test]
+fn restricted_move_reports_only_a_changed_record_reference() {
+    let source = include_bytes!("../../../products/breg/examples/residents/registry.yaml");
+    let project = parse_project_yaml(source).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let [delivery] = registry.event_deliveries().deliveries.as_slice() else {
+        panic!("one delivery for a committed move");
+    };
+    assert_eq!(delivery.event_id, "address_changed");
+    assert_eq!(delivery.destination_id.as_deref(), Some("change-notices"));
+    assert_eq!(delivery.classification_ceiling, Classification::Restricted);
+    assert!(delivery.principal.is_none());
+    assert!(delivery.projection_fields.is_empty());
+    assert_eq!(
+        serde_json::to_value(delivery.when.as_ref().unwrap()).unwrap(),
+        json!({"changed":["street"]})
+    );
+}
+
+#[test]
+fn empty_patch_projection_requires_a_named_change_and_a_non_proposing_destination() {
+    let mut source = project_value();
+    let hook = &mut source["recordTypes"]["case"]["hooks"][0];
+    hook["trigger"] = json!("patched");
+    hook["projection"] = json!([]);
+    assert_compile_code(&source, "breg.event.projection-empty");
+
+    source["recordTypes"]["case"]["hooks"][0]["when"] = json!({"changed":["secret"]});
+    let compiled = compile(&source).unwrap();
+    assert_eq!(
+        compiled.event_deliveries().deliveries[0].classification_ceiling,
+        Classification::Restricted
+    );
+    source["recordTypes"]["case"]["hooks"][0]["principal"] = json!("worker");
+    assert_compile_code(&source, "breg.event.projection-empty");
+}

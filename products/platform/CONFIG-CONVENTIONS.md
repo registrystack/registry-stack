@@ -115,7 +115,7 @@ CFG-SCHEMA-3).
 **CFG-ENV-2 (MUST). `apiVersion` is
 `id.registrystack.org/formats/<product>/<format>/<version>`.** `<product>` is
 the product token (CFG-ENV-3). `kind` matches
-`^(BReg|RStack|Casework|Coordinator|Documents|Scheduling|Messaging|Discovery|Render|Evidence|Manifest|Adapter|Platform)([A-Z][a-z0-9]+)+$`,
+`^(BReg|RStack|Casework|Coordinator|Documents|Scheduling|Messaging|Discovery|Render|Evidence|Flow|Manifest|Adapter|Platform)([A-Z][a-z0-9]+)+$`,
 with acronyms written as words (`Mcp`, `Oid4vci`). `<format>` derives from
 `kind`: remove the product prefix; remove a trailing `Config`; split the rest
 before each uppercase letter; lowercase each word and join with `-`. The
@@ -156,6 +156,7 @@ prefix, and is unique across the stack.**
 | `Discovery` | `discovery` |
 | `Render` | `render` |
 | `Evidence` | `evidence` |
+| `Flow` | `flow` |
 | `Manifest` | `manifest` |
 | `Adapter` | `adapter` |
 | `Platform` | `platform` |
@@ -816,7 +817,7 @@ A path longer than 120 characters is shown as its first and last 60 joined by
 **CFG-DIAG-3 (MUST). Codes are dotted, lowercase, each segment kebab-case.**
 A product code is `<product>.<area>.<condition>` with the product token
 (`breg`, `casework`, `coordinator`, `documents`, `scheduling`, `messaging`, `discovery`,
-`render`, `evidence`, `manifest`, `adapter`, `platform`); a shared reader code is
+`render`, `evidence`, `flow`, `manifest`, `adapter`, `platform`); a shared reader code is
 `<namespace>.<condition>`, with `yaml` for syntax and `config` for envelope,
 key, and type problems. A code is never reused for a different condition.
 An operator CLI reports an internal failure as `<binary>.internal-error`, using

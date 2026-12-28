@@ -1,0 +1,26 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "service.counter",
+  "version": "1",
+  "requests": {
+    "inspection": {
+      "version": "1",
+      "fields": {
+        "subject": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "venue": {
+          "type": "string",
+          "maximumLength": 128,
+          "basis": "confirmed"
+        },
+        "day": {
+          "type": "date",
+          "basis": "confirmed"
+        }
+      }
+    }
+  }
+}

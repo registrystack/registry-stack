@@ -1,0 +1,21 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "breg.residents",
+  "version": "1",
+  "events": {
+    "address_changed": {
+      "version": "1",
+      "fields": {
+        "eventId": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "recordRef": {
+          "type": "reference",
+          "basis": "confirmed"
+        }
+      }
+    }
+  }
+}

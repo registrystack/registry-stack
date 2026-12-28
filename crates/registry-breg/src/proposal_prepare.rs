@@ -340,6 +340,9 @@ fn resolve_plan_value(
     value: &CompiledPlanValue,
 ) -> Result<Value, MutationError> {
     match value {
+        CompiledPlanValue::FromSystem { .. } | CompiledPlanValue::FromInputOrClear { .. } => {
+            Err(MutationError::InvalidRequest)
+        }
         CompiledPlanValue::Literal { value } => Ok(value.clone()),
         CompiledPlanValue::FromInput { input: id } => input
             .get(id)

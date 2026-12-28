@@ -856,6 +856,7 @@ pub struct AuthorizedActionContext {
     result_effects: BTreeSet<String>,
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<TaskGrantBinding>,
+    human_identity: Option<registry_review_client::HumanIdentity>,
     caller_issuer: Option<String>,
     acting_for: Option<PartyBinding>,
     write_attribution: Option<crate::subject_access_log::WriteAttribution>,
@@ -880,12 +881,16 @@ impl AuthorizedActionContext {
             result_effects,
             audit_context: None,
             task_grant: None,
+            human_identity: None,
             caller_issuer: None,
             acting_for: None,
             write_attribution: None,
         }
     }
 
+    pub(crate) fn human_identity(&self) -> Option<&registry_review_client::HumanIdentity> {
+        self.human_identity.as_ref()
+    }
     pub(crate) fn bind_write_attribution(
         &mut self,
         attribution: crate::subject_access_log::WriteAttribution,
@@ -931,6 +936,7 @@ impl AuthorizedActionContext {
 
     pub(crate) fn with_audit_context(mut self, claims: &VerifiedRequestClaims) -> Self {
         self.audit_context = crate::audit::RequestAuditContext::from_claims(claims);
+        self.human_identity = claims.human_identity().cloned();
         self.caller_issuer = claims.caller_issuer().map(str::to_owned);
         self
     }

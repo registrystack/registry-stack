@@ -240,8 +240,8 @@ pub struct SupervisoryReviewTaskQuery {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ReviewResultResponse {
-    Available(Box<CaseworkComplete<registry_casework_core::ReviewResult>>),
+pub enum ReviewResultResponse<R = registry_casework_core::ReviewResult> {
+    Available(Box<CaseworkComplete<R>>),
     Pending { trace_id: String },
     ConcealedOrUnknown { trace_id: String },
     Expired { trace_id: String },

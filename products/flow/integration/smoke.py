@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Start a real service group and read each live owner endpoint with an explicit role."""
+
+import argparse
+import os
+from pathlib import Path
+
+from services import STACK, launch
+
+
+def smoke(variant, args):
+    with launch(variant, args.bin_dir, args.postgres_bin_dir) as service:
+        expected = {
+            "move": {"breg"},
+            "documents": {"casework", "documents", "messaging", "render"},
+            "permits": {"casework", "breg"},
+            "offices": {"breg", "casework", "documents", "messaging", "render"},
+        }
+        assert set(service.origins) == expected[variant]
+        for name in sorted(service.origins):
+            service.request(name, "/ready")
+            print(f"{name} ready", flush=True)
+        if "casework" in service.origins:
+            service.request("casework", "/v1/review-policies", "staff")
+            service.request("casework", "/v1/review-policies", expected=(401,))
+        if "documents" in service.origins:
+            service.request("documents", "/v1/document-policies", "documents-reader")
+            service.request("render", "/v1/document-types", "render-reader")
+            service.request("messaging", "/v1/messages", method="POST", body={}, expected=(401,))
+            service.request("documents", "/v1/document-policies", "render-reader", expected=(401,))
+            if args.delivery:
+                from delivery import exercise
+                exercise(service)
+        if "breg" in service.origins:
+            if variant == "move":
+                service.request("breg", "/v1/records/contacts", "editor")
+            else:
+                service.request("breg", "/v1/records/permit-applications?accessProfile=permit-reader", "officer")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("variant", choices=["move", "documents", "permits", "offices"])
+    parser.add_argument("--bin-dir", type=Path, default=STACK / "target/debug")
+    parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
+                        required="FLOW_PG_BIN" not in os.environ)
+    parser.add_argument("--delivery", action="store_true", help="Probe delivery owner APIs and SMS inbox")
+    args = parser.parse_args()
+    if args.delivery and args.variant not in ("documents", "offices"):
+        parser.error("--delivery requires documents or offices")
+    smoke(args.variant, args)
+    print("Owner startup, access and teardown passed")

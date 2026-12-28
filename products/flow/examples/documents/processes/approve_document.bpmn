@@ -1,0 +1,86 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:approve_document"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="approve_document" isExecutable="true">
+    <startEvent id="start" name="Request received">
+      <extensionElements><flow:request ref="intake.submission"/></extensionElements>
+    </startEvent>
+    <userTask id="review" name="Review the certificate">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="certificate">
+          <flow:input name="subject" from="start.application"/>
+          <flow:input name="name" from="start.name"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <serviceTask id="make" name="Make the certificate">
+      <extensionElements>
+        <flow:call ref="renderer.render" template="certificate" version="2" documentType="certificate">
+          <flow:input name="issuedAt" from="review.completedAt"/>
+          <flow:input name="name" from="start.name"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="store" name="Store the certificate">
+      <extensionElements>
+        <flow:call ref="store.reserve_and_upload" policy="issued_certificates" custodian="office">
+          <flow:input name="content" from="make.content"/>
+          <flow:input name="digest" from="make.digest"/>
+          <flow:input name="length" from="make.length"/>
+          <flow:input name="mediaType" from="make.mediaType"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="stored" gatewayDirection="Diverging"/>
+    <serviceTask id="grant" name="Grant access">
+      <extensionElements>
+        <flow:call ref="store.grant" granteeKind="human" expiryHours="48">
+          <flow:input name="document" from="store.document"/>
+          <flow:input name="version" from="store.version"/>
+          <flow:input name="recipient" from="start.recipient"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="notice" name="Notify the recipient">
+      <extensionElements>
+        <flow:call ref="notices.send" sender="counter" template="ready" version="2" locale="en" evidence="delivered">
+          <flow:input name="contact" from="start.contact"/>
+          <flow:input name="document" from="store.document"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="reason" name="Send the refusal">
+      <extensionElements>
+        <flow:call ref="notices.send" sender="counter" template="refused" version="1" locale="en" evidence="delivered">
+          <flow:input name="contact" from="start.contact"/>
+          <flow:input name="reason" from="review.publicReason"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="delivered" name="Ready notice delivered"/>
+    <endEvent id="refused" name="Refusal delivered"/>
+    <endEvent id="document_rejected" name="Document rejected"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="review"/>
+    <sequenceFlow id="s1" sourceRef="review" targetRef="result"/>
+    <sequenceFlow id="s2" sourceRef="result" targetRef="make">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s3" sourceRef="result" targetRef="reason">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s4" sourceRef="reason" targetRef="refused"/>
+    <sequenceFlow id="s5" sourceRef="make" targetRef="store"/>
+    <sequenceFlow id="s6" sourceRef="store" targetRef="stored"/>
+    <sequenceFlow id="s7" sourceRef="stored" targetRef="document_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">store.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s8" sourceRef="stored" targetRef="grant">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">store.status = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="s9" sourceRef="grant" targetRef="notice"/>
+    <sequenceFlow id="s10" sourceRef="notice" targetRef="delivered"/>
+  </process>
+</definitions>

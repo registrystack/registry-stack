@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise the public SDK and the signed HTTP boundary over the real database.
+//! Only the identity provider and its invented people are test fixtures.
+
+use super::{
+    action_claims,
+    client_http::{ClientFixture, ClientHttp},
+};
+use registry_breg::api::authenticated_router;
+use registry_breg::auth::{AuthenticatorIssuer, AuthorityClaimConfig, RegistryAuthenticator};
+use registry_breg::compiler::{compile_project, CompileProfile};
+use registry_breg::postgres::PostgresRecordMutationService;
+use registry_breg_client::{
+    BRegActionInvocationRequest, BRegActionReceipt, BRegActionTargetConditionsRequest,
+    BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey, BRegPatchRequest, BRegPreparedAction,
+    BRegRecordFormat, BRegRecordOptions, BaseRegistryClient, BaseRegistryClientConfig, BearerToken,
+};
+use registry_platform_httputil::FetchUrlPolicy;
+use registry_platform_oidc::{ActorKind, DeclaredKinds, JwksFetcher, JwksFetcherConfig};
+use registry_platform_testing::{oidc_verifier_config, MockIdp};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const RESIDENTS: &[u8] =
+    include_bytes!("../../../../products/breg/examples/residents/registry.yaml");
+const EVENTS: &[u8] =
+    include_bytes!("../../../../products/breg/examples/event-permits/registry.yaml");
+const AUDIENCE: &str = "urn:breg:submissions";
+
+struct Submission {
+    fixture: ClientFixture,
+    idp: MockIdp,
+    http: ClientHttp,
+}
+
+impl Submission {
+    async fn start(
+        source: &[u8],
+        name: &str,
+        configure: impl FnOnce(PostgresRecordMutationService) -> PostgresRecordMutationService,
+    ) -> Self {
+        let project = registry_breg::parse_project_yaml(source).unwrap();
+        let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+        let fixture = ClientFixture::observing(registry, action_claims(), name, configure).await;
+        let idp = MockIdp::start().await;
+        let clients = BTreeMap::from([
+            ("counter".to_owned(), ActorKind::Human),
+            ("permit-worker".to_owned(), ActorKind::Service),
+            ("other-worker".to_owned(), ActorKind::Service),
+        ]);
+        let mut verifier = oidc_verifier_config(idp.issuer(), vec![AUDIENCE.to_owned()]);
+        verifier.allowed_clients = clients.keys().cloned().collect();
+        let jwks = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+            idp.jwks_uri(),
+            JwksFetcherConfig::defaults(),
+            FetchUrlPolicy::https_or_loopback(),
+        ));
+        let issuer = AuthenticatorIssuer::new("primary", verifier, jwks)
+            .with_declared_kinds(DeclaredKinds::Clients(clients));
+        let auth = RegistryAuthenticator::with_issuers(
+            &fixture.registry,
+            vec![issuer],
+            AuthorityClaimConfig::new("sub", None),
+        )
+        .unwrap();
+        let http =
+            ClientHttp::listen(authenticated_router(fixture.service(), Arc::new(auth))).await;
+        Self { fixture, idp, http }
+    }
+
+    fn client(&self, client: &str, person: &str, scope: &str) -> BaseRegistryClient {
+        let token = self
+            .idp
+            .mint_token(json!({"aud":AUDIENCE,"sub":person,"azp":client,"scope":scope}));
+        let config =
+            BaseRegistryClientConfig::new_without_peer_policy(self.http.base_url.parse().unwrap())
+                .with_maximum_mutation_retries(0);
+        BaseRegistryClient::new(config)
+            .unwrap()
+            .with_bearer_token(BearerToken::new(token).unwrap())
+    }
+
+    async fn finish(self) {
+        drop(self.http);
+        self.fixture.finish().await;
+    }
+}
+
+fn key() -> BRegIdempotencyKey {
+    BRegIdempotencyKey::parse(Uuid::new_v4().to_string()).unwrap()
+}
+
+async fn invoke(client: &BaseRegistryClient, action: &str, input: Value) -> BRegActionReceipt {
+    let inputs = input.as_object().unwrap();
+    let contract = client
+        .registry_contract(Some("counter"))
+        .await
+        .unwrap()
+        .value;
+    let binding = contract.select_action(action, "counter").unwrap();
+    let conditions = if let Some(id) = inputs.get("applicationId") {
+        let request = BRegActionTargetConditionsRequest::new(
+            &binding,
+            json!({"applicationId":id}).as_object().unwrap().clone(),
+        )
+        .unwrap();
+        Some(
+            client
+                .action_target_conditions(&binding, &request)
+                .await
+                .unwrap()
+                .value,
+        )
+    } else {
+        None
+    };
+    let request =
+        BRegActionInvocationRequest::new(&binding, inputs.clone(), conditions.as_ref()).unwrap();
+    let original = key();
+    let prepared = client
+        .prepare_action(&binding, &request, &original)
+        .unwrap();
+    let first = client
+        .invoke_action(&binding, &request, &original)
+        .await
+        .unwrap()
+        .value;
+    let saved = BRegPreparedAction::from_slice(prepared.as_bytes()).unwrap();
+    let restored = client
+        .recover_action(&binding, &saved, inputs, &original)
+        .unwrap();
+    assert_eq!(
+        client
+            .invoke_action(&binding, &restored, &original)
+            .await
+            .unwrap()
+            .value,
+        first
+    );
+    assert_eq!(
+        client
+            .lookup_action_receipt(&binding, &saved, inputs, &original)
+            .await
+            .unwrap()
+            .value,
+        first
+    );
+    first
+}
+
+#[tokio::test]
+async fn changed_address_notifies_once_without_disclosing_the_address() {
+    let service = Submission::start(RESIDENTS, "change-notices", |service| service).await;
+    let client = service.client("counter", "registrar", "registry:residents:write");
+    let metadata = client
+        .registry_contract(Some("counter"))
+        .await
+        .unwrap()
+        .value;
+    let BRegDirectWrite::Create(create) = metadata
+        .select_direct_write("records.resident.create", "counter")
+        .unwrap()
+    else {
+        panic!("expected create")
+    };
+    let BRegDirectWrite::Patch(patch) = metadata
+        .select_direct_write("records.resident.patch", "counter")
+        .unwrap()
+    else {
+        panic!("expected patch")
+    };
+    let request = BRegCreateRequest::new(
+        json!({"street":"Orchid Street"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    let record = client
+        .create_record(&create, &request, &key(), BRegRecordFormat::Json)
+        .await
+        .unwrap();
+    let id = Uuid::parse_str(&record.value.data.record_id).unwrap();
+    assert!(service.fixture.committed_events().await.is_empty());
+    let update = BRegPatchRequest::builder()
+        .replace("street", json!("Pear Street"))
+        .unwrap()
+        .build()
+        .unwrap();
+    let op = key();
+    for _ in 0..2 {
+        client
+            .patch_record(
+                &patch,
+                id,
+                record.metadata.etag().unwrap(),
+                &update,
+                &op,
+                BRegRecordFormat::Json,
+            )
+            .await
+            .unwrap();
+    }
+    let events = service.fixture.committed_events().await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, "address_changed");
+    assert_eq!(events[0].subject.revision(), 2);
+    assert_eq!(events[0].data["recordId"], json!(id));
+    assert_eq!(events[0].data["values"], json!({}));
+    assert!(!events[0].data.to_string().contains("Street"));
+    service.finish().await;
+}
+
+#[tokio::test]
+async fn committed_submissions_capture_verified_identity_and_predecessor_once() {
+    let service = Submission::start(EVENTS, "submissions", |service| service).await;
+    let clerk = service.client("counter", "clerk-8", "registry:events:file");
+    let worker = service.client("permit-worker", "worker", "registry:events:read");
+    let wrong = service.client("other-worker", "worker", "registry:events:read");
+    let view = BRegRecordOptions::default()
+        .access_profile("permit_review")
+        .unwrap();
+    let draft = invoke(
+        &clerk,
+        "save_draft",
+        json!({"venue":"East Hall","day":"2027-05-04"}),
+    )
+    .await;
+    let id = draft.results()["application"]
+        .record_identifier()
+        .to_string();
+    assert!(service.fixture.committed_events().await.is_empty());
+    let submit = invoke(
+        &clerk,
+        "submit_application",
+        json!({"applicationId":id,"venue":"East Hall","day":"2027-05-04","socialLevel":3}),
+    )
+    .await;
+    assert_eq!(submit.results()["application"].revision(), 2);
+    let initial = worker
+        .get_record("applications", &id, &view)
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(initial.revision_id, "2");
+    assert_eq!(initial.domain_data["status"], "submitted");
+    assert_eq!(initial.domain_data["socialLevel"], 3);
+    assert_eq!(initial.domain_data["submitterIssuer"], service.idp.issuer());
+    assert_eq!(initial.domain_data["submitterSubject"], "clerk-8");
+    assert_eq!(initial.domain_data["submitterClaim"], "sub");
+    assert!(wrong.get_record("applications", &id, &view).await.is_err());
+    let second = service.client("counter", "clerk-9", "registry:events:file");
+    let replace = invoke(
+        &second,
+        "resubmit_application",
+        json!({"applicationId":id,"venue":"West Hall","day":"2027-05-05"}),
+    )
+    .await;
+    assert_eq!(replace.results()["application"].revision(), 3);
+    let current = worker
+        .get_record("applications", &id, &view)
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(current.revision_id, "3");
+    assert_eq!(current.domain_data["submitterSubject"], "clerk-9");
+    assert_eq!(
+        current.domain_data["firstSubmittedAt"],
+        initial.domain_data["firstSubmittedAt"]
+    );
+    assert_eq!(current.domain_data["replacesRevision"], 2);
+    assert!(current
+        .domain_data
+        .get("socialLevel")
+        .is_none_or(Value::is_null));
+    invoke(&second, "withdraw_application", json!({"applicationId":id})).await;
+    let events = service.fixture.committed_events().await;
+    assert_eq!(events.len(), 2);
+    assert_ne!(events[0].id, events[1].id);
+    for (event, revision) in events.iter().zip([2, 3]) {
+        assert_eq!(event.event_type, "application_submitted");
+        assert_eq!(event.subject.revision(), revision);
+        assert_eq!(event.data["recordId"], id);
+        assert!(!event.data.to_string().contains("clerk"));
+        assert!(!event.data.to_string().contains("social"));
+    }
+    assert_eq!(events[1].data["values"]["replaces-revision"], 2);
+    service.finish().await;
+}

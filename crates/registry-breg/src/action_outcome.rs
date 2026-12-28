@@ -328,6 +328,10 @@ pub(crate) fn validate_compiled_plan(
                     }
                     CompiledPlanMutation::Set { field, value } => {
                         let value = match value {
+                            CompiledPlanValue::FromSystem { .. }
+                            | CompiledPlanValue::FromInputOrClear { .. } => {
+                                return Err(ActionHandlerError::Ceiling.into())
+                            }
                             CompiledPlanValue::Literal { value } => json_document(value.clone()),
                             CompiledPlanValue::FromInput { input } => {
                                 ProposedValue::Object(vec![(
@@ -350,9 +354,9 @@ pub(crate) fn validate_compiled_plan(
             if !clear.is_empty() {
                 members.push(("clear".to_owned(), ProposedValue::Array(clear)));
             }
-            ProposedValue::Object(members)
+            Ok(ProposedValue::Object(members))
         })
-        .collect();
+        .collect::<Result<_, ActionHandlerDiagnostic>>()?;
     match validate_proposed_outcome(
         action,
         function,

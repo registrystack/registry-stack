@@ -250,6 +250,7 @@ fn known_role_product(product: &str) -> bool {
             | "discovery"
             | "documents"
             | "evidence"
+            | "flow"
             | "messaging"
             | "render"
             | "scheduling"

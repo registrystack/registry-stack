@@ -1930,6 +1930,10 @@ impl RuntimeConfig {
             .actions
             .iter()
             .filter_map(|action| {
+                if let Some(guard) = &action.approval {
+                    return (!self.review_authorities.contains_key(&guard.authority))
+                        .then(|| guard.authority.clone());
+                }
                 let crate::model::CompiledActionExecution::Proposal { proposal } =
                     &action.execution
                 else {

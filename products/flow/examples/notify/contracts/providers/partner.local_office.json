@@ -1,0 +1,63 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "kind": "FlowProvider",
+  "provider": "partner.local_office",
+  "version": "1",
+  "operations": {
+    "notify": [
+      {
+        "activity": "notify-a-system",
+        "recipient": "local-office",
+        "purpose": "address-change",
+        "inputs": {
+          "eventRef": {
+            "type": "reference"
+          },
+          "record": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "acknowledged",
+              "rejected"
+            ],
+            "basis": "confirmed"
+          },
+          "ack": {
+            "type": "reference",
+            "on": [
+              "acknowledged"
+            ],
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "eventRef": {
+            "group": "source",
+            "field": "eventId",
+            "start": true
+          },
+          "record": {
+            "group": "source",
+            "field": "recordRef",
+            "start": true
+          }
+        },
+        "correlates": {
+          "ack": "eventRef"
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ]
+  }
+}

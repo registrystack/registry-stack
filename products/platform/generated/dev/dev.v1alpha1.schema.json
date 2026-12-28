@@ -672,6 +672,10 @@
         "evidence": {
           "$ref": "#/$defs/NamedProjects"
         },
+        "flow": {
+          "$ref": "#/$defs/NamedProjects",
+          "description": "Named Flow project directories. Each contains its own flow.yaml."
+        },
         "messaging": {
           "$ref": "#/$defs/ProjectReference"
         },
