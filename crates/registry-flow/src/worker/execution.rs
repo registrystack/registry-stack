@@ -1243,8 +1243,15 @@ impl Flow {
             storage: false,
             recovery_until: deadline,
         };
-        self.record_v2(ticket, attempt, observation, reconciliation, operation)
-            .await
+        self.record_v2(
+            ticket,
+            attempt,
+            observation,
+            reconciliation,
+            operation,
+            restored && first && never_handed,
+        )
+        .await
     }
 
     async fn record_v2(
@@ -1254,6 +1261,7 @@ impl Flow {
         observation: Observation,
         reconciliation: i64,
         operation: &registry_flow_core::Operation,
+        restored_first_dispatch: bool,
     ) -> Result<Turn> {
         let proposal_wait = operation.wait.is_some();
         let after_budget = operation
@@ -1361,15 +1369,18 @@ impl Flow {
             _ => observation,
         };
         let recheck = marked(&e);
+        let current_ticket = fence(&row, ticket).is_none();
+        let check_reply = matches!(a.mode, Mode::Lookup | Mode::Close) || restored_first_dispatch;
         // A matching positive observation can arrive before the identical
         // takeover reply. It can resolve only the check that authorized it.
         // The ordinary stale-negative and conflict fences above still apply.
         let same_check = recheck
             && (!stale
                 || recheck_epoch(&e).is_some_and(|epoch| a.revision > epoch)
-                    && fence(&row, ticket).is_none()
+                    && current_ticket
                     && a.acceptance == saved_acceptance
-                    && matches!(a.mode, Mode::Lookup | Mode::Close));
+                    && check_reply
+                    && (!restored_first_dispatch || a.attempts == e.get::<_, i16>("attempts")));
         let mut acceptance = saved_acceptance;
         if same_check
             || stale
@@ -1377,12 +1388,11 @@ impl Flow {
             || matches!(observation, Observation::Accepted(_))
         {
             let mut state = load(&tx, run).await?;
-            // An earlier lookup cannot settle a later access refusal, even
-            // after another command. Consuming the effect here would also
-            // prevent that command from making its own authorized check.
-            if stale
-                && !same_check
-                && matches!(a.mode, Mode::Lookup | Mode::Close)
+            // A generation may change before its first lease. Neither a
+            // superseded ticket nor a reply predating a later refusal can
+            // consume the held effect needed for the new authorized check.
+            if check_reply
+                && (!current_ticket || stale && !same_check)
                 && state
                     .holds
                     .get(key)

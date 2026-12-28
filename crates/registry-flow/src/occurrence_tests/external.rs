@@ -416,12 +416,17 @@ async fn interrupted_and_unavailable_reads_can_each_retry_their_original_request
 struct Booking {
     sent: std::sync::Mutex<BTreeMap<uuid::Uuid, String>>,
     calls: std::sync::Mutex<Vec<Mode>>,
+    denied: std::sync::atomic::AtomicBool,
+    pause: bool,
+    in_flight: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 #[async_trait]
 impl Owner for Booking {
     async fn permits(&self, request: &Invocation) -> bool {
         request.operation == "inspection.book"
+            && !self.denied.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn observe(
@@ -431,13 +436,23 @@ impl Owner for Booking {
         accepted: Option<&Acceptance>,
     ) -> Observation {
         assert!(accepted.is_none());
-        let mut sent = self.sent.lock().unwrap();
         self.calls.lock().unwrap().push(mode);
-        if mode == Mode::Dispatch {
-            assert!(sent.insert(r.run, r.operation_key.clone()).is_none());
-            return Observation::Unknown;
+        {
+            let mut sent = self.sent.lock().unwrap();
+            if mode == Mode::Dispatch {
+                assert!(sent.insert(r.run, r.operation_key.clone()).is_none());
+                if !self.pause {
+                    return Observation::Unknown;
+                }
+                assert_eq!(r.protected["dispatchAttempt"], 1);
+            } else {
+                assert_eq!(sent[&r.run], r.operation_key);
+            }
         }
-        assert_eq!(sent[&r.run], r.operation_key);
+        if self.pause {
+            self.in_flight.notify_one();
+            self.release.notified().await;
+        }
         match r.call["values"]["applicationRef"].as_str().unwrap() {
             "absent" => Observation::NoReceipt,
             "unavailable" => Observation::Unknown,
@@ -585,6 +600,163 @@ async fn late_booking_proof_clears_only_the_matching_expiry_and_never_resends() 
             })
         );
         assert!(status.receipt.is_some());
+    }
+}
+
+#[tokio::test]
+async fn restored_first_dispatch_settles_only_its_own_recheck_after_takeover() {
+    use std::sync::atomic::Ordering;
+    let owner = Arc::new(Booking {
+        pause: true,
+        ..Default::default()
+    });
+    let (flow, caller, _dir) = booking_fixture(owner.clone(), false).await;
+    let mut db = flow.db.protected_session().await.unwrap();
+    for case in [
+        "lookup-first",
+        "dispatch-first",
+        "denied",
+        "superseded",
+        "superseded-before-lease",
+        "superseded-after-lease",
+    ] {
+        owner.calls.lock().unwrap().clear();
+        owner.denied.store(true, Ordering::SeqCst);
+        let run = lose_booking(&flow, &caller, case).await;
+        assert!(matches!(step(&flow, run, 3, false).await, Turn::Wait(_)));
+        assert_eq!(
+            flow.status(&caller, run).await.unwrap().reason.as_deref(),
+            Some("authority-denied")
+        );
+        assert!(owner.calls.lock().unwrap().is_empty());
+
+        owner.denied.store(false, Ordering::SeqCst);
+        command(&flow, &caller, run, Action::Reconcile).await;
+        let dispatch = step(&flow, run, 4, false);
+        tokio::pin!(dispatch);
+        tokio::select! {
+            _ = owner.in_flight.notified() => {},
+            _ = &mut dispatch => panic!("expected the first dispatch"),
+        }
+        // Only the lease and its appointment expire in this disposable ledger.
+        let expire = || async {
+            assert_eq!(
+                db.execute(
+                    "UPDATE flow_effects SET leased_until=now(), next_check=now()
+                     WHERE run_id=$1 AND phase='reserved' AND attempts=1 AND leased_until IS NOT NULL",
+                    &[&run],
+                ).await.unwrap(), 1);
+        };
+        expire().await;
+        let replaced_lookup = case == "superseded-after-lease";
+        let old_lookup = step(&flow, run, 5, false);
+        tokio::pin!(old_lookup);
+        if replaced_lookup {
+            tokio::select! {
+                _ = owner.in_flight.notified() => {},
+                _ = &mut old_lookup => panic!("expected a lookup before generation change"),
+            }
+            expire().await;
+        }
+        let denied = case == "denied";
+        let superseded = case.starts_with("superseded");
+        if denied {
+            owner.denied.store(true, Ordering::SeqCst);
+            assert!(matches!(step(&flow, run, 5, false).await, Turn::Continue));
+        } else if superseded {
+            let revision = flow.status(&caller, run).await.unwrap().revision;
+            let tx = db.transaction().await.unwrap();
+            let old = Ticket {
+                run,
+                generation: 1,
+                invocation: 5,
+            };
+            assert!(engine::interrupt(&tx, old, revision, true).await.unwrap());
+            tx.commit().await.unwrap();
+            command(&flow, &caller, run, Action::Reconcile).await;
+        }
+        let generation = if superseded { 2 } else { 1 };
+        let tick = |invocation, finalize| {
+            flow.tick(
+                Ticket {
+                    run,
+                    generation,
+                    invocation,
+                },
+                finalize,
+                5000,
+                INTERPRETER_VERSION_V2,
+            )
+        };
+        let settled = || async {
+            let row = db.query_one(
+                "SELECT e.step,e.attempts,e.disposition,x.state,
+                 (SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action='owner-confirmed')
+                 FROM flow_effects e JOIN flow_execution x USING (run_id) WHERE run_id=$1",
+                &[&run],
+            ).await.unwrap();
+            let state: registry_flow_core::Execution = serde_json::from_value(row.get(3)).unwrap();
+            assert_eq!(row.get::<_, i16>(1), 1);
+            let committed = row.get::<_, Option<&str>>(2) == Some("committed");
+            assert_eq!(row.get::<_, i64>(4), i64::from(committed));
+            let key = row.get::<_, &str>(0);
+            let held = state
+                .holds
+                .get(key)
+                .is_some_and(|h| h.contains("authority-denied"));
+            assert_ne!(committed, held, "proof and hold diverged for {case}");
+            committed
+        };
+        let lookup = tick(6, false);
+        tokio::pin!(lookup);
+        let later_lookup = denied || replaced_lookup || case == "superseded-before-lease";
+        if !later_lookup {
+            tokio::select! {
+                _ = owner.in_flight.notified() => {},
+                _ = &mut lookup => panic!("expected a takeover lookup"),
+            }
+        }
+        assert!(!settled().await);
+        owner.release.notify_waiters();
+        if case == "lookup-first" {
+            assert!(matches!((&mut lookup).await.unwrap(), Turn::Continue));
+            assert!(settled().await);
+        }
+        let reply = dispatch.await;
+        assert!(matches!(
+            (superseded, reply),
+            (true, Turn::Fenced) | (false, Turn::Continue)
+        ));
+        assert_eq!(settled().await, !denied && !superseded, "{case}");
+        if replaced_lookup {
+            assert!(matches!(old_lookup.await, Turn::Fenced));
+            assert!(!settled().await, "a superseded lookup released the hold");
+        }
+        if denied {
+            owner.denied.store(false, Ordering::SeqCst);
+            command(&flow, &caller, run, Action::Reconcile).await;
+        }
+        if later_lookup {
+            tokio::select! {
+                _ = owner.in_flight.notified() => {},
+                _ = &mut lookup => panic!("expected the authorized lookup after {case}"),
+            }
+            owner.release.notify_one();
+        }
+        if case != "lookup-first" {
+            assert!(matches!(lookup.await.unwrap(), Turn::Continue));
+        }
+        assert!(settled().await);
+        assert!(matches!(tick(7, false).await.unwrap(), Turn::Finalize));
+        assert!(matches!(tick(8, true).await.unwrap(), Turn::Done(_)));
+        assert_eq!(
+            flow.status(&caller, run).await.unwrap().outcome.as_deref(),
+            Some("booked")
+        );
+        let calls = owner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2 + usize::from(replaced_lookup));
+        assert_eq!(calls[0], Mode::Dispatch);
+        assert!(calls[1..].iter().all(|m| *m == Mode::Lookup));
     }
 }
 
