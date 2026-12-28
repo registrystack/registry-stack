@@ -32,7 +32,8 @@ import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Callable
 
 import yaml
 
@@ -932,6 +933,55 @@ class LimitSweepTest(unittest.TestCase):
             self.sweep("textLength", limit_rules(), anything, wrong).problems,
             ["the schema refuses the example the check accepts"],
         )
+
+    def prepared_sweep(self, prepare: Callable[[str], int | None]) -> tuple[Any, list[str]]:
+        """A length sweep whose file a command prepares first; the name may have 8 characters."""
+        checked: list[str] = []
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            schema = work / "schema.json"
+            schema.write_text(json.dumps({"properties": {"name": {"type": "string", "maxLength": 8}}}), encoding="utf-8")
+            staged = SimpleNamespace(target=work / "demo.yaml", work=work, values={})
+
+            def after_write(_fmt, _staged, data, _env, _bin_dir):
+                staged.target.write_bytes(data)
+                yield "prepare: ", prepare(yaml.safe_load(data)["name"]), b"prepare stopped"
+
+            def run_command(_argv, _work, _env):
+                name = yaml.safe_load(staged.target.read_text(encoding="utf-8"))["name"]
+                checked.append(name)
+                finding = {"severity": "error", "code": "config.invalid-value", "path": "/name",
+                           "source": {"file": str(staged.target)}}
+                refused = not 1 <= len(name) <= 8
+                body = {"diagnostics": [finding] if refused else []}
+                return int(refused), json.dumps(body).encode(), b""
+
+            case = SimpleNamespace(mutation={"limits": {"kind": "textLength"}}, args=[])
+            with unittest.mock.patch.object(runner, "after_write", after_write), \
+                    unittest.mock.patch.object(runner, "run_command", run_command):
+                sweep = runner.sweep_limits(
+                    demo_format(schema=str(schema)), case, ["check"], staged, {}, work, "name: alpha\n"
+                )
+        return sweep, checked
+
+    def test_the_check_answers_for_a_value_that_the_preparing_command_refuses(self) -> None:
+        for status in (0, 1, 3):
+            with self.subTest(status=status):
+                sweep, checked = self.prepared_sweep(lambda name, status=status: status if not name else 0)
+                self.assertIn("", checked)
+                # The schema here accepts no text, and only the check says that the reader does not.
+                self.assertEqual(sweep.problems, [
+                    "/name: the schema accepts no text and the reader refuses it with config.invalid-value;"
+                    " state the rule in the schema, or correct the reader",
+                ])
+
+    def test_a_crash_or_timeout_of_the_preparing_command_is_a_problem(self) -> None:
+        for status, said in ((101, "exit status 101"), (-9, "killed by signal 9"), (127, "exit status 127"),
+                             (None, "did not finish")):
+            with self.subTest(status=status):
+                sweep, checked = self.prepared_sweep(lambda name, status=status: status if len(name) > 8 else 0)
+                self.assertNotIn("alphaaaaa", checked)
+                self.assertTrue(any("9 characters" in item and said in item for item in sweep.problems), sweep.problems)
 
     def test_edits_replace_flow_and_block_values_in_place(self) -> None:
         text = "rooms:\n  main:\n    size: 3\nlist: [a]\ntext: |\n  one\n  two\nend: 1\n"

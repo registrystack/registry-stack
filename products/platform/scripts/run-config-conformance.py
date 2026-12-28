@@ -198,7 +198,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import yaml
 
@@ -2790,6 +2790,20 @@ def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> lis
 
 def write_target(fmt: Format, staged: Staged, data: bytes, env: dict[str, str], bin_dir: Path) -> list[str]:
     """Write the mutated example and refresh what the harness derives from it; the problems found."""
+    for prefix, code, stderr in after_write(fmt, staged, data, env, bin_dir):
+        if problems := exit_problem(code, 0, stderr, prefix):
+            return problems
+    return []
+
+
+# The status a shell gives for a command it cannot find.
+COMMAND_NOT_FOUND = 127
+
+
+def after_write(
+    fmt: Format, staged: Staged, data: bytes, env: dict[str, str], bin_dir: Path
+) -> Iterator[tuple[str, int | None, bytes]]:
+    """Write the example, then answer for each `afterWrite` command as it runs."""
     staged.target.write_bytes(data)
     if fmt.harness.get("digests"):
         refresh_digests(staged, fmt.harness["digests"])
@@ -2799,12 +2813,10 @@ def write_target(fmt: Format, staged: Staged, data: bytes, env: dict[str, str], 
         prefix = f"{AFTERWRITE}{command}`: "
         argv, missing = command_argv(command, fmt, staged.values, bin_dir)
         if argv is None:
-            return [prefix + str(missing)]
+            yield prefix, COMMAND_NOT_FOUND, str(missing).encode()
+            return
         code, _, stderr = run_command(argv, staged.work, env)
-        problems = exit_problem(code, 0, stderr, prefix)
-        if problems:
-            return problems
-    return []
+        yield prefix, code, stderr
 
 
 def sweep_limits(
@@ -2813,10 +2825,15 @@ def sweep_limits(
     """Run a limits case: each probe's text through the check command."""
 
     def read(changed: str) -> tuple[int | None, list[dict[str, Any]], str]:
-        problems = write_target(fmt, staged, changed.encode("utf-8"), env, bin_dir)
-        if problems:
-            # The command that prepares the file reads it too, and refused it.
-            return 1, [], ""
+        for _, prepared, error in after_write(fmt, staged, changed.encode("utf-8"), env, bin_dir):
+            # A command that prepares the file reads it too. Where it refuses
+            # the file, or finds something the file names missing, the check
+            # still runs, to answer for each value. A crash or a timeout says
+            # nothing about a value.
+            if prepared in (1, 3):
+                break
+            if prepared != 0:
+                return prepared, [], error.decode("utf-8", "replace")
         code, stdout, stderr = run_command([*argv, "--format", "json", *case.args], staged.work, env)
         diagnostics, _ = parse_report(stdout.decode("utf-8", "replace"))
         errors = []
