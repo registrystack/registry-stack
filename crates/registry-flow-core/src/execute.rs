@@ -158,7 +158,7 @@ impl Plan {
                 match step.kind {
                     Kind::Request | Kind::Event => Some(input),
                     Kind::Local => {
-                        let values = crate::local::execute(self, step, &observed, &mut result)?;
+                        let values = crate::local::execute(self, p, step, &observed, &mut result)?;
                         for (key, value) in values {
                             let name = format!("{current}.{key}");
                             result.values.insert(name.clone(), value.clone());

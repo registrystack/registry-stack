@@ -135,25 +135,26 @@ impl Plan {
                     }
                 }
                 Kind::Local => {
-                    match s
+                    let ops = match s
                         .local
                         .as_ref()
                         .ok_or_else(|| crate::execute::invalid(&s.id))?
                     {
-                        Local::Each { .. } => {
+                        Local::Each { calculations, .. } => {
                             r.features.insert("each-local".into());
+                            calculations
                         }
-                        Local::Prepare(ops) => {
-                            for op in ops.values() {
-                                let name = match op {
-                                    Transform::Project(_) => "project",
-                                    Transform::Count(..) => "count",
-                                    Transform::Any(..) => "any",
-                                    Transform::Filter(..) => "filter",
-                                };
-                                r.features.insert(name.into());
-                            }
-                        }
+                        Local::Prepare(ops) => ops,
+                    };
+                    for op in ops.values() {
+                        let name = match op {
+                            Transform::Project(_) => "project",
+                            Transform::Count(..) => "count",
+                            Transform::Any(..) => "any",
+                            Transform::Filter(..) => "filter",
+                            Transform::Flatten(_) => "flatten",
+                        };
+                        r.features.insert(name.into());
                     }
                 }
                 Kind::Decide => {

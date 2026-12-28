@@ -601,16 +601,30 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
                 mappings(plan, p, s)
             )),
             Kind::Local => {
-                let operation = match s.local.as_ref().expect("checked calculation") {
-                    Local::Prepare(ops) => list(ops.iter().map(|(name, op)| {
-                        let how = match op {
+                let describe = |(name, op): (&String, &Transform)| {
+                    let how =
+                        match op {
                             Transform::Project(_) => "project",
                             Transform::Filter(..) => "filter",
                             Transform::Any(..) => "test",
                             Transform::Count(..) => "count",
+                            Transform::Flatten(f) => return format!(
+                                "produce {name} with one row per {} member of {}, up to {} rows",
+                                f.child, f.items, f.maximum_items
+                            ),
                         };
-                        format!("{how} to produce {name}")
-                    })),
+                    format!("{how} to produce {name}")
+                };
+                let operation = match s.local.as_ref().expect("checked calculation") {
+                    Local::Prepare(ops) => list(ops.iter().map(describe)),
+                    Local::Each {
+                        maximum_items,
+                        calculations,
+                        ..
+                    } if !calculations.is_empty() => format!(
+                        "map up to {maximum_items} items and for each item {}",
+                        list(calculations.iter().map(describe))
+                    ),
                     Local::Each { maximum_items, .. } => format!(
                         "map up to {maximum_items} items using {}",
                         if s.reference.is_empty() {

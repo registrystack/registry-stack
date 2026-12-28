@@ -915,6 +915,7 @@ impl Execution {
             Kind::Local => {
                 output = json!(crate::local::execute(
                     plan,
+                    p,
                     step,
                     &scope.values,
                     &mut self.progress
