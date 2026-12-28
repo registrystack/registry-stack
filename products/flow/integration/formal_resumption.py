@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import ExitStack
+from functools import partial
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ import signed_runs
 CASES = ("resume", "changed", "excluded")
 
 
-def office_policy(root):
+def office_policy(root, *, case="resume"):
     """Split the test office's work into eligibility and final authorization."""
     original_policy(root)
     location = root / "casework/casework.yaml"
@@ -34,6 +35,9 @@ def office_policy(root):
     check = dict(review, id="check", outcomes=["renew"])
     review["excludePreviousStageReviewers"] = True
     policy.update(stages=[check, review], resubmission="resume-at-returning-stage", correctable=["category"])
+    if case == "changed":
+        # Round three must test authority continuity, independent of the escalation rule.
+        policy["displaySchema"]["x-registry-office"]["formalReturn"]["limit"]["maximumReturns"] = 3
     write(location, model)
     return policy
 
@@ -44,27 +48,38 @@ def check_carried(rows, first, second, case):
     assert rows == ([expected] if case == "resume" else [])
 
 
-def amend(owners, record, first, display, case):
+def correction(original, revision, case):
+    if revision == 4:
+        assert case == "changed"
+        return {name: original[name] for name in ("category", "proposedExpiry")}
+    assert revision == 3
+    return dict(category="professional", proposedExpiry="2029-01-31" if case == "changed" else original["proposedExpiry"])
+
+
+def amend(owners, record, previous, display, original, case):
     """Use the same clerk, record and filing time. The office named only category."""
     path = "/v1/actions/amend_renewal"
     target = dict(licenceId=record)
     conditions = owners.request("breg", path + "/target-conditions", "clerk", method="POST",
                                 body=dict(input=target))[1]["preconditions"]
-    expiry = "2029-01-31" if case == "changed" else display["proposedExpiry"]
-    fields = dict(target, proposedExpiry=expiry, category="professional")
-    command = dict(input=fields, preconditions=conditions)
-    options = dict(method="POST", key="correct-category")
+    revision = int(previous["subject"]["version"]) + 1
+    fields = correction(original, revision, case)
+    command = dict(input=dict(target, **fields), preconditions=conditions)
+    options = dict(method="POST", key=f"correct-category-{revision}")
     receipt = owners.request("breg", path, "clerk", body=command, **options)[1]
     assert receipt == owners.request("breg", path, "clerk", body=dict(lookupReceipt=command), **options)[1]
     item = receipt["results"]["licence"]
-    assert item["recordId"] == record and item["revision"] == 3
+    assert item["recordId"] == record and item["revision"] == revision
     route = f"/v1/records/licences/{record}?accessProfile=licensing_read"
     row = owners.request("breg", route, "read-worker")[1]["data"]
-    binding = filing.identity(row, 3, first)
+    binding = filing.identity(row, revision, previous)
     corrected = {field: row["domainData"][field] for field in register.FILED}
-    assert corrected == dict(display, category="professional", proposedExpiry=expiry)
+    assert corrected == dict(display, **fields)
     differences = {name for name in corrected if corrected[name] != display[name]}
     assert differences == ({"category", "proposedExpiry"} if case == "changed" else {"category"})
+    if revision == 4:
+        assert corrected == original
+        print("BReg confirmed revision 4 restores the original values after both fields changed at revision 3.")
     return binding, corrected
 
 
@@ -103,7 +118,7 @@ def check_predecessor(owners, key, body, result):
 
 
 def check_renewal(owners, before, result, channel, action):
-    assert before["revisionId"] == result["subject"]["version"] == "3"
+    assert before["revisionId"] == result["subject"]["version"] and before["revisionId"] in ("3", "4")
     assert before["domainData"]["status"] == "filed"
     assert channel.key == action[0] and len(channel.replies) == 1
     status, receipt = channel.replies[0]
@@ -113,42 +128,48 @@ def check_renewal(owners, before, result, channel, action):
     assert values["approvalRequestId"] == result["requestId"] and values["approvalResultId"] == result["resultId"]
     assert values["licenceId"] == before["recordId"] and values["proposedExpiry"] == before["domainData"]["proposedExpiry"]
     after = register.inspect_licence(owners, before["recordId"])
-    assert after["recordId"] == before["recordId"] and after["revisionId"] == "4"
+    assert after["recordId"] == before["recordId"] and int(after["revisionId"]) == int(before["revisionId"]) + 1
     assert after["domainData"] == dict(before["domainData"], status="renewed", currentExpiry=values["proposedExpiry"],
                                        approvalRequestId=result["requestId"], approvalResultId=result["resultId"])
 
 
-def office_history(owners, first, second, case):
+def office_history(owners, results, case):
     name = read(owners.source.parent / "casework/runtime.yaml")["identity"]["databaseId"]
     assert re.fullmatch(r"group-[0-9a-f]{12}", name)
     with psycopg.connect(owners.env["RSTACK_DEV_DATABASE_URL"], dbname="cw_" + name[6:],
                          sslmode="verify-full", sslrootcert=owners.env["RSTACK_DEV_DATABASE_CA"],
                          options="-c default_transaction_read_only=on") as db:
         assert db.pgconn.ssl_in_use and db.execute("SHOW transaction_read_only").fetchone() == ("on",)
-        assert db.execute("SELECT count(*) FROM casework_review_requests").fetchone() == (2,)
-        assert db.execute(
+        assert db.execute("SELECT count(*) FROM casework_review_requests").fetchone() == (len(results),)
+        successors = db.execute(
             "SELECT previous_request_id::text,previous_result_id::text,previous_digest,request_id::text "
             "FROM casework_review_successors"
-        ).fetchall() == [(first["requestId"], first["resultId"], first["submissionDigest"], second["requestId"])]
-        carried = db.execute(
-            "SELECT stage_index,actor_subject,from_request_id::text,approved_digest,carried_digest "
-            "FROM casework_review_carried_approvals WHERE request_id=%s", (second["requestId"],)).fetchall()
-        check_carried(carried, first, second, case)
+        ).fetchall()
+        assert len(successors) == len(results) - 1
+        for first, second in zip(results, results[1:]):
+            assert (first["requestId"], first["resultId"], first["submissionDigest"], second["requestId"]) in successors
+            carried = db.execute(
+                "SELECT stage_index,actor_subject,from_request_id::text,approved_digest,carried_digest "
+                "FROM casework_review_carried_approvals WHERE request_id=%s", (second["requestId"],)).fetchall()
+            check_carried(carried, first, second, case)
         resumed = db.execute(
-            "SELECT detail->>'stageId' FROM casework_review_history WHERE kind='review-resumed-at-stage' "
-            "AND request_id=%s", (second["requestId"],)).fetchall()
-        assert resumed == ([("review",)] if case == "resume" else [])
+            "SELECT request_id::text,detail->>'stageId' FROM casework_review_history "
+            "WHERE kind='review-resumed-at-stage'").fetchall()
+        assert resumed == ([(results[1]["requestId"], "review")] if case == "resume" else [])
         decisions = db.execute(
             "SELECT r.work_round,d.stage_index,d.actor_subject,d.decision FROM casework_review_decisions d "
             "JOIN casework_review_requests r USING(request_id) ORDER BY r.work_round,d.stage_index").fetchall()
-        expected = [(1, 0, "staff", "approve"), (1, 1, "relief", RETURN)]
-        if case != "resume":
-            expected.append((2, 0, "deputy" if case == "excluded" else "staff", "approve"))
-        expected.append((2, 1, "relief", "approve"))
+        expected = []
+        for number in range(1, len(results) + 1):
+            if number == 1 or case != "resume":
+                actor = "deputy" if case == "excluded" and number == 2 else "staff"
+                expected.append((number, 0, actor, "approve"))
+            expected.append((number, 1, "relief", "approve" if number == len(results) else RETURN))
         assert decisions == expected
         assert db.execute("SELECT count(*) FROM casework_review_tasks").fetchone() == (len(expected),)
-        assert db.execute("SELECT count(*) FROM casework_review_results").fetchone() == (2,)
-    print("Casework verified", len(carried), "carried approval(s),", len(expected), "fresh decisions and one successor.")
+        assert db.execute("SELECT count(*) FROM casework_review_results").fetchone() == (len(results),)
+    print("Casework verified", len(resumed), "resumptions,", len(expected), "fresh decisions and",
+          len(successors), "successors.")
 
 
 def exercise(args, case):
@@ -157,22 +178,27 @@ def exercise(args, case):
         channel, deliveries = renewal_sites.Renewal(), renewal_sites.LostVisit()
         # Select the test project and roster before native checks and activation.
         # No owner, transport response, policy digest or runtime observation is replaced.
-        with patch.object(filing, "office_policy", office_policy), patch.dict(signed_runs.STAFF, {"deputy": "casework:staff"}):
+        project = partial(office_policy, case=case)
+        with patch.object(filing, "office_policy", project), patch.dict(signed_runs.STAFF, {"deputy": "casework:staff"}):
             owners, sms, host, pin, rules, record = filing.prepare(args, root, stack, channel, deliveries)
         ledger = stack.enter_context(psycopg.connect(
             host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
             autocommit=True, options="-c default_transaction_read_only=on"))
         assert ledger.pgconn.ssl_in_use and ledger.execute("SHOW transaction_read_only").fetchone() == ("on",)
         stack.enter_context(hosted.serving(host.command, host.env, host.origin))
-        results, runs, notices = [], set(), []
+        results, runs, notices, keys = [], set(), [], []
+        rounds = 3 if case == "changed" else 2
+        assert rules["limit"]["maximumReturns"] == rounds
         print("Case", case, "office policy", pin["digest"])
-        for number in (1, 2):
+        for number in range(1, rounds + 1):
+            returning = number < rounds
             if number == 1:
                 filed, display = filing.submit(owners, record, 2, None)
+                original = display
             else:
                 if case == "excluded":
                     replace_staff(owners)
-                filed, display = amend(owners, record, filed, display, case)
+                filed, display = amend(owners, record, filed, display, original, case)
             _, reference, revision = hosted.committed_record(owners, host.hook["eventType"], number - 1)
             assert revision == number + 1
             admission, = wait_for(lambda: [r for r in host.lookup(reference) if r["run"] not in runs], 90)
@@ -191,8 +217,8 @@ def exercise(args, case):
             assert (task["stageIndex"], task["stageId"]) == (1, "review")
             if number == 1 or case != "resume":
                 assert review.accepted == check.accepted and review.task != check.task
+            assert review.accepted["requestId"] not in {r["requestId"] for r in results}
             if number == 2:
-                assert review.accepted["requestId"] != results[0]["requestId"]
                 assert review.accepted["subject"] == filed["subject"] and channel.key is None
                 # An obsolete first round arriving under a fresh key cannot replace the successor.
                 refusal = owners.request(
@@ -201,33 +227,44 @@ def exercise(args, case):
                     expected=(409,))[1]
                 assert refusal["code"] == "review.submission-conflict"
                 review.producer("/result", expected=(202,))
-            decision = (filing.changes(rules, ["category"]) if number == 1
+            decision = (filing.changes(rules, ["category"]) if returning
                         else dict(type="approve", outcome="renew"))
             result = review.settle(decision)
-            terminal = host.completed(admission, RETURN if number == 1 else "done", None)
+            try:
+                terminal = host.completed(admission, RETURN if returning else "done", None)
+            except TimeoutError:
+                rows = ledger.execute("SELECT request->>'operation',attempts,phase,disposition,acceptance IS NOT NULL "
+                                      "FROM registry_flow.flow_effects WHERE run_id=%s", (admission["run"],)).fetchall()
+                print("Round", number, "Casework result", result["status"], "effects", rows,
+                      "gateway sends", len(filing.delivery.inbox(sms)))
+                raise
             filing.check_private(terminal, decision)
             hosted.check_delivery(owners)
-            effects = filing.effects(ledger, admission["run"], number == 1)
+            effects = filing.effects(ledger, admission["run"], returning)
             key, proof, accepted, output, evidence = effects["offices.review"]
             assert accepted == review.accepted and evidence["result"] == result
-            assert deliveries.keys == ([key] if number == 1 else [requester, key])
+            assert key not in keys
+            keys.append(key)
+            assert deliveries.keys == keys
             if number == 1:
                 work, requester, initial = proof["workId"], key, evidence["request"]
             filing.check_submission(evidence["request"], proof, result, filed, display, number,
-                                    results[0] if results else None, work, requester)
+                                    results[-1] if results else None, work, requester)
             filing.check_projection(output, result)
+            assert result["resultId"] not in {r["resultId"] for r in results}
             results.append(result)
-            if number == 1:
+            if returning:
                 filing.check_release(decision, result)
                 filing.check_registry(owners, before, result, channel, None)
                 filing.verify_notice(sms, notices, decision, effects["outbox.deliver"][3])
-                check_predecessor(owners, key, initial, result)
+                if number == 1:
+                    check_predecessor(owners, key, initial, result)
             else:
-                assert result["status"] == "approved" and result["resultId"] != results[0]["resultId"]
+                assert result["status"] == "approved"
                 check_renewal(owners, before, result, channel, effects["register.action"])
-                office_history(owners, *results, case)
+                office_history(owners, results, case)
             assert {r["run"] for r in host.lookup(reference)} == runs
-        assert len(runs) == 2 and len(notices) == 1
+        assert len(runs) == rounds and len(notices) == rounds - 1
     print("Formal resumption", case, "passed. One guarded renewal after fresh final approval.")
 
 
