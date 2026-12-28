@@ -75,7 +75,22 @@ def unreachable_status(host, config, root, project, binaries):
     changed = deepcopy(config)
     changed["providers"]["branches"]["expectedDigest"] = "sha256:" + sha256(path.read_bytes()).hexdigest()
     candidate = hosted.Host(host.origin, command, dict(host.env, BRANCHES_EXPORT=path.read_text()), None)
-    refused(candidate, changed, "flow.request.invalid", "unreachable read outcome")
+    # The altered project passes its source checks. The shared installation
+    # check must identify the unsupported reader before opening an owner.
+    site = root / "changed-installation.yaml"
+    snapshot = root / "unreachable-target.json"
+    write(site, changed)
+    result = subprocess.run(
+        [binaries / "flow-host", "--posture", "development", "--installation", site,
+         "catalogue", "--service", root / "service.yaml", "--for-check", snapshot],
+        env={key: value for key, value in candidate.env.items() if key.endswith("_EXPORT")},
+        capture_output=True, timeout=60)
+    assert result.returncode == 1 and not snapshot.exists()
+    problem = json.loads(result.stderr)
+    assert problem["code"] == "flow.target.unsupported", problem["code"]
+    assert problem["path"] == "/providers/branches/operations/read/variants", problem["path"]
+    print("Target refused the unsupported branch reader", problem["path"])
+    refused(candidate, changed, "flow.deployment.incompatible", "unreachable read outcome")
 
 
 def check_installation(host, config, owners, root, project, binaries):
