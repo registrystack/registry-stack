@@ -1,0 +1,68 @@
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="rules" name="Renewal eligibility" namespace="urn:example:renewal-sites">
+  <decision id="readiness" name="Assess the file and all site visits">
+    <decisionTable id="readiness_table" hitPolicy="UNIQUE">
+      <input id="in_fileFinding"><inputExpression id="expr_fileFinding" typeRef="string"><text>fileFinding</text></inputExpression></input>
+      <input id="in_blocked"><inputExpression id="expr_blocked" typeRef="number"><text>blocked</text></inputExpression></input>
+      <input id="in_exhausted"><inputExpression id="expr_exhausted" typeRef="number"><text>exhausted</text></inputExpression></input>
+      <input id="in_unavailable"><inputExpression id="expr_unavailable" typeRef="number"><text>unavailable</text></inputExpression></input>
+      <input id="in_size"><inputExpression id="expr_size" typeRef="number"><text>size</text></inputExpression></input>
+      <output id="out" name="route" typeRef="string"><outputValues><text>"refer","incomplete","ready"</text></outputValues></output>
+      <rule id="blocked_site">
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>>0</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"refer"</text></outputEntry>
+      </rule>
+      <rule id="exhausted_site">
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>>0</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"refer"</text></outputEntry>
+      </rule>
+      <rule id="file_blocked">
+        <inputEntry><text>"blocked"</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"refer"</text></outputEntry>
+      </rule>
+      <rule id="file_missing">
+        <inputEntry><text>"unavailable"</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"incomplete"</text></outputEntry>
+      </rule>
+      <rule id="site_missing">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>>0</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"incomplete"</text></outputEntry>
+      </rule>
+      <rule id="no_sites">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <outputEntry><text>"incomplete"</text></outputEntry>
+      </rule>
+      <rule id="all_clear">
+        <inputEntry><text>"clear"</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>0</text></inputEntry>
+        <inputEntry><text>>0</text></inputEntry>
+        <outputEntry><text>"ready"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

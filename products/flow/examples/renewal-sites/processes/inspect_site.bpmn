@@ -1,0 +1,38 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:renewal-sites"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="inspect_site" isExecutable="true">
+    <startEvent id="begin"/>
+    <callActivity id="reassess" calledElement="visit">
+      <extensionElements>
+        <flow:input name="subject" from="start.subject"/>
+        <flow:input name="registrationNumber" from="start.registrationNumber"/>
+        <flow:input name="initiator" from="start.initiator"/>
+        <flow:input name="name" from="start.name"/>
+        <flow:repeat whileOutcome="revisit" delayDays="2"/>
+      </extensionElements>
+      <standardLoopCharacteristics loopMaximum="3"/>
+    </callActivity>
+    <exclusiveGateway id="result"/>
+    <endEvent id="clear"/>
+    <endEvent id="blocked"/>
+    <endEvent id="unavailable"/>
+    <endEvent id="limit_reached"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="reassess"/>
+    <sequenceFlow id="check" sourceRef="reassess" targetRef="result"/>
+    <sequenceFlow id="final_clear" sourceRef="result" targetRef="clear">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reassess.outcome = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="final_blocked" sourceRef="result" targetRef="blocked">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reassess.outcome = "blocked"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="final_unavailable" sourceRef="result" targetRef="unavailable">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reassess.outcome = "unavailable"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="final_limit_reached" sourceRef="result" targetRef="limit_reached">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reassess.outcome = "limit_reached"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>
