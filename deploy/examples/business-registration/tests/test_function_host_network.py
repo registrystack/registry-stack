@@ -447,7 +447,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             with self.subTest(part=part, image=image):
                 environment = {name: value for name, value in os.environ.items() if not name.startswith("REFERENCE_")}
                 environment |= {"REFERENCE_RECOVERY": part} | ({"REFERENCE_COMPACT_IMAGE": image} if image else {})
-                result = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=environment)
+                result = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=environment, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Set REFERENCE_RECOVERY to stopped, online, online-held or online-released", result.stderr)
 
@@ -463,7 +463,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
                 result = subprocess.run(
                     [BASH, "-euc", "refuse() { exit 7; }\n" + choice
                      + 'ran=(); for one in held released; do if in_part "$one"; then ran+=("$one"); fi; done; echo "${ran[*]}"'],
-                    capture_output=True, text=True, env=environment)
+                    capture_output=True, text=True, env=environment, check=False)
                 self.assertEqual((result.returncode, result.stdout.strip()), (7, "") if expected is None else (0, expected))
         # Each command is in one part at least. A guard names a part, and has no
         # other branch. Only the part that ends first may leave the script early.
@@ -534,7 +534,7 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
                     mark.unlink(missing_ok=True)
                 result = subprocess.run([BASH, "-c", prelude + parts], capture_output=True, text=True,
                                         env=dict(os.environ, scratch=scratch, wrong="", runtime_id=IMAGE_ID,
-                                                 recovery=recovery, **{variable: IMAGE_ID}))
+                                                 recovery=recovery, **{variable: IMAGE_ID}), check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual({part for part, mark in marks.items() if mark.exists()}, expected)
                 if "online" in expected:

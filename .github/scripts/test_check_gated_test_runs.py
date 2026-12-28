@@ -138,6 +138,27 @@ class GateTest(unittest.TestCase):
         self.write("products/app/scripts/outer.sh", '# "$script_dir/inner.sh" ran here\n')
         self.assertEqual(1, len(self.problems("products/app/scripts/outer.sh")))
 
+    def test_a_variable_with_one_literal_value_is_read(self) -> None:
+        self.crate()
+        script = "products/app/scripts/run.sh"
+        for run in (
+            'tools=(\n  -p app\n  --features "app/schema"\n)\ncargo test --locked "${tools[@]}" --lib',
+            'features=app/schema\ncargo test -p app --features "$features"',
+            "export features='schema'\ncargo test -p app --features ${features}",
+        ):
+            self.write(script, run + "\n")
+            with self.subTest(run=run):
+                self.assertEqual([], self.problems(script))
+        for run in (
+            'cargo test -p app --features "$features"',
+            'features=other\nfeatures=schema\ncargo test -p app --features "$features"',
+            'features=schema\nfor features in a b; do :; done\ncargo test -p app --features "$features"',
+            'features="$1"\ncargo test -p app --features "$features"',
+        ):
+            self.write(script, run + "\n")
+            with self.subTest(run=run):
+                self.assertEqual(1, len(self.problems(script)))
+
     def test_a_filter_that_matches_no_test_is_refused(self) -> None:
         self.crate()
         [problem] = self.problems("cargo test -p app --features schema --lib schema:: renamed")

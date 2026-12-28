@@ -72,7 +72,7 @@ class Proof:
 
 def git(repo: Path, *arguments: str) -> str:
     result = subprocess.run(
-        ["git", *arguments], cwd=repo, capture_output=True, text=True, timeout=60,
+        ["git", *arguments], cwd=repo, capture_output=True, text=True, timeout=60, check=False,
     )
     if result.returncode != 0:
         raise EvidenceError(f"git {arguments[0]} failed")
@@ -80,7 +80,7 @@ def git(repo: Path, *arguments: str) -> str:
 
 
 def github_api(path: str) -> bytes:
-    result = subprocess.run(["gh", "api", path], capture_output=True, timeout=30)
+    result = subprocess.run(["gh", "api", path], capture_output=True, timeout=30, check=False)
     if result.returncode != 0:
         raise EvidenceError("GitHub did not answer")
     return result.stdout

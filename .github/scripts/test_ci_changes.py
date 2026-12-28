@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import io
+import itertools
 import json
 import os
 import re
@@ -147,11 +148,11 @@ def plain_test_targets(entry: dict[str, Any], features: set[str]) -> list[str]:
 
 def cargo_test_targets(command: list[str], metadata: dict[str, Any]) -> dict[str, list[str]]:
     """Name what a `cargo test` command runs in each package it selects."""
-    packages = [value for flag, value in zip(command, command[1:]) if flag == "-p"]
+    packages = [value for flag, value in itertools.pairwise(command) if flag == "-p"]
     features = (
         command[command.index("--features") + 1].split(",") if "--features" in command else []
     )
-    tests = [value for flag, value in zip(command, command[1:]) if flag == "--test"]
+    tests = [value for flag, value in itertools.pairwise(command) if flag == "--test"]
     ran = {}
     for entry in metadata["packages"]:
         if entry["name"] not in packages:
