@@ -1262,7 +1262,11 @@ jobs:
           cargo test --locked -p registry-flow-delivery --features receiver-test --test receiver
           cargo fmt --manifest-path crates/registry-flow/Cargo.toml --all --check
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets -- -D warnings
-          cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --features registry-flow/schema,registry-flow-host/schema
+          cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets --all-features -- -D warnings
+          cargo test --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow -p registry-flow-host --features registry-flow/schema,registry-flow-host/schema
+          cargo build --locked --bins -p registry-documents -p registry-documentsctl -p registry-messaging -p registry-messagingctl -p registry-render
+          FLOW_TEST_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
+          export FLOW_TEST_BIN_DIR
           products/flow/scripts/test-host-carry.sh
 
       # These plan checks read the reports of the bregctl and documentsctl
@@ -3540,7 +3544,21 @@ jobs:
         run: products/platform/scripts/run-config-conformance.sh --strict --bin-dir target/debug
 
       - name: Check Flow examples and command output against their published schemas
-        run: uv run --no-project --with jsonschema==4.26.0 python3 products/flow/scripts/check_reports.py --bin-dir target/debug
+        run: uv run --no-project --with jsonschema==4.25.1 python3 products/flow/scripts/check_reports.py --bin-dir target/debug
+
+      - name: Test Flow authoring and competing approvals with installed owners
+        env:
+          FLOW_PG_BIN: /usr/lib/postgresql/17/bin
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          bash .github/scripts/install-apt-packages.sh --postgresql postgresql-17 postgresql-17-postgis-3 openssl poppler-utils
+          products/flow/integration/build.sh
+          FLOW_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
+          export FLOW_BIN_DIR TMPDIR="$RUNNER_TEMP"
+          tools=(uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' --with 'psycopg[binary]==3.3.11' python)
+          "${tools[@]}" -m unittest discover -s products/flow/integration -v
+          "${tools[@]}" products/breg/scripts/test-approval-conditions.py --bin-dir "$FLOW_BIN_DIR"
 
       - name: Compile cache report
         if: always()

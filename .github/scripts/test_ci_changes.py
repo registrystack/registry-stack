@@ -883,6 +883,14 @@ class RustGateInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "Manifest profile validation"):
             self.assert_inventory(self.workflow)
 
+    def test_flow_lints_both_feature_sets_in_the_separate_workspace(self) -> None:
+        steps = self.workflow["jobs"]["rust-tests"]["steps"]
+        command = "cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets"
+        [step] = [s for s in steps if command in s.get("run", "")]
+        self.assertEqual("${{ !cancelled() && contains(matrix.shards, 'flow') }}", step["if"])
+        for features in ("", " --all-features"):
+            self.assertIn(command + features + " -- -D warnings", step["run"].splitlines())
+
     def test_flow_carry_runs_alone_on_fresh_databases(self) -> None:
         runner = "products/flow/scripts/test-host-carry.sh"
         steps = self.workflow["jobs"]["rust-tests"]["steps"]
@@ -900,7 +908,8 @@ class RustGateInventoryTest(unittest.TestCase):
                 esac
             }
             cargo() {
-                echo "${FLOW_TEST_DATABASE_URL##*/} $*" >&2
+                local database="${FLOW_DELIVERY_TEST_DATABASE_URL:-${FLOW_TEST_DATABASE_URL:-}}"
+                echo "${database##*/} $*" >&2
                 echo "test result: ok. 1 passed; 0 failed"
             }
         """
@@ -925,10 +934,21 @@ class RustGateInventoryTest(unittest.TestCase):
                 f"{database} test --locked --manifest-path crates/registry-flow/Cargo.toml "
                 f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
             )
+        for target in ("http_runtime", "notification", "postgres_recovery"):
+            expected.append(f"createdb -U postgres {target}")
+            expected.append(
+                f"{target} test --locked --manifest-path crates/registry-flow/Cargo.toml "
+                f"--features postgres-test --test {target}"
+            )
+        expected.extend([
+            "createdb -U postgres delivery",
+            "delivery test --locked -p registry-flow-delivery --features postgres-test "
+            "--test owner_delivery --test postgres_handoff",
+        ])
         self.assertEqual(result.stderr.splitlines(), expected)
         # Cargo succeeds when a stale exact filter selects zero tests.
         empty = trace.replace("1 passed", "0 passed")
-        result = subprocess.run(["bash", "-c", empty + script], capture_output=True)
+        result = subprocess.run(["bash", "-c", empty + script], capture_output=True, check=False)
         self.assertNotEqual(result.returncode, 0)
 
     def test_two_shell_commands_do_not_count_as_one(self) -> None:
@@ -1739,6 +1759,9 @@ class CiChangesTest(unittest.TestCase):
 
     def test_config_conformance_inputs_select_the_conformance_gate(self) -> None:
         for path in (
+            "products/breg/scripts/test-approval-conditions.py",
+            "products/flow/integration/test_grant_selection.py",
+            "crates/registry-flow-host/src/main.rs",
             "crates/registry-breg-mcp/src/config.rs",
             "crates/registry-breg-review/src/config.rs",
             "crates/registry-platform-config/src/blocks.rs",
@@ -2173,6 +2196,20 @@ class CiChangesTest(unittest.TestCase):
                 self.assertEqual(["developer-tools", "flow"], [row["name"] for row in shards])
                 self.assertEqual(["registry-cli-docs"], shards[0]["packages"])
                 self.assertCountEqual(SHARDS["flow"], shards[1]["packages"])
+
+    def test_flow_worker_runs_for_its_root_workspace_dependencies(self) -> None:
+        dependencies = {
+            dep["name"]
+            for package in self.flow_packages
+            for dep in package["dependencies"]
+            if dep.get("path") and dep["name"] in self.workspace.package_names
+        }
+        for package in sorted(dependencies | {"registry-casework-client-py"}):
+            with self.subTest(package=package):
+                path = f"{self.workspace.roots[package]}/src/lib.rs"
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                shards = {row["name"] for row in rust_shards(outputs)}
+                self.assertEqual(package in dependencies, "flow" in shards)
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
@@ -4836,11 +4873,12 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("registry-bregctl", outputs["rust_packages"])
         # The parked adapter connector links the client behind its feature,
         # so a client change runs the adapter shard beside the BReg
-        # surfaces.
+        # surfaces. Flow's separately locked host also links this client.
         self.assertEqual(
             {entry["name"] for entry in rust_shards(outputs)},
-            {"adapter", "breg", "casework", "coordinator", "stack-client", "developer-tools", "mcp"},
+            {"adapter", "breg", "casework", "coordinator", "flow", "stack-client", "developer-tools", "mcp"},
         )
+        self.assertEqual(set(outputs["rust_packages"]) & set(SHARDS["flow"]), {"registry-flow-delivery"})
 
     def test_registry_record_change_runs_the_breg_client_and_facade(self) -> None:
         outputs = classify(

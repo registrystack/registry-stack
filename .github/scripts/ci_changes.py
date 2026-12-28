@@ -1594,6 +1594,22 @@ def identifier_catalog_inputs(
 IDENTIFIER_CATALOG_INPUTS = identifier_catalog_inputs()
 
 
+def flow_worker_inputs() -> frozenset[str]:
+    """Local dependencies of the two crates outside the root Cargo graph."""
+    inputs = set()
+    for crate in ("registry-flow", "registry-flow-host"):
+        manifest = REPO_ROOT / "crates" / crate / "Cargo.toml"
+        package = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+            for name, spec in package.get(kind, {}).items():
+                if isinstance(spec, dict) and "path" in spec:
+                    inputs.add(spec.get("package", name))
+    return frozenset(inputs)
+
+
+FLOW_WORKER_INPUTS = flow_worker_inputs()
+
+
 class Workspace:
     def __init__(self, metadata: dict[str, Any]) -> None:
         workspace_ids = set(metadata["workspace_members"])
@@ -2600,6 +2616,10 @@ def classify(
     # Running dev_run for a host change does not make the harness itself
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
+    # Any Flow package runs the worker checks. When only a worker dependency
+    # changed, select its delivery tests without routing unrelated product jobs.
+    if affected & FLOW_WORKER_INPUTS and affected.isdisjoint(SHARDS["flow"]):
+        rust_packages.add("registry-flow-delivery")
     # The PostgreSQL lane starts real Evidence and the native citizen/staff journeys.
     # Their test-only edges are not production runtime Cargo dependencies.
     breg_contracts = (
