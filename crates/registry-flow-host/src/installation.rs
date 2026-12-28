@@ -548,9 +548,11 @@ pub fn schema_v2() -> serde_json::Result<Vec<u8>> {
 fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     use serde_json::json;
     let mut doc = serde_json::to_value(schemars::schema_for!(Installation))?;
-    let version = envelope.api_version.rsplit('/').next().unwrap();
+    let mut parts = envelope.api_version.rsplit('/');
+    let version = parts.next().unwrap();
+    let name = parts.next().expect("installation format name");
     doc["$id"] = json!(format!(
-        "https://id.registrystack.org/schemas/flow/installation/installation.{version}.schema.json"
+        "https://id.registrystack.org/schemas/flow/{name}/{name}.{version}.schema.json"
     ));
     doc["properties"]["apiVersion"] = json!({"type":"string","const":envelope.api_version});
     doc["properties"]["kind"] = json!({"type":"string","const":envelope.kind});
