@@ -18,9 +18,9 @@ use axum::http::{Request, Response, StatusCode};
 use axum::routing::any;
 use axum::Router;
 use registry_breg_client::{
-    BRegActionAvailabilityRequest, BRegActionInvocationRequest, BRegActionTargetConditionsRequest,
-    BRegIdempotencyKey, BRegPreparedAction, BRegProtocolFailure, BaseRegistryClient,
-    BaseRegistryClientConfig, BaseRegistryClientError,
+    BRegActionAvailabilityRequest, BRegActionError, BRegActionInvocationRequest,
+    BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProtocolFailure,
+    BaseRegistryClient, BaseRegistryClientConfig, BaseRegistryClientError,
 };
 use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
 use serde_json::{json, Map, Value};
@@ -452,19 +452,22 @@ async fn action_responses_admit_additions_with_exact_bindings() {
     let conditions =
         r#"{"preconditions":{"reference":{"ifMatch":"\"r3\"","extra":true}},"extra":{}}"#;
     let receipt = r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4,"extra":true}},"extra":{}}"#;
-    let responses = [metadata.to_string()]
-        .into_iter()
-        .chain(
-            invalid_availability
-                .into_iter()
-                .chain([availability])
-                .chain(invalid_conditions)
-                .chain([conditions])
-                .chain(invalid_receipts)
-                .chain([receipt])
-                .map(str::to_owned),
-        )
-        .collect();
+    let responses = [
+        metadata.to_string(),
+        metadata.to_string().replace(REVISION_A, REVISION_B),
+    ]
+    .into_iter()
+    .chain(
+        invalid_availability
+            .into_iter()
+            .chain([availability])
+            .chain(invalid_conditions)
+            .chain([conditions])
+            .chain(invalid_receipts)
+            .chain([receipt])
+            .map(str::to_owned),
+    )
+    .collect();
     let state = MockState {
         responses: Arc::new(Mutex::new(responses)),
         served: Arc::new(AtomicUsize::new(0)),
@@ -490,10 +493,23 @@ async fn action_responses_admit_additions_with_exact_bindings() {
         .value
         .select_action("incorporate-company", "preparer")
         .unwrap();
+    let other_action = client
+        .registry_contract(Some("preparer"))
+        .await
+        .unwrap()
+        .value
+        .select_action("incorporate-company", "preparer")
+        .unwrap();
     let inputs = Map::from_iter([(
         "reference".to_owned(),
         json!("00000000-0000-4000-8000-000000000001"),
     )]);
+
+    let missing = BRegActionInvocationRequest::new(&action, inputs.clone(), None)
+        .err()
+        .unwrap();
+    assert_eq!(missing, BRegActionError::TargetConditionsMissing);
+    assert!(missing.to_string().contains("action_target_conditions"));
 
     let request = BRegActionAvailabilityRequest::new(&action, "reference", inputs.clone()).unwrap();
     for _ in invalid_availability {
@@ -535,6 +551,10 @@ async fn action_responses_admit_additions_with_exact_bindings() {
         json!("00000000-0000-4000-8000-000000000002"),
     )]);
     assert!(BRegActionInvocationRequest::new(&action, other_inputs, Some(&conditions)).is_err());
+    assert_eq!(
+        BRegActionInvocationRequest::new(&other_action, inputs.clone(), Some(&conditions)).err(),
+        Some(BRegActionError::TargetConditionBindingMismatch)
+    );
 
     let request =
         BRegActionInvocationRequest::new(&action, inputs.clone(), Some(&conditions)).unwrap();

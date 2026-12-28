@@ -37,6 +37,8 @@ pub enum BRegActionError {
     InvalidAvailabilityTarget,
     #[error("the Base Registry Engine action target inputs do not match its declared conditions")]
     TargetConditionInputMismatch,
+    #[error("the Base Registry Engine action needs target conditions and none were supplied; prepare them with action_target_conditions")]
+    TargetConditionsMissing,
     #[error("the Base Registry Engine action target conditions belong to another selected action")]
     TargetConditionBindingMismatch,
     #[error("the Base Registry Engine action body exceeds its declared byte bound")]
@@ -318,9 +320,7 @@ impl BRegActionInvocationRequest {
                 }
                 Some(&conditions.preconditions)
             }
-            (true, None) => {
-                return Err(BRegActionError::TargetConditionBindingMismatch);
-            }
+            (true, None) => return Err(BRegActionError::TargetConditionsMissing),
         };
         let body = encode_bounded(
             &ActionInvocationEnvelope {
