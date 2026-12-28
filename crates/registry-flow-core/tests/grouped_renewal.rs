@@ -142,3 +142,26 @@ fn blocked_or_empty_never_requests_approval() {
         assert_eq!(s.progress.end.as_deref(), Some(outcome));
     }
 }
+
+#[test]
+fn repeated_work_requires_an_owner_authorized_outcome_and_pass_limit() {
+    let source = load(SERVICE).unwrap();
+    for (from, to) in [
+        ("loopMaximum=\"3\"", "loopMaximum=\"4\""),
+        ("whileOutcome=\"revisit\"", "whileOutcome=\"clear\""),
+    ] {
+        let mut files = source.sources().clone();
+        let process = files.get_mut("processes/inspect_site.bpmn").unwrap();
+        *process = std::str::from_utf8(process)
+            .unwrap()
+            .replace(from, to)
+            .into_bytes();
+        let Err(errors) = registry_flow_core::load_sources(files) else {
+            panic!("unapproved repeat accepted: {to}")
+        };
+        assert!(
+            errors.iter().any(|e| e.code == "flow.repeat.authority"),
+            "{errors:?}"
+        );
+    }
+}
