@@ -7,6 +7,7 @@ mod inbox;
 mod maintenance;
 pub(crate) mod operator;
 mod recovery;
+mod required_answers;
 mod source_answers;
 mod staffing;
 mod work_list;
@@ -365,6 +366,7 @@ struct ReviewRequestRecord {
     initiator: Option<IssuerPrincipal>,
     result_constraints: Option<Value>,
     context: Option<registry_casework_core::ReviewContext>,
+    answer_references: required_answers::References,
 }
 
 static SUBMITTED_CONTEXT: ReviewContextPolicy = ReviewContextPolicy::Submitted;
@@ -3279,13 +3281,25 @@ impl PostgresStore {
             (None, _, _) => None,
             _ => return Err(ReviewRuntimeError::Invalid),
         };
+        let mut evidence = None;
         match (&snapshot.context, &request.context) {
             (
-                registry_casework_core::ReviewContextPolicy::Submitted,
-                registry_casework_core::ReviewContext::Submitted { snapshot: display },
-            ) => snapshot
-                .validate_display(display)
-                .map_err(review_validation_error)?,
+                ReviewContextPolicy::Submitted,
+                ReviewContext::Submitted {
+                    snapshot: submitted,
+                },
+            ) => {
+                let display = if snapshot.required_answers.is_empty() {
+                    submitted
+                } else {
+                    &evidence
+                        .insert(required_answers::submitted(submitted)?)
+                        .display
+                };
+                snapshot
+                    .validate_display(display)
+                    .map_err(review_validation_error)?;
+            }
             (
                 registry_casework_core::ReviewContextPolicy::CurrentSource { .. },
                 registry_casework_core::ReviewContext::CurrentSource { .. },
@@ -3584,11 +3598,30 @@ impl PostgresStore {
                 .await?;
         }
 
+        let answers_until = if let Some(proof) = &evidence {
+            let check = required_answers::Evidence {
+                policy: &policy,
+                producer,
+                subject: &request.subject,
+                initiator: initiator
+                    .as_ref()
+                    .ok_or(ReviewRuntimeError::InitiatorRequired)?,
+                first_submitted_at: request.first_submitted_at,
+                display: &proof.display,
+                answers: &proof.answers,
+            };
+            Some(check.verify(&transaction).await?)
+        } else {
+            None
+        };
         let request_id = Uuid::new_v4();
         touched_requests.push(request_id);
         // Start after any wait on the previous round, never at the producer's
         // first submission or the start of this transaction.
         let now = owner_time(&transaction).await?;
+        if answers_until.is_some_and(|until| until <= now) {
+            return Err(ReviewRuntimeError::Invalid);
+        }
         let expires_at =
             expires_after_seconds.map(|seconds| now + TimeDelta::seconds(i64::from(seconds)));
         let first_submitted_at = first_submission(request.first_submitted_at, now);
@@ -5644,11 +5677,29 @@ impl PostgresStore {
         let (decision_name, outcome, result, reason, public_reason) =
             decision_columns(&decision.decision);
         files::ensure_named_file(&transaction, &record, task_id, result.as_ref(), file).await?;
+        let validity = if matches!(decision.decision, DecisionKind::Approve { .. })
+            && !policy.required_answers.is_empty()
+        {
+            required_answers::before_approval(&transaction, configuration.project, &record, policy)
+                .await
+        } else {
+            Ok(DateTime::<Utc>::MAX_UTC)
+        };
         let now = owner_time(&transaction).await?;
         if record.is_due(now) {
             expire_review(&transaction, &record, now, &mut audit).await?;
             audit.commit(transaction).await?.settle(client).await?;
             return Err(ReviewRuntimeError::NotFound);
+        }
+        // A deadline wins even when the prerequisite evidence was lost.
+        match validity {
+            Ok(until) if until > now => {}
+            Ok(_) | Err(ReviewRuntimeError::Invalid) => {
+                return Err(ReviewRuntimeError::Blocked(
+                    "a required answer is no longer available for approval".into(),
+                ));
+            }
+            Err(error) => return Err(error),
         }
         let decision_id = Uuid::new_v4();
         transaction
@@ -6556,10 +6607,21 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
         && lifecycle != ReviewRequestLifecycle::Reviewing
         && (result_erased_at.is_some()
             || result_available_until.is_some_and(|until| until <= Utc::now()));
+    // Split protected correlation once at the storage boundary, even when a
+    // future policy format can only be listed, inspected and cancelled.
+    let mut answer_references = required_answers::References::new();
     let context = if context_erased {
         None
     } else {
         match context_strategy.as_str() {
+            "submitted" if policy.document.requires_answers() => {
+                let proof = required_answers::submitted(&context_value)
+                    .map_err(|_| ReviewRuntimeError::Corrupt)?;
+                answer_references = proof.answers;
+                Some(ReviewContext::Submitted {
+                    snapshot: proof.display,
+                })
+            }
             "submitted" => Some(registry_casework_core::ReviewContext::Submitted {
                 snapshot: context_value,
             }),
@@ -6610,6 +6672,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
             _ => return Err(ReviewRuntimeError::Corrupt),
         },
         result_constraints: row.get(17),
+        answer_references,
         context,
     })
 }

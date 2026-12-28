@@ -74,6 +74,19 @@ impl Hook {
                 action_id: id.to_string(),
             },
         };
+        Ok(HookSource {
+            subject,
+            keys,
+            source: self.source.to_string(),
+            event_type: self.event_type.to_string(),
+            schema: self.schema.to_string(),
+            replay_seconds: i64::from(self.replay_seconds.get()),
+            object_type: self.object_type.to_string(),
+            projection: self.fields()?,
+        })
+    }
+
+    fn fields(&self) -> Result<BTreeMap<String, HookField>> {
         let mut projection = BTreeMap::new();
         for (field, source) in &self.projection {
             let selection = match source.as_str() {
@@ -94,16 +107,7 @@ impl Hook {
             };
             projection.insert(field.to_string(), selection);
         }
-        Ok(HookSource {
-            subject,
-            keys,
-            source: self.source.to_string(),
-            event_type: self.event_type.to_string(),
-            schema: self.schema.to_string(),
-            replay_seconds: i64::from(self.replay_seconds.get()),
-            object_type: self.object_type.to_string(),
-            projection,
-        })
+        Ok(projection)
     }
 }
 
@@ -252,6 +256,8 @@ impl Site {
                 office.operations.get("review").is_none_or(|ops| {
                     !ops.iter().any(|op| {
                         op.settings.get("policy").map(String::as_str) == Some(c.policy.id.as_str())
+                            && op.settings.get("version").map_or("1", String::as_str)
+                                == c.policy.version.as_str()
                     })
                 })
             }) {
@@ -293,6 +299,7 @@ impl Site {
                 let mut variants = questions.iter().filter(|op| {
                     op.activity == Activity::AskAnOffice
                         && op.settings.get("policy") == Some(&policy.id)
+                        && op.settings.get("version").map_or("1", String::as_str) == policy.version
                         && op.settings.get("office").map(String::as_str) == Some(office.as_str())
                 });
                 let op = variants.next().ok_or(Error::Incompatible)?;
@@ -320,6 +327,8 @@ impl Site {
             {
                 if !installed.iter().any(|pin| {
                     step.settings.get("policy") == Some(&pin.policy.id)
+                        && step.settings.get("version").map_or("1", String::as_str)
+                            == pin.policy.version
                         && step.settings.get("office") == Some(&pin.office)
                 }) {
                     return Err(Error::Incompatible);
@@ -330,6 +339,13 @@ impl Site {
         if let Some(config) = &self.config.documents {
             let database = database.ok_or(Error::Incompatible)?;
             owner.install_documents(self.certificates(config, runtime, database)?)?;
+        }
+        if let Some(config) = &self.config.publication {
+            if config.readers.is_empty() {
+                return Err(Error::Incompatible);
+            }
+            let database = database.ok_or(Error::Incompatible)?;
+            owner.install_publication(self.publication(config, runtime, database)?)?;
         }
         owner.validate()?;
         Ok(owner)
@@ -404,6 +420,43 @@ impl Owner for Dispatch {
     }
 }
 
+/// Export authoring choices before a process exists. Never serialize the
+/// installation itself or open a connection to an owner on the editor's behalf.
+pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> Result<Value> {
+    let posture = declared(posture).map_err(|_| Error::Invalid)?;
+    cfg::require_trusted_runtime_path(service, posture.posture).map_err(|_| Error::Invalid)?;
+    let roles = cfg::service_roles::read_service_roles(service).map_err(|_| Error::Invalid)?;
+    let site = Site::load(installation, posture)?;
+    for (alias, provider) in &site.config.providers {
+        if provider.endpoint.is_some() {
+            site.endpoint(alias.as_str())?;
+        }
+        for grant in provider.operations.values() {
+            site.config
+                .secret_providers
+                .check_reference("tokenRef", grant.token_ref.as_str())
+                .map_err(|_| Error::Invalid)?;
+        }
+    }
+    for hook in site.config.hooks.values() {
+        hook.fields()?;
+        for reference in std::iter::once(&hook.hmac_sha256_key_ref)
+            .chain(hook.previous_hmac_sha256_key_ref.iter())
+        {
+            site.config
+                .secret_providers
+                .check_reference("hmacSha256KeyRef", reference.as_str())
+                .map_err(|_| Error::Invalid)?;
+        }
+    }
+    site.config.catalogue(&roles, |provider| {
+        site.resolver
+            .resolve_public_document_reference(&provider.contract_ref)
+            .map(|v| v.expose_secret().to_vec())
+            .map_err(|_| Error::Unavailable)
+    })
+}
+
 pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
     let posture = declared(cli.posture.as_deref()).map_err(|_| Error::Invalid)?;
     let dispatch = Arc::new(Dispatch {
@@ -420,20 +473,21 @@ pub async fn run(mut cli: Cli, installation: &Path) -> Result<Value> {
     let runtime = load(&cli.runtime)?;
     // The handoff journal and runtime share a single verified pool when
     // serving. A prior version can never choose a separate journal.
-    let database = if dispatch.site.config.documents.is_none() {
-        None
-    } else if matches!(cli.command, Operation::Serve { .. }) {
-        Some(runtime.database(false).await?)
-    } else {
-        Some(
-            Database::from_runtime(
-                &cli.runtime,
-                cli.posture.as_deref(),
-                matches!(cli.command, Operation::Migrate),
+    let database =
+        if dispatch.site.config.documents.is_none() && dispatch.site.config.publication.is_none() {
+            None
+        } else if matches!(cli.command, Operation::Serve { .. }) {
+            Some(runtime.database(false).await?)
+        } else {
+            Some(
+                Database::from_runtime(
+                    &cli.runtime,
+                    cli.posture.as_deref(),
+                    matches!(cli.command, Operation::Migrate),
+                )
+                .await?,
             )
-            .await?,
-        )
-    };
+        };
     let mut owners = BTreeMap::new();
     owners.insert(
         runtime.plan.package().binding_revision()?,

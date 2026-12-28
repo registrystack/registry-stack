@@ -23,6 +23,7 @@ pub struct Installation {
     pub hooks: BTreeMap<LocalId, Hook>,
     pub permit: Option<Permit>,
     pub documents: Option<Documents>,
+    pub publication: Option<Publication>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +96,28 @@ pub struct Documents {
     pub contacts_ref: cfg::SecretReference,
     pub contacts_digest: Digest,
     pub budget_seconds: BoundedU32<1, 3600>,
+}
+
+/// A selector identifies a reviewed recipient and contact, never an address.
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReaderBinding {
+    pub recipient: ExternalId,
+    pub contact: ExternalId,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Publication {
+    pub render_package_digest: Digest,
+    pub document_policy: Policy,
+    pub custodian: ExternalId,
+    pub contacts_ref: cfg::SecretReference,
+    pub contacts_digest: Digest,
+    pub budget_seconds: BoundedU32<1, 3600>,
+    pub readers: BTreeMap<LocalId, ReaderBinding>,
 }
 
 fn operations<'de, D: serde::Deserializer<'de>>(
@@ -216,6 +239,88 @@ impl Provider {
 }
 
 impl Installation {
+    fn approved_providers(
+        &self,
+        roles: &cfg::service_roles::ServiceRoles,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut trusted = BTreeMap::new();
+        for (alias, provider) in &self.providers {
+            let id = provider.provider.as_str();
+            let (product, _) = id.split_once('.').ok_or(Error::Incompatible)?;
+            if trusted
+                .insert(id.to_owned(), provider.expected_digest.to_string())
+                .is_some()
+            {
+                return Err(Error::Incompatible);
+            }
+            for grant in provider.operations.values() {
+                let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
+                    .map_err(|_| Error::Denied)?;
+                let profiles = roles
+                    .profiles
+                    .get(product)
+                    .or_else(|| roles.profiles.get(alias.as_str()))
+                    .ok_or(Error::Denied)?;
+                if roles.actor_kind != cfg::identity_facts::ActorKind::Service
+                    || !profiles.contains(grant.profile.as_str())
+                    || (product == "breg"
+                        && grant.profile.as_str() == "permit_review_attendance"
+                        && !profiles.contains("permit_readback"))
+                {
+                    return Err(Error::Denied);
+                }
+            }
+        }
+        Ok(trusted)
+    }
+
+    /// Only approved choices for authoring. This projection confers no authority.
+    /// The operator's original deployment is checked again at installation.
+    pub fn catalogue(
+        &self,
+        roles: &cfg::service_roles::ServiceRoles,
+        resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
+    ) -> Result<serde_json::Value> {
+        use serde_json::json;
+        self.approved_providers(roles)?;
+        let mut providers = json!({});
+        let mut hooks = json!({});
+        for (alias, provider) in &self.providers {
+            let export = decode_export(
+                &resolve(provider)?,
+                provider.provider.as_str(),
+                provider.expected_digest.as_str(),
+            )?;
+            let mut operations = json!({});
+            for (name, grant) in &provider.operations {
+                provider.binding(name.as_str(), &export)?;
+                operations[name.as_str()] = json!({"role":grant.role.as_str()});
+            }
+            providers[alias.as_str()] = json!({"provider":export.provider,
+                "expectedDigest":provider.expected_digest.as_str(),"operations":operations});
+            for (process, hook) in self.hooks.iter().filter(|(_, h)| &h.provider == alias) {
+                let event = export
+                    .events
+                    .get(hook.event()?)
+                    .ok_or(Error::Incompatible)?;
+                if !hook
+                    .projection
+                    .keys()
+                    .map(ExternalId::as_str)
+                    .eq(event.fields.keys().map(String::as_str))
+                {
+                    return Err(Error::Incompatible);
+                }
+                hooks[process.as_str()] = json!({"provider":alias.as_str(),"eventType":hook.event()?,
+                    "version":event.version});
+            }
+        }
+        if hooks.as_object().map(|m| m.len()) != Some(self.hooks.len()) {
+            return Err(Error::Incompatible);
+        }
+        Ok(json!({"providers":providers,"hooks":hooks}))
+    }
+
     /// Resolve every checked alias back to its independently identified
     /// provider. A second target with the same shape cannot borrow a grant.
     pub fn validate_plan(
@@ -223,38 +328,16 @@ impl Installation {
         plan: &registry_flow_core::Plan,
         roles: &cfg::service_roles::ServiceRoles,
     ) -> Result<()> {
-        if self.providers.len() != plan.contracts.len() {
+        if self.providers.len() != plan.contracts.len()
+            || self.providers.iter().any(|(alias, provider)| {
+                plan.contracts
+                    .get(alias.as_str())
+                    .is_none_or(|p| p.provider != provider.provider.as_str())
+            })
+        {
             return Err(Error::Incompatible);
         }
-        let mut trusted = BTreeMap::new();
-        for (alias, provider) in &self.providers {
-            let contract = plan
-                .contracts
-                .get(alias.as_str())
-                .ok_or(Error::Incompatible)?;
-            let id = provider.provider.as_str();
-            let (product, _) = id.split_once('.').ok_or(Error::Incompatible)?;
-            if contract.provider != id
-                || trusted
-                    .insert(id.to_owned(), provider.expected_digest.to_string())
-                    .is_some()
-            {
-                return Err(Error::Incompatible);
-            }
-            for grant in provider.operations.values() {
-                let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
-                    .map_err(|_| Error::Denied)?;
-                if roles.actor_kind != cfg::identity_facts::ActorKind::Service
-                    || !roles
-                        .profiles
-                        .get(product)
-                        .or_else(|| roles.profiles.get(alias.as_str()))
-                        .is_some_and(|profiles| profiles.contains(grant.profile.as_str()))
-                {
-                    return Err(Error::Denied);
-                }
-            }
-        }
+        let trusted = self.approved_providers(roles)?;
         plan.check_installation(roles, &trusted)
             .map_err(|_| Error::Denied)?;
         for (trigger, source) in &self.hooks {
@@ -264,15 +347,9 @@ impl Installation {
                 .ok_or(Error::Incompatible)?;
             let start = &process.steps[&process.start];
             let (alias, event) = start.reference.split_once('.').ok_or(Error::Incompatible)?;
-            let kind = source.event_type.as_str();
-            let matches = match (source.object_type.as_str(), source.action_id.as_ref()) {
-                ("proposal", Some(_)) => kind.strip_prefix("proposal.") == Some(event),
-                ("proposal", None) | (_, Some(_)) => false,
-                _ => kind == event,
-            };
             if start.kind != registry_flow_core::Kind::Event
                 || alias != source.provider.as_str()
-                || !matches
+                || source.event()? != event
                 || !source
                     .projection
                     .keys()
@@ -283,6 +360,17 @@ impl Installation {
             }
         }
         Ok(())
+    }
+}
+
+impl Hook {
+    fn event(&self) -> Result<&str> {
+        let kind = self.event_type.as_str();
+        match (self.object_type.as_str(), self.action_id.as_ref()) {
+            ("proposal", Some(_)) => kind.strip_prefix("proposal.").ok_or(Error::Incompatible),
+            ("proposal", None) | (_, Some(_)) => Err(Error::Incompatible),
+            _ => Ok(kind),
+        }
     }
 }
 
@@ -308,6 +396,11 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         json!({"$ref":"#/$defs/LocalId"});
     doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"] =
         json!({"$ref":"#/$defs/ExternalId"});
+    doc["$defs"]["Publication"]["properties"]["readers"]["propertyNames"] =
+        json!({"$ref":"#/$defs/LocalId"});
+    doc["$defs"]["Publication"]["properties"]["readers"]["minProperties"] = json!(1);
+    doc["$defs"]["Permit"]["properties"]["answers"]["propertyNames"] =
+        json!({"$ref":"#/$defs/LocalId"});
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)

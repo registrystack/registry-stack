@@ -1,0 +1,308 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: events
+  version: "2"
+  defaultLanguage: en
+  canonicalBaseIri: https://events.example.test
+  label: Event permits
+package:
+  sourceRevision: events-2
+datasets:
+  events: {}
+vocabularies:
+  application-state:
+    values: [draft, submitted, withdrawn, issued]
+  available-site:
+    values: [free]
+  clear-access:
+    values: [clear]
+  fee-band:
+    values: [lower, higher]
+reviewAuthorities:
+  municipal:
+    protocol: id.registrystack.org/protocols/review/v1
+recordTypes:
+  application:
+    route: applications
+    primaryDataset: events
+    mutationMode: mutable
+    classification: restricted
+    fields:
+      - {id: status, type: vocabulary-code, vocabulary: application-state, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
+      - {id: day, type: date, required: true, classification: restricted}
+      - {id: social-level, apiName: socialLevel, type: int64, classification: restricted}
+      - {id: attendance, type: int64, classification: restricted}
+      - {id: approved-capacity, apiName: approvedCapacity, type: int64, classification: restricted}
+      - {id: first-submitted-at, apiName: firstSubmittedAt, type: timestamp, classification: restricted}
+      - {id: submitter-issuer, apiName: submitterIssuer, type: string, maximumLength: 1024, classification: restricted}
+      - {id: submitter-claim, apiName: submitterClaim, type: string, maximumLength: 128, classification: restricted}
+      - {id: submitter-subject, apiName: submitterSubject, type: string, maximumLength: 1024, classification: restricted}
+      - {id: replaces-revision, apiName: replacesRevision, type: int64, classification: restricted}
+    constraints:
+      - {id: bounded-level, type: int-range, field: social-level, minimum: 0, maximum: 99}
+      - {id: bounded-attendance, type: int-range, field: attendance, minimum: 1, maximum: 10000}
+      - {id: safe-attendance, type: compare, left: attendance, operator: less-than-or-equal, right: approved-capacity}
+    hooks:
+      - id: application_submitted
+        phase: after
+        trigger: patched
+        when:
+          after: {field: status, equals: submitted}
+        projection: [replaces-revision]
+        handler: {type: url, destinationId: submissions}
+  permit:
+    route: permits
+    primaryDataset: events
+    mutationMode: create-only
+    classification: restricted
+    fields:
+      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
+      - {id: band, type: vocabulary-code, vocabulary: fee-band, required: true, classification: restricted}
+      - {id: site, type: vocabulary-code, vocabulary: available-site, required: true, classification: restricted}
+      - {id: access, type: vocabulary-code, vocabulary: clear-access, required: true, classification: restricted}
+      - {id: capacity, type: int64, required: true, classification: restricted}
+      - {id: conditions, type: string, maximumLength: 200, required: true, classification: restricted}
+      - {id: approval-request, apiName: approvalRequestId, type: uuid, required: true, classification: restricted}
+      - {id: approval-result, apiName: approvalResultId, type: uuid, required: true, classification: restricted}
+    constraints:
+      - {id: bounded-capacity, type: int-range, field: capacity, minimum: 0, maximum: 10000}
+      - {id: one-per-application, type: unique, fields: [application]}
+      - {id: one-per-approval, type: unique, fields: [approval-result]}
+actions:
+  save_draft:
+    execution: {mode: immediate}
+    inputs:
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
+      - {id: day, type: date, required: true, classification: restricted}
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target: {recordType: application}
+          operation: create
+          set:
+            status: {value: draft}
+            venue: {fromInput: venue}
+            day: {fromInput: day}
+  submit_application:
+    execution: {mode: immediate}
+    inputs:
+      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
+      - {id: day, type: date, required: true, classification: restricted}
+      - {id: social-level, apiName: socialLevel, type: int64, classification: restricted}
+      - {id: attendance, type: int64, required: true, classification: restricted}
+    commitGuards:
+      targets:
+        - input: application
+          when: {field: status, equals: draft}
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target: {fromInput: application}
+          operation: patch
+          set:
+            status: {value: submitted}
+            venue: {fromInput: venue}
+            day: {fromInput: day}
+            attendance: {fromInput: attendance}
+            social-level: {fromInput: social-level}
+            first-submitted-at: {fromSystem: request-time}
+            submitter-issuer: {fromSystem: human-issuer}
+            submitter-claim: {fromSystem: human-principal-claim}
+            submitter-subject: {fromSystem: human-subject}
+  resubmit_application:
+    execution: {mode: immediate}
+    inputs:
+      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
+      - {id: venue, type: string, minimumLength: 1, maximumLength: 80, required: true, classification: restricted}
+      - {id: day, type: date, required: true, classification: restricted}
+      - {id: social-level, apiName: socialLevel, type: int64, classification: restricted}
+      - {id: attendance, type: int64, required: true, classification: restricted}
+    commitGuards:
+      targets:
+        - input: application
+          when: {field: status, equals: submitted}
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target: {fromInput: application}
+          operation: patch
+          set:
+            status: {value: submitted}
+            venue: {fromInput: venue}
+            day: {fromInput: day}
+            attendance: {fromInput: attendance}
+            social-level: {fromInput: social-level, onMissing: clear}
+            submitter-issuer: {fromSystem: human-issuer}
+            submitter-claim: {fromSystem: human-principal-claim}
+            submitter-subject: {fromSystem: human-subject}
+            replaces-revision: {fromSystem: previous-revision}
+  withdraw_application:
+    execution: {mode: immediate}
+    inputs:
+      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
+    commitGuards:
+      targets:
+        - input: application
+          when: {field: status, equals: submitted}
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target: {fromInput: application}
+          operation: patch
+          set:
+            status: {value: withdrawn}
+  issue_permit:
+    execution: {mode: immediate}
+    inputs:
+      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: restricted}
+      - {id: band, type: vocabulary-code, vocabulary: fee-band, required: true, classification: restricted}
+      - {id: site, type: vocabulary-code, vocabulary: available-site, required: true, classification: restricted}
+      - {id: access, type: vocabulary-code, vocabulary: clear-access, required: true, classification: restricted}
+      - {id: capacity, type: int64, required: true, classification: restricted}
+      - {id: conditions, type: string, maximumLength: 200, required: true, classification: restricted}
+      - {id: approval-request, apiName: approvalRequestId, type: uuid, required: true, classification: restricted}
+      - {id: approval-result, apiName: approvalResultId, type: uuid, required: true, classification: restricted}
+      - {id: approval-submission, apiName: approvalSubmission, type: string, minimumLength: 1, maximumLength: 8192, required: true, classification: restricted}
+    commitGuards:
+      targets:
+        - input: application
+          when:
+            allOf:
+              - {field: status, equals: submitted}
+              - {field: social-level, isNull: false}
+              - {field: attendance, isNull: false}
+      approval:
+        authority: municipal
+        policy:
+          id: street_event
+          version: "2"
+          digest: sha256:174947b1aeaf5451ba812f58fdc9fdcbb09233a33aa192d38c833526ddd5352a
+        target: application
+        request: approval-request
+        result: approval-result
+        submission: approval-submission
+        initiator:
+          issuer: submitter-issuer
+          principalClaim: submitter-claim
+          subject: submitter-subject
+        firstSubmittedAt: first-submitted-at
+        requiredAnswers: [public_places, fire_safety]
+        subjectFields: [venue, day, attendance]
+        contextFields: [venue, day, attendance]
+        contextInputs: [band, site, access, capacity, conditions]
+    plan:
+      type: fixed
+      effects:
+        - id: application
+          target: {fromInput: application}
+          operation: patch
+          set:
+            status: {value: issued}
+            approved-capacity: {fromInput: capacity}
+        - id: permit
+          target: {recordType: permit}
+          operation: create
+          set:
+            application: {fromInput: application}
+            band: {fromInput: band}
+            site: {fromInput: site}
+            access: {fromInput: access}
+            capacity: {fromInput: capacity}
+            conditions: {fromInput: conditions}
+            approval-request: {fromInput: approval-request}
+            approval-result: {fromInput: approval-result}
+accessProfiles:
+  counter:
+    default: true
+    actorKind: human
+    principalClaim: sub
+    requiredScopes: [registry:events:file]
+    requiredPurposes: [event-permits]
+    permissions:
+      records:
+        - recordType: application
+          operations: [get]
+          readableFields: [status, venue, day, social-level, attendance, first-submitted-at, replaces-revision]
+          rowBoundaries: unrestricted
+      actions:
+        - action: save_draft
+          operations: [invoke]
+          targets: [{recordType: application, rowBoundaries: unrestricted}]
+          results: [application]
+        - action: submit_application
+          operations: [invoke]
+          targets: [{recordType: application, rowBoundaries: unrestricted}]
+          results: [application]
+        - action: resubmit_application
+          operations: [invoke]
+          targets: [{recordType: application, rowBoundaries: unrestricted}]
+          results: [application]
+        - action: withdraw_application
+          operations: [invoke]
+          targets: [{recordType: application, rowBoundaries: unrestricted}]
+          results: [application]
+  permit_review:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [permit-worker]
+    requiredScopes: [registry:events:read]
+    permissions:
+      records:
+        - recordType: application
+          operations: [get]
+          readableFields: [status, venue, day, social-level, first-submitted-at, submitter-issuer, submitter-claim, submitter-subject, replaces-revision]
+          rowBoundaries: unrestricted
+  permit_review_attendance:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [permit-worker]
+    requiredScopes: [registry:events:read]
+    permissions:
+      records:
+        - recordType: application
+          operations: [get]
+          readableFields: [status, venue, day, social-level, attendance, first-submitted-at, submitter-issuer, submitter-claim, submitter-subject, replaces-revision]
+          rowBoundaries: unrestricted
+  permit_readback:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [permit-worker]
+    requiredScopes: [registry:events:read]
+    permissions:
+      records:
+        - recordType: permit
+          operations: [revisions]
+          revisionAccess: true
+          readableFields: [application, band, site, access, capacity, conditions]
+          rowBoundaries: unrestricted
+  permit_issuer:
+    actorKind: service
+    principalClaim: sub
+    requesterClients: [permit-worker]
+    requiredScopes: [registry:events:issue]
+    permissions:
+      actions:
+        - action: issue_permit
+          operations: [invoke]
+          targets:
+            - {recordType: application, rowBoundaries: unrestricted}
+            - {recordType: permit, rowBoundaries: unrestricted}
+          results: [application, permit]
+  inspector:
+    actorKind: human
+    principalClaim: sub
+    requiredScopes: [registry:events:inspect]
+    permissions:
+      records:
+        - recordType: permit
+          operations: [get, list]
+          readableFields: [application, band, site, access, capacity, conditions, approval-request, approval-result]
+          rowBoundaries: unrestricted

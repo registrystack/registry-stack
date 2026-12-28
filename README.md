@@ -30,6 +30,7 @@ release manifests, and docs.
 | Run a product locally with `rstack` (`rstack dev start`) | [Run a project with rstack dev](https://docs.registrystack.org/dev/configure/run-a-project-with-rstack-dev/) |
 | Get a first minimum-disclosure assertion | [Evidence Gateway overview](https://docs.registrystack.org/dev/start/evidence-quickstart/) |
 | Build a writable registry backed by PostgreSQL | [Create and query your first registry](https://docs.registrystack.org/dev/tutorials/first-breg/) |
+| Check a Registry Flow project or try a local permit decision | [Registry Flow from source](products/flow/README.md) |
 | Read the reference Kubernetes deployment on K3s | [Reference Helm chart](deploy/README.md) |
 | Publish an index of registry providers | [Publish and consume a Registry Discovery index](https://docs.registrystack.org/dev/tutorials/publish-and-consume-discovery-index/) |
 | Explore separate and combined product projects | [Individual and combined examples](#explore-individual-and-combined-examples) |

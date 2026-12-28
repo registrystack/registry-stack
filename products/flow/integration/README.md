@@ -8,7 +8,7 @@ runtime must be able to verify ownership of all parent directories.
 ```sh
 cd products/flow/integration
 ./build.sh
-python3 -m unittest -v test_projects test_fixtures test_receiver test_admission test_permits test_submission test_postgres test_hosted test_permit_runs
+python3 -m unittest discover -v
 python3 smoke.py move
 python3 smoke.py submission
 python3 smoke.py certificate
@@ -111,3 +111,72 @@ The test observes the protected retry phase using a read-only TLS query
 on the disposable Flow database. It races withdrawal there, then checks
 the real receipt, original operation key, recorded decision and the single
 issued permit. It requires a fresh receipt lookup without another issuance.
+
+## Permit templates
+
+Run `python3 publication.py` to check both permit document types with the
+Render CLI and read their PDFs with `pdftotext`. It also checks rejection
+of extra contact data, excess capacity and overlong conditions. This test
+exercises the templates in isolation. It does not issue or deliver a permit.
+
+## Timed permits
+
+Run `python3 hosted.py permits --timed` to exercise the same six outcomes
+with the separate 720-hour package. It requires the Casework expiry
+capability, the correct provider export and an authenticated acceptance
+with exactly that interval. An early attempt to settle must stay pending.
+After the decision, repeating settlement must preserve the result, subject,
+policy, request and original submission digest. This test completes the
+decisions before the deadline. It does not demonstrate expiry.
+
+For an outage and late decision on Linux, use the trusted `libfaketime.so.1`
+from the distribution package. Pass its absolute path explicitly.
+
+```sh
+python3 hosted.py permits --timed --expiry-clock /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+```
+
+The clock library is loaded only when starting the disposable owner
+PostgreSQL cluster. Flow and its database, product clients and the machine
+keep their ordinary clocks. The test stops Flow after a pending review,
+advances the owner cluster clock by 30 days and one second, and attempts
+a late decision. It requires a matching authenticated Casework expiry
+before restarting Flow. The timed route must end without a permit. No
+deadline, history or owner record is edited by the test.
+
+## Lost review creation response
+
+Use `python3 hosted.py permits --review-recovery` with an installation
+supporting read-only recovery of a review admission. Add `--timed` for the
+720-hour variant. The test drops the real creation reply before the host
+sees the request ID. The officer decides the task through Casework.
+Recovery must use a bodyless acceptance GET with the original operation
+key and digest, match that exact subject, policy and submission digest and
+issue one permit against the original result. Another creation attempt
+fails the check even if the owner deduplicates it. A host that remains
+uncertain cannot pass this exercise.
+
+Add `--delayed-wake` to the expiry command to check the other outcome.
+The officer releases the original task while Flow is stopped. A relief
+officer claims it. The former officer's stale decision must fail. The
+relief officer approves on time, then the owner database clock advances
+past the deadline. Settlement must retain that exact approval and the
+restarted worker must issue one permit bound to its receipt.
+
+Add `--recover-overdue` to the expiry command to hold the outage past
+the reported check time and the installation's maximum delay. This mode
+requires a visible interrupted run and an operator reconciliation. It
+rejects the command with the ordinary status credential, then submits
+and repeats the same command using a separate reconciliation credential.
+A successful automatic wake cannot pass this specific recovery check.
+
+## Blank authoring catalogue
+
+Use `python3 catalogue.py --flow-bin-dir DIR` to obtain the filtered
+`flow-host catalogue` JSON for the five local permit resources. The
+fixture binds the `request` hook, service profiles and reviewed export
+digests independently of any process. It checks the exact fields, five
+changed exports and a missing issuer profile before emitting the host's
+original stdout. It does not create a workflow, connect to remote services,
+start the host or authorise activation. Keep installation files separate
+from the editor.

@@ -14,14 +14,14 @@ use serde_json::{json, Map};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Decision {
-    round: Round,
-    result: ReviewResult,
-    replacement: Option<Value>,
+pub(super) struct Decision {
+    pub round: Round,
+    pub result: ReviewResult,
+    pub replacement: Option<Value>,
 }
 
 pub(super) struct Command {
-    original: Submission,
+    pub original: Submission,
     key: BRegIdempotencyKey,
     pub inputs: Map<String, Value>,
 }
@@ -42,29 +42,19 @@ enum Preparation {
 impl PermitOwner {
     pub(super) fn command(&self, request: &Invocation, input: &Issue) -> Result<Command> {
         let original = self.submission(request, &input.application)?;
-        let (step, prior) = proof(request, REVIEW)?;
-        let decision: Decision = serde_json::from_value(prior["evidence"].clone())?;
+        let decision = self.decision(request, &original, &input.band, input.limits.as_ref())?;
         let round = decision.round;
         let result = decision.result;
-        round.check(&self.config)?;
-        round.check_result(&result)?;
         require(
-            decision.replacement.is_none()
-                && round.scope == self.scope(request, step)?
-                && prior["acceptance"] == serde_json::to_value(round.acceptance()?)?
-                && result.status == ReviewResultStatus::Approved
+            result.status == ReviewResultStatus::Approved
                 && result.outcome.as_deref() == Some("approved")
                 && input.approval == result.result_id.to_string()
-                && round.submission.request()
-                    == &self.create_request(
-                        &original,
-                        &input.band,
-                        &round.submission.request().requester_reference,
-                    )?,
+                && result.public_reason.is_none()
+                && result.result.is_none(),
         )?;
 
         let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
-        let inputs = Map::from_iter([
+        let mut inputs = Map::from_iter([
             ("applicationId".into(), json!(original.subject.id)),
             ("band".into(), json!(input.band)),
             ("approvalRequestId".into(), json!(result.request_id)),
@@ -74,11 +64,51 @@ impl PermitOwner {
                 Value::String(serde_json::to_string(&round.submission)?),
             ),
         ]);
+        if let Some(limits) = &input.limits {
+            require(
+                original
+                    .attendance
+                    .is_some_and(|count| count <= limits.capacity),
+            )?;
+            inputs.extend(serde_json::from_value::<Map<String, Value>>(
+                serde_json::to_value(limits)?,
+            )?);
+        }
         Ok(Command {
             original,
             key,
             inputs,
         })
+    }
+
+    pub(super) fn decision(
+        &self,
+        request: &Invocation,
+        original: &Submission,
+        band: &str,
+        limits: Option<&super::limits::Limits>,
+    ) -> Result<Decision> {
+        let (step, prior) = proof(request, REVIEW)?;
+        let decision: Decision = serde_json::from_value(prior["evidence"].clone())?;
+        let round = &decision.round;
+        round.check(&self.config)?;
+        round.check_result(&decision.result)?;
+        require(
+            decision.replacement.is_none()
+                && round.correlation.is_none()
+                && round.scope == self.scope(request, step)?
+                && prior["acceptance"] == serde_json::to_value(round.acceptance()?)?
+                && (original.attendance.is_none() || round.receipt.due_at.is_none())
+                && round.submission.request()
+                    == &self.create_request(
+                        request,
+                        original,
+                        band,
+                        &round.submission.request().requester_reference,
+                        limits,
+                    )?,
+        )?;
+        Ok(decision)
     }
 
     pub(super) async fn action_binding(&self) -> Result<BRegActionBinding> {
@@ -215,7 +245,14 @@ impl PermitOwner {
             Mode::Close => return Err(Error::Invalid),
         };
         match response {
-            Ok(answer) => confirmed(&self.config, &command.original, answer.value),
+            Ok(answer) => {
+                let observation = confirmed(&self.config, &command.original, answer.value)?;
+                if self.with_attendance() {
+                    self.read_creation(request, &command, observation).await
+                } else {
+                    Ok(observation)
+                }
+            }
             Err(error)
                 if matches!(
                     error.problem_code(),

@@ -43,6 +43,8 @@ Use `serve --prior /absolute/path/to/previous-runtime.yaml` for each still-neede
 
 For a signed record or proposal delivery, `HookField::Revision` selects the resource's actual version from `recordRevision` or `proposalRevision`. A proposal must match the installed action, exact proposal reference and data revision. The worker retains the verified source and subject in the private ledger. An authenticated document start uses the original token issuer and subject and opaque recipient and contact references. Only the authorized contact resolver turns those references into an address. Neither receipt lookup nor a retry may select a new recipient.
 
+For the signed BReg `application_submitted` version 1 contract, the protected producer also carries `VerifiedEvent::predecessor`. Explicit null in `data.values["replaces-revision"]` means `FirstSubmission`. A positive integer below the signed record revision means `Revision`. Missing proof, legacy receipts and other contracts yield `Absent`. A host requiring the predecessor must refuse to proceed on `Absent` and check consistency with any available owner read. This evidence grants no authority and adds no field to the process input.
+
 ## Call the service
 
 Give the client a short-lived access token through an enabled secret provider. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
@@ -55,6 +57,12 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref se
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
 For an exhausted notification, `cancel` requires a blocked item or a retired definition. After one last authorized receipt lookup, a still-uncertain delivery retains the reason `delivery-unknown` and its original operation identity. Use `reconcile` on that cancelled run with fresh operator authority. An authenticated receipt changes the reason to `delivery-accounted`. The original cancellation receipt remains and no new send occurs. This exception applies only to notifications.
+
+### Delivery after document access ended
+
+A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
+
+The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
 
 ## Retention
 

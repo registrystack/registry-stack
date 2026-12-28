@@ -7,10 +7,12 @@ use crate::contract::SystemValueSource;
 use crate::review_integration::AcceptedReviewEvidence;
 use registry_review_protocol::{
     canonical_bytes, submission_digest, timed_submission_digest, ContentDigest, HumanIdentity,
-    PolicyBinding, ReviewContext, ReviewCreateRequest, ReviewRequestAccepted, SubjectBinding,
-    SubmissionDigest, TimedReviewCreateRequest,
+    PolicyBinding, ReviewCreateRequest, ReviewRequestAccepted, SubjectBinding, SubmissionDigest,
+    TimedReviewCreateRequest,
 };
 use std::borrow::Cow;
+
+mod answers;
 
 pub(super) fn materialize<'a>(
     effects: &'a [CompiledPlanEffect],
@@ -284,7 +286,7 @@ impl MutationTransaction {
         if request.policy.version.is_none()
             || !request.policy.matches(&policy)
             || request.subject != subject
-            || request.context != (ReviewContext::Submitted { snapshot })
+            || !answers::matches(&request.context, &snapshot, &guard.required_answers)
             || request.initiator.as_ref() != Some(&initiator)
             || request.first_submitted_at != Some(first)
         {

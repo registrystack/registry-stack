@@ -82,18 +82,34 @@ impl PermitOwner {
             request.protected["initiator"] == original.initiator_reference()?
                 && input.venue == original.venue
                 && input.day == original.day
+                && input.attendance == original.attendance
                 && !input.band.is_empty(),
         )?;
-        let submission = self.create_request(&original, &input.band, &request.operation_key)?;
+        let submission = self.create_request(
+            request,
+            &original,
+            &input.band,
+            &request.operation_key,
+            input.limits.as_ref(),
+        )?;
         Ok((original, submission))
     }
 
     pub(super) fn create_request(
         &self,
+        invocation: &Invocation,
         original: &Submission,
         band: &str,
         reference: &str,
+        limits: Option<&super::limits::Limits>,
     ) -> Result<ReviewCreateRequest> {
+        let snapshot = match (original.attendance, limits) {
+            (None, None) => json!({"venue":original.venue,"day":original.day,"band":band}),
+            (Some(count), Some(limits)) => {
+                self.reviewed_facts(invocation, original, band, count, limits)?
+            }
+            _ => return Err(Error::Invalid),
+        };
         let request = ReviewCreateRequest {
             policy: self.config.policy.clone().into(),
             subject: original.subject.clone(),
@@ -101,9 +117,7 @@ impl PermitOwner {
             title: None,
             first_submitted_at: Some(original.first_submitted_at),
             initiator: Some(original.initiator.clone()),
-            context: ReviewContext::Submitted {
-                snapshot: json!({"venue":original.venue,"day":original.day,"band":band}),
-            },
+            context: ReviewContext::Submitted { snapshot },
             changed_inputs: None,
             compared_submission_digest: None,
             work: None,
@@ -121,6 +135,7 @@ impl PermitOwner {
     ) -> Result<Round> {
         let round = Round {
             scope: self.scope(request, &request.step)?,
+            correlation: self.correlation(request)?,
             submission,
             receipt,
         };
@@ -254,7 +269,10 @@ impl PermitOwner {
             // The producer create route can start new work. No POST to that
             // route is allowed for a lookup-only reservation or withdrawal.
             if mode != Mode::Dispatch {
-                return Ok(Observation::Pending);
+                // Without an authenticated request id we cannot even know
+                // whether the office received the submission. Preserve the
+                // uncertain status until an owner receipt can be recovered.
+                return Ok(Observation::Unknown);
             }
             self.check_policy(request).await?;
             return self.open(request, submission).await;
@@ -263,6 +281,7 @@ impl PermitOwner {
         round.check_for(&self.config, self.policy(request)?)?;
         require(
             round.scope == self.scope(request, &request.step)?
+                && round.correlation == self.correlation(request)?
                 && round.submission == Body::new(submission, request.deadline_seconds)?
                 && round.acceptance()? == *accepted,
         )?;

@@ -15,6 +15,23 @@ pub struct VerifiedCaller {
     pub subject: String,
 }
 
+/// Signed record lineage is independent of the public process projection.
+/// A missing value (including a legacy receipt) establishes neither case.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Predecessor {
+    #[default]
+    Absent,
+    FirstSubmission,
+    Revision(i64),
+}
+
+impl Predecessor {
+    fn is_absent(&self) -> bool {
+        *self == Self::Absent
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct VerifiedEvent {
@@ -28,6 +45,8 @@ pub struct VerifiedEvent {
     pub digest: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Predecessor::is_absent")]
+    pub predecessor: Predecessor,
 }
 
 /// The provider contract for a document request. Contact resolution
@@ -104,4 +123,41 @@ pub(crate) fn restore(
         .map(serde_json::from_value)
         .transpose()
         .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_preserves_missing_and_verified_lineage_and_checks_the_original_digest() {
+        let input = json!({"recordId":"record","revision":4});
+        let legacy = json!({"kind":"hook","event":{"source":"source","eventId":"event",
+            "eventType":"application_submitted","schema":"urn:test","objectType":"application",
+            "reference":"reference","revision":4,"digest":"test"}});
+        for (expected, encoded) in [
+            (Predecessor::Absent, None),
+            (Predecessor::FirstSubmission, Some(json!("firstSubmission"))),
+            (Predecessor::Revision(3), Some(json!({"revision":3}))),
+        ] {
+            let mut stored = legacy.clone();
+            if let Some(value) = encoded {
+                stored["event"]["predecessor"] = value;
+            }
+            let digest = protected_digest(&input, Some(&stored)).unwrap();
+            let producer = restore(&input, Some(stored.clone()), &digest)
+                .unwrap()
+                .unwrap();
+            let mut target = json!({});
+            producer.protect(&input, &mut target).unwrap();
+            assert_eq!(target["producer"], stored["event"]);
+            let event: VerifiedEvent = serde_json::from_value(target["producer"].clone()).unwrap();
+            assert_eq!(event.predecessor, expected);
+            stored["event"]["predecessor"] = json!({"revision":2});
+            assert!(matches!(
+                restore(&input, Some(stored), &digest),
+                Err(Error::Incompatible)
+            ));
+        }
+    }
 }

@@ -14,6 +14,8 @@ mod action;
 mod answers;
 pub(crate) use answers::AnswerPin;
 mod call;
+mod creation;
+mod limits;
 mod register;
 mod review;
 mod round;
@@ -52,6 +54,10 @@ impl PermitOwner {
             value.trim().is_empty() || value.trim() != *value || value.chars().any(char::is_control)
         }) || config.read_profile == config.issue_profile
             || config.policy.check().is_err()
+            || !matches!(
+                (config.read_profile.as_str(), config.policy.version.as_str()),
+                ("permit_review", "1") | (call::ATTENDANCE, "2")
+            )
         {
             return Err(Error::Incompatible);
         }

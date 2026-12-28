@@ -12,6 +12,8 @@ permit or a birth certificate only when the applicant's answers call for it.
 [`residents/`](residents/README.md) sends a notice when a street changes.
 [`event-permits/`](event-permits/README.md) binds a conditional issuance
 Action to the reviewed submission and the clerk who filed it.
+[`event-permits-cross-office/`](event-permits-cross-office/README.md)
+also checks the approved capacity and requires both office answers.
 `reviewed-change/registry.yaml` adds one fixed-plan name correction to one Record
 type. It requires an external review authority and uses the omitted automatic
 application default. Its explicit profile grants record creation and reading,

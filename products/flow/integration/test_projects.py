@@ -73,6 +73,28 @@ class Projects(unittest.TestCase):
         self.assertTrue(all(outcome["settlement"] == "answered" for outcome in fire["outcomes"].values()))
         self.assertEqual(len({p["stages"][0]["queue"] for p in policies.values()}), len(policies))
 
+    def test_separate_cross_office_roles_and_original_hook(self):
+        root = self.make("offices")
+        dev = self.read(root, "dev.yaml")
+        self.assertEqual(dev["externalBreg"]["hooks"]["submissions"]["path"], "/v1/triggers/request/events")
+        roles = self.read(root, "service.yaml")["roles"]
+        for name, profile in [("read-worker", "permit_review_attendance"),
+                              ("readback-worker", "permit_readback"), ("issue-worker", "permit_issuer")]:
+            self.assertEqual(roles[name]["accessProfiles"], {"breg": [profile]})
+            self.assertEqual(dev["people"][name]["client"], "permit-worker")
+        office = self.read(root, "casework/casework.yaml")["reviewPolicies"]
+        self.assertEqual(set(office), {"public_places", "fire_safety", "street_event"})
+        self.assertEqual(set(office["street_event"]["requiredAnswers"]), {"public_places", "fire_safety"})
+        self.assertEqual(office["street_event"]["version"], "2")
+        for person in ("places", "fire", "staff", "relief"):
+            self.assertEqual(dev["people"][person]["subject"], person)
+            self.assertEqual(dev["people"][person]["roles"], ["staff"])
+        ordinary = self.make("permits")
+        basic = self.read(ordinary, "dev.yaml")
+        self.assertNotIn("readback-worker", basic["people"])
+        self.assertEqual(basic["externalBreg"]["hooks"]["submissions"]["path"], "/v1/triggers/permit_issue/events")
+        self.assertEqual(self.read(ordinary, "casework/casework.yaml")["reviewPolicies"]["street_event"]["version"], "1")
+
     def test_documents_reader_matches_institutional_custodian(self):
         root = self.make("documents")
         dev = self.read(root, "dev.yaml")

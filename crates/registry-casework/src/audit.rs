@@ -239,6 +239,24 @@ pub(crate) enum AuditOutcome {
     Failed,
 }
 
+pub(crate) fn review_read_outcome<T>(
+    outcome: &Result<T, crate::ReviewRuntimeError>,
+) -> AuditOutcome {
+    match outcome {
+        Ok(_) => AuditOutcome::Succeeded,
+        Err(
+            crate::ReviewRuntimeError::Forbidden(_)
+            | crate::ReviewRuntimeError::NotFound
+            | crate::ReviewRuntimeError::SourceConcealed
+            | crate::ReviewRuntimeError::NotHeldByReader
+            | crate::ReviewRuntimeError::SourceProfileRequired
+            | crate::ReviewRuntimeError::ResultExpired
+            | crate::ReviewRuntimeError::Invalid,
+        ) => AuditOutcome::Refused,
+        Err(_) => AuditOutcome::Failed,
+    }
+}
+
 impl AuditOutcome {
     fn as_str(self) -> &'static str {
         match self {

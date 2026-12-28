@@ -38,6 +38,10 @@
       "release-rebuild",
       "release-rebuild-mandates"
     ],
+    "/actionInventory/actions/[]/approval: absent": [
+      "release-rebuild/editor-changes-an-email-that-fay-does-not-have",
+      "release-rebuild/editor-changes-the-email-of-fay"
+    ],
     "/actionInventory/actions/[]/attachments: absent": [
       "business-registration/steward-reads-the-registry-description",
       "business-registration/steward-registers-a-business",
@@ -4035,6 +4039,67 @@
           "maximumCount": "number"
         }
       },
+      "ApprovalGuardSource": {
+        "members": {
+          "authority": {
+            "type": "LocalId"
+          },
+          "contextFields": {
+            "list": {
+              "type": "LocalId"
+            }
+          },
+          "contextInputs": {
+            "list": {
+              "type": "LocalId"
+            }
+          },
+          "firstSubmittedAt": {
+            "type": "LocalId"
+          },
+          "initiator": {
+            "type": "ApprovalInitiatorSource"
+          },
+          "policy": {
+            "type": "PolicySelectionSource"
+          },
+          "request": {
+            "type": "LocalId"
+          },
+          "requiredAnswers": {
+            "list": {
+              "type": "LocalId"
+            }
+          },
+          "result": {
+            "type": "LocalId"
+          },
+          "subjectFields": {
+            "list": {
+              "type": "LocalId"
+            }
+          },
+          "submission": {
+            "type": "LocalId"
+          },
+          "target": {
+            "type": "LocalId"
+          }
+        }
+      },
+      "ApprovalInitiatorSource": {
+        "members": {
+          "issuer": {
+            "type": "LocalId"
+          },
+          "principalClaim": {
+            "type": "LocalId"
+          },
+          "subject": {
+            "type": "LocalId"
+          }
+        }
+      },
       "AssuranceProfile": {
         "words": [
           "evidence-grade",
@@ -4088,6 +4153,14 @@
       "CompiledAction": {
         "members": {
           "apiName": "text",
+          "approval": {
+            "one-of": [
+              {
+                "type": "ApprovalGuardSource"
+              },
+              "null"
+            ]
+          },
           "attachments": {
             "map": {
               "type": "CompiledActionAttachment"
@@ -5988,6 +6061,28 @@
             "members": {
               "kind": {
                 "words": [
+                  "from-system"
+                ]
+              },
+              "source": {
+                "type": "SystemValueSource"
+              }
+            }
+          },
+          {
+            "members": {
+              "input": "text",
+              "kind": {
+                "words": [
+                  "from-input-or-clear"
+                ]
+              }
+            }
+          },
+          {
+            "members": {
+              "kind": {
+                "words": [
                   "literal"
                 ]
               },
@@ -7231,6 +7326,7 @@
           "live"
         ]
       },
+      "Digest": "text",
       "DisclosureMethod": {
         "one-of": [
           {
@@ -8559,6 +8655,17 @@
           "version": "text"
         }
       },
+      "PolicySelectionSource": {
+        "members": {
+          "digest": {
+            "type": "Digest"
+          },
+          "id": {
+            "type": "ExternalId"
+          },
+          "version": "text"
+        }
+      },
       "Predicate": {
         "one-of": [
           {
@@ -9028,6 +9135,15 @@
             "list": "text"
           }
         }
+      },
+      "SystemValueSource": {
+        "words": [
+          "human-issuer",
+          "human-principal-claim",
+          "human-subject",
+          "previous-revision",
+          "request-time"
+        ]
       },
       "TaskGrantSource": {
         "members": {

@@ -362,7 +362,14 @@ If the authority cannot confirm the approval, the Action leaves all target Recor
 Protect the original review request and prepared Action bytes like the fields they contain.
 Use the original key and conditions to recover a lost response.
 
+When the decision depends on other offices, list their policy IDs in `commitGuards.approval.requiredAnswers`.
+Only pin a review policy that verifies those answers, their source and their binding to this submission.
+BReg requires the exact displayed fields and one distinct answer reference for each named policy.
+The approved submission digest covers both the display and the references.
+Without this setting the submitted snapshot must match the reviewed fields directly.
+
 {/* Evidence: crates/registry-breg/src/immediate_actions/approval.rs validate_writers;
+    crates/registry-breg/src/mutation/action/approval/answers.rs an_answer_guard_requires_the_full_envelope_and_exact_display;
     crates/registry-breg/src/mutation/action/approval.rs expected_approval, acquire_action_approval;
     crates/registry-breg/tests/support/submitted_revisions.rs committed_submissions_capture_verified_identity_and_predecessor_once, an_unbound_review_cannot_authorize_an_immediate_action. */}
 

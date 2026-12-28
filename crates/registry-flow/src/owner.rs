@@ -56,6 +56,12 @@ pub enum Observation {
         evidence: Value,
         completed_at: Option<DateTime<Utc>>,
     },
+    /// The notification owner verified delivery on this exact operation and
+    /// the document owner established that the corresponding grant is inactive.
+    /// Neither pending delivery nor a failed permission check proves this.
+    DeliveredAccessInactive {
+        evidence: Value,
+    },
     /// The owner, on its own clock, committed expiry.
     Expired {
         evidence: Value,
@@ -71,6 +77,15 @@ pub enum Observation {
     Unknown,
     Denied,
     Invalid,
+}
+
+pub(crate) const INACTIVE_DELIVERY: &str = "delivered-access-inactive";
+
+pub(crate) fn inactive_receipt(evidence: Value) -> Option<Value> {
+    if evidence.as_object()?.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({"condition":INACTIVE_DELIVERY,"receipt":evidence}))
 }
 
 #[async_trait]

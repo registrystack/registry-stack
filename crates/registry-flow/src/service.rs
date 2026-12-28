@@ -374,7 +374,7 @@ impl Flow {
                 if repeat.get::<_, String>(0) != hash {
                     return Err(Error::Conflict);
                 }
-                return Ok(serde_json::from_value(repeat.get(1))?);
+                return Ok(disclose(serde_json::from_value(repeat.get(1))?, caller));
             }
             let before = status(&row);
             let mut generation: i64 = row.get("generation");
@@ -408,6 +408,9 @@ impl Flow {
                 let mut start = false;
                 match command.action {
                     Action::Reconcile => {
+                        if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
+                            return Err(Error::Conflict);
+                        }
                         if row.get::<_, bool>("interrupted") {
                             // Fencing and a new durable start are one commit. A
                             // prior reservation always enters recovery via lookup.
@@ -491,7 +494,7 @@ impl Flow {
             )
             .await?;
             tx.commit().await?;
-            return Ok(result);
+            return Ok(disclose(result, caller));
         }
     }
 }
@@ -516,6 +519,27 @@ fn visible_status(row: &Row, caller: &Principal) -> Status {
     let mut result = status(row);
     if caller.require(Permission::ReadResult).is_ok() {
         result.output = row.get("output")
+    }
+    disclose(result, caller)
+}
+
+// Re-evaluate inspection rights even when replaying a command from the
+// same principal. The stored receipt never grants additional access.
+fn disclose(mut result: Status, caller: &Principal) -> Status {
+    if result.reason.as_deref() == Some(INACTIVE_DELIVERY) {
+        if caller.require(Permission::ReadAll).is_ok() {
+            result.next_action = Some("operator-review-access".into());
+        } else {
+            result.reason = Some(
+                if result.state == "cancelled" {
+                    "delivery-accounted"
+                } else {
+                    "authority-denied"
+                }
+                .into(),
+            );
+            result.next_action = None;
+        }
     }
     result
 }

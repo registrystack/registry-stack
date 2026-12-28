@@ -63,6 +63,16 @@ fn valid_origin(o: &Origin, depth: usize) -> bool {
         || !field_name(&o.field)
         || o.code.is_some() && o.provider.is_none()
         || !valid_settings(&o.settings)
+        || o.alternative_settings.as_ref().is_some_and(|choices| {
+            o.provider.is_none()
+                || choices.is_empty()
+                || choices.len() >= 128
+                || choices.iter().any(|choice| {
+                    !valid_settings(choice)
+                        || choice == &o.settings
+                        || !choice.keys().eq(o.settings.keys())
+                })
+        })
         || o.inputs.len() > 128
         || !o
             .inputs
@@ -193,6 +203,10 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                                 }))
                     })
                 || op.enforces_expiry && !op.activity.human()
+                || op.deadline_required && !op.enforces_expiry
+                || op.permitted_deadline_seconds.as_ref().is_some_and(|times| {
+                    !op.enforces_expiry || times.is_empty() || times.len() > 128
+                })
                 || op.initiator.is_some() && !op.activity.human()
                 || op.activity == Activity::AskAnOffice && !valid_answer(op)
                 || op.inputs.values().any(|f| !f.on.is_empty())
@@ -442,7 +456,12 @@ impl Plan {
                         || &f.codes[0] != code
                 })
             })
-            || required.settings != producer.settings && !required.start
+            || !required.start
+                && required.settings != producer.settings
+                && !required
+                    .alternative_settings
+                    .as_ref()
+                    .is_some_and(|choices| choices.contains(&producer.settings))
             || bindings
                 .insert(required.group.to_string(), id.to_owned())
                 .is_some_and(|other| other != id)
@@ -488,6 +507,25 @@ impl Plan {
                     "Use an untimed task or install a provider that confirms terminal expiry.",
                 ));
             }
+            if op
+                .permitted_deadline_seconds
+                .as_ref()
+                .is_some_and(|times| !times.iter().any(|t| u64::from(t.get()) == timer.seconds))
+            {
+                return Err(problem(
+                    "timer.selection",
+                    &timer.id,
+                    "The selected deadline is outside the permitted durations.",
+                    "Choose a duration listed by this operation.",
+                ));
+            }
+        } else if op.deadline_required {
+            return Err(problem(
+                "timer.required",
+                id,
+                "This operation requires an owner-enforced deadline.",
+                "Attach an interrupting timer and route the confirmed expiry to its own exit.",
+            ));
         }
         let mut groups = Index::new();
         for (k, f) in &op.inputs {

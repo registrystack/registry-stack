@@ -841,6 +841,14 @@
         "fromInput": {
           "type": "string"
         },
+        "fromSystem": {
+          "$ref": "#/$defs/SystemValueSource",
+          "description": "A trusted value for a conditional immediate patch. Omit when copying an input or writing a literal."
+        },
+        "onMissing": {
+          "$ref": "#/$defs/MissingInputSource",
+          "description": "Clear an optional patch field when its named input is absent. Omitting this keeps its prior value."
+        },
         "value": true
       },
       "type": "object"
@@ -941,6 +949,100 @@
       },
       "required": [
         "inputs"
+      ],
+      "type": "object"
+    },
+    "ApprovalGuardSource": {
+      "additionalProperties": false,
+      "description": "A decision over one conditional patch. References are local field and\ninput ids. The review snapshot uses their public API names.",
+      "properties": {
+        "authority": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "contextFields": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "contextInputs": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "firstSubmittedAt": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "initiator": {
+          "$ref": "#/$defs/ApprovalInitiatorSource"
+        },
+        "policy": {
+          "$ref": "#/$defs/PolicySelectionSource"
+        },
+        "request": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "requiredAnswers": {
+          "description": "Require the authority to bind the displayed fields to one verified answer per named policy.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "result": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "subjectFields": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "submission": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "target": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "authority",
+        "policy",
+        "target",
+        "request",
+        "result",
+        "submission",
+        "initiator",
+        "firstSubmittedAt",
+        "subjectFields",
+        "contextFields",
+        "contextInputs"
+      ],
+      "type": "object"
+    },
+    "ApprovalInitiatorSource": {
+      "additionalProperties": false,
+      "properties": {
+        "issuer": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "principalClaim": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "subject": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "issuer",
+        "principalClaim",
+        "subject"
       ],
       "type": "object"
     },
@@ -1233,6 +1335,10 @@
     "CommitGuardsSource": {
       "additionalProperties": false,
       "properties": {
+        "approval": {
+          "$ref": "#/$defs/ApprovalGuardSource",
+          "description": "Require a matching approval from the named review authority. Omit for an Action with no external decision."
+        },
         "evidence": {
           "default": [],
           "items": {
@@ -3831,6 +3937,12 @@
       },
       "type": "object"
     },
+    "MissingInputSource": {
+      "enum": [
+        "clear"
+      ],
+      "type": "string"
+    },
     "MutationMode": {
       "enum": [
         "mutable",
@@ -6279,6 +6391,16 @@
         "identity"
       ],
       "type": "object"
+    },
+    "SystemValueSource": {
+      "enum": [
+        "human-issuer",
+        "human-principal-claim",
+        "human-subject",
+        "request-time",
+        "previous-revision"
+      ],
+      "type": "string"
     },
     "TaskGrantSource": {
       "additionalProperties": false,
