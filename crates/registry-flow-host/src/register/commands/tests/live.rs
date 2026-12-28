@@ -345,6 +345,55 @@ fn command(mut owner: Commands, verb: Verb) -> Commands {
     owner
 }
 
+/// The second read is a control for the test. Only the result of dispatch
+/// or by-key recovery can supply a Flow receipt.
+async fn transition(owner: &Commands, mut req: Invocation) -> BRegProposal {
+    let verb = owner.config.operation.as_str();
+    owner.preflight().await.unwrap();
+    req.protected["prepared"] = owner.prepare(&req).await.unwrap().unwrap();
+    assert!(
+        matches!(
+            owner.observe(&req, Mode::Lookup, None).await,
+            Observation::NoReceipt
+        ),
+        "{verb} before dispatch"
+    );
+    let Observation::Confirmed {
+        output, evidence, ..
+    } = owner.observe(&req, Mode::Dispatch, None).await
+    else {
+        panic!("missing {verb} receipt")
+    };
+    assert!(
+        output["status"] == "committed"
+            && output.get("text").is_none()
+            && evidence.get("text").is_none()
+    );
+    for mode in [Mode::Lookup, Mode::Close] {
+        let Observation::Confirmed {
+            output: replay,
+            evidence: proof,
+            ..
+        } = owner.observe(&req, mode, None).await
+        else {
+            panic!("missing {verb} recovery")
+        };
+        assert!(output == replay && evidence == proof);
+    }
+    let authority = owner.authority().await.unwrap();
+    let result = authority
+        .client
+        .get_proposal(&authority.get, output["proposalId"].as_str().unwrap())
+        .await
+        .unwrap()
+        .value;
+    assert!(
+        output["revision"] == result.revision()
+            && output["submissionVersion"] == result.submission_version()
+    );
+    result
+}
+
 /// Check prevention, the original Start receipt, and native draft links.
 async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposal) {
     let owner = |verb| command(observer(meta, seed, fixture, "clerk", selection()), verb);
@@ -385,13 +434,7 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
     req.call["values"]["applicantName"] = json!("Synthetic correction");
     let held = edit.check(&req).unwrap();
     let get = edit.grant(meta).unwrap();
-    let reviewed = edit
-        .review(&req, &edit.client, meta, &get, held.as_ref())
-        .await
-        .unwrap();
-    let second = reviewed.send(&edit.client).await.unwrap();
-    edit.committed(&req, held.as_ref(), Some(first.state()), &second)
-        .unwrap();
+    let second = transition(&edit, req.clone()).await;
     assert!(edit
         .review(&req, &edit.client, meta, &get, held.as_ref())
         .await
@@ -407,18 +450,7 @@ async fn native_draft(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegProposa
         .is_err());
     let cancel = owner(Verb::Cancel);
     let req = invocation(&cancel, &second);
-    let held = cancel.check(&req).unwrap();
-    let get = cancel.grant(meta).unwrap();
-    let cancelled = cancel
-        .review(&req, &cancel.client, meta, &get, held.as_ref())
-        .await
-        .unwrap()
-        .send(&cancel.client)
-        .await
-        .unwrap();
-    cancel
-        .committed(&req, held.as_ref(), Some(second.state()), &cancelled)
-        .unwrap();
+    let cancelled = transition(&cancel, req).await;
     assert_eq!(cancelled.state(), BRegProposalState::Cancelled);
     // Even after the later edit and cancellation, only the original draft
     // receipt can settle the Start.
@@ -441,49 +473,16 @@ async fn native_submit(fixture: &Fixture, meta: &BRegMetadata, seed: &BRegPropos
         .unwrap()
         .value;
     let req = invocation(&submit, &draft);
-    let held = submit.check(&req).unwrap();
-    let checked = submit
-        .review(&req, &submit.client, meta, &get, held.as_ref())
-        .await
-        .unwrap();
-    let submitted = checked.send(&submit.client).await.unwrap();
-    submit
-        .committed(&req, held.as_ref(), Some(draft.state()), &submitted)
-        .unwrap();
+    let submitted = transition(&submit, req).await;
     assert!(submitted.effect_digest().is_some());
     let message = owner(Verb::Message);
     let mut req = invocation(&message, &submitted);
     req.call["values"]["text"] = json!("Synthetic extra message");
-    let held = message.check(&req).unwrap();
-    let get = message.grant(meta).unwrap();
-    let checked = message
-        .review(&req, &message.client, meta, &get, held.as_ref())
-        .await
-        .unwrap();
-    let next = checked.send(&message.client).await.unwrap();
-    let Observation::Confirmed {
-        output, evidence, ..
-    } = message
-        .committed(&req, held.as_ref(), Some(submitted.state()), &next)
-        .unwrap()
-    else {
-        panic!("missing message receipt")
-    };
-    assert!(output.get("text").is_none() && evidence.get("text").is_none());
+    let next = transition(&message, req).await;
     let cancel = owner(Verb::Cancel);
     let req = invocation(&cancel, &next);
-    let held = cancel.check(&req).unwrap();
-    let get = cancel.grant(meta).unwrap();
-    let closed = cancel
-        .review(&req, &cancel.client, meta, &get, held.as_ref())
-        .await
-        .unwrap()
-        .send(&cancel.client)
-        .await
-        .unwrap();
-    cancel
-        .committed(&req, held.as_ref(), Some(next.state()), &closed)
-        .unwrap();
+    let closed = transition(&cancel, req).await;
+    assert_eq!(closed.state(), BRegProposalState::Cancelled);
     let wait = observer(meta, seed, fixture, "clerk", selection());
     let req = invocation(&wait, &submitted);
     let Observation::Confirmed { output, .. } = wait.observe(&req, Mode::Lookup, None).await else {
