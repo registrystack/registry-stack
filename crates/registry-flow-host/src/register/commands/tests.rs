@@ -391,38 +391,33 @@ fn the_owner_must_confirm_the_disposition_for_this_version() {
         ..selection()
     };
     let selected = |name| Resolution::Done(name, None);
-    let resolve = |candidate, proof: &Value| wait::reconcile(choice, candidate, proof);
+    use registry_breg_client::BRegProposalDisposition::*;
+    let resolve = |candidate, status, ask| wait::reconcile(choice, candidate, status, ask);
     let ask = || Resolution::Done("ask-open", Some(ASK.into()));
-    assert!(resolve(ask(), &json!({"disposition":"ask-open","askId":ID})).is_err());
+    assert!(resolve(ask(), OpenAsk, Some(ID)).is_err());
+    assert_eq!(resolve(ask(), OpenAsk, Some(ASK)).unwrap(), ask());
+    assert_eq!(resolve(ask(), Pending, None).unwrap(), Resolution::Pending);
+    assert!(resolve(selected("applied"), Pending, None).is_err());
+    assert!(resolve(selected("ready-to-apply"), Applied, None).is_err());
     assert_eq!(
-        resolve(ask(), &json!({"disposition":"ask-open","askId":ASK})).unwrap(),
-        ask()
-    );
-    assert!(resolve(selected("applied"), &json!({"disposition":"pending"})).is_err());
-    assert!(resolve(
-        selected("ready-to-apply"),
-        &json!({"disposition":"approved"})
-    )
-    .is_err());
-    assert_eq!(
-        resolve(
-            selected("changes-requested"),
-            &json!({"disposition":"changes-requested"})
-        )
-        .unwrap(),
+        resolve(selected("changes-requested"), ChangesRequested, None).unwrap(),
         selected("changes-requested")
     );
     assert_eq!(
-        resolve(Resolution::Pending, &json!({"disposition":"blocked"})).unwrap(),
+        resolve(Resolution::Pending, Blocked, None).unwrap(),
         Resolution::Blocked
     );
     assert_eq!(
-        resolve(
-            Resolution::Pending,
-            &json!({"disposition":"handoff-refused"})
-        )
-        .unwrap(),
+        resolve(Resolution::HandoffRefused, Blocked, None).unwrap(),
         Resolution::HandoffRefused
+    );
+    assert_eq!(
+        resolve(selected("ready-to-apply"), NeedsResubmission, None).unwrap(),
+        selected("needs-resubmission")
+    );
+    assert_eq!(
+        resolve(selected("ready-to-apply"), Pending, None).unwrap(),
+        Resolution::Pending
     );
     assert_eq!(
         wait::reconcile(
@@ -431,9 +426,46 @@ fn the_owner_must_confirm_the_disposition_for_this_version() {
                 ..choice
             },
             Resolution::Pending,
-            &json!({"disposition":"ready-to-apply"})
+            ReadyToApply,
+            None
         )
         .unwrap(),
         Resolution::Pending
     );
+    assert!(wait::reconcile(
+        Wait {
+            application_mode: ApplicationMode::Automatic,
+            ..choice
+        },
+        Resolution::Pending,
+        ReadyToApply,
+        None
+    )
+    .is_err());
+}
+
+#[test]
+fn the_locked_owner_revision_and_exact_submission_gate_manual_apply() {
+    use registry_breg_client::BRegProposalObservation;
+    let item = parsed(current());
+    let mut observation = json!({"id":ID,"actionId":"amend","actionRevision": item.action_revision(),
+        "effectDigest":effect(),"submissionVersion":1,"revision":3,"disposition":"ready-to-apply"});
+    let check = |value: Value| {
+        let proof: BRegProposalObservation = serde_json::from_value(value).unwrap();
+        wait::check_observation(&handle(), &item, &proof)
+    };
+    assert!(check(observation.clone()).is_ok());
+    for (field, wrong) in [
+        ("id", json!(ASK)),
+        ("actionId", json!("other")),
+        ("actionRevision", json!(effect())),
+        ("effectDigest", json!(item.action_revision())),
+        ("submissionVersion", json!(2)),
+        ("revision", json!(4)),
+    ] {
+        let prior = observation[field].take();
+        observation[field] = wrong;
+        assert!(check(observation.clone()).is_err(), "{field}");
+        observation[field] = prior;
+    }
 }
