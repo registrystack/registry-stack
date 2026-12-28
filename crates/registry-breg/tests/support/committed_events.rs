@@ -19,7 +19,7 @@ impl ClientFixture {
         Self::start_with_services(
             registry,
             claims,
-            8,
+            super::postgres_harness::TestDatabase::create(8).await,
             registry_breg::attachment_storage::AttachmentStorage::Database,
             Some(destinations),
             configure,
