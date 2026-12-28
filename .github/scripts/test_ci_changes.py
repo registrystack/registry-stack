@@ -4210,7 +4210,7 @@ class CiChangesTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
-                self.assertTrue(outputs["platform"])
+                self.assertTrue(outputs["platform_assurance"])
                 self.assertTrue(outputs["platform_hygiene"])
 
     def test_yaml_reader_boundary_inputs_select_platform_hygiene(self) -> None:
@@ -4280,7 +4280,6 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertIn("registry-platform-yaml", platform_shard["packages"])
         self.assertIn("registry-platform-config", outputs["rust_packages"])
-        self.assertTrue(outputs["platform"])
         self.assertTrue(outputs["platform_assurance"])
         self.assertTrue(outputs["config_conformance"])
         for path in (
@@ -4290,7 +4289,6 @@ class CiChangesTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
-                self.assertTrue(outputs["platform"])
                 self.assertTrue(outputs["platform_assurance"])
 
     def test_dispatch_changes_select_the_job_running_its_postgres_suite(self) -> None:
@@ -5192,7 +5190,6 @@ class CiChangesTest(unittest.TestCase):
                     if path == "products/manifest/CHANGELOG.md":
                         self.assertTrue(out["docs"])
                     # The platform jobs build crates; none reads the changelog.
-                    self.assertFalse(out["platform"])
                     self.assertFalse(out["platform_assurance"])
                     mixed = classify(self.workspace, (source, path), pull_request=pr)
                     self.assertEqual(mixed["rust_packages"], classify(self.workspace, (source,))["rust_packages"])
@@ -6237,7 +6234,7 @@ on:
                     self.assertTrue(out["reference_host_smoke"])
                     self.assertTrue(out["chart_cluster"])
                     # The platform jobs build crates, and none reads a preview.
-                    self.assertFalse(out["platform"])
+                    self.assertFalse(out["platform_assurance"])
                     self.assertFalse(out["rust_packages"])
                     self.assertFalse(rust_shards(out))
 
@@ -6873,7 +6870,7 @@ on:
         gate_outputs = {
             "docs",
             "evidence_assurance",
-            "platform",
+            "platform_assurance",
             "release_source_proof",
             "release_tool",
         }
@@ -6961,7 +6958,7 @@ on:
                 self.assertTrue(outputs["release_tool"])
                 self.assertTrue(outputs["release_source_proof"])
                 self.assertTrue(outputs["docs"])
-                self.assertTrue(outputs["platform"])
+                self.assertTrue(outputs["platform_assurance"])
                 self.assertTrue(outputs["rust"])
 
     def test_non_workflow_file_under_workflow_directory_stays_unselected(
@@ -7860,7 +7857,7 @@ class LockfileSelectionTest(unittest.TestCase):
         expected = sorted(self.workspace.affected_packages({"registry-render"}) | {"registry-rstack"})
         self.assertEqual(outputs["rust_packages"], expected)
         self.assertLess(len(expected), len(self.workspace.package_names))
-        self.assertFalse(outputs["platform"])
+        self.assertFalse(outputs["platform_assurance"])
         self.assertFalse(outputs["platform_hygiene"])
         self.assertFalse(outputs["docs_archives"])
         self.assertFalse(outputs["breg_contracts"])
@@ -7899,7 +7896,7 @@ class LockfileSelectionTest(unittest.TestCase):
         )
         outputs = classify(self.workspace, ("Cargo.lock",), lock_change=change)
         self.assertTrue(outputs["adapter_contracts"])
-        self.assertTrue(outputs["platform"])
+        self.assertTrue(outputs["platform_assurance"])
         self.assertTrue(outputs["breg_contracts"])
         review = classify(
             self.workspace, ("Cargo.lock",), pull_request=True, lock_change=change
@@ -8051,7 +8048,7 @@ class ManifestSelectionTest(unittest.TestCase):
             expected | RUST_POLICY_CARRIER_PACKAGES | {"registry-rstack"},
             set(outputs["rust_packages"]),
         )
-        self.assertFalse(outputs["platform"])
+        self.assertFalse(outputs["platform_assurance"])
         self.assertFalse(outputs["breg_contracts"])
         # These read the manifest itself.
         for gate in (
@@ -8344,7 +8341,7 @@ class ProductFileReadersTest(unittest.TestCase):
                 self.assertIsNone(product_file_readers(path))
                 outputs = self.selected(path)
                 self.assertGreater(len(outputs["rust_packages"]), 100)
-                self.assertTrue(outputs["platform"])
+                self.assertTrue(outputs["platform_assurance"])
         for path in ("products/identity/new.yaml", "products/new/file.yaml"):
             with self.subTest(path=path):
                 self.assertEqual(
@@ -8376,9 +8373,9 @@ class ProductFileReadersTest(unittest.TestCase):
             ("products/platform/examples/mcp-runtime/runtime.example.yaml",
              {"registry-mcp", "registry-rstack"}, {"config_conformance"}),
             ("products/platform/fuzz/Cargo.lock", RUST_POLICY_CARRIER_PACKAGES,
-             {"rust", "platform", "platform_assurance", "release_tool"}),
+             {"rust", "platform_assurance", "release_tool"}),
             ("products/platform/fuzz/fuzz_targets/yaml_reader.rs", set(),
-             {"platform", "platform_assurance", "platform_hygiene"}),
+             {"platform_assurance", "platform_hygiene"}),
             ("products/render/generated/registry-render.openapi.json",
              {"registry-render"}, {"docs", "typescript_clients", "render_tutorial"}),
             ("products/identity/thunderid/branding/branding.json",
@@ -8768,10 +8765,8 @@ class EventScopedSelectionTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 reviewed = classify(self.workspace, (path,), pull_request=True)
-                self.assertTrue(reviewed["platform"])
                 self.assertFalse(reviewed["platform_assurance"])
                 queued = classify(self.workspace, (path,))
-                self.assertTrue(queued["platform"])
                 self.assertTrue(queued["platform_assurance"])
         swept = classify(self.workspace, (), pull_request=True, full_sweep=True)
         self.assertTrue(swept["platform_assurance"])

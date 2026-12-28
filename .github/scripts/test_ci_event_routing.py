@@ -257,7 +257,6 @@ class EventRoutingTest(RoutingRepository):
                 self.assertEqual(selection.pull_request, event_name == "pull_request")
                 outputs = selection_outputs(self.workspace, selection)
                 self.assertEqual(selection.main_push, event_name == "push")
-                self.assertTrue(outputs["platform"])
                 # Fuzz waits for the merge queue; coverage runs on main only.
                 self.assertEqual(
                     outputs["platform_assurance"], event_name != "pull_request"
@@ -1058,6 +1057,7 @@ class ReusedRunTest(RoutingRepository):
             ("Changed paths", "success"),
             ("Rust policy", "success"),
             ("Rust format and clippy", "success"),
+            ("Clippy with all features", "success"),
             ("Rust tests (breg)", "success"),
             ("Rust tests (evidence)", "success"),
             ("Docs checks", "success"),

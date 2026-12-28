@@ -164,10 +164,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "cargo update --workspace --locked \\\n"
         '              --manifest-path "$(dirname "${lock}")/Cargo.toml"',
     ),
-    (
-        "Platform path filter",
-        "platform: ${{ steps.filter.outputs.platform }}",
-    ),
+    ("Clippy with all features", 'CI_RUST_ALL_FEATURES: "true"'),
     (
         "Platform assurance path filter",
         "platform_assurance: ${{ steps.filter.outputs.platform_assurance }}",
@@ -917,10 +914,10 @@ REQUIRED_SECURITY_WORKFLOW_SELECTIONS: dict[str, frozenset[str]] = {
         {"release_source_proof", "release_tool"}
     ),
     ".github/workflows/nightly-security.yml": frozenset(
-        {"evidence_assurance", "platform", "release_tool"}
+        {"evidence_assurance", "platform_assurance", "release_tool"}
     ),
     ".github/workflows/nightly-rust-coverage.yml": frozenset(
-        {"platform", "release_tool"}
+        {"platform_assurance", "release_tool"}
     ),
     ".github/workflows/release.yml": frozenset(
         {"docs", "release_source_proof", "release_tool"}
