@@ -404,6 +404,12 @@ jobs:
       - name: Check that every crate applies the workspace lints
         run: python3 .github/scripts/check_crate_lints.py
 
+      - name: Test the check on the numbers that Node.js bindings take
+        run: python3 .github/scripts/test_check_napi_numbers.py
+
+      - name: Check that Node.js bindings take every JavaScript number as f64
+        run: python3 .github/scripts/check_napi_numbers.py
+
       - name: Test the script lint
         run: python3 .github/scripts/test_lint_scripts.py
 

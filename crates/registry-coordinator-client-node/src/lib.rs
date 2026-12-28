@@ -616,6 +616,10 @@ fn reject_null_configuration_members(config: &Value) -> Result<()> {
 
 /// The retry ceiling as a JavaScript number. Only a whole number in the
 /// `u8` range reaches the client, which refuses one above its own bound.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn mutation_retries(value: f64) -> Result<u8> {
     if value.fract() == 0.0 && (0.0..=f64::from(u8::MAX)).contains(&value) {
         Ok(value as u8)
@@ -639,6 +643,10 @@ fn reference_value(value: String) -> Result<OperatorReference> {
 }
 
 /// The client checks the narrower range for each argument.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn request_u32(value: f64) -> Result<u32> {
     if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
         Ok(value as u32)
@@ -700,6 +708,10 @@ fn list_turn(value: &str) -> Result<ProposalTurn> {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn whole_number(value: f64) -> Result<u64> {
     if value.fract() == 0.0 && (0.0..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER as f64).contains(&value) {
         Ok(value as u64)

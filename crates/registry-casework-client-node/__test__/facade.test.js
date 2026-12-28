@@ -797,6 +797,40 @@ test('unknown future problem code stays a problem without recovery metadata', as
   );
 });
 
+test('a revision that is not a whole number in the safe range is refused before HTTP', async () => {
+  const { CaseworkClient, CaseworkClientError } = require('../client');
+  const client = new CaseworkClient({ baseUrl: 'https://casework.example.invalid/' });
+  const [token, profile, id, key] = ['token', 'staff', '00000000-0000-4000-8000-000000000001', 'key'];
+  const calls = {
+    approveReviewTaskGrant: (revision) => client.approveReviewTaskGrant(token, profile, id, revision, key, {}),
+    claimReviewTask: (revision) => client.claimReviewTask(token, profile, id, revision, key),
+    releaseReviewTask: (revision) => client.releaseReviewTask(token, profile, id, revision, key),
+    assignReviewTask: (revision) => client.assignReviewTask(token, profile, id, revision, key, {}),
+    delegateReviewTask: (revision) => client.delegateReviewTask(token, profile, id, revision, key, {}),
+    saveReviewTaskDraft: (revision) => client.saveReviewTaskDraft(token, profile, id, revision, key, {}),
+    deleteReviewTaskDraft: (revision) => client.deleteReviewTaskDraft(token, profile, id, revision, key),
+    askApplicant: (revision) => client.askApplicant(token, profile, id, revision, key, {}),
+    decideReviewTask: (revision) => client.decideReviewTask(token, profile, id, revision, key, {}),
+    bootstrapDirectory: (revision) => client.bootstrapDirectory(token, profile, revision, key, {}),
+    createAbsence: (revision) => client.createAbsence(token, profile, revision, key, {}),
+    updateAbsence: (revision) => client.updateAbsence(token, profile, id, revision, key, {}),
+    deleteAbsence: (revision) => client.deleteAbsence(token, profile, id, revision, key),
+    updateDirectoryTeam: (revision) => client.updateDirectoryTeam(token, profile, 'team', revision, key, {}),
+    holidayRevision: (revision) => client.holidayRevision(token, profile, 'office', revision),
+  };
+  // A 64-bit integer conversion would read 2.5 as revision 2 and NaN as revision 0.
+  for (const [method, call] of Object.entries(calls)) {
+    for (const revision of [-1, 2.5, 2 ** 53, NaN, Infinity]) {
+      await assert.rejects(call(revision), (error) => {
+        assert.ok(error instanceof CaseworkClientError, `${method} ${revision}`);
+        assert.equal(error.kind, 'invalid-request', `${method} ${revision}`);
+        assert.match(error.message, /the revision is outside/, `${method} ${revision}`);
+        return true;
+      });
+    }
+  }
+});
+
 test('native client refuses nested unsafe integers before HTTP and preserves safe numbers', async (context) => {
   const requests = [];
   const server = http.createServer((request, response) => {

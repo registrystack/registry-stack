@@ -111,6 +111,11 @@ test('additions preserve the submitted version and use exact binary exchanges', 
     assert.deepEqual(Object.fromEntries(new URL(requests.at(-1).url, 'http://localhost').searchParams),
       {accessProfile: 'writer', limit: '2', cursor: '7'});
     assert.equal(page.value.items[0].id, messageId);
+    // A 32-bit conversion would read 2.5 as 2, and 2 ** 32 + 2 as 2.
+    for (const limit of [-1, 2.5, 256, 2 ** 32 + 2, NaN]) {
+      await assert.rejects(client.listProposalMessages(delivered, null, limit),
+        error => error.kind === 'invalid-request' && /limit must be a whole number/.test(error.message));
+    }
     await client.markProposalMessagesRead(delivered, messageId);
     assert.deepEqual(JSON.parse(requests.at(-1).body.toString()), {through: messageId});
     assert.equal(requests.at(-1).headers['if-match'], undefined);

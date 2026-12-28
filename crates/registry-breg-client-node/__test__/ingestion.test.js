@@ -190,9 +190,22 @@ test('encodeIngestionChunk refuses broken planning inputs without echoing values
     && error.kind === 'invalid-request'
     && !error.message.includes('not-a-digest')
   ));
-  assert.throws(() => encodeIngestionChunk(1.5, ITEMS, PREFIX_DIGEST), (error) => (
-    error instanceof BaseRegistryClientError && error.kind === 'invalid-request'
-  ));
+});
+
+test('a chunk index that is not a whole number in the safe range is refused', async () => {
+  const client = new BaseRegistryClient({ baseUrl });
+  const before = seen.length;
+  const refused = (error) => (
+    error instanceof BaseRegistryClientError
+    && error.kind === 'invalid-request'
+    && error.message.includes('chunkIndex must be a non-negative safe integer')
+  );
+  // An integer conversion would read 1.5 as chunk 1 and NaN as chunk 0.
+  for (const index of [-1, 1.5, 2 ** 53, NaN, Infinity]) {
+    assert.throws(() => encodeIngestionChunk(index, ITEMS, PREFIX_DIGEST), refused, `${index}`);
+    await assert.rejects(client.ingestionChunkReceipt('people', RUN_ID, index, 'importer.v1'), refused, `${index}`);
+  }
+  assert.equal(seen.length, before);
 });
 
 test('createIngestionRun announces the exact run binding under its profile', async () => {

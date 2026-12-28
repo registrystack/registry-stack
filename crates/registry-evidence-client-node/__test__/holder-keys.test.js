@@ -143,6 +143,19 @@ test('a batch envelope answers holder key i with credential i', () => {
   assert.equal(parsed.credentialForHolderKey(2), null);
 });
 
+test('a holder key position that is not a whole number names no credential', () => {
+  const parsed = new SdJwtVcBatchResponse(envelope(['credential-for-key-0', 'credential-for-key-1']));
+  // A 32-bit conversion would read 1.5 and 2 ** 32 + 1 as 1, and answer another key's credential.
+  for (const index of [-1, 1.5, 2 ** 32, 2 ** 32 + 1, NaN, Infinity]) {
+    assert.throws(() => parsed.credentialForHolderKey(index), (error) => {
+      assert.ok(error instanceof EvidenceClientError, `${index}`);
+      assert.equal(error.kind, 'configuration');
+      assert.match(error.message, /`index` must be a whole number/);
+      return true;
+    });
+  }
+});
+
 test('a body that is not this envelope is refused as a protocol failure', () => {
   for (const body of [
     Buffer.from('not json'),

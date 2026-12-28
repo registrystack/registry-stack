@@ -131,7 +131,10 @@ test('specialized read methods keep routes, cursors, snapshots, exact JSON and o
     const requestCount = requests.length;
     await assert.rejects(client.listCurrentRecords('companies', { bbox: ['1', '2', '3', '4'] }), error => error.kind === 'invalid-request');
     await assert.rejects(client.listGeoJsonRecords('companies', { bbox: ['100', '13', '99', '14'] }), error => error.kind === 'invalid-request');
-    await assert.rejects(client.getRecordRevision('companies', id, Number.MAX_SAFE_INTEGER + 1), error => error.kind === 'invalid-request');
+    for (const revision of [Number.MAX_SAFE_INTEGER + 1, 0, 1.5, -1, NaN]) {
+      await assert.rejects(client.getRecordRevision('companies', id, revision),
+        error => error.kind === 'invalid-request' && /revision must be a positive safe integer/.test(error.message));
+    }
     assert.equal(requests.length, requestCount);
   } finally {
     await new Promise(resolve => server.close(resolve));

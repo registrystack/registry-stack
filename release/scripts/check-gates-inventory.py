@@ -306,6 +306,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ("Every script linted", "run: python3 .github/scripts/lint_scripts.py"),
     ("Every test script has a run", "run: python3 .github/scripts/check_script_runs.py"),
     ("Every crate applies the workspace lints", "run: python3 .github/scripts/check_crate_lints.py"),
+    ("Node.js bindings take checked numbers", "run: python3 .github/scripts/check_napi_numbers.py"),
     ("Written commands exist", "run: python3 .github/scripts/test_check_cli_references.py"),
     (
         "Base Registry Engine gated test selection tests",

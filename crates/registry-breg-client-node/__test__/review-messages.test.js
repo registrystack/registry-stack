@@ -64,6 +64,10 @@ test('a review-context thread write accepts each answer BReg gives a reviewer', 
     assert.equal(page.value.items[0].id, question);
     assert.deepEqual(Object.fromEntries(new URL(requests.at(-1).url, 'http://localhost').searchParams),
       {accessProfile: 'reviewer', limit: '2', cursor: '7'});
+    for (const limit of [-1, 2.5, 256, 2 ** 32 + 2, NaN]) {
+      await assert.rejects(client.listProposalMessagesFromReview(binding, first, null, limit),
+        error => error.kind === 'invalid-request' && /limit must be a whole number/.test(error.message));
+    }
     for (const [kind, member] of [['review', value => value.context.messages], ['proposal', value => value.messages],
       ['thread', value => value]]) {
       answer = kind;

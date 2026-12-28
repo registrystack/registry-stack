@@ -404,7 +404,6 @@ for (const name of [
 
 function encodeIngestionChunk(chunkIndex, items, prefixDigest) {
   try {
-    if (!Number.isSafeInteger(chunkIndex)) throw inputError('invalid-request');
     const sanitized = sanitizeArguments(
       [chunkIndex, items, prefixDigest], new Set([1]), new Set([1]),
     );
@@ -414,12 +413,9 @@ function encodeIngestionChunk(chunkIndex, items, prefixDigest) {
   }
 }
 
-// napi truncates a fractional JavaScript number into the i64 chunk index, so
-// the exact chunk-bound protocol checks integrality before it reaches Rust.
 const ingestionChunkReceipt = native.BaseRegistryClient.prototype.ingestionChunkReceipt;
 native.BaseRegistryClient.prototype.ingestionChunkReceipt = function (...args) {
   try {
-    if (!Number.isSafeInteger(args[2])) throw inputError('invalid-request');
     return ingestionChunkReceipt.apply(this, args).catch((error) => { throw normalize(error); });
   } catch (error) {
     throw normalize(error, 'invalid-request');

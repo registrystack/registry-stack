@@ -71,6 +71,12 @@ or unify distinct authority contracts. Shared HTTP/token primitives live in
   original. Discard the scoped copy after the request. Never cache it on a
   session, persist the trace with a command or substitute a response trace ID.
   Node.js and Python bindings expose no equivalent option.
+- A Node.js binding takes every JavaScript number as `f64`, and refuses one
+  that is not a whole number in range before it converts it. N-API converts to
+  an integer type without an error: `u32` reads `2 ** 32 + 1` as 1, and `i64`
+  reads `1.5` as 1. `.github/scripts/check_napi_numbers.py` checks this.
+  PyO3 raises an error for such a value, so a Python binding takes the integer
+  type.
 - Evidence verification delegates to `registry-evidence-verifier`. Preserve
   request binding and the distinction between verified, raw, unsigned, and
   holder-bound results across language conversions. Portable verifier means

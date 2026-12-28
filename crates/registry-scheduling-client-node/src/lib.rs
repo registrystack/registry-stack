@@ -663,6 +663,10 @@ fn reject_null_configuration_members(config: &Value) -> Result<()> {
 /// A millisecond or byte count as a JavaScript number. Only a whole number in
 /// the safe integer range reaches the client, which applies its own bounds; a
 /// 32-bit conversion would wrap a negative, fractional, or larger number.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn whole_number(value: f64) -> Result<u64> {
     if value.fract() == 0.0 && (0.0..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER as f64).contains(&value) {
         Ok(value as u64)
@@ -676,6 +680,10 @@ fn whole_number(value: f64) -> Result<u64> {
 
 /// The retry ceiling as a JavaScript number. Only a whole number in the
 /// `u8` range reaches the client, which refuses one above its own bound.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn mutation_retries(value: f64) -> Result<u8> {
     if value.fract() == 0.0 && (0.0..=f64::from(u8::MAX)).contains(&value) {
         Ok(value as u8)

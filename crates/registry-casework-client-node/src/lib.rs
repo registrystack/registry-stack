@@ -652,13 +652,13 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         approval: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let task_id = uuid(&task_id)?;
         let approval: registry_casework_client::TaskApprovalRequest = input(approval)?;
         let token = bearer(token)?;
@@ -715,12 +715,12 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -750,10 +750,10 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         outcome(
             self.inner
@@ -774,13 +774,13 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         request: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -813,13 +813,13 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         request: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -882,13 +882,13 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         draft: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -922,12 +922,12 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -1148,13 +1148,13 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         ask: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -1187,13 +1187,13 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         task_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         decision: Value,
         source_profile: Option<String>,
         source_credential: Option<HumanSourceCredential>,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let source_token = source_credential
             .as_ref()
@@ -1402,11 +1402,11 @@ impl CaseworkClient {
         &self,
         token: String,
         profile: Option<String>,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         bootstrap: Value,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let bootstrap: BootstrapDirectoryRequest = input(bootstrap)?;
         outcome(
@@ -1448,11 +1448,11 @@ impl CaseworkClient {
         &self,
         token: String,
         profile: Option<String>,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         request: Value,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let request: AbsenceInput = input(request)?;
         outcome(
@@ -1473,11 +1473,11 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         absence_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         request: Value,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let request: AbsenceInput = input(request)?;
         outcome(
@@ -1499,10 +1499,10 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         absence_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         outcome(
             self.inner
@@ -1589,11 +1589,11 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         team_id: String,
-        expected_revision: i64,
+        expected_revision: f64,
         idempotency_key: String,
         request: Value,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(expected_revision)?;
+        let expected_revision = safe_revision(expected_revision)?;
         let token = bearer(token)?;
         let request: DirectoryTeamUpdateRequest = input(request)?;
         outcome(
@@ -1615,9 +1615,9 @@ impl CaseworkClient {
         token: String,
         profile: Option<String>,
         holiday_set: String,
-        revision: i64,
+        revision: f64,
     ) -> Result<CaseworkOutcome> {
-        safe_revision(revision)?;
+        let revision = safe_revision(revision)?;
         let token = bearer(token)?;
         outcome(
             self.inner
@@ -1743,9 +1743,15 @@ fn uuid(value: &str) -> Result<Uuid> {
     Uuid::parse_str(value).map_err(|_| binding_error("invalid-request", "the UUID is invalid"))
 }
 
-fn safe_revision(value: i64) -> Result<()> {
-    if (0..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER).contains(&value) {
-        Ok(())
+/// A revision as a JavaScript number. An integer argument would arrive truncated
+/// or wrapped, so 1.5 would name revision 1; only an exact revision may match.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
+fn safe_revision(value: f64) -> Result<i64> {
+    if value.fract() == 0.0 && (0.0..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER as f64).contains(&value) {
+        Ok(value as i64)
     } else {
         Err(binding_error(
             "invalid-request",
@@ -1943,6 +1949,10 @@ fn binding_error(kind: &'static str, message: &'static str) -> NapiError {
 
 /// Validate a JavaScript number before narrowing it to the native millisecond
 /// and byte-count representation.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn positive_u32(value: f64) -> Result<u32> {
     if value.is_finite() && value.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&value) {
         Ok(value as u32)
@@ -1956,6 +1966,10 @@ fn positive_u32(value: f64) -> Result<u32> {
 
 /// The retry ceiling as a JavaScript number. Only a whole number in the
 /// `u8` range reaches the client, which refuses one above its own bound.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "only a whole number in range is converted"
+)]
 fn mutation_retries(value: f64) -> Result<u8> {
     if value.fract() == 0.0 && (0.0..=f64::from(u8::MAX)).contains(&value) {
         Ok(value as u8)
