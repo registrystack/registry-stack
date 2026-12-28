@@ -6,6 +6,8 @@ use std::{fs, path::PathBuf, process::Command};
 
 #[path = "support/repeat_withdrawals.rs"]
 mod repeat_withdrawals;
+#[path = "support/review_snapshot.rs"]
+mod review_snapshot;
 use repeat_withdrawals::TAKE_BACK;
 
 fn project() -> PathBuf {
@@ -1096,6 +1098,11 @@ fn a_correction_without_result_of_keeps_its_digest_and_snapshot() {
         definition.digest,
         "sha256:4427687dc1f580d00ab16a21498622465525c59c4212f64277023b26d061236d"
     );
+    assert_eq!(
+        registry_platform_config::sha256_uri(snapshot.as_bytes()),
+        "sha256:a76fe504689c9c7d8376deca3844d4e840b42ac4326ca4c0d91e536823821109"
+    );
+    let snapshot = review_snapshot::with_previous_description(&definition, &snapshot, 4);
     // The snapshot also names the offices. Without them its bytes keep this digest.
     let frozen: Value = serde_json::from_str(&snapshot).unwrap();
     let offices = format!(
