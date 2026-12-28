@@ -29081,13 +29081,15 @@
               ],
               "possible_values": [
                 "blank",
+                "classification",
                 "documents",
                 "notify",
                 "office",
                 "permit-timed",
                 "permit",
                 "quote",
-                "shared"
+                "shared",
+                "waiting-room"
               ],
               "environment": null
             },
@@ -29229,6 +29231,15 @@
           ],
           "options": [
             {
+              "display": "--target <FILE>",
+              "description": "Compare the local project with a service-scoped operator snapshot",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Select readable output or a structured report",
               "always_required": false,
@@ -29267,7 +29278,7 @@
         {
           "name": "inspect",
           "invocation": "flow inspect",
-          "about": "Inspect checked operations, eligible inputs, recipients and consumers",
+          "about": "Inspect checked operations, eligible inputs, recipients, consumers and schedules",
           "long_about": null,
           "usage": "flow inspect [OPTIONS] [PROJECT]",
           "arguments": [
@@ -29284,6 +29295,33 @@
             }
           ],
           "options": [
+            {
+              "display": "--at <PROCESS ID>",
+              "description": "Inspect the incoming state at a node or the state on a named edge",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--from <INSTANT>",
+              "description": "Preview each schedule's next 10 slots and 366 days of clock changes from this RFC3339 instant (inclusive)",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--scaffold <ALIAS.NAME>",
+              "description": "Show reviewed native edits without changing any source files",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
             {
               "display": "--format <FORMAT>",
               "description": "Select readable output or a structured report",
@@ -29341,6 +29379,282 @@
           ],
           "options": [
             {
+              "display": "--trace",
+              "description": "Explain each step and wait in the v1alpha2 examples",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Select readable output or a structured report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "text"
+              ],
+              "possible_values": [
+                "text",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--deny-warnings",
+              "description": "Treat unaccepted warnings as errors",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "procedure",
+          "invocation": "flow procedure",
+          "about": "Share a reviewed procedure offline or pin a local copy for review",
+          "long_about": null,
+          "usage": "flow procedure [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Select readable output or a structured report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "text"
+              ],
+              "possible_values": [
+                "text",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--deny-warnings",
+              "description": "Treat unaccepted warnings as errors",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "export",
+              "invocation": "flow procedure export",
+              "about": "Write one checked source package for local review",
+              "long_about": null,
+              "usage": "flow procedure export [OPTIONS] --output <FILE.flowpkg> [PROJECT]",
+              "arguments": [
+                {
+                  "display": "[PROJECT]",
+                  "description": "Project directory or flow.yaml file containing the procedure",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "."
+                  ],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--output <FILE.flowpkg>",
+                  "description": "New package file outside the source project",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Select readable output or a structured report",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "text"
+                  ],
+                  "possible_values": [
+                    "text",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--deny-warnings",
+                  "description": "Treat unaccepted warnings as errors",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "import",
+              "invocation": "flow procedure import",
+              "about": "Resolve a local call and save the proposed pin in a new project",
+              "long_about": null,
+              "usage": "flow procedure import [OPTIONS] --source <FILE.flowpkg> --process <ID> --alias <ID> --output <DIRECTORY> [PROJECT]",
+              "arguments": [
+                {
+                  "display": "[PROJECT]",
+                  "description": "Calling project directory or flow.yaml file",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "."
+                  ],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--source <FILE.flowpkg>",
+                  "description": "Local package from flow procedure export",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--process <ID>",
+                  "description": "Callable process ID in the supplier package",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--alias <ID>",
+                  "description": "Call target used by the importing project's BPMN",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--output <DIRECTORY>",
+                  "description": "New project directory outside the original",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Select readable output or a structured report",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "text"
+                  ],
+                  "possible_values": [
+                    "text",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--deny-warnings",
+                  "description": "Treat unaccepted warnings as errors",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "name": "summary",
+          "invocation": "flow summary",
+          "about": "Explain who can start, act and see information in each service",
+          "long_about": null,
+          "usage": "flow summary [OPTIONS] [PROJECT]",
+          "arguments": [
+            {
+              "display": "[PROJECT]",
+              "description": "Checked project directory or flow.yaml file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "."
+              ],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--against <PROJECT>",
+              "description": "Include changes from this explicitly selected earlier project",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Select readable output or a structured report",
               "always_required": false,
@@ -29379,9 +29693,9 @@
         {
           "name": "review",
           "invocation": "flow review",
-          "about": "Compare behaviour with another project on disk",
+          "about": "Review a complete procedure and optionally compare a previous draft",
           "long_about": null,
-          "usage": "flow review [OPTIONS] --against <PROJECT> [PROJECT]",
+          "usage": "flow review [OPTIONS] [PROJECT]",
           "arguments": [
             {
               "display": "[PROJECT]",
@@ -29399,7 +29713,7 @@
             {
               "display": "--against <PROJECT>",
               "description": "Previous project to compare with this draft",
-              "always_required": true,
+              "always_required": false,
               "repeatable": false,
               "default_values": [],
               "possible_values": [],
