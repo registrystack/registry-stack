@@ -265,3 +265,157 @@ fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
     decision.protected["roles"]["file"] = json!([&answer_key, &answer_key]);
     assert!(select(&plan, &decision).is_err());
 }
+
+// Apply the same selection code to the installed occurrence request shape.
+// These local proofs exercise binding only. The live owners remain independent.
+#[test]
+fn branch_selection_binds_each_item_and_only_its_preceding_pass() {
+    use registry_review_protocol::{canonical_bytes, ContentDigest};
+    let plan = load("../../products/flow/examples/renewal-sites")
+        .unwrap()
+        .plan;
+    let run = Uuid::new_v4();
+    let id = Uuid::from_u128(22);
+    let a = Uuid::from_u128(1);
+    let b = Uuid::from_u128(2);
+    let rows = json!([{"site":a,"version":1,"name":"East"},{"site":b,"version":2,"name":"West"}]);
+    let begin = plan
+        .begin(
+            &run.to_string(),
+            "renewal",
+            &json!({"recordId":id,"revision":2}),
+            0,
+        )
+        .unwrap();
+    let mut next = plan.decide(&begin, 0, Stimulus::Wake).unwrap();
+    let mut history = json!({});
+    let mut keys = std::collections::BTreeMap::new();
+    let answer =
+        |code: &str| json!({"status":"answered","subject":"fixture:filing","finding":code});
+    for (path, output) in [
+        (
+            "read".to_owned(),
+            json!({"status":"current","subject":"fixture:filing","initiator":"fixture:clerk","licence":id,"registrationNumber":"R-1","currentExpiry":"2027-01-31","proposedExpiry":"2028-01-31","category":"retail"}),
+        ),
+        (
+            "members".to_owned(),
+            json!({"status":"current","sites":rows}),
+        ),
+        (
+            format!("site_path/survey[{b}]/reassess[1]/ask"),
+            answer("clear"),
+        ),
+        (
+            format!("site_path/survey[{a}]/reassess[1]/ask"),
+            answer("revisit"),
+        ),
+        ("file_path/file/ask".to_owned(), answer("clear")),
+        (
+            format!("site_path/survey[{a}]/reassess[2]/ask"),
+            answer("clear"),
+        ),
+        ("decide".to_owned(), Value::Null),
+    ] {
+        if path.contains("reassess[2]") {
+            next = plan.decide(&next.state, 172800000, Stimulus::Wake).unwrap();
+        }
+        let intent = next
+            .state
+            .pending
+            .values()
+            .find(|i| i.occurrence.example_path() == path)
+            .unwrap();
+        let proofs: serde_json::Map<String, Value> = intent
+            .producers
+            .iter()
+            .map(|k| (k.clone(), history[k].clone()))
+            .collect();
+        let ticket = request(&plan, run, intent, Value::Object(proofs));
+        let key = ticket.step.clone();
+        let selected =
+            select(&plan, &ticket).unwrap_or_else(|e| panic!("selection for {path}: {e:?}"));
+        let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
+            "procedure":intent.process,"occurrence":intent.occurrence,"output":output,"evidence":{"verified":true}});
+        if path == "members" {
+            prior["evidence"] = json!({"members":[{"recordId":a,"revision":1},{"recordId":b,"revision":2}],
+                 "relationship":"sites","projectionDigest":ContentDigest::for_bytes(&canonical_bytes(&rows).unwrap())});
+        }
+        if path.ends_with("/ask") {
+            let op = plan
+                .operation(&plan.processes[&intent.process].steps["ask"])
+                .unwrap();
+            let accepted = json!({
+                "requestId":Uuid::new_v4(),
+                "subject":{"source":"licensing","type":"licence","id":id,"version":"2","digest":ContentDigest::for_bytes(b"filing")},
+                "policy":{"id":intent.process,"version":"1","digest":op.native.as_ref().unwrap().revision},
+                "submissionDigest":ContentDigest::for_bytes(b"question")
+            });
+            prior["acceptance"] = json!({"binding":{"receipt":{"accepted":accepted,"createdAt":"2026-03-15T10:00:00Z",
+                 "recoveryDeadline":"2026-03-18T10:00:00Z"}}});
+            prior["workId"] = ticket.protected["workId"].clone();
+            prior["round"] = json!(1);
+            if path.starts_with("site_path") {
+                let east = path.contains(&a.to_string());
+                assert_eq!(
+                    selected.protected["member"],
+                    if east {
+                        json!({"key":a,"version":1})
+                    } else {
+                        json!({"key":b,"version":2})
+                    }
+                );
+                assert_eq!(
+                    selected.protected["ancestorProofs"]["membership"]["output"]["name"],
+                    if east { "East" } else { "West" }
+                );
+                let mut wrong = ticket.clone();
+                wrong.protected["steps"][&keys["members"]]["evidence"]["members"][0]["recordId"] =
+                    json!(b);
+                assert!(select(&plan, &wrong).is_err());
+                if path.contains("reassess[2]") {
+                    assert_eq!(
+                        selected.protected["previous"]["output"]["finding"],
+                        "revisit"
+                    );
+                    let mut wrong = ticket.clone();
+                    wrong.protected["roles"]["@previous"] =
+                        json!([keys[&format!("site_path/survey[{b}]/reassess[1]/ask")]]);
+                    assert!(select(&plan, &wrong).is_err());
+                }
+            }
+        }
+        if path == "decide" {
+            assert_eq!(
+                selected.protected["findings"]["sites"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            let mut swapped = ticket.clone();
+            swapped.protected["roles"]["sites"]
+                .as_array_mut()
+                .unwrap()
+                .reverse();
+            assert!(select(&plan, &swapped).is_err());
+            let mut early = ticket.clone();
+            early.protected["roles"]["sites"][0] =
+                json!(keys[&format!("site_path/survey[{a}]/reassess[1]/ask")]);
+            assert!(select(&plan, &early).is_err());
+            break;
+        }
+        keys.insert(path, key.clone());
+        history[&key] = prior;
+        next = plan
+            .decide(
+                &next.state,
+                next.state.logical_time,
+                Stimulus::Verified {
+                    key,
+                    output,
+                    receipt: "approved-test".into(),
+                },
+            )
+            .unwrap();
+    }
+}

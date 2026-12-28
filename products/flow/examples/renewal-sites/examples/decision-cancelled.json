@@ -1,0 +1,119 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "renewal",
+  "input": {
+    "recordId": "00000000-0000-4000-8000-000000000022",
+    "revision": 2
+  },
+  "expect": {
+    "rule": {
+      "assess": "all_clear"
+    },
+    "values": {
+      "assess.route": "ready"
+    },
+    "calls": [
+      {
+        "step": "read",
+        "operation": "register.read",
+        "values": {
+          "recordId": "00000000-0000-4000-8000-000000000022",
+          "revision": 2
+        }
+      },
+      {
+        "step": "members",
+        "operation": "register.read",
+        "values": {
+          "licence": "00000000-0000-4000-8000-000000000022"
+        }
+      },
+      {
+        "step": "file_path/file/ask",
+        "operation": "offices.ask",
+        "values": {
+          "subject": "fixture:filing",
+          "registrationNumber": "L-121"
+        },
+        "policy": "check_file",
+        "initiator": "fixture:clerk"
+      },
+      {
+        "step": "site_path/survey[B]/reassess[1]/ask",
+        "operation": "offices.ask",
+        "values": {
+          "subject": "fixture:filing",
+          "registrationNumber": "L-121",
+          "name": "West"
+        },
+        "policy": "visit",
+        "initiator": "fixture:clerk"
+      },
+      {
+        "step": "decide",
+        "operation": "offices.review",
+        "values": {
+          "subject": "fixture:filing",
+          "registrationNumber": "L-121",
+          "currentExpiry": "2027-01-31",
+          "newExpiry": "2028-01-31"
+        },
+        "policy": "licence_renewal",
+        "initiator": "fixture:clerk"
+      }
+    ],
+    "end": "review_cancelled",
+    "output": {}
+  },
+  "events": [
+    {
+      "step": "read",
+      "response": {
+        "status": "current",
+        "licence": "00000000-0000-4000-8000-000000000022",
+        "subject": "fixture:filing",
+        "initiator": "fixture:clerk",
+        "registrationNumber": "L-121",
+        "category": "retail",
+        "currentExpiry": "2027-01-31",
+        "proposedExpiry": "2028-01-31"
+      }
+    },
+    {
+      "step": "members",
+      "response": {
+        "status": "current",
+        "sites": [
+          {
+            "site": "B",
+            "name": "West",
+            "version": 1
+          }
+        ]
+      }
+    },
+    {
+      "step": "site_path/survey[B]/reassess[1]/ask",
+      "response": {
+        "status": "answered",
+        "finding": "clear",
+        "subject": "fixture:filing"
+      }
+    },
+    {
+      "step": "file_path/file/ask",
+      "response": {
+        "status": "answered",
+        "finding": "clear",
+        "subject": "fixture:filing"
+      }
+    },
+    {
+      "step": "decide",
+      "response": {
+        "status": "cancelled"
+      }
+    }
+  ]
+}
