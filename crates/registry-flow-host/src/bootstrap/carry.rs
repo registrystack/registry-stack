@@ -228,15 +228,13 @@ async fn request_withdrawal(api: &Api, user: &Principal, run: uuid::Uuid) {
     assert_eq!(waiting.state, "waiting");
 }
 
-#[tokio::test]
-#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
-async fn open_runs_require_the_original_installation() {
-    let root = fixture();
-    let original = deployment(&root, "1", false);
-    let same = deployment(&root, "2", false);
-    let added = deployment(&root, "3", true);
-    let (db, api, user) = activate_original(&original).await;
-
+async fn race_admission_and_activation(
+    db: &Database,
+    api: &Api,
+    user: &Principal,
+    same: &(PathBuf, PathBuf),
+    prior: &[PathBuf],
+) -> uuid::Uuid {
     // Stop admission after its package share lock but before it commits.
     // Apply must wait for that admission, then recheck the newly visible run.
     let raced = (
@@ -247,7 +245,6 @@ async fn open_runs_require_the_original_installation() {
             "http://127.0.0.1:8810",
         ),
     );
-    let prior = std::slice::from_ref(&original.0);
     let empty = host(&raced, plan(prior)).await.unwrap();
     assert_eq!(empty["inventory"]["open"], json!([]));
     // With no open runs the only difference is the approved set of prior revisions.
@@ -261,7 +258,7 @@ async fn open_runs_require_the_original_installation() {
         .await
         .unwrap();
     let race = async {
-        let admission = admit(&api, &user);
+        let admission = admit(api, user);
         let activate = async {
             let blocked = "SELECT EXISTS (SELECT 1 FROM pg_locks
                 WHERE relation='flow_outbox'::regclass AND NOT granted
@@ -290,10 +287,44 @@ async fn open_runs_require_the_original_installation() {
     };
     let (run, result) = timeout(Duration::from_secs(15), race).await.unwrap();
     assert!(matches!(result, Err(Error::Incompatible)));
-    assert_eq!(
-        json!(db.inspect().await.unwrap().active),
-        empty["inventory"]["active"]
-    );
+    let inventory = db.inspect().await.unwrap();
+    assert_eq!(json!(inventory.active), empty["inventory"]["active"]);
+    assert_eq!(inventory.open, vec![run]);
+    run
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL with repeatable read isolation"]
+async fn activation_rechecks_admission_under_repeatable_read() {
+    let root = fixture();
+    let original = deployment(&root, "1", false);
+    let same = deployment(&root, "2", false);
+    let (db, api, user) = activate_original(&original).await;
+
+    // Check the fixture separately so Apply takes its own snapshot after the lock.
+    let mut session = db.protected_session().await.unwrap();
+    let tx = session.transaction().await.unwrap();
+    let isolation = tx
+        .query_one("SHOW transaction_isolation", &[])
+        .await
+        .unwrap();
+    assert_eq!(isolation.get::<_, String>(0), "repeatable read");
+    tx.commit().await.unwrap();
+
+    race_admission_and_activation(&db, &api, &user, &same, &[original.0]).await;
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn open_runs_require_the_original_installation() {
+    let root = fixture();
+    let original = deployment(&root, "1", false);
+    let same = deployment(&root, "2", false);
+    let added = deployment(&root, "3", true);
+    let (db, api, user) = activate_original(&original).await;
+    let prior = std::slice::from_ref(&original.0);
+    let run = race_admission_and_activation(&db, &api, &user, &same, prior).await;
 
     request_withdrawal(&api, &user, run).await;
     assert_eq!(
