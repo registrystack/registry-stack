@@ -28,6 +28,13 @@ starts a new generation and fences the previous worker. An unstarted held
 run with `canCancel` can instead be cancelled by an authorized operator.
 Any business claim, effect or pending stop rules out direct cancellation.
 
+If a decision table applied the wrong rule, pause new admissions while the
+owner reviews the affected filings. There is no command to restart an open
+filing under a replacement rule. Reconciliation keeps the original package,
+filing time and operation keys. Resolve outstanding owner effects before
+choosing an authorized exit. Review and approve the corrected definition for
+new work. Do not resubmit an affected filing to trigger a second decision.
+
 ## Prepare the previous writer
 
 Use the repository's Rust toolchain, PostgreSQL 17 tools and Python 3.

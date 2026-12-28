@@ -8,6 +8,11 @@ release artifacts.
 ## Check a project offline
 
 With the installed CLI, start at [Configure a service offline](authoring.md).
+To try Flow alone, run the [museum quote and catalogue examples](examples/standalone/README.md).
+The quote uses local decisions. The catalogue reads ordered answers from
+example files, so you can exercise a missing title and a delayed second
+attempt without contacting a provider.
+
 The [report schema](generated/authoring/report.v1alpha2.schema.json) includes
 [starter output](examples/ctl-report/init-v1alpha2.json) and
 [repair diagnostics](examples/ctl-report/approval-source-v1alpha2.json).
@@ -159,6 +164,9 @@ An elapsed local timer alone cannot establish expiry.
 Use the same disposable setup and binaries as above. For the grouped
 renewal, compare reversed completion with changed membership. The latter
 must block with `condition-refused` and leave the licence unchanged.
+Use `--scenario revisit-amended` with the clock fixture to amend the filing
+during the two-day delay. At the due time Casework refuses the original
+revision. Expect three earlier answers, no new task, no decision and no write.
 For a formal return, `--scenario first` ends after one correction notice
 without changing the licence. `--scenario successor` follows the corrected
 filing through a fresh approval. `--scenario exhausted` checks two notices,
