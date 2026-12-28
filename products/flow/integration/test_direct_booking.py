@@ -81,7 +81,8 @@ class Booking(unittest.TestCase):
                 self.assertEqual(fresh.record(key), (DIGEST, "case", "visit-1"))
             else:
                 self.assertEqual(result, (410, dict(proof, code="key_retired")))
-                self.assertEqual(fresh.send(key, DIGEST, "case"), result)
+                self.assertEqual(partner.deferred[key], (key, DIGEST, "case"))
+                self.assertEqual(fresh.send(*partner.deferred[key]), result)
                 self.assertIsNone(fresh.record(key))
             with self.assertRaises(ValueError):
                 fresh.exchange("POST", path, dict(proof, requestDigest=ONE))
@@ -91,6 +92,8 @@ class Booking(unittest.TestCase):
         for body in [dict(application="case", requestKey=ONE, privateTag="local-only"), dict(application="case")]:
             with self.assertRaises(ValueError):
                 office.exchange("POST", "/visits", body, DIGEST)
+        with self.assertRaises(ValueError):
+            office.exchange("POST", "/visits", dict(application="case", requestKey=ONE))
         self.assertIsNone(office.record(ONE))
         with self.assertRaises(ValueError):
             booking.grant("127.0.0.1")
