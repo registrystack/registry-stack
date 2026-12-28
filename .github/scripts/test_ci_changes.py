@@ -8302,10 +8302,19 @@ class ProductFileReadersTest(unittest.TestCase):
         ("crates/registry-evidencectl/tests/file_check.rs", "products"): (),
         ("crates/registry-language-server/tests/starter_projects.rs", "products"): (),
         ("crates/registry-mcp/src/schema.rs", "products/platform"): (),
+        ("crates/registry-render/src/check_matches_startup_tests.rs", "products/render"): (
+            "products/render/examples/runtime.yaml",
+            "products/render/bundles/certificate/*",
+            "products/render/schemas/runtime.schema.json",
+        ),
         ("crates/registry-render/src/schema.rs", "products/render"): (),
         ("crates/registry-rstack-dev/src/plan.rs", "products"): (),
         ("crates/registry-rstack/tests/dev_run.rs", "products"): (),
         ("crates/registry-session/src/schema.rs", "products/platform"): (),
+        ("crates/registry-session/tests/check_matches_startup.rs", "products/platform"): (
+            "products/platform/examples/session/runtime.yaml",
+            "products/platform/generated/session-runtime/session-runtime.schema.json",
+        ),
         ("crates/registry-thunderid-tooling/src/check.rs", "products/platform"): (),
         ("crates/registry-thunderid-tooling/src/schema.rs", "products/platform"): (),
     }
@@ -9413,7 +9422,11 @@ class DocsInstallTest(unittest.TestCase):
 class PinnedYamlTestStepTest(unittest.TestCase):
     """Hold every ci.yml test module that reads YAML to the pinned PyYAML."""
 
-    PINNED = "uv run --no-project --with PyYAML==6.0.2 python"
+    # Another pinned package may come first.
+    PINNED = re.compile(
+        r"uv run --no-project (--with [\w-]+==[\w.]+ )*"
+        + re.escape("--with PyYAML==6.0.2 python")
+    )
     SETUP_UV = "astral-sh/setup-uv@"
     TEST_MODULE = re.compile(r"[\w./-]*\btest_\w+\.py\b")
     YAML_IMPORT = re.compile(r"^\s*import yaml\b", re.MULTILINE)
@@ -9453,7 +9466,7 @@ class PinnedYamlTestStepTest(unittest.TestCase):
                         continue
                     held += 1
                     with self.subTest(job=job_name, module=module.as_posix()):
-                        self.assertIn(self.PINNED, command)
+                        self.assertRegex(command, self.PINNED)
                         self.assertTrue(
                             uv_installed, "Install uv must come before this step"
                         )

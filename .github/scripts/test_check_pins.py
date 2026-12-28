@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 
 import check_pins as gate
@@ -79,10 +80,53 @@ class CheckPinsTest(unittest.TestCase):
         )
         self.assertEqual([], names(workflow | {"release/notes/v0.1.0.md": old}))
 
+    def test_a_language_package_has_the_workspace_version(self) -> None:
+        cargo = '[workspace.package]\nedition = "2021"\nversion = "0.50.0"\n\n[workspace.dependencies]\nx = "1"\n'
+        python, node = "crates/registry-x-client-py/pyproject.toml", "crates/registry-x-client-node"
+
+        def lock(version: str, root: str) -> str:
+            packages = {"": {"name": "x", "version": root}, "node_modules/y": {"version": "2.0.0"}}
+            return json.dumps({"name": "x", "version": version, "packages": packages}, indent=2)
+
+        def loader(version: str, named: str) -> str:
+            return (
+                f"if (bindingPackageVersion !== '{version}') "
+                f"throw new Error(`Native binding package version mismatch, expected {named} but got`)\n"
+            )
+
+        def write(version: str) -> str:
+            return f"write the workspace version 0.50.0 in place of {version}"
+
+        self.assertEqual([], gate.package_problems({
+            "Cargo.toml": cargo,
+            python: '[project]\nversion = "0.50.0"\nrequires-python = ">=3.10"\n',
+            f"{node}/package.json": json.dumps({"version": "0.50.0", "engines": {"version": "1"}}, indent=2),
+            f"{node}/package-lock.json": lock("0.50.0", "0.50.0"),
+            f"{node}/index.js": loader("0.50.0", "0.50.0"),
+            "crates/registry-y/index.js": "module.exports = {}\n",
+            "crates/registry-x/tests/fixtures/old/package.json": '{\n  "version": "0.1.0"\n}',
+            "products/x/examples/y/pyproject.toml": '[project]\nversion = "0.1.0"\n',
+        }))
+        self.assertEqual([
+            f"{node}/index.js:1: {write('0.49.0')}",
+            f"{node}/package-lock.json:7: {write('0.49.0')}",
+            f"{node}/package.json: found no version",
+            f"{python}:2: {write('0.49.0')}",
+        ], gate.package_problems({
+            "Cargo.toml": cargo,
+            python: '[project]\nversion = "0.49.0"\n',
+            f"{node}/package.json": "{}",
+            f"{node}/package-lock.json": lock("0.50.0", "0.49.0"),
+            f"{node}/index.js": loader("0.50.0", "0.49.0"),
+        }))
+
     def test_the_repository_is_read(self) -> None:
         files = gate.tracked_files(gate.ROOT)
         kinds = {pin.kind for path, text in files.items() for pin, _ in gate.pins(path, text)}
         self.assertEqual(kinds, {"image", "action", "workflow value", "Python tool"})
+        packages = gate.package_files(gate.ROOT)
+        for name, pattern in gate.PACKAGE_VERSION_RE.items():
+            self.assertTrue(any(path.endswith(name) and pattern.search(text) for path, text in packages.items()), name)
 
 
 if __name__ == "__main__":

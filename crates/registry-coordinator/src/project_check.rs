@@ -3,7 +3,7 @@
 use crate::{
     authoring::{self, planner::installation_check},
     definition::Definition,
-    runtime, scenarios,
+    deployment, runtime, scenarios,
 };
 use registry_platform_config::RuntimeFileCheck;
 use registry_platform_yaml::{
@@ -150,11 +150,12 @@ fn workflow_binding_diagnostics(
             )];
         }
     }
+    let mut diagnostics = deployed_workflow_diagnostics(checked, config, definition);
     if checked.defers_within("/connections") {
-        return Vec::new();
+        return diagnostics;
     }
     let Err(error) = config.validate_workflow(workflow) else {
-        return Vec::new();
+        return diagnostics;
     };
     let field = error.field.as_deref().unwrap_or("");
     let pointer = if field.starts_with('/') {
@@ -206,7 +207,49 @@ fn workflow_binding_diagnostics(
             container = parent;
         }
     }
-    vec![diagnostic]
+    diagnostics.push(diagnostic);
+    diagnostics
+}
+
+/// The rules startup holds this workflow's deployment entry and the event
+/// keys to, once it has read the packages.
+fn deployed_workflow_diagnostics(
+    checked: &RuntimeFileCheck<runtime::RuntimeConfig>,
+    config: &runtime::RuntimeConfig,
+    definition: &Definition,
+) -> Vec<Diagnostic> {
+    let Some(deployment) = &config.deployment else {
+        return Vec::new();
+    };
+    let mut refused = Vec::new();
+    for (id, entry) in &deployment.workflows {
+        if id.as_str() == definition.workflow.id {
+            refused.push(deployment::check_work_access(definition, entry));
+            refused.push(deployment::check_trigger_keys(config, id, Some(definition)));
+        }
+    }
+    let keyed = config.event_sources.values();
+    for workflow in keyed.flat_map(|source| source.triggers.keys()) {
+        if !deployment.workflows.contains_key(workflow) {
+            refused.push(deployment::check_trigger_keys(config, workflow, None));
+        }
+    }
+    refused
+        .into_iter()
+        .filter_map(Result::err)
+        .filter_map(|error| {
+            let pointer = error.field.as_deref().unwrap_or("").to_owned();
+            // A late decision policy compares its values with the profile lists.
+            let entry = pointer.strip_suffix("/lateDecisionPolicies");
+            if entry.is_some_and(|entry| checked.defers_within(entry)) {
+                return None;
+            }
+            let action = error
+                .suggested_action
+                .unwrap_or_else(|| "Correct the named runtime member.".into());
+            Some(checked.error_at(runtime::KIND, &error.code, &pointer, error.message, action))
+        })
+        .collect()
 }
 
 /// Project only the declared identifiers and observed route. Keep every

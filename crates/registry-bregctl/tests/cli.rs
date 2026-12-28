@@ -4968,7 +4968,9 @@ fn check_substitutes_the_environment_only_when_asked_and_never_repeats_a_value()
 }
 
 /// The minimal runtime file with every block that takes a URL, a URI, or an
-/// absolute path, each such member written as an expression, then `tail`.
+/// absolute path, each such member written as an expression, then `tail`. The
+/// minimal project names no hook and no Evidence provider, so it refuses those
+/// two blocks; `registry-breg`'s `check_matches_startup` tries their expressions.
 fn runtime_config_with_deferred_locations(scratch: &TestProject, tail: &str) -> PathBuf {
     const BLOCKS: &str = r"attachmentStorage:
   type: s3
@@ -4988,25 +4990,6 @@ fieldEncryption:
     unixSocketPath: ${BREG_CHECK_TEST_TRANSIT_SOCKET}
     mount: transit
     keyName: breg-field-dek
-destinations:
-  hooks:
-    case-operations:
-      origin: ${BREG_CHECK_TEST_EVENTS_ORIGIN}
-      path: ${BREG_CHECK_TEST_EVENTS_PATH}
-      networkProfile: production-https
-      dnsFamily: dual-stack-strict
-      allowedPrivateCidrs: []
-      hmacSha256KeyRef: secret:file/event-hmac-key
-      classificationCeiling: restricted
-      deliveryCeilings:
-        attemptTimeoutMilliseconds: 4000
-        maximumAttempts: 4
-evidenceProviders:
-  civil:
-    baseUrl: ${BREG_CHECK_TEST_EVIDENCE_URL}
-    trustBindingId: civil
-    tokenRef: secret:file/evidence-token
-    trustedJwksRef: secret:file/evidence-jwks
 reviewAuthorities:
   casework:
     endpoint: ${BREG_CHECK_TEST_REVIEW_URL}

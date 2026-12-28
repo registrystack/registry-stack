@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: `evidence check` accepts a runtime file whose
+  `sourceConnections.<name>.id` is a `${...}` expression that the check does not
+  fill. Before, it refused the file because the expression differs from the
+  name. A refusal of the value now points at `id`.
+- Fixed: the language server no longer reports a compiled package as an authored
+  project of the wrong kind.
 - Fixed: `credentialForHolderKey` in the Node.js client refuses a position that
   is not a whole number, as a `configuration` error. Before, `1.5` and
   `2 ** 32 + 1` read as 1 and answered another holder key's credential.

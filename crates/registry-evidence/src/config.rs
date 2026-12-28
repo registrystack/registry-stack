@@ -3541,12 +3541,22 @@ impl RuntimeConfig {
                 "/sourceConnections/{}",
                 registry_platform_yaml::escape_pointer_segment(name)
             );
-            if !valid_shared_local_id(name) || name != bindings.id.as_str() {
+            let key_action =
+                "Use the governed connection name as both the mapping key and binding id.";
+            if !valid_shared_local_id(name) {
                 findings.push(RuntimeFinding::at_key(
                     RUNTIME_SOURCE_CONNECTION_CODE,
                     &pointer,
+                    ConfigError::Invalid("source connection key must be a local identifier"),
+                    key_action,
+                ));
+            } else if name != bindings.id.as_str() {
+                // At the value, so the check skips an id it did not read.
+                findings.push(RuntimeFinding::at_value(
+                    RUNTIME_SOURCE_CONNECTION_CODE,
+                    &format!("{pointer}/id"),
                     ConfigError::Invalid("source connection key must equal its local binding id"),
-                    "Use the governed connection name as both the mapping key and binding id.",
+                    key_action,
                 ));
             }
             for (endpoint_index, endpoint) in bindings.endpoints.iter().enumerate() {

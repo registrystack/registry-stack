@@ -29,6 +29,8 @@ pub mod audit;
 mod auth;
 pub mod bundle;
 pub mod check;
+#[cfg(test)]
+mod check_matches_startup_tests;
 pub mod cli;
 pub mod envelope;
 pub mod hash;

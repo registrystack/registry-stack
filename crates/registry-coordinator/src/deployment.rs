@@ -332,6 +332,7 @@ impl DeploymentConfig {
                 .is_some_and(|(_, op_ptr)| file.is_some_and(|f| f.defers_within(op_ptr)));
             for (index, id) in list.iter().enumerate() {
                 let item_path = format!("{pointer}/{index}");
+                let role_path = format!("/deployment/authentication/accessProfiles/{id}/actsAs");
                 if file.is_some_and(|f| f.defers(&item_path)) {
                     *any_deferred = true;
                     continue;
@@ -351,7 +352,8 @@ impl DeploymentConfig {
                     ));
                     continue;
                 };
-                if profile.acts_as != expected_role {
+                let role_deferred = file.is_some_and(|f| f.defers(&role_path));
+                if profile.acts_as != expected_role && !role_deferred {
                     let mut diagnostic = Diagnostic::error(
                         "coordinator.access.profile-role-mismatch",
                         item_path,
@@ -366,7 +368,7 @@ impl DeploymentConfig {
                         file: String::new(),
                         line: None,
                         column: None,
-                        path: format!("/deployment/authentication/accessProfiles/{id}/actsAs"),
+                        path: role_path,
                         message: format!("profile `{id}` declares its role here"),
                     });
                     out.push((diagnostic, false));
@@ -755,35 +757,45 @@ impl Workflows {
         for package in self.packages.values() {
             runtime.validate_workflow(&package.definition.workflow)?;
         }
-        for (alias, source) in &runtime.event_sources {
-            for (workflow, triggers) in &source.triggers {
+        for source in runtime.event_sources.values() {
+            for workflow in source.triggers.keys() {
                 let package = self.get(workflow.as_str());
-                for trigger in triggers.0.keys() {
-                    let deployed = package.and_then(|package| {
-                        package
-                            .definition
-                            .workflow
-                            .event_triggers
-                            .get(trigger.as_str())
-                    });
-                    if deployed.is_none_or(|trigger| trigger.source != *alias) {
-                        let field = format!(
-                            "eventSources.{alias}.triggers.{workflow}.{trigger}.hmacSha256KeyRef"
-                        );
-                        return Err(CoordinatorError::new(
-                            "coordinator.event.configuration",
-                            "the event trigger configuration was refused",
-                        )
-                        .at("runtime.yaml", format!("/{}", field.replace('.', "/")))
-                        .suggest(format!(
-                            "Remove {field} or deploy the corresponding trigger bound to {alias}."
-                        )));
-                    }
-                }
+                check_trigger_keys(runtime, workflow, package.map(|p| p.definition.as_ref()))?;
             }
         }
         Ok(())
     }
+}
+/// Every event source key of one workflow must belong to a trigger that the
+/// workflow binds to that source. A workflow without a definition is not
+/// deployed, so it has no triggers.
+pub(crate) fn check_trigger_keys(
+    runtime: &RuntimeConfig,
+    workflow: &LocalId,
+    definition: Option<&Definition>,
+) -> Result<()> {
+    for (alias, source) in &runtime.event_sources {
+        let Some(triggers) = source.triggers.get(workflow) else {
+            continue;
+        };
+        for trigger in triggers.0.keys() {
+            let deployed = definition
+                .and_then(|definition| definition.workflow.event_triggers.get(trigger.as_str()));
+            if deployed.is_none_or(|trigger| trigger.source != *alias) {
+                let field =
+                    format!("eventSources.{alias}.triggers.{workflow}.{trigger}.hmacSha256KeyRef");
+                return Err(CoordinatorError::new(
+                    "coordinator.event.configuration",
+                    "the event trigger configuration was refused",
+                )
+                .at("runtime.yaml", format!("/{}", field.replace('.', "/")))
+                .suggest(format!(
+                    "Remove {field} or deploy the corresponding trigger bound to {alias}."
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 /// The order-independent identity of a set of package digests. A package
 /// digest fixes its workflow id, so this also identifies the workflows served.

@@ -434,6 +434,10 @@ pub enum RuntimeConfigError {
     /// member at fault.
     #[error("{reason}")]
     InvalidExternalSource { path: String, reason: String },
+    /// One `evidenceProviders` or `reviewAuthorities` entry breaks a rule on
+    /// its values; `path` is the member at fault.
+    #[error("{reason}")]
+    InvalidServiceBinding { path: String, reason: String },
     #[error(
         "runtime configuration taskGrantStatus must contain at most 32 unique absolute source issuers; configure safe service/token URLs, non-empty client and assertion audience, absolute resource identifiers, one status scope token, and a status path with one {{grantId}} segment"
     )]
@@ -566,7 +570,9 @@ impl RuntimeConfigError {
     fn code(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().code,
-            Self::InvalidBinding | Self::CallContext(_) => "breg.runtime.invalid-binding",
+            Self::InvalidBinding | Self::InvalidServiceBinding { .. } | Self::CallContext(_) => {
+                "breg.runtime.invalid-binding"
+            }
             Self::MandateChecksWithoutCallContext => {
                 "breg.runtime.mandate-checks-without-call-context"
             }
@@ -628,6 +634,7 @@ impl RuntimeConfigError {
             | Self::PublicDocumentFile(_)
             | Self::PublicDocumentPrivateKey => "",
             Self::InvalidExternalSource { path, .. }
+            | Self::InvalidServiceBinding { path, .. }
             | Self::InvalidDeliveryKey { path, .. }
             | Self::DuplicateCompletionRecipient { path, .. } => path,
             Self::InvalidTaskGrantStatus => "/taskGrantStatus",
@@ -680,6 +687,9 @@ impl RuntimeConfigError {
             }
             Self::InvalidExternalSource { .. } => {
                 "Correct the member the path names. Key each binding by the ID of a projection the package declares; give it a bounded absolute packFile, approved fields, endpoint policies and an RFC 3339 grant cutoff."
+            }
+            Self::InvalidServiceBinding { .. } => {
+                "Correct the member the path names as the refusal says."
             }
             Self::InvalidBinding => {
                 "Give every identity value as trimmed text without control characters, and declare in the runtime file, with a valid endpoint and credential, every task grant status source, Evidence provider, and review authority the package relies on."
@@ -1129,7 +1139,11 @@ pub struct ExternalRefreshTiming {
 /// With the `registry` the file will serve, the authentication block is also
 /// held to the compiled access profiles, as startup holds it: a client the
 /// registry names that `authentication.oidc.allowedClients` does not list, or
-/// a principal claim the profiles do not use, is refused here.
+/// a principal claim the profiles do not use, is refused here. So is a file
+/// that does not bind what the registry needs: its hook destinations, Evidence
+/// providers, task grant issuers, public origin, split roles or field
+/// encryption. An unbound review authority is not refused, as startup serves
+/// without it.
 #[must_use]
 pub fn check_runtime_config(
     path: &Path,
@@ -1315,6 +1329,7 @@ pub fn check_runtime_config(
                                 .combination_posture_settings(registry),
                         );
                     }
+                    diagnostics.extend(config.registry_binding_diagnostics(registry, &check));
                     diagnostics.extend(external_source_diagnostics(&check, &config, registry));
                     for problem in config.external_refresh_diagnostics(registry) {
                         diagnostics.push(check.error_at(
@@ -1638,6 +1653,45 @@ fn external_source_bindings(
     Ok(bindings)
 }
 
+/// Field-encryption key state is needed exactly when the package declares an
+/// encrypted field.
+pub(crate) fn declares_encrypted_fields(compiled: &CompiledRegistry) -> bool {
+    compiled.entities().values().any(|entity| {
+        entity
+            .fields
+            .values()
+            .any(|field| field.encryption.is_some())
+    })
+}
+
+pub(crate) fn pointer_token(id: &str) -> String {
+    id.replace('~', "~0").replace('/', "~1")
+}
+
+fn completion_pointer(authority: &str) -> String {
+    format!("/reviewAuthorities/{}/completion", pointer_token(authority))
+}
+
+/// A completion names its recipient, so two authorities may not share one.
+fn distinct_completion_recipients(
+    authorities: &BTreeMap<String, ReviewAuthorityConfig>,
+) -> Result<()> {
+    let mut recipients = BTreeMap::new();
+    for (authority, config) in authorities {
+        let Some(completion) = &config.completion else {
+            continue;
+        };
+        if let Some(first) = recipients.insert(&completion.recipient_binding, authority) {
+            return Err(RuntimeConfigError::DuplicateCompletionRecipient {
+                first: format!("reviewAuthorities.{first}.completion.recipientBinding"),
+                second: format!("reviewAuthorities.{authority}.completion.recipientBinding"),
+                path: format!("{}/recipientBinding", completion_pointer(authority)),
+            });
+        }
+    }
+    Ok(())
+}
+
 impl RuntimeConfig {
     fn from_raw(loaded: LoadedRuntimeConfig<RawRuntimeConfig>) -> Result<Self> {
         let LoadedRuntimeConfig {
@@ -1701,8 +1755,20 @@ impl RuntimeConfig {
                     .map_err(|_| RuntimeConfigError::InvalidBinding)
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
+        distinct_completion_recipients(&review_authorities)?;
+        for (id, authority) in &review_authorities {
+            authority.check_destinations().map_err(|(member, reason)| {
+                RuntimeConfigError::InvalidServiceBinding {
+                    path: format!("/reviewAuthorities/{}/{member}", pointer_token(id)),
+                    reason,
+                }
+            })?;
+        }
         let operational_timeouts = OperationalTimeouts::from_raw(raw.operational_timeouts)?;
         validate_pool_acquisition_budget(&database, &operational_timeouts)?;
+        for (id, provider) in &raw.evidence_providers {
+            provider.check(id)?;
+        }
         let metrics_listener = raw
             .metrics_listener
             .map(MetricsListenerConfig::from_raw)
@@ -1757,12 +1823,135 @@ impl RuntimeConfig {
             self.peer_policy(),
         )
         .map_err(|_| RuntimeConfigError::InvalidBinding)?;
-        for issuer in crate::task_grant::required_source_issuers(compiled) {
-            if !status.contains(issuer) {
-                return Err(RuntimeConfigError::InvalidBinding);
-            }
+        if self.unbound_task_grant_issuers(compiled).next().is_some() {
+            return Err(RuntimeConfigError::InvalidBinding);
         }
         Ok(Arc::new(status))
+    }
+
+    /// The task grant issuers of the registry that `taskGrantStatus` has no
+    /// entry for.
+    fn unbound_task_grant_issuers<'a>(
+        &'a self,
+        compiled: &'a CompiledRegistry,
+    ) -> impl Iterator<Item = &'a str> {
+        crate::task_grant::required_source_issuers(compiled)
+            .into_iter()
+            .filter(|issuer| {
+                !self
+                    .task_grant_status
+                    .iter()
+                    .any(|status| status.source_issuer.as_str() == *issuer)
+            })
+    }
+
+    /// An external projection needs a runtime role that cannot change it.
+    pub(crate) fn lacks_split_roles(&self, compiled: &CompiledRegistry) -> bool {
+        crate::postgres::external_projection::enabled(compiled)
+            && crate::postgres::RoleMode::from_roles(
+                self.database.roles().migration(),
+                self.database.roles().runtime(),
+            ) != crate::postgres::RoleMode::Split
+    }
+
+    /// A GIS collection links to itself, so it needs the public origin.
+    pub(crate) fn lacks_public_origin(&self, compiled: &CompiledRegistry) -> bool {
+        self.listener.public_origin().is_none()
+            && compiled
+                .queries()
+                .operations
+                .iter()
+                .any(|operation| operation.gis_collection_id().is_some())
+    }
+
+    /// The first rule of each kind that the file breaks against the registry
+    /// it will serve. Startup calls the same predicates one at a time.
+    ///
+    /// A rule that compares a value the check did not read says nothing, and
+    /// reports that the check is incomplete there. A binding that is absent is
+    /// absent whatever the file's expressions hold.
+    fn registry_binding_diagnostics(
+        &self,
+        compiled: &CompiledRegistry,
+        check: &registry_platform_config::RuntimeFileCheck<RawRuntimeConfig>,
+    ) -> Vec<Diagnostic> {
+        let refuse = |error: RuntimeConfigError, pointer: &str, message: String, action: &str| {
+            check.error_at(RUNTIME_CONFIG_KIND, error.code(), pointer, message, action)
+        };
+        let mut diagnostics = Vec::new();
+        if self.lacks_split_roles(compiled) {
+            let pointer = "/database/roles";
+            diagnostics.push(if check.defers_within(pointer) {
+                check_stopped_at(check, pointer)
+            } else {
+                refuse(
+                    RuntimeConfigError::InvalidDatabase,
+                    pointer,
+                    "The package has an indexed external projection, which needs a migration role and a runtime role that differ.".to_owned(),
+                    "Give database.roles.migration and database.roles.runtime different roles, each with its own connection reference.",
+                )
+            });
+        }
+        if self.lacks_public_origin(compiled) {
+            diagnostics.push(refuse(
+                RuntimeConfigError::InvalidListener,
+                "/listener",
+                "The package serves a GIS collection, whose links need listener.publicOrigin."
+                    .to_owned(),
+                "Set listener.publicOrigin to the HTTPS origin clients use.",
+            ));
+        }
+        if let Err(refusal) = self.event_destinations.check_against(compiled) {
+            let compares_values = !matches!(
+                *refusal.error,
+                EventDestinationActivationError::InventoryMismatch
+            );
+            diagnostics.push(if compares_values && check.defers_within(&refusal.pointer) {
+                check_stopped_at(check, &refusal.pointer)
+            } else {
+                refuse(
+                    RuntimeConfigError::InvalidEventDestination,
+                    &refusal.pointer,
+                    refusal.reason,
+                    "Bind under destinations.hooks exactly the destinations the package's hooks name, and keep each binding within what its hooks declare.",
+                )
+            });
+        }
+        let unused =
+            crate::action_evidence_config::unused_provider_ids(compiled, &self.evidence_providers);
+        for id in unused {
+            diagnostics.push(refuse(
+                RuntimeConfigError::InvalidBinding,
+                &format!("/evidenceProviders/{}", pointer_token(id)),
+                "No Action of the package asks this Evidence provider.".to_owned(),
+                "Remove the entry, or name it as the package's Actions do.",
+            ));
+        }
+        if let Some(issuer) = self.unbound_task_grant_issuers(compiled).next() {
+            let pointer = "/taskGrantStatus";
+            let unread = (0..self.task_grant_status.len())
+                .any(|index| check.defers(&format!("{pointer}/{index}/sourceIssuer")));
+            diagnostics.push(if unread {
+                check_stopped_at(check, pointer)
+            } else {
+                refuse(
+                    RuntimeConfigError::InvalidBinding,
+                    pointer,
+                    format!("The package accepts task grants from {issuer}, which taskGrantStatus has no entry for."),
+                    "Add a taskGrantStatus entry with that sourceIssuer.",
+                )
+            });
+        }
+        if declares_encrypted_fields(compiled) && self.field_encryption.provider().is_none() {
+            diagnostics.push(refuse(
+                RuntimeConfigError::InvalidFieldEncryption,
+                "/fieldEncryption",
+                "The package has an encrypted field, which needs a fieldEncryption provider."
+                    .to_owned(),
+                "Configure fieldEncryption with a provider.",
+            ));
+        }
+        diagnostics
     }
 
     pub fn activate_evidence(
@@ -1846,7 +2035,6 @@ impl RuntimeConfig {
         }
         let resolver = self.secret_resolver()?;
         let mut activated = BTreeMap::new();
-        let mut recipients = BTreeMap::new();
         // Activate retained operator bindings as well as bindings referenced by
         // the new package. Durable submissions created by the previous package
         // must keep their worker after a review policy is changed or removed.
@@ -1857,15 +2045,7 @@ impl RuntimeConfig {
             )?;
             let (completion_keys, recipient) = if let Some(completion) = &config.completion {
                 let block = format!("reviewAuthorities.{authority}.completion");
-                let pointer_authority = authority.replace('~', "~0").replace('/', "~1");
-                let pointer = format!("/reviewAuthorities/{pointer_authority}/completion");
-                if let Some(first) = recipients.insert(&completion.recipient_binding, authority) {
-                    return Err(RuntimeConfigError::DuplicateCompletionRecipient {
-                        first: format!("reviewAuthorities.{first}.completion.recipientBinding"),
-                        second: format!("{block}.recipientBinding"),
-                        path: format!("{pointer}/recipientBinding"),
-                    });
-                }
+                let pointer = completion_pointer(authority);
                 let keys = completion.resolve_keys(&resolver, &block).map_err(|error| {
                     let (member_path, reason, action) = match error {
                         EventDestinationActivationError::SigningKeyUnavailable {path, reason, action} => (
@@ -4109,6 +4289,24 @@ struct ReviewAuthorityConfig {
 }
 
 impl ReviewAuthorityConfig {
+    /// The URLs a credential goes to: the member and the cause of a refusal.
+    /// Activation builds the clients from the same URLs and refuses the same.
+    fn check_destinations(&self) -> std::result::Result<(), (&'static str, String)> {
+        registry_platform_httputil::ServiceBaseUrl::new(self.endpoint.clone())
+            .map_err(|cause| ("endpoint", cause.to_string()))?;
+        let Some(oauth) = &self.private_key_jwt else {
+            return Ok(());
+        };
+        // The client identifier is a secret reference, so the rule on its
+        // value waits for activation.
+        registry_platform_httputil::PrivateKeyJwtConfig::check_identity(
+            &oauth.token_endpoint,
+            "secret",
+            &oauth.assertion_audience,
+        )
+        .map_err(|cause| ("privateKeyJwt/tokenEndpoint", cause.to_string()))
+    }
+
     fn from_raw(
         id: &str,
         raw: RawReviewAuthorityConfig,
@@ -4120,9 +4318,8 @@ impl ReviewAuthorityConfig {
         }
         let endpoint = reqwest::Url::parse(&raw.endpoint)
             .map_err(|_| ReviewAuthorityRefusal("endpoint must be an absolute URL"))?;
-        // The review client performs the complete credential-destination
-        // validation during activation. Refuse URL suffixes here as well so a
-        // typo never survives configuration parsing.
+        // `check_destinations` holds the URL to the client's own rule. Refuse
+        // URL suffixes here as well so a typo never survives parsing.
         if !endpoint.username().is_empty()
             || endpoint.password().is_some()
             || endpoint.query().is_some()

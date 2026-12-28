@@ -8,12 +8,90 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jsonschema::{Draft, JSONSchema};
+use registry_platform_yaml::{Diagnostic, Severity};
 use serde_json::{json, Map, Value};
 
 /// The error codes one side answered. An empty set accepts the input.
 pub type Refusals = BTreeSet<String>;
+
+/// The codes `diagnostics` refuse with. A warning refuses nothing.
+#[must_use]
+pub fn refusals(diagnostics: &[Diagnostic]) -> Refusals {
+    diagnostics
+        .iter()
+        .filter(|found| found.severity == Severity::Error)
+        .map(|found| found.code.clone())
+        .collect()
+}
+
+/// A committed YAML or JSON document, as the value a test changes.
+///
+/// # Panics
+///
+/// When `path` is no readable document.
+#[must_use]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a test reads a committed example to build its input; it reads no operator configuration"
+)]
+pub fn example_document(path: &Path) -> Value {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    serde_norway::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// Write `document` as `runtime.yaml` below `directory`. Each thread has a
+/// file of its own, because the documents are tried on every core.
+///
+/// # Panics
+///
+/// When `directory` cannot hold the file.
+#[must_use]
+pub fn write_document(directory: &Path, document: &Value) -> PathBuf {
+    let thread = format!("{:?}", std::thread::current().id());
+    let thread = thread.replace(|letter: char| !letter.is_ascii_digit(), "");
+    let directory = directory.join(format!("thread-{thread}"));
+    let path = directory.join("runtime.yaml");
+    // A caller may have made the last one read-only.
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir_all(&directory)
+        .and_then(|()| std::fs::write(&path, document.to_string()))
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    path
+}
+
+/// What `answer` gives for each item, in their order, asked on every core.
+fn answer_all<T: Sync, A: Send>(items: &[T], answer: impl Fn(&T) -> A + Sync) -> Vec<A> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut answers = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else {
+                return answers;
+            };
+            answers.push((index, answer(item)));
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let mut answers = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| match worker.join() {
+                Ok(answers) => answers,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect::<Vec<_>>()
+    });
+    answers.sort_by_key(|(index, _)| *index);
+    answers.into_iter().map(|(_, answer)| answer).collect()
+}
 
 /// How the offline check reads `${NAME}` expressions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,7 +131,8 @@ const EXPRESSION_NOT_ALLOWED: &str = "config.substitution-not-allowed";
 ///
 /// Then each text of `valid` becomes a `${NAME}` expression, and a check that
 /// leaves expressions unread must not refuse it: the value the operator fills
-/// in is the valid one.
+/// in is the valid one. The same is tried beside each member that `valid`
+/// leaves out, added with the first value the runtime accepts.
 ///
 /// `runtime` loads a document as the serving process does, up to the first
 /// use of a secret or the network. `offline` is the check command's function.
@@ -65,8 +144,8 @@ const EXPRESSION_NOT_ALLOWED: &str = "config.substitution-not-allowed";
 pub fn assert_check_matches_startup(
     valid: &Value,
     schema: &Value,
-    runtime: impl Fn(&Value) -> Refusals,
-    offline: impl Fn(&Value, Expressions) -> Refusals,
+    runtime: impl Fn(&Value) -> Refusals + Sync,
+    offline: impl Fn(&Value, Expressions) -> Refusals + Sync,
 ) {
     let accepted = runtime(valid);
     assert!(
@@ -75,28 +154,50 @@ pub fn assert_check_matches_startup(
     );
     let mut problems = Vec::new();
     let mut refused = 0;
+    let mut accepted = vec![(String::new(), valid.clone())];
+    let mut tried_beside = BTreeSet::new();
     let changes = changes(valid, schema);
     let tried = changes.len();
-    for (change, document) in changes {
-        let runtime = runtime(&document);
-        let offline = offline(&document, Expressions::Filled);
+    let answers = answer_all(&changes, |change| {
+        let filled = offline(&change.document, Expressions::Filled);
+        (runtime(&change.document), filled)
+    });
+    for (change, (runtime, offline)) in changes.into_iter().zip(answers) {
+        let Change {
+            change,
+            document,
+            added,
+        } = change;
         refused += usize::from(!runtime.is_empty());
         if runtime.is_empty() != offline.is_empty() || !runtime.is_subset(&offline) {
             problems.push(format!(
                 "{change}: the runtime answers {runtime:?}, the check answers {offline:?}"
             ));
+        } else if runtime.is_empty() && added.is_some_and(|added| tried_beside.insert(added)) {
+            accepted.push((format!("{change}, "), document));
         }
     }
-    for pointer in texts(valid) {
-        let document = with(valid, &pointer, json!("${REGISTRY_REFUSAL_PARITY}"));
-        let offline = offline(&document, Expressions::Deferred);
+    let mut expressions = Vec::new();
+    for (change, document) in &accepted {
+        for pointer in texts(document) {
+            let document = with(document, &pointer, json!("${REGISTRY_REFUSAL_PARITY}"));
+            expressions.push((format!("{change}{pointer}"), document));
+        }
+    }
+    let deferred = expressions.len();
+    let answers = answer_all(&expressions, |(_, document)| {
+        offline(document, Expressions::Deferred)
+    });
+    for ((change, _), offline) in expressions.iter().zip(answers) {
         if offline.iter().any(|code| code != EXPRESSION_NOT_ALLOWED) {
             problems.push(format!(
-                "{pointer} as an expression: the check refuses a value it did not read: {offline:?}"
+                "{change} as an expression: the check refuses a value it did not read: {offline:?}"
             ));
         }
     }
-    println!("{tried} changes tried, {refused} refused by the runtime");
+    println!(
+        "{tried} changes tried, {refused} refused by the runtime, {deferred} expressions tried"
+    );
     assert!(refused > 0, "the runtime refused no change to the document");
     assert!(
         problems.is_empty(),
@@ -166,25 +267,39 @@ fn listed(problems: &[String]) -> String {
     text
 }
 
-/// Every changed document, each with what was changed.
-fn changes(valid: &Value, schema: &Value) -> Vec<(String, Value)> {
+/// One changed document.
+struct Change {
+    /// What was changed.
+    change: String,
+    document: Value,
+    /// The pointer of the member it adds, when the valid document leaves it out.
+    added: Option<String>,
+}
+
+/// Every changed document.
+fn changes(valid: &Value, schema: &Value) -> Vec<Change> {
     let samples = Samples::new(valid, schema);
-    let mut changed: Vec<(String, Value)> = Vec::new();
+    let mut changed: Vec<Change> = Vec::new();
     let mut seen = BTreeSet::from([valid.to_string()]);
-    let mut add = |change: String, document: Value| {
+    let mut add = |change: String, document: Value, added: Option<&str>| {
         if seen.insert(document.to_string()) {
-            changed.push((change, document));
+            changed.push(Change {
+                change,
+                document,
+                added: added.map(str::to_owned),
+            });
         }
     };
     let mut members = Vec::new();
     walk(valid, String::new(), &[schema], schema, &mut members);
     for (pointer, value, schemas) in &members {
         if !pointer.is_empty() {
-            add(format!("{pointer} removed"), without(valid, pointer));
+            add(format!("{pointer} removed"), without(valid, pointer), None);
             for sample in samples.of(schemas, value) {
                 add(
                     format!("{pointer} set to {sample}"),
                     with(valid, pointer, sample),
+                    None,
                 );
             }
         }
@@ -200,6 +315,7 @@ fn changes(valid: &Value, schema: &Value) -> Vec<(String, Value)> {
                 add(
                     format!("{pointer} added as {sample}"),
                     with(valid, &pointer, sample),
+                    Some(&pointer),
                 );
             }
         }
@@ -314,7 +430,11 @@ impl<'a> Samples<'a> {
                     .collect(),
                 None => Vec::new(),
             },
-            "object" => vec![self.required(schema, depth)],
+            "object" => {
+                let mut made = self.entries(schema, depth);
+                made.push(self.required(schema, depth));
+                made
+            }
             _ => Vec::new(),
         }
     }
@@ -330,6 +450,18 @@ impl<'a> Samples<'a> {
             }
         }
         Value::Object(members)
+    }
+
+    /// For a mapping whose names the author chooses, one entry under each text.
+    fn entries(&self, schema: &Value, depth: usize) -> Vec<Value> {
+        let entry = schema
+            .get("additionalProperties")
+            .filter(|entry| entry.is_object())
+            .and_then(|entry| self.first_accepted(entry, depth));
+        entry
+            .into_iter()
+            .flat_map(|entry| self.texts.iter().map(move |name| json!({name: entry})))
+            .collect()
     }
 
     fn first_accepted(&self, schema: &Value, depth: usize) -> Option<Value> {
@@ -517,7 +649,7 @@ mod tests {
     fn changes_reach_removed_replaced_and_absent_members() {
         let named: Vec<String> = changes(&valid(), &schema())
             .into_iter()
-            .map(|(change, _)| change)
+            .map(|change| change.change)
             .collect();
         for change in [
             "/mode removed",
@@ -567,6 +699,32 @@ mod tests {
             }
             runtime(document)
         });
+    }
+
+    /// The runtime admits a listed client only. A check that left the list of
+    /// clients unread must not say that a client is missing from it.
+    #[test]
+    #[should_panic(expected = "/keys added as {\"desk\":\"desk\"}, /clients/0 as an expression")]
+    fn refuses_a_check_that_compares_an_added_member_with_an_unread_expression() {
+        let name = json!({"type": "string", "minLength": 1});
+        let schema = json!({"type": "object", "properties": {
+            "clients": {"type": "array", "items": name},
+            "keys": {"type": "object", "additionalProperties": {"enum": ["desk"]}},
+        }});
+        let judged = |document: &Value| {
+            let listed = document["clients"].as_array().cloned().unwrap_or_default();
+            let keys = document["keys"].as_object().cloned().unwrap_or_default();
+            keys.keys()
+                .filter(|name| !listed.contains(&json!(name)))
+                .map(|_| "unlisted".to_owned())
+                .collect::<Refusals>()
+        };
+        assert_check_matches_startup(
+            &json!({"clients": ["desk"]}),
+            &schema,
+            judged,
+            |document, _| judged(document),
+        );
     }
 
     fn answered(plan: &[&str], apply: &[&str]) -> Planned {

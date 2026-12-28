@@ -39,10 +39,14 @@ This crate is test-only. It fails to compile unless callers enable the
 - `assert_check_matches_startup` (feature `refusal-parity`), which changes a
   valid runtime document member by member, from the document and its published
   schema, and requires the product's offline check and its startup to refuse the
-  same changes with the same codes; and `assert_plan_names_refusal`, which
-  requires a plan to name what apply refuses. A product calls the second from
-  an exhaustive `match` over its refusal codes, so a new code does not compile
-  until it is tried.
+  same changes with the same codes. It also adds each optional member the
+  document lacks, and tries every value as an expression the check does not
+  fill, alone and beside an added member. It asks on every core, so both sides
+  read the file that `write_document` writes for each thread. `example_document`
+  and `refusals` read the document and the codes. `assert_plan_names_refusal`,
+  which requires a plan to name what apply refuses. A product calls the second
+  from an exhaustive `match` over its refusal codes, so a new code does not
+  compile until it is tried.
 - `SplitLogins` (feature `postgres-logins`), which gives a product's database
   fixture an isolated schema with a separate migration and runtime login,
   neither a superuser. The fixture applies as the migration login and serves as

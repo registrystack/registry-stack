@@ -47,8 +47,8 @@ mod postgres_logins;
 mod refusal_parity;
 #[cfg(feature = "refusal-parity")]
 pub use refusal_parity::{
-    assert_check_matches_startup, assert_plan_names_refusal, Expressions, PlanRule, Planned,
-    Refusals,
+    assert_check_matches_startup, assert_plan_names_refusal, example_document, refusals,
+    write_document, Expressions, PlanRule, Planned, Refusals,
 };
 
 #[cfg(feature = "token-fixtures")]

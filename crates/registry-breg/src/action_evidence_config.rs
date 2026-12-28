@@ -66,6 +66,96 @@ impl std::fmt::Debug for EvidenceProviderConfig {
     }
 }
 
+/// A provider binding rule that needs no secret: the member, and the cause.
+type ProviderBindingFault = (&'static str, String);
+
+impl EvidenceProviderConfig {
+    /// The rules on the written values of the entry `id`. Activation builds the
+    /// clients from the same values and refuses what this refuses.
+    pub(crate) fn check(&self, id: &str) -> Result<(), crate::runtime_config::RuntimeConfigError> {
+        self.fault().map_err(|(member, reason)| {
+            let mut path = format!(
+                "/evidenceProviders/{}",
+                crate::runtime_config::pointer_token(id)
+            );
+            if !member.is_empty() {
+                path = format!("{path}/{member}");
+            }
+            crate::runtime_config::RuntimeConfigError::InvalidServiceBinding { path, reason }
+        })
+    }
+
+    fn fault(&self) -> Result<(), ProviderBindingFault> {
+        if self.trust_binding_id.is_empty() || self.trust_binding_id.len() > 128 {
+            return Err((
+                "trustBindingId",
+                "trustBindingId must have 1 to 128 bytes".to_owned(),
+            ));
+        }
+        if registry_evidence_verifier::verifier::revoked_key_ids_are_usable(&self.revoked_key_ids)
+            .is_err()
+        {
+            return Err((
+                "revokedKeyIds",
+                "revokedKeyIds must be distinct RFC 7638 thumbprints within the verifier bound"
+                    .to_owned(),
+            ));
+        }
+        let base_url = self
+            .base_url
+            .as_str()
+            .parse()
+            .map_err(|cause| ("baseUrl", format!("baseUrl is not a URL: {cause}")))?;
+        registry_platform_httputil::ServiceBaseUrl::new(base_url)
+            .map_err(|cause| ("baseUrl", cause.to_string()))?;
+        match (&self.token_ref, &self.private_key_jwt) {
+            (Some(_), None) => Ok(()),
+            (None, Some(oauth)) => oauth.check().map_err(|reason| ("privateKeyJwt", reason)),
+            _ => Err((
+                "",
+                "exactly one of tokenRef and privateKeyJwt must be written".to_owned(),
+            )),
+        }
+    }
+}
+
+impl EvidencePrivateKeyJwtConfig {
+    fn check(&self) -> Result<(), String> {
+        use registry_platform_httputil::PrivateKeyJwtConfig;
+        let endpoint = self
+            .token_endpoint
+            .parse()
+            .map_err(|cause| format!("tokenEndpoint is not a URL: {cause}"))?;
+        PrivateKeyJwtConfig::check_identity(&endpoint, &self.client_id, &self.assertion_audience)
+            .map_err(|cause| cause.to_string())?;
+        if let Some(resource) = &self.resource {
+            if !registry_platform_httputil::valid_resource_uri(resource) {
+                return Err(
+                    "resource must be one absolute URI without a fragment or userinfo".to_owned(),
+                );
+            }
+        }
+        if !self.scopes.is_empty() {
+            registry_platform_httputil::validate_requested_scopes(&self.scopes)
+                .map_err(|cause| cause.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// The bound providers that no Action of the registry asks. Startup refuses
+/// one: its credential would have no use.
+pub(crate) fn unused_provider_ids<'a>(
+    registry: &CompiledRegistry,
+    bindings: &'a BTreeMap<String, EvidenceProviderConfig>,
+) -> impl Iterator<Item = &'a str> {
+    let required = required_provider_ids(registry);
+    bindings
+        .keys()
+        .filter(move |id| !required.contains(*id))
+        .map(String::as_str)
+}
+
 pub fn activate(
     registry: &CompiledRegistry,
     bindings: &BTreeMap<String, EvidenceProviderConfig>,
@@ -73,8 +163,7 @@ pub fn activate(
     peer_policy: registry_platform_httputil::PeerPolicy,
 ) -> Result<Option<Arc<ActionEvidenceEvaluator>>, crate::runtime_config::RuntimeConfigError> {
     use crate::runtime_config::RuntimeConfigError as Error;
-    let required = required_provider_ids(registry);
-    if bindings.keys().any(|id| !required.contains(id)) {
+    if unused_provider_ids(registry, bindings).next().is_some() {
         return Err(Error::InvalidBinding);
     }
     if bindings.is_empty() {
@@ -82,12 +171,7 @@ pub fn activate(
     }
     let mut activated = BTreeMap::new();
     for (id, binding) in bindings {
-        if binding.trust_binding_id.is_empty()
-            || binding.trust_binding_id.len() > 128
-            || binding.revoked_key_ids.len() > 128
-        {
-            return Err(Error::InvalidBinding);
-        }
+        binding.check(id)?;
         // Keep both clients on the same trust snapshot if the secret rotates
         // while the remaining provider inputs are being activated.
         let ca_bundle = binding

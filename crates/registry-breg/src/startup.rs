@@ -819,6 +819,7 @@ impl OperationalEvent {
                     cause,
                     RuntimeConfigError::InvalidDeliveryKey { .. }
                         | RuntimeConfigError::DuplicateCompletionRecipient { .. }
+                        | RuntimeConfigError::InvalidServiceBinding { .. }
                         | RuntimeConfigError::MissingAuditRetention
                 ) || matches!(
                     cause,
@@ -2024,21 +2025,10 @@ async fn finish_prepared_server(
     }
 
     let registry = Arc::new(startup.package().registry().clone());
-    if crate::postgres::external_projection::enabled(&registry)
-        && RoleMode::from_roles(
-            config.database().roles().migration(),
-            config.database().roles().runtime(),
-        ) != RoleMode::Split
-    {
+    if config.lacks_split_roles(&registry) {
         return Err(StartupError::ExternalProjectionRoleMode);
     }
-    if registry
-        .queries()
-        .operations
-        .iter()
-        .any(|operation| operation.gis_collection_id().is_some())
-        && config.listener().public_origin().is_none()
-    {
+    if config.lacks_public_origin(&registry) {
         return Err(StartupError::RuntimeConfig(
             RuntimeConfigError::InvalidListener,
         ));
@@ -2131,13 +2121,7 @@ async fn finish_prepared_server(
     // Field-encryption key state is required exactly when the active package
     // declares an encrypted field. Without one the service stays absent and
     // per-entity admission never engages.
-    let declares_encrypted_fields = registry.entities().values().any(|entity| {
-        entity
-            .fields
-            .values()
-            .any(|field| field.encryption.is_some())
-    });
-    let field_encryption = if declares_encrypted_fields {
+    let field_encryption = if crate::runtime_config::declares_encrypted_fields(&registry) {
         let provider = config
             .field_encryption()
             .provider()

@@ -11,7 +11,9 @@ use registry_casework::{
 };
 use registry_casework_core::CaseworkProject;
 use registry_platform_config::{write_package, DeclaredPosture, Posture, PostureSource};
-use registry_platform_testing::{assert_check_matches_startup, Expressions, Refusals};
+use registry_platform_testing::{
+    assert_check_matches_startup, write_document, Expressions, Refusals,
+};
 use registry_platform_yaml::{Diagnostic, Severity};
 use serde_json::{json, Value};
 
@@ -60,15 +62,12 @@ fn the_offline_check_refuses_what_startup_refuses() {
         .expect("the published schema");
     let schema: Value = serde_json::from_slice(&schema).expect("the published schema is JSON");
 
-    let path = root.join("runtime.yaml");
-    let write = |document: &Value| {
-        std::fs::write(&path, document.to_string()).expect("the runtime document");
-    };
+    let write = |document: &Value| write_document(&root, document);
     assert_check_matches_startup(
         &valid,
         &schema,
         |document| {
-            write(document);
+            let path = write(document);
             match StartupInputs::load(&path, DEFAULT_POSTURE) {
                 Ok(_) => Refusals::new(),
                 Err(RuntimeError::ConfigurationRefused(report)) => errors(report.diagnostics()),
@@ -80,7 +79,7 @@ fn the_offline_check_refuses_what_startup_refuses() {
             }
         },
         |document, expressions| {
-            write(document);
+            let path = write(document);
             let filled = expressions == Expressions::Filled;
             let check = check_runtime(&path, Some(&project), filled, DEFAULT_POSTURE);
             let mut found = errors(&check.diagnostics);
