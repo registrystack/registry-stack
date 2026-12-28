@@ -13,18 +13,29 @@ from jsonschema import Draft202012Validator
 FLOW = Path(__file__).resolve().parents[1]
 
 
-def validator(name: str) -> Draft202012Validator:
-    schema = json.loads((FLOW / "generated/authoring" / f"{name}.schema.json").read_bytes())
-    Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema)
+def validators(name: str) -> dict[str, Draft202012Validator]:
+    versions = {}
+    for suffix in ("", ".v1alpha2"):
+        path = FLOW / "generated/authoring" / f"{name}{suffix}.schema.json"
+        schema = json.loads(path.read_bytes())
+        Draft202012Validator.check_schema(schema)
+        versions[schema["properties"]["apiVersion"]["const"]] = Draft202012Validator(schema)
+    return versions
+
+
+def validate(body: object, versions: dict[str, Draft202012Validator]) -> None:
+    version = body.get("apiVersion") if isinstance(body, dict) else None
+    if not isinstance(version, str) or version not in versions:
+        raise ValueError("Missing or unsupported Flow apiVersion for this document")
+    versions[version].validate(body)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", required=True, type=Path)
     tools = parser.parse_args().bin_dir.resolve()
-    report = validator("report")
-    example = validator("example")
+    reports = validators("report")
+    examples = validators("example")
 
     def check(binary: str, *args: str, code: int = 0) -> None:
         result = subprocess.run(
@@ -33,16 +44,19 @@ def main() -> None:
         if result.returncode != code or result.stderr:
             raise RuntimeError(f"{binary} {args} exited {result.returncode} or wrote to stderr")
         body = json.loads(result.stdout)
+        validate(body, reports)
         if body["ok"] != (code == 0) or (code and not body["diagnostics"]):
             raise ValueError(f"{binary} {args} did not report the expected outcome")
-        report.validate(body)
+
+    for sample in sorted((FLOW / "examples/ctl-report").glob("*.json")):
+        validate(json.loads(sample.read_bytes()), reports)
 
     projects = sorted((FLOW / "examples").glob("*/flow.yaml"))
     if not projects:
         raise ValueError("No Flow projects found")
     for project in projects:
         for sample in sorted((project.parent / "examples").glob("*.json")):
-            example.validate(json.loads(sample.read_bytes()))
+            validate(json.loads(sample.read_bytes()), examples)
         check("flow", "check", str(project.parent))
 
     # Shared reader errors have no process or mapping. A failed simulation does.
