@@ -198,8 +198,6 @@ jobs:
               "schedulingctl": "schedulingctl",
               "messaging": "messaging",
               "messagingctl": "messagingctl",
-              "coordinator": "coordinator",
-              "coordinatorctl": "coordinatorctl",
               "adapter": "adapter",
               "adapterctl": "adapterctl",
               "documents": "documents",

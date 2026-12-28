@@ -39,8 +39,6 @@ const binarySpecs: readonly BinarySpec[] = [
   { key: 'bregctl', env: 'RSTACK_BREGCTL_BIN', name: 'bregctl' },
   { key: 'casework', env: 'RSTACK_CASEWORK_BIN', name: 'casework' },
   { key: 'caseworkctl', env: 'RSTACK_CASEWORKCTL_BIN', name: 'caseworkctl' },
-  { key: 'coordinator', env: 'RSTACK_COORDINATOR_BIN', name: 'coordinator' },
-  { key: 'coordinatorctl', env: 'RSTACK_COORDINATORCTL_BIN', name: 'coordinatorctl' },
   { key: 'documents', env: 'RSTACK_DOCUMENTS_BIN', name: 'documents' },
   { key: 'documentsctl', env: 'RSTACK_DOCUMENTSCTL_BIN', name: 'documentsctl' },
   { key: 'evidence', env: 'RSTACK_EVIDENCE_BIN', name: 'evidence' },
@@ -877,7 +875,6 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
 
   cpSync(join(repoRoot, 'products/breg/examples/minimal'), join(planDir, 'breg'), { recursive: true })
   cpSync(join(repoRoot, 'products/casework/examples/standalone-decision'), join(planDir, 'casework'), { recursive: true })
-  cpSync(join(repoRoot, 'products/coordinator/examples/delayed-follow-up'), join(planDir, 'coordinator'), { recursive: true })
   cpSync(join(repoRoot, 'products/documents/examples/development-starter'), join(planDir, 'documents'), { recursive: true })
   cpSync(join(repoRoot, 'products/messaging/examples/starter'), join(planDir, 'messaging'), { recursive: true })
   cpSync(join(repoRoot, 'products/scheduling/examples/standalone-exact-time'), join(planDir, 'scheduling'), { recursive: true })
@@ -922,7 +919,6 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
     products: {
       breg: { projects: { breg: { path: 'breg' } } },
       casework: { path: 'casework' },
-      coordinator: { projects: { coordinator: { path: 'coordinator' } } },
       documents: { path: 'documents' },
       messaging: { path: 'messaging' },
       scheduling: { path: 'scheduling' },
@@ -935,8 +931,6 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       'casework-administrator': { actorKind: 'human', accessProfiles: { casework: ['administrator'] } },
       'casework-staff': { actorKind: 'human', accessProfiles: { casework: ['staff'] } },
       'casework-requester': { actorKind: 'service', accessProfiles: { casework: ['requester'] } },
-      'coordinator-starter': { actorKind: 'service', accessProfiles: { coordinator: ['starter-reader'] } },
-      'coordinator-operations': { actorKind: 'human', accessProfiles: { coordinator: ['operations'] } },
       'documents-custodian': { actorKind: 'service', accessProfiles: { documents: ['custodian-app'] } },
       'documents-citizen': { actorKind: 'human', accessProfiles: { documents: ['citizen'] } },
       'documents-staff': { actorKind: 'human', accessProfiles: { documents: ['staff'] } },
@@ -958,7 +952,6 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
     audiences: {
       breg: 'urn:example:local-directory',
       casework: 'urn:example:standalone-decision',
-      coordinator: 'urn:example:coordinator',
       documents: 'urn:example:documents',
       messaging: 'urn:example:messaging',
       scheduling: 'urn:example:scheduling',
@@ -995,16 +988,6 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
         subject: 'requester',
         client: 'standalone-requester',
         roles: ['casework-requester'],
-      },
-      'coordinator-caller': {
-        subject: 'starter-reader',
-        client: 'starter-reader',
-        roles: ['coordinator-starter'],
-      },
-      'coordinator-operator': {
-        subject: 'operator',
-        client: 'operations-console',
-        roles: ['coordinator-operations'],
       },
       custodian: {
         subject: staffSubject,
@@ -1177,7 +1160,6 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     const adminTokens = await mintRstackTokens(rstackBin, mainRunId, 'administrator', env, tracker, signal)
     const staffTokens = await mintRstackTokens(rstackBin, mainRunId, 'staff', env, tracker, signal)
     const requesterTokens = await mintRstackTokens(rstackBin, mainRunId, 'requester', env, tracker, signal)
-    const coordinatorTokens = await mintRstackTokens(rstackBin, mainRunId, 'coordinator-caller', env, tracker, signal)
     const custodianTokens = await mintRstackTokens(rstackBin, mainRunId, 'custodian', env, tracker, signal)
     const messagingSenderTokens = await mintRstackTokens(rstackBin, mainRunId, 'case-system', env, tracker, signal)
     const messagingOperatorTokens = await mintRstackTokens(rstackBin, mainRunId, 'messaging-operator', env, tracker, signal)
@@ -1532,7 +1514,6 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       products: {
         breg: mainUrls.breg!,
         casework: mainUrls.casework!,
-        coordinator: mainUrls.coordinator!,
         documents: mainUrls.documents!,
         evidence: evidenceUrl,
         messaging: mainUrls.messaging!,
@@ -1549,7 +1530,6 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         caseworkAdmin: adminTokens.casework!,
         caseworkStaff: staffTokens.casework!,
         caseworkRequester: requesterTokens.casework!,
-        coordinatorCaller: coordinatorTokens.coordinator!,
         documentsCustodian: custodianTokens.documents!,
         evidenceCaller: evidenceTokens.evidence!,
         messagingSender: messagingSenderTokens.messaging!,
@@ -1578,7 +1558,6 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       metadata: {
         issuer: 'https://identity.standalone.example.test',
         caseworkStaffSubject: 'staff',
-        coordinatorWorkflow: 'delayed-follow-up',
         renderDocumentType: 'receipt',
         oid4vpPolicy,
         oid4vciConfigurationId: evidenceDefinitions.configurationId,

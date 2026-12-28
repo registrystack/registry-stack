@@ -25,7 +25,7 @@ use registry_adapter_job::projection;
 use serde_json::{json, Value};
 use std::{ffi::OsString, path::PathBuf, sync::Mutex, time::Duration};
 
-static KOBO_ENVIRONMENT: Mutex<()> = Mutex::new(());
+static JOB_ENVIRONMENT: Mutex<()> = Mutex::new(());
 
 struct RestoreEnvironment {
     name: &'static str,
@@ -42,7 +42,7 @@ impl Drop for RestoreEnvironment {
 }
 
 fn kobotoolbox_program() -> JobProgram {
-    let _environment = KOBO_ENVIRONMENT.lock().expect("the environment lock holds");
+    let _environment = JOB_ENVIRONMENT.lock().expect("the environment lock holds");
     let _restore_token = RestoreEnvironment {
         name: "KOBO_TOKEN",
         prior: std::env::var_os("KOBO_TOKEN"),
@@ -60,10 +60,8 @@ fn kobotoolbox_program() -> JobProgram {
     .expect("the maintained KoboToolbox direct-BReg job compiles")
 }
 
-fn map_kobotoolbox(program: &JobProgram, body: Value) -> Result<Value, String> {
-    let AuthoredDestination::DirectBreg { mapping, .. } = &program.job.destination else {
-        panic!("the maintained KoboToolbox job uses direct BReg")
-    };
+fn map_submission(program: &JobProgram, body: Value) -> Result<Value, String> {
+    let AuthoredDestination::DirectBreg { mapping, .. } = &program.job.destination;
     program
         .map_destination(
             mapping,
@@ -73,9 +71,43 @@ fn map_kobotoolbox(program: &JobProgram, body: Value) -> Result<Value, String> {
 }
 
 #[test]
+fn odk_submission_maps_only_the_projected_fields_to_a_proposal() {
+    let _environment = JOB_ENVIRONMENT.lock().expect("the environment lock holds");
+    let _restore = ["ODK_EMAIL", "ODK_PASSWORD"].map(|name| {
+        let prior = std::env::var_os(name);
+        std::env::set_var(name, "synthetic");
+        RestoreEnvironment { name, prior }
+    });
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
+    let example = root.join("examples/odk-central-job");
+    let program = compile_job_with(
+        &root.join("packs/odk-central/pack.yaml"),
+        &example.join("job.yaml"),
+        &example.join("job-runtime.example.yaml"),
+        &example.join("profile.yaml"),
+        &example.join("project.yaml"),
+    )
+    .expect("the maintained ODK job compiles");
+    let mapped = map_submission(
+        &program,
+        json!({
+            "__id": "submission-1", "respondent_name": "Example", "household.household_size": 3
+        }),
+    )
+    .expect("the ODK projection maps");
+    assert_eq!(
+        mapped,
+        json!({
+            "startInput": {"input": {"sourceSubmissionId": "submission-1", "respondentName": "Example", "householdSize": 3}},
+            "submitBody": {}
+        })
+    );
+}
+
+#[test]
 fn kobotoolbox_mapping_accepts_authentic_numeric_strings() {
     let program = kobotoolbox_program();
-    let mapped = map_kobotoolbox(
+    let mapped = map_submission(
         &program,
         json!({
             "_id": 102,
@@ -101,7 +133,7 @@ fn kobotoolbox_mapping_accepts_authentic_numeric_strings() {
 #[test]
 fn kobotoolbox_mapping_preserves_offline_fixture_values() {
     let program = kobotoolbox_program();
-    let mapped = map_kobotoolbox(
+    let mapped = map_submission(
         &program,
         json!({
             "_id": "opaque-submission-001",
@@ -127,7 +159,7 @@ fn kobotoolbox_mapping_refuses_invalid_ids_and_household_sizes() {
     let program = kobotoolbox_program();
     for invalid_id in [json!(null), json!(true), json!(2.0), json!([]), json!({})] {
         assert!(
-            map_kobotoolbox(
+            map_submission(
                 &program,
                 json!({
                     "_id": invalid_id,
@@ -148,7 +180,7 @@ fn kobotoolbox_mapping_refuses_invalid_ids_and_household_sizes() {
         json!("9223372036854775808"),
     ] {
         assert!(
-            map_kobotoolbox(
+            map_submission(
                 &program,
                 json!({
                     "_id": 102,
@@ -175,7 +207,7 @@ fn kobotoolbox_mapping_refuses_a_projection_missing_the_respondent() {
             "household.household_size": 4
         }),
     ] {
-        let failure = map_kobotoolbox(&program, body).expect_err("a missing respondent refuses");
+        let failure = map_submission(&program, body).expect_err("a missing respondent refuses");
         // The runtime reports any script failure as a value-free refusal of the
         // item; the throw text naming the target path stays inside the script.
         assert_eq!(failure, "the script raised an error");

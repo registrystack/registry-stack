@@ -7,6 +7,5 @@ module.exports = {
   messaging: require('./messaging-client.linux-arm64-gnu.node'),
   scheduling: require('./scheduling-client.linux-arm64-gnu.node'),
   render: require('./render-client.linux-arm64-gnu.node'),
-  coordinator: require('./coordinator-client.linux-arm64-gnu.node'),
   documents: require('./documents-client.linux-arm64-gnu.node'),
 };

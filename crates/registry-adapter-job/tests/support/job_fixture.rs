@@ -373,13 +373,16 @@ source:
     digest: {pack_digest}
   route: submissions-page
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:case-daily
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields:
     - id
@@ -576,6 +579,11 @@ impl JobFixture {
         )
         .expect("the project");
         let job = root.join("job.yaml");
+        std::fs::write(
+            root.join("map.rhai"),
+            "fn map_item(exchange) { exchange.body }\n",
+        )
+        .expect("the fixture mapping");
         let job_text = if direct_breg.is_some() {
             direct_breg_job_yaml(&pack_digest)
         } else {
@@ -785,6 +793,11 @@ sourceRoutes:
         )
         .expect("the project");
         let job = root.join("job.yaml");
+        std::fs::write(
+            root.join("map.rhai"),
+            "fn map_item(exchange) { exchange.body }\n",
+        )
+        .expect("the fixture mapping");
         let job_text = format!(
             r#"apiVersion: id.registrystack.org/formats/adapter/job/v1alpha1
 kind: AdapterJob
@@ -798,13 +811,16 @@ source:
     digest: {pack_digest}
   route: broker-page
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:case-daily
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields:
     - id

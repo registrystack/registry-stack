@@ -63,7 +63,7 @@ fn runtime() -> AdapterRuntimeConfig {
             "issuer": ISSUER,
             "audience": AUDIENCE,
             "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"},
-            "allowedClients": ["coordinator", "other"]
+            "allowedClients": ["payment-service", "other"]
         }}},
         "allowedPrivateCidrs": ["10.0.0.0/8"],
         "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
@@ -72,7 +72,7 @@ fn runtime() -> AdapterRuntimeConfig {
 
 fn payments() -> PaymentsConfig {
     serde_json::from_value(json!({"connections":[{
-        "id":"fees","institutionId":"ministry","serviceId":"permit","allowedClients":["coordinator"],"requiredScope":"payments:collections",
+        "id":"fees","institutionId":"ministry","serviceId":"permit","allowedClients":["payment-service"],"requiredScope":"payments:collections",
         "binding":{"simulation":true,"currency":"USD","currencyScale":2,"providerCredentialRef":"secret:env/SIMULATOR_TOKEN","providerCredentialIdentity":"producer","replayWindowSeconds":3600,
           "provider":{"type":"simulator","connection":{"baseUrl":"http://127.0.0.1:8099/","tenant":"pilot","biller":"ministry","billerName":"Ministry","callbackUrl":"https://programme.example.test/callback","payerFiBic":"SIMBANK"}},
           "registry":{"baseUrl":"http://127.0.0.1:8080/","recordType":"service-fee-bill","recordRoute":"service-fee-bills","readProfile":"reporter","bindProfile":"binder","receiptProfile":"reporter","bindAction":"bind-payment-attempt","receiptAction":"record-payment-receipt","credentialRef":"secret:env/REPORTER_TOKEN","credentialIdentity":"payment-adapter"}
@@ -311,7 +311,7 @@ async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check()
         "Bearer {}",
         token(
             &signing_key,
-            "coordinator",
+            "payment-service",
             "payments:collections",
             now - 3_600
         )
@@ -321,7 +321,7 @@ async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check()
         "Bearer {}",
         token_with_extra(
             &signing_key,
-            "coordinator",
+            "payment-service",
             "payments:collections",
             now + 300,
             json!({"registry_actor_kind": 42}),
@@ -331,7 +331,7 @@ async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check()
         "Bearer {}",
         token_with_extra(
             &signing_key,
-            "coordinator",
+            "payment-service",
             "payments:collections",
             now + 300,
             json!({registry_platform_oidc::POSTURE_CLAIM: "development"}),
@@ -341,12 +341,12 @@ async fn every_payment_refusal_keeps_its_answer_and_is_counted_under_its_check()
         let other = access_token_test_key(jsonwebtoken::Algorithm::ES256);
         format!(
             "Bearer {}",
-            token(&other, "coordinator", "payments:collections", now + 300)
+            token(&other, "payment-service", "payments:collections", now + 300)
         )
     };
-    let member = good("coordinator", "payments:collections");
+    let member = good("payment-service", "payments:collections");
     let other_client = good("other", "payments:collections");
-    let no_scope = good("coordinator", "other.scope");
+    let no_scope = good("payment-service", "other.scope");
     let collection = json!({"billId": Uuid::new_v4(), "billVersion": 1});
     let disbursement = json!({"instructionRecordId": Uuid::new_v4(), "instructionVersion": 1});
     let known = "/v1/payments/fees/collections";
@@ -586,7 +586,7 @@ async fn production_payment_router_refuses_a_development_marked_token_and_develo
         json!({
             "iss": ISSUER,
             "aud": AUDIENCE,
-            "client_id": "coordinator",
+            "client_id": "payment-service",
             "sub": "payment-caller",
             "iat": now,
             "nbf": now,

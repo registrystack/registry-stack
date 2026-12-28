@@ -1074,7 +1074,6 @@ fn http_filters(
 }
 
 fn machine_filter(out: &mut String, timeout: u64) {
-    use crate::wire::CALL_RUN_HEADERS;
     out.push_str(&format!(
         "- name: {name}\n  disabled: true\n  typed_config:\n    \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n    failure_mode_allow: false\n    status_on_error:\n      code: ServiceUnavailable\n    http_service:\n      server_uri:\n        uri: {uri}\n        cluster: {cluster}\n        timeout: {timeout}\n      path_prefix: {prefix}\n      authorization_response:\n        allowed_upstream_headers:\n          patterns:\n",
         name = quoted(MACHINE_FILTER),
@@ -1083,7 +1082,7 @@ fn machine_filter(out: &mut String, timeout: u64) {
         timeout = quoted(&duration_milliseconds(timeout)),
         prefix = quoted(crate::check::machine_door::MACHINE_CHECK_PREFIX),
     ));
-    for name in CALL_HEADERS.into_iter().chain(CALL_RUN_HEADERS) {
+    for name in CALL_HEADERS {
         out.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
     out.push_str("        allowed_client_headers:\n          patterns:\n");
@@ -4772,7 +4771,7 @@ run("response", {
     }
 
     #[test]
-    fn the_machine_gateway_restores_the_coordinators_504() {
+    fn the_machine_gateway_restores_the_function_timeout_504() {
         let machine = GeneratedFile {
             name: "local-reply.yaml",
             content: local_reply(true, true, false),

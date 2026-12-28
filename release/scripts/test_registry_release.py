@@ -433,48 +433,19 @@ class RegistryReleaseTest(TestCase):
         no_dispatch.assert_not_called()
         no_run_lookup.assert_not_called()
 
-    def test_candidate_request_opts_in_with_a_typed_field_and_keeps_run_identity(self) -> None:
+    def test_retired_reference_host_option_is_refused_before_dispatch(self) -> None:
         registry_release = load_registry_release()
-        source = "a" * 40
-        request_id = "b" * 32
-        context = {"repo": ROOT, "selected": {"data": {"stack": {}}}}
-        repository = "registrystack/registry-stack"
         with (
-            mock.patch.object(registry_release, "prepare_selected_context", return_value=context),
-            mock.patch.object(registry_release, "refresh_protected_main", return_value=source),
-            mock.patch.object(registry_release, "resolve_commit", return_value=source),
-            mock.patch.object(registry_release, "validate_candidate_source_commit"),
-            mock.patch.object(registry_release.secrets, "token_hex", return_value=request_id),
             mock.patch.object(registry_release, "run_checked") as dispatch,
-            mock.patch.object(registry_release, "wait_for_dispatched_run", return_value={
-                "id": 42, "html_url": f"https://github.com/{repository}/actions/runs/42",
-            }) as lookup,
-            redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()) as errors,
+            self.assertRaises(SystemExit),
         ):
-            self.assertEqual(0, registry_release.request_release_candidate(
-                ROOT, "0.53.0", "beta-example", source, "origin/main", repository,
-                print_request=False, coordinator_reference_host=True,
-            ))
-            command = dispatch.call_args.args[0]
-            self.assertEqual(command[-2:], ["-F", "client_payload[coordinator_reference_host]=true"])
-            self.assertNotIn("client_payload[release_unit]=stack", command)
-            self.assertIn(f"client_payload[request_id]={request_id}", command)
-            lookup.assert_called_once_with(
-                repository, source_sha=source, request_id=request_id,
-                display_title=f"Release candidate beta-example v0.53.0 ({request_id})",
-            )
-            for unit, version in (("discovery", "0.53.0"), ("stack", "0.51.0")):
-                with self.subTest(unit=unit, version=version):
-                    dispatch.reset_mock()
-                    lookup.reset_mock()
-                    self.assertEqual(1, registry_release.request_release_candidate(
-                        ROOT, version, "beta-example", source, "origin/main", repository,
-                        print_request=False, unit=unit, coordinator_reference_host=True,
-                    ))
-                    dispatch.assert_not_called()
-                    lookup.assert_not_called()
-                    self.assertIn("requires a Stack candidate with Session and Coordinator images", errors.getvalue())
+            with mock.patch.object(sys, "argv", ["registry-release", "request-candidate", "--version", "0.63.0",
+                                   "--release-id", "beta-example", "--source-sha", "a" * 40,
+                                   "--coordinator-reference-host"]):
+                registry_release.main()
+        self.assertIn("unrecognized arguments: --coordinator-reference-host", errors.getvalue())
+        dispatch.assert_not_called()
 
     def test_candidate_run_lookup_uses_unique_display_title(self) -> None:
         registry_release = load_registry_release()
@@ -2626,6 +2597,20 @@ class RegistryReleaseTest(TestCase):
                     step["run"],
                 )
 
+    def test_retirement_recognizes_the_last_manifest_and_refuses_stale_artifacts(self) -> None:
+        module = load_registry_release()
+        manifest = ROOT / "release/manifests/registry-stack-beta-76.yaml"
+        previous = yaml.safe_load(manifest.read_text())["artifacts"]
+        self.assertEqual([], module.artifact_inventory_errors("0.62.0", previous))
+        retired = {"coordinator", "coordinatorctl", "coordinator-installer"}
+        self.assertLessEqual(retired, set(previous))
+        current = {name: "0.63.0" for name in previous if name not in retired}
+        self.assertEqual([], module.artifact_inventory_errors("0.63.0", current))
+        for name in retired:
+            with self.subTest(name=name):
+                errors = module.artifact_inventory_errors("0.63.0", {**current, name: "0.63.0"})
+                self.assertIn(f"unexpected {name}", " ".join(errors))
+
     def test_v0_44_binaries_and_installers_are_required_in_manifest(self) -> None:
         module = load_registry_release()
         with tempfile.TemporaryDirectory() as temporary:
@@ -2699,7 +2684,6 @@ class RegistryReleaseTest(TestCase):
                 "adapter-native-boundaries",
                 "adapter-native-payment",
                 "adapter-openbao",
-                "coordinator-postgres",
                 "session-gateway",
                 "config-conformance",
                 "config-schemas",
@@ -3491,7 +3475,6 @@ class RegistryReleaseTest(TestCase):
                 "casework",
                 "scheduling",
                 "messaging",
-                "coordinator",
                 "registry-session",
             )
         }
@@ -3517,7 +3500,6 @@ class RegistryReleaseTest(TestCase):
             "casework",
             "scheduling",
             "messaging",
-            "coordinator",
             "registry-session",
         ):
             self.assertIn(
@@ -3529,7 +3511,7 @@ class RegistryReleaseTest(TestCase):
                 f"/workspace/runtime-root/usr/local/bin/{name}",
                 release_dockerfiles[name],
             )
-        for tool in ("bregctl", "caseworkctl", "schedulingctl", "coordinatorctl"):
+        for tool in ("bregctl", "caseworkctl", "schedulingctl"):
             runtime = tool.removesuffix("ctl")
             self.assertIn(
                 f"cp target/release/{tool} dist/image-bin/{tool}",
@@ -3556,7 +3538,6 @@ class RegistryReleaseTest(TestCase):
             "casework",
             "scheduling",
             "messaging",
-            "coordinator",
             "registry-session",
         ):
             self.assertIn(
@@ -3571,7 +3552,7 @@ class RegistryReleaseTest(TestCase):
             )
         self.assertNotIn("THIRD_PARTY_NOTICES", release_dockerfiles["discovery"])
         self.assertIn(
-            "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | coordinator | adapter | documents | registry-session | registry-compact)",
+            "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | adapter | documents | registry-session | registry-compact)",
             image_recipe,
         )
         self.assertNotIn("registry-relay)", image_recipe)

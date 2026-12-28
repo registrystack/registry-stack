@@ -18,7 +18,7 @@ cases:
         status: 200
         body:
           total: 1
-          record: {record_id: test-application, outcome: notice-accepted, notes: PRIVATE_PERMIT_NOTES_CANARY}
+          record: {record_id: test-application, outcome: review-approved, notes: PRIVATE_PERMIT_NOTES_CANARY}
   expectedValue: true
   expectedLookup: match
   derivationRuns: true
@@ -90,6 +90,6 @@ cases:
   expected: bundle-rejection
 privacyExpectation:
   diagnosticsExclude: [PRIVATE_PERMIT_NOTES_CANARY, test-application]
-  evidenceExcludes: [PRIVATE_PERMIT_NOTES_CANARY, test-application, notice-accepted, review-rejected]
+  evidenceExcludes: [PRIVATE_PERMIT_NOTES_CANARY, test-application, review-approved, review-rejected]
   evidenceContains: ['urn:example:concept:permit-review-approved:v1']
 coequalAcceptanceDefinition: true

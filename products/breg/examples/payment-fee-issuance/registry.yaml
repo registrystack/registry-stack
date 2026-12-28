@@ -1302,10 +1302,10 @@ accessProfiles:
                   operator: equals
           results: [successor]
 
-  coordinator-bill-reader:
+  bill-reader:
     actorKind: service
     principalClaim: registry_principal
-    requesterClients: [service-coordinator]
+    requesterClients: [bill-reader]
     requiredScopes: [registry:fee-bill:read]
     requiredPurposes: [service-orchestration]
     permissions:

@@ -6769,7 +6769,7 @@ mod tests {
                 "issuer": ISSUER,
                 "audience": AUDIENCE,
                 "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-keys.json"},
-                "allowedClients": ["coordinator"]
+                "allowedClients": ["payment-service"]
             }}},
             "allowedPrivateCidrs": ["10.0.0.0/8"],
             "audit": {"hashKeyRef": "secret:env/AUDIT_KEY", "destination": "stdout"}
@@ -6789,7 +6789,7 @@ mod tests {
                 "iss": ISSUER,
                 "aud": AUDIENCE,
                 "sub": "facade-caller",
-                "client_id": "coordinator",
+                "client_id": "payment-service",
                 "scope": "records.read",
                 "iat": now,
                 "nbf": now,

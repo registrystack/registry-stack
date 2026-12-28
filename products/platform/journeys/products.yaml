@@ -1,5 +1,5 @@
 # The product column of the acceptance journeys: every runtime binary that loads
-# a runtime file on `main`, one row each. The list matches the sixteen runtime
+# a runtime file on `main`, one row each. The list matches the fifteen runtime
 # formats in products/platform/config-formats.yaml.
 #
 # tier: primary    the journeys start it and walk it to a first call.
@@ -7,8 +7,7 @@
 #                  setup, so each journey records it as unreached until its
 #                  parent's cell passes.
 #
-# ctl names the crate of the matching tool. It is null where the tool is a
-# binary of the runtime's own crate (coordinatorctl) or where none exists.
+# ctl names the crate of the matching tool, or null where none exists.
 #
 # usesPostgres, verifiesTokens and rstackDevPlan describe `main`. A change
 # that changes one edits the row in the same commit.
@@ -120,21 +119,6 @@ products:
     verifiedIsolatedDiagnostics:
       crates/registry-documents/tests/refusal_golden.rs#every_refusal_is_counted_and_logged_under_the_check_it_failed: [wrong-audience, expired-token]
       crates/registry-documents/tests/refusal_golden.rs#a_scope_refusal_line_names_the_declared_values_and_none_of_the_tokens: [missing-scope]
-  - id: coordinator
-    tier: primary
-    binary: coordinator
-    crate: registry-coordinator
-    ctl: null
-    cargoPackages: [registry-coordinator]
-    cargoFeatures: []
-    usesPostgres: true
-    verifiesTokens: true
-    rstackDevPlan: true
-    t2:
-      rstackDev: recipe
-      ownProvider: recipe-gap
-    verifiedIsolatedDiagnostics:
-      crates/registry-coordinator/tests/refusal_golden.rs#production_caller_refusals_match_the_golden: [wrong-audience, missing-scope, expired-token]
   - id: adapter
     tier: primary
     binary: adapter

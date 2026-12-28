@@ -26,7 +26,7 @@ ignore = [
     # chrono-tz carries a concrete residual this ignore does not accept: its
     # last release, 0.10.4, bundles IANA tzdata 2025b.
     # registry-platform-calendar (working days and weekly windows for BReg,
-    # Casework, Coordinator and Scheduling) and registry-evidence convert
+    # Casework and Scheduling) and registry-evidence convert
     # instants to local dates with that data, so they miss every later rule
     # change, among them Morocco and Western Sahara at UTC from 2026-09-20,
     # and British Columbia, Alberta, the Northwest Territories, Manitoba and

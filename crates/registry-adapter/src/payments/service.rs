@@ -1492,7 +1492,7 @@ mod tests {
     fn http_binding() -> PaymentBinding {
         let config: PaymentsConfig = serde_json::from_value(json!({"connections":[{
             "id":"fees","institutionId":"ministry","serviceId":"permit",
-            "allowedClients":["coordinator"],"requiredScope":"payments:collections",
+            "allowedClients":["payment-service"],"requiredScope":"payments:collections",
             "binding":{"providerPack":{"id":"provider","version":"1","digest":format!("sha256:{}", "a".repeat(64))},
               "simulation":false,"currency":"KES","currencyScale":2,
               "providerCredentialRef":"secret:env/PROVIDER_TOKEN","providerCredentialIdentity":"producer",

@@ -21,9 +21,7 @@ pub(super) fn compile<S: ArtifactSource + ?Sized>(
     pack: &AdapterPack,
     pack_bytes: &[u8],
 ) -> Result<Option<TransformPlan>, JobError> {
-    let JobDestination::DirectBreg { mapping, mode, .. } = &job.destination else {
-        return Ok(None);
-    };
+    let JobDestination::DirectBreg { mapping, mode, .. } = &job.destination;
     // check_job has already refused incomplete pairs and unclean paths.
     let (Some(model), Some(schema)) = (&mapping.model, &mapping.schema) else {
         return Ok(None);

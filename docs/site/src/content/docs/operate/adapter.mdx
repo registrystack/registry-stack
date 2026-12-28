@@ -16,7 +16,7 @@ standards_referenced: []
 Operate the Registry Adapter after its configuration is reviewed. The Adapter ships two runtime
 shapes: the facade (`adapter serve`, serving a declared API over an existing source) and the
 ingestion job host (`adapter-job`, reading bounded source pages into a Base Registry Engine (BReg)
-Action or a Coordinator workflow while storing item identity and position only, never payloads).
+Action or Proposal while storing item identity and position only, never payloads).
 Job commands use the maintained KoboToolbox example (`products/adapter/examples/kobotoolbox-job`).
 
 ## Install
@@ -180,20 +180,20 @@ you to run the SQL above manually:
 ## Operate an ingestion job
 
 The maintained KoboToolbox pack has synthetic fixture coverage only (see
-[Adapter job packs](../../configure/adapter-packs/) for limits). Treat the pack, Coordinator job,
+[Adapter job packs](../../configure/adapter-packs/) for limits). Treat the pack
 and hook job as unverified until your own pilot validates them.
 
 ### Build the job host
 
-Build `adapter-job` from a reviewed checkout with workspace FIPS crypto enabled, selecting one
-destination feature (`direct-breg` or `signed-coordinator-event`), plus `job-hook` for hook jobs
-and the needed source feature (`job-file`, `job-postgres`, `job-sftp`, or `job-rabbitmq`):
+Build `adapter-job` from a reviewed checkout with workspace FIPS crypto enabled.
+Use `direct-breg` for the destination.
+Add `job-hook` for hook jobs and the source feature you need (`job-file`, `job-postgres`, `job-sftp` or `job-rabbitmq`).
 
 ```sh
 CARGO_TARGET_DIR="<absolute-build-dir>" PATH="$HOME/.cargo/bin:$PATH" \
   cargo build --locked --release \
   -p registry-adapter-job \
-  --features "<direct-breg-or-signed-coordinator-event>"
+  --features direct-breg
 ```
 
 Install the binary alongside the exact runtime libraries produced by that build (on macOS, follow
@@ -204,14 +204,9 @@ Install the binary alongside the exact runtime libraries produced by that build 
 
 ### Prepare the source, destination, and store
 
-1. Copy `products/adapter/examples/kobotoolbox-job` and pick one pair: direct BReg (`job.yaml` +
-   `job-runtime.example.yaml`) or Coordinator (`job.coordinator.yaml` +
-   `job-runtime.coordinator.example.yaml`). Never run both against one form or fall back between
-   destinations.
-2. Replace synthetic values and supply credentials only through `secret:` references: a
-   form-restricted Kobo API token (never a password), either a scoped BReg Action + profile or a
-   separate 32 to 64 byte key file per Coordinator trigger (keep clocks synchronised, see
-   [Signed event to Coordinator](../../configure/adapter-jobs/#signed-event-to-coordinator)).
+1. Copy `products/adapter/examples/kobotoolbox-job` and use `job.yaml` with `job-runtime.example.yaml`.
+2. Replace synthetic values and supply credentials only through `secret:` references.
+   Use a form-restricted Kobo API token (never a password) and a scoped BReg Action and profile.
 3. Provision a dedicated PostgreSQL database with split `store.migrationUrlRef` and
    `store.runtimeUrlRef` (same TLS/loopback transport rules as above, `--print-sql` supported):
 
@@ -220,7 +215,6 @@ adapterctl job provision --runtime-config "<runtime-file>" --admin-url-file "<ad
 ```
 
 {/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs;
-    crates/registry-adapter-job/tests/signed_coordinator_event_postgres.rs;
     crates/registry-adapterctl/src/job_provision.rs;
     crates/registry-adapterctl/tests/job_provision_postgres.rs. */}
 
@@ -300,22 +294,19 @@ projections, or destination bindings:
 
 - Drain and back up before upgrading: run passes until `adapter-job status` shows zero pending
   items, then take a PostgreSQL backup before running the new binary's `init-store`. Pending items
-  left from before schema 103 (`adapter.job.coordinator-identity-unrecorded`,
-  `adapter.job.breg-identity-unrecorded`) or direct BReg items staged before client-assertion
+  left from before schema 103 (`adapter.job.breg-identity-unrecorded`) or direct BReg items staged before client-assertion
   audience tracking (`adapter.job.breg-receiver-changed` on schema 105) stop before any wire call
   and cannot be cleared by config. Recover by restoring the backup, settling pending items with the
   previous binary, and upgrading again. Never drop or truncate a store that cannot migrate.
 - Pending body or receiver drift: a pending delivery freezes its body and destination identity.
   Changing `job.version`, projections, or destination settings while items are pending stops the
-  pass (`adapter.job.coordinator-body-changed`, `adapter.job.coordinator-receiver-changed`,
-  `adapter.job.breg-body-changed`, `adapter.job.breg-receiver-changed`). Restore the prior
+  pass (`adapter.job.breg-body-changed`, `adapter.job.breg-receiver-changed`). Restore the prior
   definition, settle pending items, then roll out the change.
 - Secret reloads: restarting a process reloads updated secret values behind the same reference
   while keeping pending item identity. Verify valid-to-valid issuer key overlap and revocation in a
   pilot before retiring old credentials.
 
 {/* Evidence: crates/registry-adapter-job/tests/postgres_job.rs;
-    crates/registry-adapter-job/tests/signed_coordinator_event_postgres.rs;
     crates/registry-adapter-job/tests/direct_breg_native.rs;
     crates/registry-adapter-job/src/pass.rs. */}
 
@@ -392,17 +383,14 @@ Configure publishers and broker as follows:
 
 `adapter-job status` reports aggregate `holdGuidance`, and `adapter-job inspect` reports item-level
 `hold`, `destinationReference`, `actionOwner`, and `nextAction`. There is no generic unhold,
-accept, or release command: resolve outcomes in BReg or Coordinator directly.
+accept, or release command. Resolve outcomes in BReg directly.
 
 - `adapter.job.revised-item`: conservative hold when a source edit or rescan hits an item the
   destination may already have admitted (including after a lost answer followed by a refused
-  retry). A Coordinator job with `destination.revisedReceiver` sends a `revised` event there
-  instead (freezing that receiver and body if its answer is lost, removing `revisedReceiver` holds
-  such items and restoring it does not auto-resend). On direct BReg or without `revisedReceiver`,
+  retry). Before submitting anything else,
   verify whether the first attempt took effect under the destination's authority and register
   directly there if not.
-- `adapter.job.breg.<word>` / `adapter.job.coordinator.<word>`: destination refusal using the
-  owning product's refusal code.
+- `adapter.job.breg.<word>` reports the refusal code from BReg.
 - `adapter.job.rabbitmq-event-changed`: confirm any destination effect first, clear the unsettled
   delivery under broker policy to unblock the queue head, then fix immutable message-ID handling
   at the producer.

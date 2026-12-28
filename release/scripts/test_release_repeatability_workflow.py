@@ -67,8 +67,8 @@ class ReleaseRepeatabilityWorkflowTest(unittest.TestCase):
         self.assertIn('"schedulingctl": "schedulingctl"', self.workflow)
         self.assertIn('"messaging": "messaging"', self.workflow)
         self.assertIn('"messagingctl": "messagingctl"', self.workflow)
-        self.assertIn('"coordinator": "coordinator"', self.workflow)
-        self.assertIn('"coordinatorctl": "coordinatorctl"', self.workflow)
+        self.assertNotIn('"coordinator": "coordinator"', self.workflow)
+        self.assertNotIn('"coordinatorctl": "coordinatorctl"', self.workflow)
         # Manifest artifact names gate the map, so a held product adds nothing.
         self.assertIn('"documents": "documents"', self.workflow)
         self.assertIn('"documentsctl": "documentsctl"', self.workflow)

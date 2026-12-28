@@ -7,9 +7,7 @@ from BReg.
 
 The holder reviews the licence before submitting the form. A service function
 then prepares the renewal and asks BReg to run the Action under the holder's
-authority. The renewal fits in one request. If your renewal procedure must
-wait for someone else to decide or has steps that someone needs to review,
-put those steps in a Coordinator flow.
+authority. The renewal fits in one request.
 
 - [service.yaml](service.yaml) names the register, frontend and function.
 - [The BReg project](project/registry.yaml) defines the records, Action and

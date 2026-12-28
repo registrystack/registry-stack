@@ -102,7 +102,7 @@ pub struct TransactionContext {
     /// Service role used when a function calls a product `asService`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_role: Option<String>,
-    /// Coordinator run correlation when the call originates from a run.
+    /// Run correlation when the call originates from a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunCorrelation>,
     /// Schedule trigger metadata for a scheduled round.
@@ -116,7 +116,7 @@ pub struct TransactionContext {
     pub acting_for: Option<ActingForContext>,
 }
 
-/// Coordinator run correlation carried under `tctx.run`.
+/// Run correlation carried under `tctx.run`.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCorrelation {
@@ -217,7 +217,6 @@ impl CallContextCallerKind {
 pub enum CallVia {
     Page,
     Machine,
-    Coordinator,
     Schedule,
     Webhook,
 }
@@ -228,7 +227,6 @@ impl CallVia {
         match self {
             Self::Page => "page",
             Self::Machine => "machine",
-            Self::Coordinator => "coordinator",
             Self::Schedule => "schedule",
             Self::Webhook => "webhook",
         }

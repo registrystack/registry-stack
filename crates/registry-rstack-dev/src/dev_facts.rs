@@ -67,10 +67,6 @@ pub(super) fn load(
     } else {
         issuer
     };
-    let completion_destination = bindings
-        .coordinator_review_producer
-        .as_ref()
-        .map(|binding| binding.completion_destination.as_str());
     let evidence_source = bindings.evidence_source.as_ref().and_then(|_| {
         products
             .iter()
@@ -107,7 +103,6 @@ pub(super) fn load(
                 issuer,
                 external_jwks_uri,
                 clients,
-                completion_destination,
                 evidence_source,
                 &terminate,
                 offline_check,
@@ -150,7 +145,6 @@ fn load_product_facts(
     issuer: &str,
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
-    completion_destination: Option<&str>,
     evidence_source: Option<(&Bindings, &str)>,
     terminate: &AtomicBool,
     offline_check: bool,
@@ -178,7 +172,6 @@ fn load_product_facts(
         issuer,
         external_jwks_uri,
         clients,
-        completion_destination,
         evidence_source,
         &file,
         terminate,
@@ -276,7 +269,6 @@ fn native_facts(
     issuer: &str,
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
-    completion_destination: Option<&str>,
     evidence_source: Option<(&Bindings, &str)>,
     output: &Path,
     terminate: &AtomicBool,
@@ -340,15 +332,7 @@ fn native_facts(
             None,
         )
     } else {
-        let config = runtime_for_facts(
-            plan,
-            project,
-            scratch,
-            &package,
-            issuer,
-            clients,
-            completion_destination,
-        )?;
+        let config = runtime_for_facts(plan, project, scratch, &package, issuer, clients)?;
         let bytes = generated_yaml(&config)?;
         write_private(&runtime, &bytes)?;
         let pins = if let Some(tool) = messaging_tool {
@@ -447,7 +431,6 @@ fn validate_offline_report(
         Product::Adapter => ("AdapterCtlReport", "adapter/ctl-report/v1alpha1"),
         Product::Breg => ("BRegCtlReport", "breg/ctl-report/v1alpha1"),
         Product::Casework => ("CaseworkReport", "casework/report/v1"),
-        Product::Coordinator => ("CoordinatorCtlReport", "coordinator/ctl-report/v1alpha1"),
         Product::Documents => ("DocumentsCtlReport", "documents/ctl-report/v1alpha1"),
         Product::Evidence => ("EvidenceCtlReport", "evidence/ctl-report/v1alpha1"),
         Product::Messaging => ("MessagingCtlReport", "messaging/ctl-report/v1alpha1"),
@@ -491,15 +474,11 @@ fn validate_written_facts(
         output.to_str().is_some_and(|path| report["output"] == path),
         "the owning tool reported a different identity facts output"
     );
-    // Coordinator's receipt names the output. The shared typed file carries
-    // the actual inventory, as it does for the other writers.
-    if product != Product::Coordinator {
-        ensure!(
-            report["accessProfiles"].as_u64() == Some(facts.access_profiles.len() as u64)
-                && report["claims"].as_u64() == Some(facts.claims.len() as u64),
-            "the owning tool report does not match the written identity facts inventory"
-        );
-    }
+    ensure!(
+        report["accessProfiles"].as_u64() == Some(facts.access_profiles.len() as u64)
+            && report["claims"].as_u64() == Some(facts.claims.len() as u64),
+        "the owning tool report does not match the written identity facts inventory"
+    );
     if matches!(product, Product::Casework | Product::Evidence) {
         ensure!(
             report["product"] == product.name()
@@ -703,7 +682,6 @@ fn runtime_for_facts(
     package: &Path,
     issuer: &str,
     clients: &BTreeSet<String>,
-    completion_destination: Option<&str>,
 ) -> Result<Value> {
     let product = plan.product;
     let version = product.runtime_api_version();
@@ -713,7 +691,6 @@ fn runtime_for_facts(
     let audit = json!({"destination": "file", "path": scratch.join("audit.jsonl"), "retentionDays": 90, "hashKeyRef": "secret:file/audit-key", "hashKeyCustody": "development-generated"});
     let admission = match product {
         Product::Messaging | Product::Documents => json!("from-package"),
-        Product::Coordinator => json!("from-access-profiles"),
         Product::Casework => json!("unrestricted"),
         _ => json!(clients),
     };
@@ -728,7 +705,6 @@ fn runtime_for_facts(
         Product::Messaging => "MessagingRuntimeConfig",
         Product::Documents => "DocumentsRuntimeConfig",
         Product::Scheduling => "SchedulingRuntimeConfig",
-        Product::Coordinator => "CoordinatorRuntimeConfig",
         Product::Adapter => "AdapterRuntimeConfig",
         Product::Render => "RenderRuntimeConfig",
         _ => unreachable!("product writes facts without a temporary runtime"),
@@ -750,14 +726,6 @@ fn runtime_for_facts(
                     config["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
                         json!(clients);
                 }
-            }
-            // The run binds this destination to the Coordinator's completion
-            // endpoint, so the facts runtime declares it as the run will.
-            if let Some(destination) = completion_destination {
-                config["destinations"]["hooks"][destination] = json!({
-                    "url": format!("http://127.0.0.1:1{}", super::bindings::REVIEW_COMPLETIONS_PATH),
-                    "hmacSha256KeyRef": "secret:file/coordinator-completion-key",
-                });
             }
             config["audit"]
                 .as_object_mut()
@@ -812,69 +780,6 @@ fn runtime_for_facts(
                 "cursorKeyRef": "secret:file/cursor-key",
             }));
         }
-        Product::Coordinator => {
-            let authored = read_project_document(&project.join("runtime.yaml"))?;
-            let profiles = coordinator_access_profiles(&authored)?;
-            let mut access = issuer_set(oidc);
-            access["accessProfiles"] = profiles.clone();
-            let dep_operators = authored
-                .pointer("/deployment/operatorProfiles")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let dep_recovery = authored
-                .pointer("/deployment/recoveryProfiles")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let mut workflows = serde_json::Map::new();
-            let placeholder_pkg = json!({
-                "root": package,
-                "expectedDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-            });
-            if let Some(authored_workflows) = authored
-                .pointer("/deployment/workflows")
-                .and_then(Value::as_object)
-            {
-                for (id, entry) in authored_workflows {
-                    let mut workflow = entry.clone();
-                    workflow["package"] = placeholder_pkg.clone();
-                    workflows.insert(id.clone(), workflow);
-                }
-            } else {
-                let mut starting = Vec::new();
-                let mut operators = Vec::new();
-                if let Some(map) = profiles.as_object() {
-                    for (id, profile) in map {
-                        if profile.get("actsAs").and_then(Value::as_str) == Some("operator") {
-                            operators.push(json!(id));
-                        } else {
-                            starting.push(json!(id));
-                        }
-                    }
-                }
-                workflows.insert(
-                    "dev-facts".to_owned(),
-                    json!({
-                        "package": placeholder_pkg,
-                        "startingProfiles": starting,
-                        "operatorProfiles": operators,
-                        "recoveryProfiles": operators,
-                    }),
-                );
-            }
-            return Ok(json!({
-                "apiVersion": version, "kind": kind, "secretProviders": secret_providers, "database": database,
-                "namespace": "coordinator_dev_facts", "connections": authored["connections"],
-                "deployment": {
-                    "databaseId": "dev-facts", "runtimeRole": "coordinator_runtime", "listener": listener,
-                    "operatorProfiles": dep_operators,
-                    "recoveryProfiles": dep_recovery,
-                    "workflows": workflows,
-                    "authentication": access, "auditFile": scratch.join("audit.jsonl"), "auditKeyRef": "secret:file/audit-key",
-                    "activeStateKey": 1, "stateKeys": {"1": {"keyRef": "secret:file/state-key"}},
-                    "admissionKeyRef": "secret:file/admission-key"
-                }
-            }));
-        }
         Product::Render => {
             return Ok(json!({
                 "apiVersion": version, "kind": kind, "listener": {"bind": "127.0.0.1:1"},
@@ -907,94 +812,6 @@ fn casework_authored_runtime(project: &Path) -> Result<Option<Value>> {
         return Ok(None);
     }
     read_project_document(&path).map(Some)
-}
-
-fn coordinator_access_profiles(runtime: &Value) -> Result<&Value> {
-    runtime.pointer("/deployment/authentication/accessProfiles")
-        .filter(|profiles| profiles.as_object().is_some_and(|profiles| !profiles.is_empty()))
-        .context("Coordinator development needs access profiles in runtime.yaml at deployment.authentication.accessProfiles")
-}
-
-/// Check the subject binding facts cannot represent before starting a run.
-pub(super) fn validate_holders(root: &Path, plan: &Plan) -> Result<()> {
-    for (index, product) in plan.products.iter().enumerate() {
-        if product.product == Product::Coordinator {
-            let runtime = read_project_document(&root.join(&product.project).join("runtime.yaml"))?;
-            coordinator_project_profiles(&runtime, plan, product).map_err(|error| {
-                plan::SemanticRefusal::new(
-                    format!("/products/{index}/project"),
-                    error.to_string(),
-                    "Check the Coordinator runtime access profiles against the development holders and their product roles.",
-                )
-            })?;
-        }
-    }
-    Ok(())
-}
-
-/// Use the same authored Coordinator permissions in the run that produced its
-/// facts. Limit the configured OAuth client/subject pairs to the run's holders.
-#[cfg(test)]
-pub(super) fn coordinator_profiles_for_run(runtime: &Value, plan: &Plan) -> Result<Value> {
-    coordinator_project_profiles(runtime, plan, plan.product(Product::Coordinator))
-}
-
-pub(super) fn coordinator_project_profiles(
-    runtime: &Value,
-    plan: &Plan,
-    project: &ProductPlan,
-) -> Result<Value> {
-    let authored = coordinator_access_profiles(runtime)?;
-    let mut profiles = serde_json::Map::<String, Value>::new();
-    for person in plan
-        .people
-        .values()
-        .chain(plan.function_identities.values())
-    {
-        let Some(grant) = person.grant_for(project) else {
-            continue;
-        };
-        let profile = authored
-            .get(&grant.profile)
-            .context("Coordinator runtime no longer declares a role profile")?;
-        let strings = |name| -> Result<BTreeSet<String>> {
-            profile[name]
-                .as_array()
-                .context("Coordinator runtime profile has an invalid admission field")?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .context("Coordinator runtime profile has an invalid admission value")
-                })
-                .collect()
-        };
-        ensure!(
-            strings("requesterClients")?.contains(&person.client)
-                && strings("subjects")?.contains(&person.subject)
-                && strings("requiredScopes")? == grant.scopes.iter().cloned().collect(),
-            "a captured Coordinator role no longer agrees with its runtime profile"
-        );
-        let selected = profiles.entry(grant.profile.clone()).or_insert_with(|| {
-            let mut selected = profile.clone();
-            selected["requesterClients"] = json!([person.client]);
-            selected["subjects"] = json!([]);
-            selected
-        });
-        ensure!(
-            selected["requesterClients"] == json!([person.client]),
-            "a Coordinator profile names more than one development client"
-        );
-        let subjects = selected["subjects"]
-            .as_array_mut()
-            .expect("subjects inserted above");
-        let subject = json!(person.subject);
-        if !subjects.contains(&subject) {
-            subjects.push(subject);
-        }
-    }
-    Ok(Value::Object(profiles))
 }
 
 fn principals(report: &Value) -> Result<BTreeMap<String, String>> {
@@ -1404,7 +1221,6 @@ mod tests {
             None,
             &BTreeSet::new(),
             None,
-            None,
             &AtomicBool::new(false),
             true,
         )
@@ -1555,31 +1371,6 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_projection_validates_subjects_without_enlarging_profile_admission() {
-        let runtime = json!({"deployment": {"authentication": {"accessProfiles": {
-            "reader": {"actsAs": "requester", "requesterClients": ["worker", "other-client"], "subjects": ["fixture-user", "another-user"],
-                "requiredScopes": ["read"]},
-            "other": {"actsAs": "requester", "requesterClients": ["other-client"], "subjects": ["other-user"],
-                "requiredScopes": ["write"]},
-        }}}});
-        let mut plan: Plan = serde_json::from_value(json!({
-            "issuer": "https://issuer.example.test",
-            "products": [{"product":"coordinator","project":".","audience":"urn:coordinator"}],
-            "people": {"worker":{"subject":"fixture-user","client":"worker","grants":{"coordinator":{"profile":"reader","scopes":["read"]}}}},
-            "journeyFile": "dev-journeys.yaml",
-        })).unwrap();
-        assert_eq!(
-            coordinator_profiles_for_run(&runtime, &plan).unwrap(),
-            json!({
-                "reader": {"actsAs": "requester", "requesterClients": ["worker"], "subjects": ["fixture-user"],
-                    "requiredScopes": ["read"]},
-            })
-        );
-        plan.people.get_mut("worker").unwrap().subject = "unlisted".to_owned();
-        assert!(coordinator_profiles_for_run(&runtime, &plan).is_err());
-    }
-
-    #[test]
     fn adapter_facts_audit_through_the_shared_writer_block() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("runtime.example.yaml"), "endpoints: []\n").unwrap();
@@ -1594,7 +1385,6 @@ mod tests {
             &root.path().join("package"),
             "https://issuer.example.test",
             &BTreeSet::new(),
-            None,
         )
         .unwrap();
         assert_eq!(
@@ -1607,43 +1397,26 @@ mod tests {
     }
 
     #[test]
-    fn casework_facts_configure_the_bound_completion_destination() {
+    fn casework_facts_do_not_invent_a_completion_destination() {
         let root = tempfile::tempdir().unwrap();
         let plan: ProductPlan = serde_json::from_value(json!({
             "product": "casework", "project": ".", "audience": "urn:casework",
         }))
         .unwrap();
-        for destination in [None, Some("coordinator-wake")] {
-            let config = runtime_for_facts(
-                &plan,
-                root.path(),
-                root.path(),
-                &root.path().join("package"),
-                "https://issuer.example.test",
-                &BTreeSet::new(),
-                destination,
-            )
-            .unwrap();
-            assert_eq!(
-                config["apiVersion"],
-                "id.registrystack.org/formats/casework/runtime/v1"
-            );
-            let hooks = &config["destinations"]["hooks"];
-            match destination {
-                None => assert!(config.get("destinations").is_none(), "{config}"),
-                Some(id) => {
-                    assert_eq!(hooks.as_object().unwrap().len(), 1, "{config}");
-                    assert!(hooks[id]["url"]
-                        .as_str()
-                        .unwrap()
-                        .ends_with(super::super::bindings::REVIEW_COMPLETIONS_PATH));
-                    assert!(hooks[id]["hmacSha256KeyRef"]
-                        .as_str()
-                        .unwrap()
-                        .starts_with("secret:file/"));
-                }
-            }
-        }
+        let config = runtime_for_facts(
+            &plan,
+            root.path(),
+            root.path(),
+            &root.path().join("package"),
+            "https://issuer.example.test",
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            config["apiVersion"],
+            "id.registrystack.org/formats/casework/runtime/v1"
+        );
+        assert!(config.get("destinations").is_none(), "{config}");
     }
 
     #[test]
@@ -1666,7 +1439,6 @@ mod tests {
                 &root.path().join("package"),
                 "https://issuer.example.test",
                 &BTreeSet::new(),
-                None,
             )
             .unwrap()
         };

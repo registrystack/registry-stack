@@ -1,6 +1,6 @@
 # Use the optional service runtime
 
-The same image can run BReg, Casework, Coordinator, Messaging or Evidence.
+The same image can run BReg, Casework, Messaging or Evidence.
 Start one container per product with its own identity, runtime file, state,
 secrets and network policy. The only application executable is
 `registry-service-runtime`. Its arguments must select one product and an
@@ -110,18 +110,8 @@ local Docker image ID for local exercises only.
 
 For a positive serving check, use the verified local image ID in the
 [signed Evidence exercise](../prototypes/compact/README.md#check-the-serving-image-with-a-signed-answer).
-The [reviewed-notice rehearsal](../deploy/examples/business-registration/reviewed-notice/README.md)
-checks the other four servers and can resume a waiting review on native
-binaries. The [Coordinator example](../deploy/examples/business-registration/README.md#run-with-a-local-service-runtime-image)
-exercises the separate Functions host. Retain both image sets with the
-reviewed configuration for recovery. A database backup excludes images.
-
-Pass the reviewed-notice receipt from the same image to the
-[permit review exercise](../prototypes/compact/README.md#replay-a-reviewed-notice-as-a-permit-review)
-to check both signed outcomes against a disposable register. On a disposable
-Coordinator host, set `REFERENCE_SERVICE_RUNTIME_CRASH=1` alongside
-`REFERENCE_SERVICE_RUNTIME_IMAGE` to check recovery after a committed write
-and an interrupted Functions reply.
+Retain both image sets with the reviewed configuration for recovery.
+A database backup excludes images.
 
 These checks establish local consistency only. Keep the metadata and staged
 checksum with the trusted build. Never treat a copy supplied alongside an
@@ -141,8 +131,5 @@ Keep the generated product enablement, endpoints, database state and audit
 history. Check native readiness, an in-flight request and audit delivery
 before reopening. A release downgrade requires a separate review.
 
-These steps return to native images of the same release. They do not return to
-an earlier release. Coordinator v0.61.0 creates database schema 10, and an
-earlier image cannot open it. It also refuses the schema 8 database of v0.60.x.
-To go back across that change, use the old database with the old image. See
+These steps return to native images of the same release. See
 [Roll back](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#roll-back).

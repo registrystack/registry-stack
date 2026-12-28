@@ -76,7 +76,7 @@ pub(crate) struct ProductSpec {
 }
 
 /// The products that admit OIDC tokens, in the order their facts are merged.
-pub(crate) const PRODUCTS: [ProductSpec; 14] = [
+pub(crate) const PRODUCTS: [ProductSpec; 13] = [
     ProductSpec {
         name: "breg",
         binary: "bregctl",
@@ -162,17 +162,6 @@ pub(crate) const PRODUCTS: [ProductSpec; 14] = [
         role: None,
         config_flag: "--runtime-config",
         takes_project: true,
-        takes_production: false,
-        substitutes_environment: true,
-    },
-    ProductSpec {
-        name: "coordinator",
-        binary: "coordinatorctl",
-        variable: "RSTACK_COORDINATORCTL_BIN",
-        install_component: Some("coordinator"),
-        role: None,
-        config_flag: "--runtime-config",
-        takes_project: false,
         takes_production: false,
         substitutes_environment: true,
     },

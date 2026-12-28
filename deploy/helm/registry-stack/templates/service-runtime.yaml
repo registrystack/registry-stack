@@ -23,7 +23,7 @@
   {{- end -}}
 {{- end -}}
 {{- $claims := dict -}}
-{{- $products := list "breg" "casework" "coordinator" "messaging" "evidence" -}}
+{{- $products := list "breg" "casework" "messaging" "evidence" -}}
 {{- $components := concat $products (list "appKit" "documents" "evidenceOid4vp" "session" "application") -}}
 {{- range $product := $components -}}
   {{- $settings := index $.Values $product -}}

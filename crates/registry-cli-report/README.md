@@ -29,7 +29,7 @@ payload or location. The entry point selects JSON from the requested output flag
 refused: what is wrong, the declared values or range, the usage when clap gives
 one, and a pointer to `--help`. It does not repeat an argument value. It names an
 unknown option, unless that token can be a value. An extra positional argument is
-reported without a name. `caseworkctl` and `coordinatorctl` keep their own text.
+reported without a name. `caseworkctl` keeps its own text.
 
 Run `cargo test --locked -p registry-cli-report --features usage` and the changed consuming
 CLI's report and native command tests.

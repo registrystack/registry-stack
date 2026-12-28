@@ -22,11 +22,16 @@ rstack evidence check --help
 The first command installs the launcher alone. Pass component names to the
 installer, or use `--all`, to install them during bootstrap. The installable
 product names are `breg`, `casework`, `discovery`, `evidence`, `manifest`,
-`messaging`, `render`, `scheduling`, `coordinator`, and `adapter`, subject to
+`messaging`, `render`, `scheduling`, and `adapter`, subject to
 availability in the exact release and platform. A selection that mixes available and
 unavailable products fails as a whole. A component's release payload includes
 its required runtime and companion files, with a capability inventory in the
 release manifest.
+
+Coordinator is retired. Keep existing cases on the original installation.
+New Flow projects start separately. Flow is a single-office development
+preview built from source. It cannot resume Coordinator cases, and there is
+no supported migration.
 
 The defaults are `~/.local/bin` for the public `rstack` link and
 `~/.local/lib/registrystack` for generations. Use `--bin-dir` and
@@ -102,8 +107,8 @@ rstack breg api /v1/records/contacts --connection pilot
 
 A one-off request names the service with `--url` and a header file such as the
 one `rstack dev token RUN --as PERSON` writes. The guided connection setup saves
-a remote endpoint and credential references once. In the seven product CLIs that
-expose these commands (`breg`, `casework`, `coordinator`, `discovery`,
+a remote endpoint and credential references once. In the six product CLIs that
+expose these commands (`breg`, `casework`, `discovery`,
 `evidence`, `messaging`, and `scheduling`), `connection use NAME [PROJECT]`
 binds a project's saved default connection and `api PATH [PROJECT]` uses it.
 Omitting `PROJECT` starts the product-marker search in the current directory and
@@ -195,7 +200,6 @@ See [Run a project for development](https://docs.registrystack.org/configure/run
 | `messagingctl` | `rstack messaging` |
 | `registry-render` | `rstack render` |
 | `schedulingctl` | `rstack scheduling` |
-| `coordinatorctl` | `rstack coordinator` |
 | `adapterctl` | `rstack adapter` |
 | `documentsctl` | `rstack documents` |
 | `breg-mcp` | `rstack breg mcp` |

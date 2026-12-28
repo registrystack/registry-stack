@@ -145,7 +145,7 @@ export async function buildBundle(root, mapping, mode, approval) {
       product: { id: 'births', member: 'births', audience: 'urn:example:birth-register', profile: null, project: join(project, 'project') },
       ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
       functions: { [name]: join(project, 'functions', name, 'index.ts') },
-      preview: { page: '/', breg: {}, functions: [], coordinatorFunctions: [name], ...(webhook && { webhookFunctions: [name] }) },
+      preview: { page: '/', breg: {}, functions: [], machineOnlyFunctions: [name], ...(webhook && { webhookFunctions: [name] }) },
       functionProducts: { [name]: [] },
       functionServiceProducts: { [name]: declaration.asService },
       machineFunctions: [name],

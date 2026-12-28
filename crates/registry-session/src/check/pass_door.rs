@@ -32,9 +32,8 @@ use axum::Router;
 use registry_platform_httputil::BearerToken;
 use registry_platform_oidc::call_context::{
     ActingForContext, CallContextCall, CallContextCallerKind, CallContextFunction,
-    CallContextPerson, CallContextService, CallContextSigningInput,
-    RunCorrelation as ContextRunCorrelation, SignedCallContext, ACTING_FOR_HEADER,
-    MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
+    CallContextPerson, CallContextService, CallContextSigningInput, SignedCallContext,
+    ACTING_FOR_HEADER, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
 };
 use time::OffsetDateTime;
 use tokio::time::Instant;
@@ -276,10 +275,6 @@ enum SwapParty<'a> {
     /// `credentialWithheldFor`), and attach `Registry-Acting-For` (`asCaller`
     /// to `breg` or `documents`).
     SignedWithHeader(&'a ActingForContext),
-    /// Sign `tctx.actingFor` and record in swap journal (`ok` and linked
-    /// `credentialWithheldFor`), with no `Registry-Acting-For` header
-    /// (`asService` to `coordinator`).
-    SignedContextOnly(&'a ActingForContext),
 }
 
 impl<'a> SwapParty<'a> {
@@ -296,11 +291,7 @@ impl<'a> SwapParty<'a> {
             return Ok(Self::None);
         };
         if service_swap {
-            if product == Some(ModuleProduct::Coordinator) {
-                Ok(Self::SignedContextOnly(acting_for))
-            } else {
-                Ok(Self::None)
-            }
+            Ok(Self::None)
         } else if supports_direct_acting_for(product) {
             Ok(Self::SignedWithHeader(acting_for))
         } else {
@@ -311,16 +302,14 @@ impl<'a> SwapParty<'a> {
     const fn signed(self) -> Option<&'a ActingForContext> {
         match self {
             Self::None => None,
-            Self::SignedWithHeader(acting_for) | Self::SignedContextOnly(acting_for) => {
-                Some(acting_for)
-            }
+            Self::SignedWithHeader(acting_for) => Some(acting_for),
         }
     }
 
     fn header_party(self) -> Option<&'a str> {
         match self {
             Self::SignedWithHeader(acting_for) => Some(acting_for.party.as_str()),
-            Self::None | Self::SignedContextOnly(_) => None,
+            Self::None => None,
         }
     }
 }
@@ -414,22 +403,10 @@ fn swap_signing_input(
             client: _,
             client_id,
             role,
-            run,
         } => {
-            let service = match run {
-                Some(run) => CallContextService::Coordinator {
-                    client: client_id.clone(),
-                    caller_role: role.clone(),
-                    run: ContextRunCorrelation {
-                        id: run.id.clone(),
-                        step: run.step.clone(),
-                        attempt: run.attempt,
-                    },
-                },
-                None => CallContextService::Machine {
-                    client: client_id.clone(),
-                    caller_role: role.clone(),
-                },
+            let service = CallContextService::Machine {
+                client: client_id.clone(),
+                caller_role: role.clone(),
             };
             CallContextCall::ServiceFunction {
                 service,
@@ -3241,7 +3218,7 @@ mod tests {
             caller: "caller-canary".to_owned(),
             timeout_milliseconds: 7,
             traceparent: "trace-shown".to_owned(),
-            machine: None,
+            machine: false,
             webhook: None,
             public: false,
         };
@@ -3393,12 +3370,8 @@ mod tests {
         }
     }
 
-    fn service_holder(
-        client_id: &str,
-        role: Option<&str>,
-        run: Option<crate::pass::RunCorrelation>,
-    ) -> PassHolder {
-        crate::pass::tests::service_holder("person-looking-pseudonym", client_id, role, run)
+    fn service_holder(client_id: &str, role: Option<&str>) -> PassHolder {
+        crate::pass::tests::service_holder("person-looking-pseudonym", client_id, role)
     }
 
     fn grant_for(
@@ -3444,20 +3417,12 @@ mod tests {
         let person = grant_for(&clock, person_holder("citizen"), Some("lookup"));
         let machine = grant_for(
             &clock,
-            service_holder("scheduler-client", Some("scheduler"), None),
+            service_holder("scheduler-client", Some("scheduler")),
             Some("lookup"),
         );
-        let coordinator = grant_for(
+        let default_machine = grant_for(
             &clock,
-            service_holder(
-                "coordinator-client",
-                None,
-                Some(crate::pass::RunCorrelation {
-                    id: "00000000-0000-4000-8000-000000000001".to_owned(),
-                    step: "review".to_owned(),
-                    attempt: 2,
-                }),
-            ),
+            service_holder("default-client", None),
             Some("lookup"),
         );
 
@@ -3490,11 +3455,11 @@ mod tests {
                 Some("scheduler"),
             ),
             (
-                "coordinator-as-service",
-                &coordinator,
+                "default-as-service",
+                &default_machine,
                 PERSON,
                 Some("lookup"),
-                "coordinator-service-bearer",
+                "default-service-bearer",
                 CallContextCallerKind::Service,
                 None,
             ),
@@ -3527,7 +3492,7 @@ mod tests {
             };
             let expected_client_id = match (expected_kind, expected_caller_role) {
                 (CallContextCallerKind::Service, Some(_)) => Some("scheduler-client"),
-                (CallContextCallerKind::Service, None) => Some("coordinator-client"),
+                (CallContextCallerKind::Service, None) => Some("default-client"),
                 (CallContextCallerKind::Person, _) => None,
             };
             assert_eq!(
@@ -3659,13 +3624,8 @@ mod tests {
             },
             Some("lookup"),
         );
-        let service_grant = |client_id, role| {
-            grant_for(
-                &clock,
-                service_holder(client_id, role, None),
-                Some("lookup"),
-            )
-        };
+        let service_grant =
+            |client_id, role| grant_for(&clock, service_holder(client_id, role), Some("lookup"));
         let machine = service_grant("service-client-id-canary", Some("scheduler"));
         let empty_client_id = service_grant("", Some("scheduler"));
         let blank_client_id = service_grant("   ", Some("scheduler"));
@@ -3961,7 +3921,7 @@ mod tests {
             (
                 grant_for(
                     &clock,
-                    service_holder("scheduler-client", Some("scheduler"), None),
+                    service_holder("scheduler-client", Some("scheduler")),
                     Some("lookup"),
                 ),
                 CALLER_AUTHORITY,
@@ -5005,7 +4965,6 @@ mod tests {
 
     use registry_platform_oidc::call_context::ActingForContext;
 
-    const COORDINATOR: &str = "https://coordinator.example/api";
     const SCHEDULING: &str = "https://scheduling.example/api";
     const ADAPTER: &str = "https://adapter.example/api";
     const EVIDENCE: &str = "https://evidence.example/api";
@@ -5037,11 +4996,6 @@ mod tests {
         SwapTarget::new("/pass/products/documents/items", DOCUMENTS, "documents");
     const SWAP_CASEWORK: SwapTarget =
         SwapTarget::new("/pass/products/casework/tasks", CASEWORK, "casework");
-    const SWAP_COORDINATOR: SwapTarget = SwapTarget::new(
-        "/pass/products/coordinator/runs",
-        COORDINATOR,
-        "coordinator",
-    );
     const SWAP_SCHEDULING: SwapTarget =
         SwapTarget::new("/pass/products/scheduling/slots", SCHEDULING, "scheduling");
     const SWAP_ADAPTER: SwapTarget =
@@ -5052,10 +5006,8 @@ mod tests {
         SwapTarget::new("/pass/products/messaging/messages", MESSAGING, "messaging");
     const SWAP_RENDER: SwapTarget =
         SwapTarget::new("/pass/products/render/documents", RENDER, "render");
-    const CALLER_SWAP_TARGETS: [SwapTarget; 4] =
-        [SWAP_BREG, SWAP_DOCUMENTS, SWAP_COORDINATOR, SWAP_SCHEDULING];
-    const ALL_SERVICE_SWAP_TARGETS: [SwapTarget; 9] = [
-        SWAP_COORDINATOR,
+    const CALLER_SWAP_TARGETS: [SwapTarget; 3] = [SWAP_BREG, SWAP_DOCUMENTS, SWAP_SCHEDULING];
+    const ALL_SERVICE_SWAP_TARGETS: [SwapTarget; 8] = [
         SWAP_BREG,
         SWAP_DOCUMENTS,
         SWAP_CASEWORK,
@@ -5067,7 +5019,7 @@ mod tests {
     ];
     const PARTY_SIGNING_TARGETS: [(&str, SwapTarget); 2] = [
         (CALLER_AUTHORITY, SWAP_BREG),
-        (SERVICE_AUTHORITY, SWAP_COORDINATOR),
+        (CALLER_AUTHORITY, SWAP_DOCUMENTS),
     ];
 
     fn assert_all_callable_products_covered(targets: &[SwapTarget]) {
@@ -5077,7 +5029,6 @@ mod tests {
             ModuleProduct::Adapter,
             ModuleProduct::Breg,
             ModuleProduct::Casework,
-            ModuleProduct::Coordinator,
             ModuleProduct::Documents,
             ModuleProduct::Evidence,
             ModuleProduct::EvidenceOid4vp,
@@ -5090,7 +5041,6 @@ mod tests {
                 ModuleProduct::Adapter
                 | ModuleProduct::Breg
                 | ModuleProduct::Casework
-                | ModuleProduct::Coordinator
                 | ModuleProduct::Documents
                 | ModuleProduct::Evidence
                 | ModuleProduct::Messaging
@@ -5122,11 +5072,6 @@ mod tests {
         let with_modules = with_documents.replace(
             "functions:\n",
             concat!(
-                "  - id: coordinator\n",
-                "    product: coordinator\n",
-                "    prefix: /api/coordinator/\n",
-                "    audience: https://coordinator.example/api\n",
-                "    signIns: [citizen]\n",
                 "  - id: scheduling\n",
                 "    product: scheduling\n",
                 "    prefix: /api/scheduling/\n",
@@ -5139,7 +5084,7 @@ mod tests {
         let runtime = with_modules.replace(
             "asCaller: [{product: permits, module: breg}, {product: documents, module: documents}]",
             "asCaller: [{product: permits, module: breg}, {product: documents, module: documents}, \
-             {product: coordinator, module: coordinator}, {product: scheduling, module: scheduling}]",
+             {product: scheduling, module: scheduling}]",
         );
         assert_ne!(runtime, with_modules, "asCaller modules must be updated");
         runtime
@@ -5221,7 +5166,6 @@ mod tests {
                 "          - {product: permits, module: breg}\n",
                 "          - {product: documents, module: documents}\n",
                 "          - {product: casework, module: casework}\n",
-                "          - {product: coordinator, module: coordinator}\n",
                 "          - {product: scheduling, module: scheduling}\n",
                 "          - {product: adapter, module: adapter}\n",
                 "          - {product: evidence, module: evidence}\n",
@@ -6297,7 +6241,7 @@ mod tests {
         let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
 
         // Allowed asCaller swaps to breg/documents carry and journal the party;
-        // unsupported destinations (including Coordinator) refuse without it.
+        // unsupported destinations refuse without it.
         for target in [SWAP_BREG, SWAP_DOCUMENTS] {
             fx.assert_allowed_swap(
                 &format!("as-caller-{}", target.product),
@@ -6307,15 +6251,14 @@ mod tests {
             )
             .await;
         }
-        for target in [SWAP_COORDINATOR, SWAP_SCHEDULING] {
-            fx.assert_unsupported_swap_refused(
-                &format!("as-caller-{}", target.product),
-                &party_pass,
-                target,
-                &[DIRECT_PARTY],
-            )
-            .await;
-        }
+        let target = SWAP_SCHEDULING;
+        fx.assert_unsupported_swap_refused(
+            &format!("as-caller-{}", target.product),
+            &party_pass,
+            target,
+            &[DIRECT_PARTY],
+        )
+        .await;
 
         // Control pass without a party reaches every declared module cleanly.
         fx.clear_party();
@@ -6336,7 +6279,6 @@ mod tests {
             json!({
                 "breg": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
-                "coordinator": {"ok": 0, "refused": 1},
                 "scheduling": {"ok": 0, "refused": 1},
             })
         );
@@ -6345,7 +6287,6 @@ mod tests {
             json!({
                 "breg": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
-                "coordinator": {"ok": 1, "refused": 0},
                 "scheduling": {"ok": 1, "refused": 0},
             })
         );
@@ -6356,19 +6297,18 @@ mod tests {
     async fn chosen_party_as_caller_swap_to_unsupported_module_is_refused_before_forwarding() {
         let fx = ActingForSwapFixture::new();
 
-        // 1. Control without a party allows Coordinator and Scheduling.
+        // 1. Control without a party allows Scheduling.
         let unchosen_pass = fx.admit("unchosen-admit", None).await;
-        for target in [SWAP_COORDINATOR, SWAP_SCHEDULING] {
-            fx.assert_allowed_swap(
-                &format!("control-{}", target.product),
-                &unchosen_pass,
-                target,
-                None,
-            )
-            .await;
-        }
+        let target = SWAP_SCHEDULING;
+        fx.assert_allowed_swap(
+            &format!("control-{}", target.product),
+            &unchosen_pass,
+            target,
+            None,
+        )
+        .await;
 
-        // 2. Pass admitted with a party still refuses Coordinator and Scheduling
+        // 2. Pass admitted with a party still refuses Scheduling
         // even after the session clears its choice, writing one refused swap
         // with acting-for.unsupported and no party members.
         let choice = direct_party_choice();
@@ -6376,15 +6316,14 @@ mod tests {
         let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
         fx.clear_party();
 
-        for target in [SWAP_COORDINATOR, SWAP_SCHEDULING] {
-            fx.assert_unsupported_swap_refused(
-                &format!("refused-{}", target.product),
-                &party_pass,
-                target,
-                &[DIRECT_PARTY],
-            )
-            .await;
-        }
+        let target = SWAP_SCHEDULING;
+        fx.assert_unsupported_swap_refused(
+            &format!("refused-{}", target.product),
+            &party_pass,
+            target,
+            &[DIRECT_PARTY],
+        )
+        .await;
 
         fx.reap_passes().await;
         assert_eq!(
@@ -6392,7 +6331,6 @@ mod tests {
             json!({
                 "breg": {"ok": 0, "refused": 0},
                 "documents": {"ok": 0, "refused": 0},
-                "coordinator": {"ok": 0, "refused": 1},
                 "scheduling": {"ok": 0, "refused": 1},
             })
         );
@@ -6400,12 +6338,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_swap_never_carries_party_except_to_coordinator() {
+    async fn service_swap_never_carries_party() {
         assert_all_callable_products_covered(&ALL_SERVICE_SWAP_TARGETS);
         let fx = ActingForSwapFixture::with_service_tokens().await;
 
         // 1. No-choice control pass: every supported asService product
-        // (including Coordinator) forwards without a party in context, headers,
+        // forwards without a party in context, headers,
         // or journal.
         let unchosen_pass = fx.admit("unchosen-admit", None).await;
         for target in ALL_SERVICE_SWAP_TARGETS {
@@ -6419,13 +6357,13 @@ mod tests {
         }
         fx.wait_service_tokens(ALL_SERVICE_SWAP_TARGETS.len()).await;
 
-        // 2. Party-holding pass: every non-Coordinator asService product
+        // 2. Party-holding pass: every asService product
         // (including breg and documents) forwards without a party in context,
         // headers, or journal.
         let choice = direct_party_choice();
         let expected_ref = fx.set_party(&choice);
         let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
-        for target in &ALL_SERVICE_SWAP_TARGETS[1..] {
+        for target in &ALL_SERVICE_SWAP_TARGETS {
             fx.assert_allowed_service_swap(
                 &format!("party-as-service-{}", target.product),
                 &party_pass,
@@ -6435,23 +6373,7 @@ mod tests {
             .await;
         }
 
-        // 3. Coordinator receives tctx.actingFor only, no party/actor header,
-        // and both keyed journal halves name the party (before and after clear).
-        fx.assert_allowed_service_swap(
-            "party-as-service-coordinator",
-            &party_pass,
-            SWAP_COORDINATOR,
-            Some((&choice, expected_ref.as_str())),
-        )
-        .await;
         fx.clear_party();
-        fx.assert_allowed_service_swap(
-            "party-after-clear-coordinator",
-            &party_pass,
-            SWAP_COORDINATOR,
-            Some((&choice, expected_ref.as_str())),
-        )
-        .await;
         fx.assert_allowed_service_swap("party-after-clear-breg", &party_pass, SWAP_BREG, None)
             .await;
 
@@ -6462,7 +6384,6 @@ mod tests {
                 "adapter": {"ok": 1, "refused": 0},
                 "breg": {"ok": 2, "refused": 0},
                 "casework": {"ok": 1, "refused": 0},
-                "coordinator": {"ok": 2, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
                 "evidence": {"ok": 1, "refused": 0},
                 "messaging": {"ok": 1, "refused": 0},
@@ -6476,7 +6397,6 @@ mod tests {
                 "adapter": {"ok": 1, "refused": 0},
                 "breg": {"ok": 1, "refused": 0},
                 "casework": {"ok": 1, "refused": 0},
-                "coordinator": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
                 "evidence": {"ok": 1, "refused": 0},
                 "messaging": {"ok": 1, "refused": 0},
@@ -6495,7 +6415,6 @@ mod tests {
         // Warm service token cache so on_next_write hooks deterministically fire
         // on the function-swap allowed audit write rather than service-token.
         let control_pass = fx.admit("control-admit", None).await;
-        fx.warm_service_token(&control_pass, SWAP_COORDINATOR).await;
         fx.warm_service_token(&control_pass, SWAP_BREG).await;
 
         let expected_ref = fx.set_party(&choice);
@@ -6504,9 +6423,6 @@ mod tests {
             .await;
         let caller_breg_pass = fx
             .admit("caller-breg-admit", Some((PERSON, &expected_ref)))
-            .await;
-        let service_coord_pass = fx
-            .admit("service-coord-admit", Some((PERSON, &expected_ref)))
             .await;
         let session_end_pass = fx
             .admit("session-end-admit", Some((PERSON, &expected_ref)))
@@ -6541,14 +6457,6 @@ mod tests {
                 party,
             ),
             (
-                "service-coordinator-pass-released",
-                &service_coord_pass,
-                SERVICE_AUTHORITY,
-                SWAP_COORDINATOR,
-                WithholdTrigger::ReleasePass,
-                party,
-            ),
-            (
                 "caller-documents-session-ended",
                 &session_end_pass,
                 CALLER_AUTHORITY,
@@ -6574,7 +6482,6 @@ mod tests {
         fx.reap_passes().await;
         for (label, admitted) in [
             ("caller-breg-end", &caller_breg_pass),
-            ("service-coord-end", &service_coord_pass),
             ("service-breg-end", &service_breg_pass),
             ("control-end", &control_pass),
             ("session-end", &session_end_pass),
@@ -6584,7 +6491,6 @@ mod tests {
         fx.assert_journal_redacted(
             &[
                 &caller_breg_pass,
-                &service_coord_pass,
                 &service_breg_pass,
                 &control_pass,
                 &session_end_pass,
@@ -6706,20 +6612,11 @@ mod tests {
             }
             if let Some((provider, expected_calls)) = provider_check {
                 assert_eq!(provider.calls(), expected_calls, "{label}: sign calls");
-                assert_eq!(
-                    fx.service_server
-                        .as_ref()
-                        .expect("service server")
-                        .issued_tokens()
-                        .len(),
-                    1,
-                    "{label}: coordinator service token must be acquired before signing fails"
-                );
             }
             fx.reap_passes().await;
             ActingForSwapFixture::assert_end_refused_swaps(
                 &fx.assert_end(&format!("{label}-end"), &admitted),
-                &["breg", "coordinator"],
+                &["breg", "documents"],
             );
             fx.assert_journal_redacted(&[&admitted], &redacted_refs);
         }
@@ -6734,7 +6631,7 @@ mod tests {
             ("session-ended-at-signing", false, ExpectedRefusal::EXPIRED),
         ] {
             for (authority, target) in PARTY_SIGNING_TARGETS {
-                let label = format!("{authority}-{kind_label}");
+                let label = format!("{authority}-{}-{kind_label}", target.product);
                 let fx = ActingForSwapFixture::with_service_tokens().await;
                 let expected_ref = fx.set_party(&choice);
                 let admitted = fx.admit(&label, Some((PERSON, &expected_ref))).await;

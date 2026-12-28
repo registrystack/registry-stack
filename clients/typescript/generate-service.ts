@@ -36,7 +36,6 @@ export interface ServiceSettings {
 // Canonical order. The page entry offers every product except the ones listed in `serverOnly`.
 const productClients = {
   casework: 'CaseworkClient',
-  coordinator: 'CoordinatorClient',
   documents: 'DocumentsClient',
   evidence: 'EvidenceClient',
   'evidence-oid4vci': 'Oid4vciClient',
@@ -44,7 +43,7 @@ const productClients = {
   render: 'RenderClient',
   scheduling: 'SchedulingClient',
 } as const
-const serverOnly: readonly string[] = ['coordinator', 'evidence-oid4vci', 'messaging', 'render']
+const serverOnly: readonly string[] = ['evidence-oid4vci', 'messaging', 'render']
 
 function proposalStartRows(source: string): string[] {
   return source.match(/^ {2}"actions\.[^"]+\.start": .*$/gmu) ?? []
@@ -359,7 +358,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(pageEntry ? [
       '/**',
       ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
-      ' * only and sends `Registry-Client: page` on every call. Coordinator, OID4VCI and Messaging',
+      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Messaging and Render',
       ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
       ' */',
       'export function createRegistryClient(options: PageClientOptions' + (previewPage ? ' = {}' : '') + '): RegistryClient {',
@@ -464,7 +463,7 @@ type FutureCallerVia = string & Record<never, never>
 /** Who called the function. */
 export type Caller =
   | { readonly kind: "person"; readonly via: "page" | FutureCallerVia; readonly person: FunctionPerson }
-  | { readonly kind: "service"; readonly via: "machine" | "coordinator" | "webhook" | FutureCallerVia;
+  | { readonly kind: "service"; readonly via: "machine" | "webhook" | FutureCallerVia;
       readonly role: string | null; readonly clientId: string }
   | { readonly kind: "public"; readonly via: "public" }
 export type FunctionLog = (message: string) => void
@@ -495,8 +494,6 @@ type CallContext = {
   readonly basePath: string
   /** The first 12 characters of the bundle digest, or empty when the host names none. */
   readonly version: string
-  /** The attempt that made an admitted Coordinator call. */
-  readonly run?: { readonly id: string; readonly step: string; readonly attempt: number }
   /** The verified delivery of a webhook call. Its event, not the provider's own headers, keys the call. */
   readonly webhook?: { readonly eventId: string; readonly receivedAt: Date; readonly delivery: "inline" }
 }
@@ -1508,19 +1505,10 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   }
   const asCaller = makeClients(declared.products, "caller")
   const asService = makeClients(declared.serviceProducts, "service")
-  const runId = read("registry-call-run-id")
-  const runStep = read("registry-call-run-step")
-  const runAttempt = read("registry-call-run-attempt")
-  const run = caller.kind === "service" && caller.via === "coordinator" &&
-    runId !== null && /^[a-zA-Z0-9_-]{1,128}$/u.test(runId)
-    && runStep !== null && /^[a-zA-Z0-9_-]{1,128}$/u.test(runStep)
-    && runAttempt !== null && /^[1-9][0-9]{0,9}$/u.test(runAttempt) && Number(runAttempt) <= 0xffffffff
-    ? Object.freeze({ id: runId, step: runStep, attempt: Number(runAttempt) }) : undefined
   const digest = /^(?:sha256:)?([0-9a-f]{64})$/u.exec(host.bundleDigest)?.[1]
   const makeContext = () => Object.freeze({
     ...(declared.page ? { asCaller } : {}),
     ...(Object.keys(asService).length ? { asService } : {}),
-    ...(run ? { run } : {}),
     ...(webhook ? { webhook } : {}),
     caller,
     secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
@@ -1817,7 +1805,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
             throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
           }
           client = productField(kind)
-          if (kind === 'coordinator' || kind === 'evidence') {
+          if (kind === 'evidence') {
             member = reference.replace(/-+([a-z0-9_])/gu, (_, letter: string) => letter.toUpperCase()).replace(/-+$/u, '')
           } else {
             const previous = fixedReferences.get(kind)

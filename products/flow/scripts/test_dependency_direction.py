@@ -78,7 +78,7 @@ class FlowDependencyTests(unittest.TestCase):
 
     def test_runtime_cannot_use_another_service_or_product_tool(self):
         for denied in [
-            "registry-session", "registry-coordinator", "registry-coordinator-client",
+            "registry-session", "registry-scheduling", "registry-scheduling-client",
             "registry-casework", "registry-bregctl", "registry-stack-client",
             "registry-evidence-client", "registry-service-runtime",
         ]:

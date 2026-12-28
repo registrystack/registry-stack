@@ -102,7 +102,6 @@ struct Callers {
     page: Option<RoleCallers>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<RoleCallers>,
-    coordinator: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     public: bool,
     /// Whether the registry owner approved full-list browsing for this public function.
@@ -508,7 +507,6 @@ impl FunctionAccess {
                     .machine
                     .as_ref()
                     .map(|machine| roles_list(&machine.roles)),
-                coordinator: function.callers.coordinator,
                 public: function.callers.public,
                 public_browse: function.callers.public_browse,
                 webhook: function.callers.webhook.is_some(),
@@ -566,11 +564,6 @@ impl FunctionAccess {
             self.callers.machine.as_ref(),
             "default service caller client",
         );
-        let coordinator = if self.callers.coordinator {
-            "any declared Coordinator project"
-        } else {
-            "none"
-        };
         let service = self.as_service.as_ref().map_or_else(
             || "none".into(),
             |service| {
@@ -591,10 +584,7 @@ impl FunctionAccess {
                 "Public browse lists: not approved".into()
             });
         }
-        facts.extend([
-            format!("Machine callers: {machine}"),
-            format!("Coordinator callers: {coordinator}"),
-        ]);
+        facts.extend([format!("Machine callers: {machine}")]);
         if self.callers.webhook {
             facts.push("Webhook callers: a sender Session verifies".into());
         }
@@ -643,13 +633,6 @@ impl FunctionAccess {
             "machine",
             earlier.callers.machine.as_ref(),
             self.callers.machine.as_ref(),
-            changes,
-        );
-        compare_flag(
-            &self.id,
-            "Coordinator callers",
-            earlier.callers.coordinator,
-            self.callers.coordinator,
             changes,
         );
         compare_flag(

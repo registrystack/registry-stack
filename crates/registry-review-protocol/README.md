@@ -2,8 +2,7 @@
 
 This crate owns the runtime-free wire types exchanged between an admitted
 producer and an independently authorized review provider. Registry Casework
-provides human review; Registry Coordinator may hand a workflow item to Casework
-under its own admitted producer identity.
+provides human review for requests from admitted producers.
 Business sources such as BReg use the types to bind submissions and verify
 results without depending on the Casework runtime, task model, policy engine,
 or database.

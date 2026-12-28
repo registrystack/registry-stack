@@ -12,31 +12,22 @@ pack is not in this repository and is not published yet: the operator supplies
 a reviewed pack whose id, version and digest match the pin. The file is an
 operator configuration example, not evidence of a live Mifos deployment.
 
-A service creates the authoritative bill. The Coordinator workflow then uses
-native payment operations:
+A service creates the authoritative bill and calls the
+[Adapter payment API](CONTRACT.md#http-and-native-operations).
 
-1. `payments.request-collection/v1` supplies `billId` and `billVersion` and
-   waits for the named `collection` completion.
-2. `payments.read-collection/v1` can explicitly read the collection when
-   needed. Reads never start a payment or record a receipt.
+1. Send `billId` and `billVersion` to `payments.request-collection/v1`
+   with a fresh idempotency key. Save the returned collection ID.
+2. Use `payments.read-collection/v1` to check the collection within
+   your service's polling budget. Reads never initiate a payment or
+   record a receipt. Continue only after a confirmed payment.
 3. `payments.record-receipt/v1` supplies only `collectionId`. The Adapter
    derives and reports the exact confirmed receipt to the restricted BReg
    Action. The service can then invoke `issue-paid-service` with the bill,
    expected version, request, saved receipt and issuance identifiers.
 
-The request's named completion polls the provider through the Adapter, so an
-ordinary workflow does not need to author its own polling loop. See the
-[Coordinator operation catalog](../../../coordinator/generated/operations/README.md)
-and [connection setup](https://docs.registrystack.org/reference/coordinator-configuration/#payment-connections).
-
 ## Open or resume checkout
 
-For the [Coordinator workflow](../../../coordinator/examples/payment-collections/README.md#open-checkout-while-the-run-waits),
-use the run owner's checkout route. The portal never takes Coordinator's
-payment identity.
-
-If your backend requested the collection directly, keep its original key
-and exact bill reference. Recover a lost acceptance with `collection_receipt`
+Keep the original request key and exact bill reference. Recover a lost acceptance with `collection_receipt`
 on the typed Rust client. On every visit, check the signed-in citizen's
 current rights or the representative's mandate for this application and
 bill. Read the collection ID from your application record. Call
@@ -58,13 +49,15 @@ configuration directory for the simulator-only baseline. Copy
 `payments.mifos.example.yaml` instead when configuring the mixed P2G and G2P
 deployment. The resulting `payments.yaml` binds each service to its provider
 and registry. Its caller policy must agree with the shared runtime's OIDC
-issuer, audience and admitted clients. Its currency and scale must agree with
-the authoritative bill or disbursement instruction.
+issuer, audience and admitted clients. For the mixed deployment, add
+`disbursement-service` to the runtime issuer's allowed clients and keep
+its scope limited to `payments:disburse`. The currency and scale must
+agree with the authoritative bill or disbursement instruction.
 
 The provider token identifies the synthetic producer. The BReg token belongs
 to `payment-adapter`, with `registry:payment-attempt:bind` and
 `registry:payment-receipt:report` scopes and `payment-processing` purpose.
-Keep that credential separate from Coordinator and citizens. To bind and
+Keep that credential separate from calling services and citizens. To bind and
 report as two BReg clients, uncomment `bindCredential` and `receiptCredential`
 and issue `payment-binder` a token with only the bind scope and
 `payment-reporter` a token with only the receipt scope. Then narrow the shared
@@ -157,7 +150,7 @@ isolated test databases.
 ## Recovery and current limits
 
 Before dispatch, the host reserves the attempt and verifies BReg's atomic
-bill binding. Duplicate workflow runs with different command keys reuse the
+bill binding. Repeated requests with different command keys reuse the
 same attempt for that bill version. A changed request under a spent key is
 refused. COM/PENDING and unknown observations never release the service.
 
@@ -181,15 +174,12 @@ connection/service scope.
 
 ### Continue a collection started by your service
 
-The supplied files admit only `coordinator-payments`. The sample Coordinator
-workflow ends with `collection-failed` on failure. Another caller cannot
-recover that attempt or report its decision, even if you admit the caller later.
+The supplied files admit only `direct-service` for collection. Another caller
+cannot recover that attempt or report its decision, even if you admit the
+caller later.
 
 For the [billing service successor flow](../../../breg/examples/payment-fee-issuance/README.md#continue-after-the-payer-cancels-or-declines),
-have your service start the collection directly. Before the first request,
-add `direct-service` to `oidc.issuers.primary.allowedClients` in your copy of
-`runtime.example.yaml` and to `allowedClients` on the `licence-fees` connection
-in your copy of `payments.example.yaml`. Use a `direct-service` token for
+use a `direct-service` token for
 `urn:registry:payment-adapter` with scope `payments:collect`. Keep the same
 issuer, client ID and subject for the initial request, checkout, status
 reads, retries and receipt reporting.
@@ -230,7 +220,7 @@ passing those focused tests alone does not establish a live integration.
 ## Run the native acceptance
 
 Use an owned loopback PostgreSQL cluster with TLS and a trusted CA, normal
-`breg`, `bregctl`, `adapter`, `adapterctl`, `coordinator`, and `coordinatorctl`
+`breg`, `bregctl`, `adapter` and `adapterctl`
 binaries from the same checkout, Node, `python3` with SQLite, `psql`, and the simulator's locked `uv`
 environment. Build into the repository's required external Cargo target.
 The native run does not use `postgres-test` or bypass package activation.
@@ -255,8 +245,8 @@ node products/adapter/scripts/test-payment-native.mjs \
 ```
 
 The state directory must be new. The runner creates fresh UTF8 databases and
-separate migration/runtime roles, starts the actual simulator, Adapter and
-Coordinator, and uses loopback relays to lose selected responses after the
+separate migration/runtime roles, starts the simulator and Adapter,
+and uses loopback relays to lose selected responses after the
 upstream effect has happened. It checks original-binding recovery after
 configuration changes, exact amount correlation, caller isolation, unpaid
 issuance refusal, one receipt and one issuance, and the failed-attempt hold.
@@ -269,9 +259,8 @@ version, then verifies one payment, receipt and issuance on version 3.
 Bind and receipt run with the fixture's `payment-binder` and
 `payment-reporter` credentials, and the runner asserts from the BReg relay
 that every bind carried the binder's token and every receipt the reporter's.
-It also exercises Coordinator's native `reconcile`, named completion, and
-`retry-same` against those processes. After a lost response the citizen
-opens checkout, leaves and returns through an authorised representative.
+A citizen opens checkout, leaves and returns through an authorised
+representative after the provider configuration changes.
 The runner checks that a second submission produces one provider request
 and one payment, and verifies that extending configuration
 cannot reopen an expired attempt's original replay window.
@@ -280,8 +269,8 @@ and amount for distinct BReg bills. The runner requires two provider requests,
 distinct transfers and references, and separate authoritative receipts.
 
 The private build record is an operator-supplied attestation, not independent
-source-to-binary verification. It must contain a `binaries` object with `adapter`,
-`adapterctl`, `coordinator`, and `coordinatorctl` entries, each with its actual
+source-to-binary verification. Its `binaries` object must include entries
+for `adapter` and `adapterctl`, each with its actual
 `sha256`. Include the source revision/content identity, Cargo command, features,
 profile and toolchain used for each build; Cargo JSON compiler-artifact output
 provides the actual profile and enabled features. Put the common build command

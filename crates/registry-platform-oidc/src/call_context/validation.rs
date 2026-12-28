@@ -283,20 +283,6 @@ impl CallContextClaims {
                 forbid_present(&self.tctx.schedule, "tctx.schedule")?;
                 forbid_present(&self.tctx.webhook, "tctx.webhook")
             }
-            CallVia::Coordinator => {
-                require_optional_non_blank_text(
-                    self.rctx.caller_role.as_deref(),
-                    "rctx.callerRole",
-                )?;
-                forbid_present(&self.tctx.schedule, "tctx.schedule")?;
-                forbid_present(&self.tctx.webhook, "tctx.webhook")?;
-                let run = self
-                    .tctx
-                    .run
-                    .as_ref()
-                    .ok_or(CallContextValidationError::MissingRequiredClaim("tctx.run"))?;
-                validate_run(run)
-            }
             CallVia::Schedule => {
                 require_optional_non_blank_text(
                     self.rctx.caller_role.as_deref(),

@@ -448,17 +448,9 @@ fn install_deployment_constraints(schema: &mut Value) {
         install_bounds(
             schema,
             &format!("/$defs/{definition}/properties/roles"),
-            json!({"minItems": usize::from(definition != "Client"), "maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
+            json!({"minItems": 1, "maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
         );
     }
-    install_bounds(
-        schema,
-        "/$defs/Client",
-        json!({
-            "if": {"not": {"required": ["coordinatorProject"]}},
-            "then": {"required": ["roles"], "properties": {"roles": {"minItems": 1}}}
-        }),
-    );
     install_bounds(
         schema,
         "/properties/publicOrigin",
@@ -1221,6 +1213,18 @@ mod tests {
 
     #[test]
     fn roles_are_judged_alike_by_schema_and_reader() {
+        let mut document = identity_example("identity-deployment.yaml");
+        document["clients"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("roles");
+        identity_judged_alike(
+            IDENTITY_DEPLOYMENT_SCHEMA_FILE,
+            reads_deployment,
+            &document,
+            false,
+            "a client without roles",
+        );
         let many: Vec<Value> = (0..=crate::identity_deployment::MAXIMUM_ROLES)
             .map(|index| json!(format!("job-{index}")))
             .collect();

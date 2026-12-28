@@ -225,83 +225,6 @@ casework:
   tolerations: []
   affinity: {}
 
-coordinator:
-  enabled: false
-  # Serving remains fenced until the reviewed package is active.
-  serve: false
-  # The longest attemptTimeoutMilliseconds of an outside connection in seconds,
-  # plus 21. Raise both in the same change, because a running Pod keeps its value.
-  terminationGracePeriodSeconds: 31
-  image:
-    repository: ""
-    digest: ""
-    pullPolicy: IfNotPresent
-  runtimeConfig:
-    configMapName: ""
-    key: runtime.yaml
-  runtimeSecrets:
-    secretName: ""
-  # Migration database files, mounted only by the apply operation Job.
-  migrationSecrets:
-    secretName: ""
-  # Optional key in runtimeSecrets holding PEM roots for native HTTPS clients.
-  caBundleKey: ""
-  package:
-    existingClaim: ""
-    expectedDigest: ""
-    mountPath: /var/lib/registry-coordinator/package
-  audit:
-    existingClaim: ""
-    mountPath: /var/lib/registry-coordinator/audit
-  service:
-    type: ClusterIP
-    port: 8108
-    annotations: {}
-  ingress:
-    enabled: false
-    className: ""
-    annotations: {}
-    host: ""
-    path: /
-    pathType: Prefix
-    tls:
-      secretName: ""
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
-  # One coordinatorctl command as a Job: plan, apply, apply-initial,
-  # deployment-status or doctor. apply-initial ignores ttlSecondsAfterFinished
-  # and mounts the migration Secret, like apply.
-  operation:
-    enabled: false
-    name: ""
-    kind: plan
-    # Recorded as a keyed hash by apply and apply-initial when set.
-    operatorReference: ""
-    ttlSecondsAfterFinished: 86400
-    activeDeadlineSeconds: 1800
-  # Casework's completion hook is admitted automatically when Casework is
-  # served. List the intake callers here.
-  networkPolicy:
-    enabled: true
-    ingress: []
-    dns:
-      enabled: true
-      namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: kube-system
-      podSelector:
-        matchLabels:
-          k8s-app: kube-dns
-    dependencyEgress: []
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
-
 messaging:
   enabled: false
   # Serving remains fenced until the reviewed package is active.
@@ -356,8 +279,7 @@ messaging:
     backupReferences: []
     ttlSecondsAfterFinished: 86400
     activeDeadlineSeconds: 1800
-  # Coordinator is admitted automatically when it is served. dependencyEgress
-  # must admit PostgreSQL, the issuer and the mail relay.
+  # dependencyEgress must admit PostgreSQL, the issuer and the mail relay.
   networkPolicy:
     enabled: true
     ingress: []

@@ -2,7 +2,7 @@
 # pinned ThunderID issuer (`own-provider.sh --issuer thunderid`).
 #
 # Uses the same schema (`registry.journey-expected-failures/v1`), closed code
-# vocabulary, and complete 16-product roster as expected-failures.yaml, kept
+# vocabulary, and complete 15-product roster as expected-failures.yaml, kept
 # separate so ThunderID and Keycloak outputs and strict expectations cannot be
 # mistaken for each other. Every primary product that verifies tokens is listed
 # under `passes`; intentional exclusions are recorded under `unreached` with
@@ -92,10 +92,6 @@ passes:
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid
     product: documents
-    basis: observed
-    observedOn: "journey run 20261129030903-2f82"
-  - journey: own-provider-thunderid
-    product: coordinator
     basis: observed
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid

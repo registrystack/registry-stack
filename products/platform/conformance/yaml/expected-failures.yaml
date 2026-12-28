@@ -63,8 +63,6 @@ unreachedFormats:
   reason: syntax json; the corpus mutates YAML text
 - format: flow/provider@v1alpha2
   reason: syntax json; the corpus mutates YAML text
-- format: messaging/template-contracts
-  reason: syntax json; the corpus mutates YAML text
 - format: platform/identity-receipt
   reason: syntax json; the corpus mutates YAML text
 - format: platform/thunderid-session

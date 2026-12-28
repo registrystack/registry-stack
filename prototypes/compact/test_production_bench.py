@@ -46,7 +46,7 @@ class ProductionBench(unittest.TestCase):
             for fixture in prepared.values():
                 fixture.verify.assert_called_once_with()
         (commands, _), _ = servers.call_args
-        self.assertEqual(len(commands), 5)
+        self.assertEqual(len(commands), 4)
         self.assertFalse(any("development" in command for command in commands))
 
 

@@ -136,8 +136,6 @@ fn decode_token_fixtures<'de, D: serde::Deserializer<'de>>(
         #[serde(default, deserialize_with = "present_fixture")]
         documents: Option<TokenFixture>,
         #[serde(default, deserialize_with = "present_fixture")]
-        coordinator: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
         adapter: Option<TokenFixture>,
         #[serde(default, deserialize_with = "present_fixture")]
         render: Option<TokenFixture>,
@@ -153,7 +151,6 @@ fn decode_token_fixtures<'de, D: serde::Deserializer<'de>>(
         (Product::Messaging, fixtures.messaging),
         (Product::Scheduling, fixtures.scheduling),
         (Product::Documents, fixtures.documents),
-        (Product::Coordinator, fixtures.coordinator),
         (Product::Adapter, fixtures.adapter),
         (Product::Render, fixtures.render),
         (Product::Discovery, fixtures.discovery),
@@ -509,7 +506,6 @@ pub(super) fn resolve(
         )])
     })?;
     resolve_mandate_identities(document, &mut plan, mandate_checks, &facts)?;
-    super::dev_facts::validate_holders(root, &plan)?;
     let review_access =
         if plan.preview.is_some() && plan.bindings.casework_context_provider.is_some() {
             plan.products

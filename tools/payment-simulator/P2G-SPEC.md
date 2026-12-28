@@ -10,7 +10,7 @@ This profile adds two biller-facing operations to the existing G2P simulator:
 It supports one full payment request per bill, with a known payer financial
 address. It does not create bills, collect real money, or implement a real citizen
 checkout. A synthetic hosted payment page is described below. A programme or registry remains responsible for the bill and what
-confirmed payment permits. Coordinator integration is a separate change.
+confirmed payment permits.
 
 ## GovStack review and source decisions
 
@@ -282,4 +282,4 @@ additive database upgrades from versions 1 and 2 to version 3. The upgrade adds
 the hosted-page and payer-rule tables and gives earlier requests a form token.
 
 No programme funding, real checkout, alias resolution, bill inquiry forwarding,
-bank notification ingress, callback delivery, refunds, expiry scheduler, or Coordinator operation is added by this profile.
+bank notification ingress, callback delivery, refunds, or expiry scheduler is added by this profile.

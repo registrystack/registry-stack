@@ -1,6 +1,4 @@
-# The permit register owns the authoritative application Record, the
-# applicant's submission Action and the decision Action. Only the
-# Coordinator's service profile may record a decision.
+# BReg records each submission. This preview has no decision writer.
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
@@ -87,127 +85,13 @@ actions:
               value: central
             status:
               value: submitted
-  approve-application:
-    label: Approve application
-    description: Record an approved review decision on one submitted application.
-    execution:
-      mode: immediate
-    inputs:
-      - id: application
-        apiName: applicationId
-        type: reference
-        target: permit-application
-        required: true
-        classification: internal
-      - id: activity
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 160
-        classification: internal
-      - id: site
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 160
-        classification: internal
-    # The caller names the content it read and had reviewed. The write
-    # applies only while the stored application still holds exactly that
-    # content and has not been decided. This binds the decision to the review
-    # only while every field in the review snapshot is guarded here and no
-    # Action can change a guarded field: add a guard with any new snapshot
-    # field, and add no Action that edits activity or site.
-    commitGuards:
-      targets:
-        - input: application
-          when:
-            field: status
-            equals: submitted
-          reason: not-submitted
-        - input: application
-          when:
-            field: activity
-            equals: {input: activity}
-          reason: content-changed
-        - input: application
-          when:
-            field: site
-            equals: {input: site}
-          reason: content-changed
-    plan:
-      type: fixed
-      effects:
-        - id: decided-application
-          target:
-            fromInput: application
-          operation: patch
-          set:
-            status:
-              value: approved
-  refuse-application:
-    label: Refuse application
-    description: Record a refused review decision on one submitted application.
-    execution:
-      mode: immediate
-    inputs:
-      - id: application
-        apiName: applicationId
-        type: reference
-        target: permit-application
-        required: true
-        classification: internal
-      - id: activity
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 160
-        classification: internal
-      - id: site
-        type: string
-        required: true
-        minimumLength: 1
-        maximumLength: 160
-        classification: internal
-    # The caller names the content it read and had reviewed. The write
-    # applies only while the stored application still holds exactly that
-    # content and has not been decided. This binds the decision to the review
-    # only while every field in the review snapshot is guarded here and no
-    # Action can change a guarded field: add a guard with any new snapshot
-    # field, and add no Action that edits activity or site.
-    commitGuards:
-      targets:
-        - input: application
-          when:
-            field: status
-            equals: submitted
-          reason: not-submitted
-        - input: application
-          when:
-            field: activity
-            equals: {input: activity}
-          reason: content-changed
-        - input: application
-          when:
-            field: site
-            equals: {input: site}
-          reason: content-changed
-    plan:
-      type: fixed
-      effects:
-        - id: decided-application
-          target:
-            fromInput: application
-          operation: patch
-          set:
-            status:
-              value: refused
 
 accessProfiles:
   permit-applicant:
     actorKind: human
     requesterClients: [permit-applicant]
     label: Permit applicant
-    description: Submits permit applications. Reads none; the applicant follows its review run.
+    description: Submits permit applications without read access.
     principalClaim: sub
     requiredScopes: ["registry:permit:apply"]
     permissions:
@@ -237,42 +121,7 @@ accessProfiles:
             - field: office
               claim: registry_office
               operator: equals
-  permit-coordinator:
-    actorKind: service
-    requesterClients: [permit-coordinator]
-    label: Permit Coordinator
-    description: Records reviewed decisions on submitted applications.
-    principalClaim: sub
-    requiredScopes: ["registry:permit:decide"]
-    permissions:
-      records:
-        - recordType: permit-application
-          operations: [get]
-          readableFields: [activity, site, office, status]
-          rowBoundaries:
-            - field: office
-              claim: registry_office
-              operator: equals
-      actions:
-        - action: approve-application
-          operations: [invoke]
-          targets:
-            - recordType: permit-application
-              rowBoundaries:
-                - field: office
-                  claim: registry_office
-                  operator: equals
-          results: [decided-application]
-        - action: refuse-application
-          operations: [invoke]
-          targets:
-            - recordType: permit-application
-              rowBoundaries:
-                - field: office
-                  claim: registry_office
-                  operator: equals
-          results: [decided-application]
 
 vocabularies:
   application-status:
-    values: [submitted, approved, refused]
+    values: [submitted]

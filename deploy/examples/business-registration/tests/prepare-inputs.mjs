@@ -14,6 +14,7 @@ import {
 } from './claim-config.mjs'
 
 const [profile, root, yamlPath, previewProject, bundle, claimFlag] = process.argv.slice(2)
+if (!['breg', 'casework'].includes(profile)) throw new Error('Choose breg or casework.')
 const claim = claimFlag === '--claim'
 const { parse, stringify } = await import(pathToFileURL(yamlPath))
 const recipe = new URL('../', import.meta.url)
@@ -193,22 +194,6 @@ if (claim) {
   })
   await write('session/secrets/steward-client', secretFiles.STEWARD_CLIENT_SECRET)
 }
-if (profile === 'coordinator') {
-  const config = await read(new URL('coordinator/session-functions.yaml', recipe))
-  session.machineCheckListener = config.machineCheckListener
-  session.gateway.service.machineCheckPort = 8123
-  session.functions = { ...config.functions, declarationDigest: manifest ? `sha256:${manifest.declarationDigest}` : session.functions.declarationDigest }
-  identity.publicOrigin = app
-  identity.clients = [{
-    id: 'reference-coordinator-functions', coordinatorProject: 'reference-coordinator',
-    publicJwksFile: 'coordinator-client.jwks.json', roles: [],
-  }]
-  const key = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-  const metadata = { kid: 'reference-coordinator-functions', alg: 'ES256', use: 'sig' }
-  await write('coordinator-client.jwks.json', JSON.stringify({ keys: [{ ...key.publicKey.export({ format: 'jwk' }), ...metadata }] }))
-  await mkdir(join(root, 'coordinator'), { recursive: true })
-  await write('coordinator/machine-client.jwk', JSON.stringify({ ...key.privateKey.export({ format: 'jwk' }), ...metadata }))
-}
 if (profile === 'breg' && !claim && mapping?.connections?.ledger &&
     businessStreamNames.every(name => Object.hasOwn(declaration.functions, name))) {
   // Only the fixture routes are needed here. After identity generation,
@@ -320,16 +305,6 @@ if (claim) {
     edge.static_resources.listeners.push(listener)
   }
   await yaml('claimant/edge.yaml', edge)
-}
-
-if (profile === 'coordinator') {
-  const edge = await read(new URL('edge.yaml', recipe))
-  const upstreams = await read(new URL('upstreams.yaml', recipe))
-  const path = '/run/machine-edge/public.sock'
-  addRelay(edge, 'machine_public_edge', { pipe: { path, mode: 0o600 } }, loopback(8080))
-  addRelay(upstreams, 'to_machine_public_edge', loopback(8443), { pipe: { path } })
-  await yaml('coordinator/edge.yaml', edge)
-  await yaml('coordinator/upstreams.yaml', upstreams)
 }
 
 if (profile === 'casework') {

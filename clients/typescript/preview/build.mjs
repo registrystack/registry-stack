@@ -67,8 +67,8 @@ export function generatorArguments(plan, staged) {
   // like one only machines call. The policy, not the generator, decides who
   // may call it.
   const webhookOnly = (plan.preview.webhookFunctions ?? []).filter(name =>
-    !plan.preview.functions.includes(name) && !(plan.preview.coordinatorFunctions ?? []).includes(name))
-  const nonPerson = [...(plan.preview.coordinatorFunctions ?? []), ...webhookOnly]
+    !plan.preview.functions.includes(name) && !(plan.preview.machineOnlyFunctions ?? []).includes(name))
+  const nonPerson = [...(plan.preview.machineOnlyFunctions ?? []), ...webhookOnly]
   for (const name of nonPerson) {
     if (declared[name].length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
@@ -182,7 +182,7 @@ async function stagePreview(plan, directory, buildPage, generation) {
     throw new Error('Declare each preview function in the service inventory.')
   }
   const inventory = Object.entries(plan.functions)
-  const selected = new Set([...policy.functions, ...policy.coordinatorFunctions, ...policy.webhookFunctions])
+  const selected = new Set([...policy.functions, ...policy.machineOnlyFunctions, ...policy.webhookFunctions])
   if ((!selected.size && inventory.length) || inventory.some(([name]) => !localId.test(name)) ||
     [...selected].some(name => !Object.hasOwn(plan.functions, name))) {
     throw new Error('Declare each preview function in the service inventory.')

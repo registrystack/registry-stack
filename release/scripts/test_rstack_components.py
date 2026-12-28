@@ -53,6 +53,17 @@ class ComponentManifestTests(unittest.TestCase):
         self.assertEqual(inventory["rstack-install.sh"], "installer")
         self.assertNotIn("rstack-v0.43.0-linux-amd64", release_candidate._release_payload_inventory("0.43.0"))
 
+    def test_retirement_preserves_the_other_components_and_the_older_inventory(self):
+        old = rstack_components.build_component_manifest("0.62.0", payloads("0.62.0"))
+        new = rstack_components.build_component_manifest("0.63.0", payloads("0.63.0"))
+        self.assertIn("coordinator", old["components"])
+        self.assertEqual(set(old["components"]) - {"coordinator"}, set(new["components"]))
+        with self.assertRaisesRegex(ValueError, "unclassified"):
+            rstack_components.build_component_manifest("0.63.0", payloads("0.63.0") + [
+                {**row, "name": row["name"].replace("0.62.0", "0.63.0")}
+                for row in payloads("0.62.0") if row["name"].startswith("coordinator")
+            ])
+
     def test_all_published_components_are_available_on_every_platform(self) -> None:
         document = rstack_components.build_component_manifest("0.44.0", payloads("0.44.0"))
         self.assertEqual(document["schema_version"], "registry-stack.components.v1")
@@ -297,7 +308,7 @@ class ComponentManifestTests(unittest.TestCase):
         )
         self.assertIsNotNone(declaration, "rstack declares no product list")
         self.assertEqual(
-            set(rstack_components.PRODUCTS) - {"session", "compact"},
+            set(rstack_components.PRODUCTS) - {"session", "compact", "coordinator"},
             set(re.findall(r'"([^"]+)"', declaration.group(1))),
         )
 

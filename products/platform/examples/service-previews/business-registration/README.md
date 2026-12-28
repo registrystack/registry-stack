@@ -7,9 +7,7 @@ business name and registration number such as `BR-BROWSER-2026-001` and select
 
 The form check and registration fit in one request. A service function
 prepares the input and asks BReg to run the registration Action under the
-registrar's authority. The function holds no authority of its own. If your
-registration procedure must wait for an officer's decision or has steps that
-someone needs to review, put those steps in a Coordinator flow.
+registrar's authority. The function holds no authority of its own.
 
 - [service.yaml](service.yaml) names the register, frontend and function.
 - [The BReg project](project/registry.yaml) defines the Record, unique

@@ -3,7 +3,6 @@ import { RegistryError, Transport, allPages } from '../../core.ts'
 import { Client as AdapterClient } from '../../generated/adapter-dhis2-tracker.ts'
 import { Client as BregClient } from '../../generated/breg-minimal.ts'
 import { Client as CaseworkClient } from '../../generated/casework.ts'
-import { Client as CoordinatorClient } from '../../generated/coordinator.ts'
 import { Client as DiscoveryClient } from '../../generated/discovery.ts'
 import { Client as DocumentsClient } from '../../generated/documents.ts'
 import { Client as Oid4vciClient } from '../../generated/evidence-oid4vci.ts'
@@ -148,44 +147,6 @@ export function registerServerLiveMatrix(
     const anon = new CaseworkClient(new Transport({ baseUrl: manifest.products.casework, token: () => undefined }))
     await expectUnauthorized(anon.call('listReviewPolicies', {
       query: { accessProfile: 'staff' },
-    }))
-  })
-
-  register(`${tag} Coordinator: read workflow, keyed startRun with same-key retry, and 401 refusal`, async () => {
-    const client = new CoordinatorClient(new Transport({
-      baseUrl: manifest.products.coordinator,
-      token: () => manifest.tokens.coordinatorCaller,
-    }))
-    const workflow = await client.call('workflowContract', {
-      path: { workflowId: manifest.metadata.coordinatorWorkflow },
-    })
-    assert.equal(workflow.status, 200)
-    assert.equal(workflow.developmentPeer, true)
-
-    const startBody = {
-      workflow: manifest.metadata.coordinatorWorkflow,
-      workflowRevision: workflow.data.workflowRevision,
-      input: {
-        applicationId: crypto.randomUUID(),
-        sendAfter: '2099-01-01T00:00:00Z',
-      },
-    }
-    const started = await client.call('startRun', { body: startBody })
-    assert.equal(started.status, 200)
-    assert.ok(started.idempotencyKey)
-
-    const replayed = await client.call('startRun', {
-      body: startBody,
-      idempotencyKey: started.idempotencyKey,
-    })
-    assert.equal(replayed.data.runId, started.data.runId)
-
-    const status = await client.call('runStatus', { path: { runId: started.data.runId } })
-    assert.equal(status.data.runId, started.data.runId)
-
-    const anon = new CoordinatorClient(new Transport({ baseUrl: manifest.products.coordinator, token: () => undefined }))
-    await expectUnauthorized(anon.call('workflowContract', {
-      path: { workflowId: manifest.metadata.coordinatorWorkflow },
     }))
   })
 

@@ -3,7 +3,6 @@
 //! This module does not load runtimes, resolve secrets, or contact services.
 
 mod catalog;
-mod catalog_coordinator;
 mod catalog_extra;
 mod file_candidates;
 mod spec;
@@ -154,7 +153,6 @@ pub(crate) fn declares_root(root: &Path, product: ProductKind) -> bool {
                         ProductKind::Manifest
                             | ProductKind::Breg
                             | ProductKind::Casework
-                            | ProductKind::Coordinator
                             | ProductKind::Discovery
                     ) {
                         value.value == rules.version_prefix
@@ -998,15 +996,22 @@ mod tests {
     }
 
     #[test]
+    fn retired_workflow_is_not_a_product_root() {
+        let directory = project(&[(
+            "workflow.yaml",
+            "apiVersion: id.registrystack.org/formats/coordinator/project/v1\n",
+        )]);
+        let root = directory.path().canonicalize().unwrap();
+        for product in ProductKind::ALL {
+            assert!(!declares_root(&root, product), "{product:?}");
+        }
+    }
+
+    #[test]
     fn stable_headers_declare_product_roots() {
         for (product, marker, format) in [
             (ProductKind::Breg, "registry.yaml", "breg/project"),
             (ProductKind::Casework, "casework.yaml", "casework/project"),
-            (
-                ProductKind::Coordinator,
-                "workflow.yaml",
-                "coordinator/project",
-            ),
             (ProductKind::Discovery, "origins.yaml", "discovery/origins"),
             (ProductKind::Manifest, "metadata.yaml", "manifest/metadata"),
         ] {

@@ -86,10 +86,8 @@ pub enum Decision {
     MachineRefused,
     /// A machine write did not carry its caller's idempotency key.
     MissingMachineKey,
-    /// A verified Coordinator caller sent malformed run headers.
-    CoordinatorRunHeaders,
-    /// A verified Coordinator caller had no time left to start.
-    CoordinatorTimeout,
+    /// The function call had no time left to start.
+    FunctionTimeout,
     /// A function call exceeded its available capacity or service call budget.
     RateLimited { retry_after: u64 },
     /// 503 `session.unavailable`.
@@ -150,7 +148,7 @@ pub struct CallHeaders {
     timeout_milliseconds: u128,
     /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
     traceparent: String,
-    machine: Option<machine_door::MachineHeaders>,
+    machine: bool,
     webhook: Option<webhook_door::WebhookHeaders>,
     public: bool,
 }
@@ -315,11 +313,8 @@ impl Decision {
                     Some("Machine requests other than GET or HEAD require one idempotency-key header."),
                 );
             }
-            Self::CoordinatorRunHeaders => {
-                return problem(ProblemKind::CoordinatorRunHeaders, StatusCode::BAD_REQUEST);
-            }
-            Self::CoordinatorTimeout => {
-                return problem(ProblemKind::CoordinatorTimeout, StatusCode::GATEWAY_TIMEOUT);
+            Self::FunctionTimeout => {
+                return problem(ProblemKind::FunctionTimeout, StatusCode::GATEWAY_TIMEOUT);
             }
             Self::RateLimited { retry_after } => {
                 let mut answer = problem(ProblemKind::RateLimited, StatusCode::TOO_MANY_REQUESTS);
@@ -358,7 +353,7 @@ impl Decision {
                 // person's token, the browser's bearer or Session's cookies.
                 set_removed_headers(
                     headers,
-                    if call.machine.is_some() || call.webhook.is_some() {
+                    if call.machine || call.webhook.is_some() {
                         &MACHINE_CALL_REMOVES
                     } else if call.public {
                         &PUBLIC_CALL_REMOVES
@@ -366,9 +361,6 @@ impl Decision {
                         &PAGE_CALL_REMOVES
                     },
                 );
-                if let Some(machine) = &call.machine {
-                    machine.attach(headers);
-                }
                 if let Some(webhook) = &call.webhook {
                     webhook.attach(headers);
                 }
@@ -405,10 +397,7 @@ impl Decision {
             Self::Refused => "refused",
             Self::ActingForUnsupported => "acting-for-unsupported",
             Self::Expired => "expired",
-            Self::MachineRefused
-            | Self::MissingMachineKey
-            | Self::CoordinatorRunHeaders
-            | Self::CoordinatorTimeout => "refused",
+            Self::MachineRefused | Self::MissingMachineKey | Self::FunctionTimeout => "refused",
             Self::RateLimited { .. } => "rate-limited",
             Self::Unavailable => "unavailable",
             Self::Internal => "internal",
@@ -901,7 +890,7 @@ impl<G: Grants> Checker<G> {
         let Some(remaining) = inner.passes.finish_admission(&pass, times.first_byte) else {
             return Decision::CallRefused {
                 call_id,
-                answer: Box::new(Decision::CoordinatorTimeout),
+                answer: Box::new(Decision::FunctionTimeout),
             };
         };
         Decision::Call(Box::new(CallHeaders {
@@ -910,7 +899,7 @@ impl<G: Grants> Checker<G> {
             caller,
             timeout_milliseconds: remaining,
             traceparent,
-            machine: None,
+            machine: false,
             webhook: None,
             public: false,
         }))
@@ -979,7 +968,7 @@ impl<G: Grants> Checker<G> {
             call_id,
             caller: URL_SAFE_NO_PAD.encode(br#"{"kind":"public","via":"public"}"#),
             timeout_milliseconds: remaining,
-            machine: None,
+            machine: false,
             webhook: None,
             public: true,
         }))
@@ -5041,8 +5030,7 @@ pub(crate) mod tests {
             Decision::Expired,
             Decision::MachineRefused,
             Decision::MissingMachineKey,
-            Decision::CoordinatorRunHeaders,
-            Decision::CoordinatorTimeout,
+            Decision::FunctionTimeout,
             Decision::RateLimited { retry_after: 1 },
             Decision::Unavailable,
             Decision::Internal,
@@ -5052,7 +5040,7 @@ pub(crate) mod tests {
                 caller: "e30".to_owned(),
                 timeout_milliseconds: 10,
                 traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
-                machine: None,
+                machine: false,
                 webhook: None,
                 public: false,
             })),
@@ -5077,8 +5065,7 @@ pub(crate) mod tests {
                 | Decision::ActingForUnsupported
                 | Decision::MachineRefused
                 | Decision::MissingMachineKey
-                | Decision::CoordinatorRunHeaders
-                | Decision::CoordinatorTimeout
+                | Decision::FunctionTimeout
                 | Decision::RateLimited { .. }
                 | Decision::Expired
                 | Decision::Unavailable
@@ -5449,10 +5436,10 @@ pub(crate) mod tests {
         let runtime = base.replace(
             "functions:\n",
             concat!(
-                "  - id: coordinator\n",
-                "    product: coordinator\n",
-                "    prefix: /api/coordinator/\n",
-                "    audience: https://coordinator.example/api\n",
+                "  - id: messaging\n",
+                "    product: messaging\n",
+                "    prefix: /api/messaging/\n",
+                "    audience: https://messaging.example/api\n",
                 "    signIns: [citizen]\n",
                 "  - id: backend\n",
                 "    prefix: /api/backend/\n",
@@ -5486,9 +5473,9 @@ pub(crate) mod tests {
 
         let cases = [
             (
-                "coordinator module",
-                "/check/api/coordinator/runs",
-                "https://coordinator.example/api",
+                "messaging module",
+                "/check/api/messaging/messages",
+                "https://messaging.example/api",
             ),
             (
                 "undeclared product module",
@@ -6233,10 +6220,10 @@ pub(crate) mod tests {
         let runtime = base.replace(
             "functions:\n",
             concat!(
-                "  - id: staff-coordinator\n",
-                "    product: coordinator\n",
-                "    prefix: /api/staff-coordinator/\n",
-                "    audience: https://coordinator.example/api\n",
+                "  - id: staff-messaging\n",
+                "    product: messaging\n",
+                "    prefix: /api/staff-messaging/\n",
+                "    audience: https://messaging.example/api\n",
                 "    signIns: [staff]\n",
                 "  - id: scheduling\n",
                 "    product: scheduling\n",
@@ -6267,7 +6254,7 @@ pub(crate) mod tests {
 
         // 1. Unadmitted sign-in kind keeps 403 session.refused (not acting-for.unsupported).
         let unadmitted = harness
-            .call("GET", "/check/api/staff-coordinator/runs", &page_headers)
+            .call("GET", "/check/api/staff-messaging/messages", &page_headers)
             .await;
         assert_eq!(unadmitted.status, StatusCode::FORBIDDEN);
         assert_eq!(unadmitted.code(), "session.refused");

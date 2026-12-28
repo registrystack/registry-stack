@@ -10,6 +10,8 @@ const request = () => new Request('http://127.0.0.1/api/functions/renew', {
 test('function test contexts expose deterministic defaults and refuse unstubbed product operations', async () => {
   const ctx = fakeContext('renew', { asCaller: { records: { list: async () => ({ items: [] }) } } })
   assert.equal(ctx.basePath, '/api/functions/renew')
+  // @ts-expect-error function contexts have no workflow run
+  assert.equal(ctx.run, undefined)
   assert.match(ctx.idempotencyKey('change', 'record'), /^[0-9a-f]{64}$/u)
   assert.deepEqual(await ctx.asCaller.records!.list!(), { items: [] })
   assert.throws(() => ctx.asCaller.records!.get!(), /asCaller.records.get is not stubbed/u)

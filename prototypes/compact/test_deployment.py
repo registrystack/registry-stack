@@ -10,9 +10,24 @@ import unittest
 from unittest.mock import Mock, patch
 
 import deployment as deploy
+import qualify
 
 
 class InstallationTests(unittest.TestCase):
+    def test_qualification_distinguishes_invalid_arguments_from_refused_inputs(self):
+        for argument_error, reason, status in (
+            (True, "expected service.yaml", 2),
+            (False, "product is not declared or selected", 1),
+        ):
+            with self.subTest(reason=reason), patch.object(qualify.subprocess, "run") as run:
+                result = run.return_value
+                result.stderr = f"registry-compact stopped: {reason}".encode()
+                result.returncode = status
+                qualify.expect_refusal(["registry-compact"], reason, usage=argument_error)
+                result.returncode = 1 if argument_error else 2
+                with self.assertRaisesRegex(RuntimeError, "missing expected refusal"):
+                    qualify.expect_refusal(["registry-compact"], reason, usage=argument_error)
+
     def test_native_casework_must_acknowledge_shutdown(self):
         process = Mock(args=[Path("/bin/casework")])
         process.poll.return_value = None
@@ -99,36 +114,15 @@ class InstallationTests(unittest.TestCase):
             ):
                 deploy.main()
                 self.assertEqual(prepare.call_args.args[0].layout, layout)
-        products = ["breg", "casework", "coordinator", "messaging", "evidence"]
+        products = ["breg", "casework", "messaging", "evidence"]
         self.assertEqual(deploy.groups(products, "compact"), [tuple(sorted(products))])
         self.assertEqual(
             deploy.groups(products, "isolated"),
-            [("breg", "casework", "coordinator", "messaging"), ("evidence",)],
+            [("breg", "casework", "messaging"), ("evidence",)],
         )
 
-    def test_private_input_is_bounded_and_cancellable_without_eof(self):
-        read, write = os.pipe()
-        try:
-            os.write(write, b"x" * 32)
-            with self.assertRaisesRegex(deploy.Refused, "timed out"):
-                deploy.read_key(read, lambda: False, timeout=0.02)
-            with self.assertRaisesRegex(deploy.Refused, "cancelled"):
-                deploy.read_key(read, lambda: True)
-        finally:
-            os.close(read)
-            os.close(write)
-
-    def test_key_is_read_exactly_until_eof(self):
-        read, write = os.pipe()
-        try:
-            os.write(write, b"x" * 32)
-            os.close(write)
-            self.assertEqual(deploy.read_key(read, lambda: False), b"x" * 32)
-        finally:
-            os.close(read)
-
     def test_assign_once_and_keep_evidence_separate(self):
-        products = ["evidence", "coordinator", "breg"]
+        products = ["evidence", "casework", "breg"]
         for layout in ("standalone", "split", "isolated", "compact"):
             with self.subTest(layout=layout):
                 tasks = deploy.groups(products, layout)
@@ -194,11 +188,20 @@ class InstallationTests(unittest.TestCase):
         files = {"breg": Path("/private/breg"), "evidence": Path("/private/evidence")}
         for layout in ("standalone", "split"):
             actual = deploy.command(
-                Path("/bin"), Path("/service.yaml"), files, layout, ("breg",), False
+                Path("/bin"), Path("/service.yaml"), files, layout, ("breg",)
             )
             self.assertIn(files["breg"], actual)
             self.assertNotIn(files["evidence"], actual)
             self.assertNotIn("evidence", actual)
+
+    def test_refuses_a_service_needing_a_separate_functions_host(self):
+        with tempfile.TemporaryDirectory() as td:
+            service = Path(td) / "service.yaml"
+            service.touch()
+            args = Mock(binaries=service.parent, development=service)
+            with patch.object(deploy, "inspect", return_value={"functions": ["example"]}):
+                with self.assertRaisesRegex(deploy.Refused, "product services only"):
+                    deploy.prepare(args, {})
 
     def test_changes_require_a_new_review(self):
         with tempfile.TemporaryDirectory() as td:

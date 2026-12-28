@@ -20,7 +20,6 @@ registry-adapter.workspace = true
 registry-adapter-core.workspace = true
 registry-breg = { workspace = true, default-features = true, features = ["runtime"] }
 registry-casework.workspace = true
-registry-coordinator.workspace = true
 registry-discovery = { workspace = true, features = ["server"] }
 registry-documents.workspace = true
 registry-evidence.workspace = true

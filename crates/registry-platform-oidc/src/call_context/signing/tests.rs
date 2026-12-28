@@ -34,7 +34,7 @@ use crate::{JwksFetcher, JwksFetcherConfig, OidcError, TokenVerifier, TokenVerif
 
 const TRUST_DOMAIN: &str = "https://service.example";
 const PRODUCT_AUDIENCE: &str = "https://breg.example/api";
-const COORDINATOR_AUDIENCE: &str = "https://coordinator.example/api";
+const OTHER_AUDIENCE: &str = "https://other.example/api";
 const SIGN_IN_ISSUER: &str = "https://canary-issuer.example";
 const SYNTHETIC_TXN: &str = "call-0123456789abcdef";
 const SYNTHETIC_PERSON_SUB: &str = "canary-person-subject-01";
@@ -171,18 +171,6 @@ fn machine_input(caller_role: Option<&str>, service_role: Option<&str>) -> CallC
         },
         "sync-records",
         service_role,
-    )
-}
-
-fn coordinator_input() -> CallContextSigningInput {
-    service_input(
-        CallContextService::Coordinator {
-            client: SYNTHETIC_CLIENT_SUB.to_owned(),
-            caller_role: Some("workflow-runner".to_owned()),
-            run: run_correlation(),
-        },
-        "issue-certificate",
-        None,
     )
 }
 
@@ -385,15 +373,15 @@ async fn round_trips_every_valid_call_shape_through_shared_verifier() {
             },
         ),
         (
-            "person_function_as_service_toward_coordinator_with_party",
+            "person_function_as_service_toward_another_audience_with_party",
             person_function_input(
                 "start-application",
-                COORDINATOR_AUDIENCE,
+                OTHER_AUDIENCE,
                 Some("workflow-starter"),
                 Some(acting_for()),
             ),
             |verified| {
-                assert_eq!(verified.audience, COORDINATOR_AUDIENCE);
+                assert_eq!(verified.audience, OTHER_AUDIENCE);
                 assert_eq!(verified.service_role.as_deref(), Some("workflow-starter"));
                 assert_eq!(verified.acting_for, Some(acting_for()));
                 assert_eq!(
@@ -427,14 +415,6 @@ async fn round_trips_every_valid_call_shape_through_shared_verifier() {
                 assert!(verified.service().expect("service").caller_role.is_none());
             },
         ),
-        ("coordinator_step", coordinator_input(), |verified| {
-            assert_eq!(verified.via(), CallVia::Coordinator);
-            let service = verified.service().expect("service subject");
-            assert_eq!(service.run, Some(run_correlation()));
-            assert_eq!(service.caller_role.as_deref(), Some("workflow-runner"));
-            assert!(service.schedule.is_none());
-            assert!(service.webhook.is_none());
-        }),
         (
             "scheduled_round_with_occurrence",
             schedule_input(Some(SYNTHETIC_OCCURRENCE)),
@@ -610,7 +590,7 @@ async fn supports_key_rotation_overlap_and_retirement_with_verifier() {
         .await
         .expect("sign with old key");
     let new_token = new_signer
-        .sign_at(&coordinator_input(), SYNTHETIC_BEARER, IAT, EXP)
+        .sign_at(&schedule_input(None), SYNTHETIC_BEARER, IAT, EXP)
         .await
         .expect("sign with new key");
 
@@ -1166,7 +1146,8 @@ async fn refuses_malformed_bearers_and_invalid_claim_inputs_without_leaking_valu
         (
             "zero_run_attempt",
             service_input(
-                CallContextService::Coordinator {
+                CallContextService::Schedule {
+                    schedule: None,
                     client: SYNTHETIC_CLIENT_SUB.to_owned(),
                     caller_role: Some("workflow-runner".to_owned()),
                     run: RunCorrelation {
@@ -1390,7 +1371,6 @@ async fn debug_formatting_redacts_keys_tokens_and_identities() {
             machine_input(Some("batch"), None),
             SYNTHETIC_CLIENT_SUB,
         ),
-        ("coordinator", coordinator_input(), SYNTHETIC_CLIENT_SUB),
         (
             "schedule",
             schedule_input(Some(SYNTHETIC_OCCURRENCE)),

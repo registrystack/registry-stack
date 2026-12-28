@@ -42,71 +42,6 @@ def fake_clock():
     return SimpleNamespace(monotonic=itertools.count().__next__, sleep=lambda seconds: None)
 
 
-class CoordinatorActivationTest(unittest.TestCase):
-    def setUp(self):
-        self.active = {
-            "databaseId": "coordinator-db", "packageDigest": DIGEST,
-            "activationId": "activation", "roleMode": "split", "posture": "production",
-        }
-        self.plan = {
-            "ok": True, "command": "plan", "databaseId": "coordinator-db",
-            "workflowsDigest": DIGEST, "active": None,
-            "workflows": [{"workflow": "review", "change": "install",
-                           "packageDigest": OTHER_DIGEST, "activePackageDigest": None}],
-        }
-        self.status = {
-            "ok": True, "command": "deployment-status", "databaseId": "coordinator-db",
-            "workflowsDigest": DIGEST, "active": self.active,
-            "diagnostics": [], "status": "complete", "outcome": "checked",
-        }
-
-    def test_only_initial_or_exact_reopen_is_allowed(self):
-        from stack_operator import coordinator_needs_activation, verify_coordinator_status
-
-        self.assertTrue(coordinator_needs_activation(self.plan, DIGEST, "coordinator-db"))
-        workflow = dict(self.plan["workflows"][0], change="unchanged", activePackageDigest=OTHER_DIGEST)
-        plan = dict(self.plan, active=self.active, workflows=[workflow])
-        self.assertFalse(coordinator_needs_activation(plan, DIGEST, "coordinator-db"))
-        verify_coordinator_status(self.status, DIGEST, "coordinator-db")
-
-    def test_deployment_status_verification_requires_complete_and_outcome_checked(self):
-        from stack_operator import verify_coordinator_status
-
-        with self.subTest("complete and checked"):
-            verify_coordinator_status(self.status, DIGEST, "coordinator-db")
-        missing_outcome = self.status.copy()
-        del missing_outcome["outcome"]
-        for case, report in (
-            ("wrong status", dict(self.status, status="domain-refusal")),
-            ("wrong outcome", dict(self.status, outcome="failed")),
-            ("missing outcome", missing_outcome),
-            ("legacy status", dict(missing_outcome, status="checked")),
-        ):
-            with self.subTest(case), self.assertRaisesRegex(OperationError, "Coordinator status did not verify"):
-                verify_coordinator_status(report, DIGEST, "coordinator-db")
-
-    def test_unexpected_identity_workflow_or_role_fails_closed(self):
-        from stack_operator import coordinator_needs_activation, verify_coordinator_status
-
-        for plan in (
-            dict(self.plan, databaseId="other"),
-            dict(self.plan, workflowsDigest=OTHER_DIGEST),
-            dict(self.plan, active=dict(self.active, packageDigest=OTHER_DIGEST)),
-            dict(self.plan, workflows=[]),
-            dict(self.plan, workflows=[dict(self.plan["workflows"][0], change="replace")]),
-        ):
-            with self.subTest(plan=plan), self.assertRaises(OperationError):
-                coordinator_needs_activation(plan, DIGEST, "coordinator-db")
-        for status in (
-            dict(self.status, active=None),
-            dict(self.status, active=dict(self.active, roleMode="shared")),
-            dict(self.status, active=dict(self.active, posture="development")),
-            dict(self.status, diagnostics=[{"code": "posture-mismatch"}]),
-        ):
-            with self.subTest(status=status), self.assertRaises(OperationError):
-                verify_coordinator_status(status, DIGEST, "coordinator-db")
-
-
 class ActivationTest(unittest.TestCase):
     def setUp(self):
         self.plan = {
@@ -237,7 +172,7 @@ class ActivationTest(unittest.TestCase):
             receipt, "pilot", "directory", "registry-test-db", OTHER_DIGEST, "previous-activation", max_age_hours=31,
         )
 
-    def test_operator_reference_matches_the_breg_and_coordinator_grammar(self):
+    def test_operator_reference_matches_the_breg_grammar(self):
         for valid in ("CHANGE-42", "ops/2026#7:approved.v1_x", "x" * 64):
             self.assertEqual(operator_reference(valid), valid)
         for invalid in (
@@ -338,13 +273,45 @@ class InstallReferenceTest(unittest.TestCase):
         ])
         self.assertEqual(installation.chart, source)
 
-    def test_ordinary_install_accepts_enabled_coordinator_held_stopped(self):
-        coordinator = {"enabled": True, "serve": False}
-        self.target["coordinator"] = coordinator
+    def test_reopen_ignores_only_disabled_recorded_coordinator(self):
+        for serve in (False, True):
+            recorded = release_values(self.target, serve=serve)
+            recorded["coordinator"] = {"enabled": False, "operation": {"enabled": False}}
+            original = copy.deepcopy(recorded)
+            installation = self.installation(recorded, DIGEST)
+            self.assertEqual(installation.apply()["activationId"], "applied-activation")
+            self.assertEqual(recorded, original)
+            recorded["breg"]["package"]["existingClaim"] = "different"
+            with self.assertRaisesRegex(OperationError, "Use upgrade"):
+                self.installation(recorded, DIGEST).apply()
+
+    def test_reopen_requires_an_explicitly_disabled_recorded_coordinator(self):
+        for settings in ({"enabled": True, "serve": False}, {"enabled": "false"}, {"enabled": 0}, {}):
+            with self.subTest(settings=settings):
+                recorded = release_values(self.target, serve=False)
+                recorded["coordinator"] = settings
+                installation = self.installation(recorded, DIGEST)
+                with self.assertRaisesRegex(OperationError, "Coordinator.*original installation"):
+                    installation.apply()
+                installation.job.assert_not_called()
+                installation.apply_release.assert_not_called()
+
+    def test_explicit_disabled_coordinator_is_not_a_legacy_record(self):
+        self.target["coordinator"] = {"enabled": False}
+        installation = self.installation(None, None, reference="CHANGE-42")
+        with self.assertRaisesRegex(OperationError, "[Cc]oordinator"):
+            installation.apply()
+        installation.job.assert_not_called()
+        installation.apply_release.assert_not_called()
+
+    def test_reopen_refuses_a_stopped_coordinator_before_any_change(self):
+        self.target["coordinator"] = {"enabled": True, "serve": False}
         installation = self.installation(release_values(self.target, serve=False), DIGEST)
-        self.assertEqual(installation.apply()["activationId"], "applied-activation")
-        installation.apply_release.assert_called_once_with(serve=True)
-        self.assertEqual(installation.target["coordinator"], coordinator)
+        with self.assertRaisesRegex(OperationError, "Coordinator.*original installation"):
+            installation.apply()
+        installation.job.assert_not_called()
+        installation.apply_release.assert_not_called()
+        installation.stage_bundle_configmaps.assert_not_called()
 
     def test_initial_activation_without_a_reference_refuses_before_any_change(self):
         installation = self.installation(None, None)
@@ -465,289 +432,6 @@ class InstallReferenceTest(unittest.TestCase):
         kinds = [call.args[0] for call in installation.job.call_args_list]
         self.assertIn("apply-initial", kinds)
         installation.apply_release.assert_called_with(serve=True)
-
-
-class CoordinatorLifecycleTest(unittest.TestCase):
-    def setUp(self):
-        InstallReferenceTest.setUp(self)
-
-    def coordinator_installation(self, *, deployed=None, readiness_failure=False, failed_apply=False):
-        self.target.update(
-            coordinator={"enabled": True, "serve": True, "package": {"expectedDigest": OTHER_DIGEST}},
-            session={"enabled": True, "serve": True}, application={"enabled": True, "serve": True},
-        )
-        installation = InstallReferenceTest.installation(
-            self, deployed, DIGEST if deployed else None, reference="CHANGE-42",
-        )
-        installation.args.bundle_review = installation.args.values.parent
-        installation.args.coordinator_database_id = "workflows-db"
-        installation.kubectl = Mock(return_value="")
-        installation.coordinator_activation_evidence = Mock(side_effect=lambda digest, active: active["activationId"])
-        installation.require_reviewed_revision = Mock(return_value=deployed)
-        breg_job = installation.job.side_effect
-        active = {"activationId": "initial", "databaseId": "workflows-db",
-                  "packageDigest": OTHER_DIGEST, "roleMode": "split", "posture": "production"}
-
-        def job(kind, digest, overrides=None, *, product="breg"):
-            if product == "breg":
-                report, observed = breg_job(kind, digest, overrides)
-                return {**report, "databaseId": "registry-test-db"}, observed
-            if kind == "plan":
-                return {"ok": True, "command": kind, "databaseId": "workflows-db",
-                        "workflowsDigest": OTHER_DIGEST, "active": None,
-                        "workflows": [{"change": "install", "packageDigest": DIGEST,
-                                       "activePackageDigest": None}]}, digest
-            if kind == "apply-initial":
-                if failed_apply:
-                    raise OperationError("Apply failed")
-                return {"workflowsDigest": OTHER_DIGEST, "activation": active}, digest
-            return {"ok": True, "command": kind, "status": "complete", "outcome": "checked",
-                    "databaseId": "workflows-db", "workflowsDigest": OTHER_DIGEST,
-                    "active": active, "diagnostics": []}, digest
-
-        installation.job = Mock(side_effect=job)
-        installation.apply_release = Installation.apply_release.__get__(installation)
-        attempts = []
-
-        def apply_values(values, label):
-            attempts.append(values)
-            if readiness_failure and values["coordinator"]["serve"]:
-                raise OperationError("Coordinator never became ready")
-
-        installation.apply_values = Mock(side_effect=apply_values)
-        return installation, attempts
-
-    def test_reviewed_install_gates_front_on_coordinator_status_and_readiness(self):
-        installation, attempts = self.coordinator_installation()
-        report = installation.apply()
-        self.assertEqual(report["coordinator"]["active"]["activationId"], "initial")
-        self.assertEqual(
-            [(v["breg"]["serve"], v["coordinator"]["serve"], v["session"]["serve"]) for v in attempts],
-            [(False, False, False), (True, False, False), (True, True, False), (True, True, True)],
-        )
-        self.assertEqual([call.args[0] for call in installation.job.call_args_list],
-                         ["plan", "plan", "apply-initial", "status", "doctor", "apply-initial", "deployment-status"])
-
-    def test_apply_and_readiness_failures_keep_the_front_closed(self):
-        for failure, message in (("failed_apply", "Apply failed"),
-                                 ("readiness_failure", "Coordinator never became ready")):
-            with self.subTest(failure=failure):
-                installation, attempts = self.coordinator_installation(**{failure: True})
-                with self.assertRaisesRegex(OperationError, message):
-                    installation.apply()
-                self.assertTrue(attempts)
-                self.assertTrue(all(not stage["session"]["serve"] for stage in attempts))
-
-    def test_stale_reviewed_release_refuses_before_coordinator_plan(self):
-        installation, attempts = self.coordinator_installation(deployed=self.target)
-        installation.require_reviewed_revision.side_effect = OperationError("stale reviewed manifest")
-        with self.assertRaisesRegex(OperationError, "stale reviewed manifest"):
-            installation.apply()
-        installation.job.assert_not_called()
-        self.assertEqual(attempts, [])
-
-    def ordinary_installation(self, *, deployed=None):
-        installation, attempts = self.coordinator_installation(deployed=deployed)
-        installation.args.bundle_review = None
-        installation.args.coordinator_database_id = None
-        return installation, attempts
-
-    def assert_coordinator_target_refused(self, operation, installation, attempts):
-        with self.assertRaisesRegex(OperationError, r"(?s)Coordinator.*reviewed bundle.*coordinator\.serve.*false"):
-            operation()
-        installation.job.assert_not_called()
-        self.assertEqual(attempts, [])
-
-    def test_ordinary_install_refuses_coordinator_target_before_staging(self):
-        installation, attempts = self.ordinary_installation()
-        self.assert_coordinator_target_refused(installation.apply, installation, attempts)
-        installation.stage_bundle_configmaps.assert_not_called()
-
-    def test_ordinary_upgrade_refuses_coordinator_added_only_in_target(self):
-        installation, attempts = self.ordinary_installation(deployed=copy.deepcopy(self.target))
-        installation.chart = installation.args.values
-        installation.upgrade_record = Mock(return_value=None)
-        installation.verify_backup = Mock(return_value={})
-        self.assert_coordinator_target_refused(installation.upgrade, installation, attempts)
-
-    def test_ordinary_adopt_refuses_coordinator_target_before_claiming(self):
-        installation, attempts = self.ordinary_installation()
-        installation.read_receipt = Mock(return_value={})
-        installation.job = Mock(return_value=({"instanceClaim": {"claim": "prior", "matches": False}}, DIGEST))
-        installation.verify_ready = Mock(return_value=self.status)
-        with patch("stack_operator.verify_restored_database"):
-            self.assert_coordinator_target_refused(installation.adopt, installation, attempts)
-        installation.read_receipt.assert_not_called()
-
-    def test_ordinary_mutations_refuse_managed_coordinator_before_writes(self):
-        for operation in ("stop", "upgrade"):
-            with self.subTest(operation=operation):
-                installation, attempts = self.coordinator_installation(deployed=self.target)
-                installation.args.bundle_review = None
-                installation.args.coordinator_database_id = None
-                installation.stop = Installation.stop.__get__(installation)
-                installation.kubectl = Mock(return_value='{"items": []}')
-                installation.chart = installation.args.values
-                installation.upgrade_record = Mock(return_value=None)
-                installation.verify_backup = Mock(side_effect=OperationError("Unguarded upgrade reached backup verification"))
-                with self.assertRaisesRegex(OperationError, "Coordinator.*reviewed bundle"):
-                    getattr(installation, operation)()
-                installation.job.assert_not_called()
-                self.assertEqual(attempts, [])
-
-    def test_coordinator_only_activation_needs_an_operator_reference(self):
-        # BReg is already active and reopens. Only Coordinator activates.
-        installation, attempts = self.coordinator_installation(deployed=release_values(self.target, serve=False))
-        installation.args.operator_reference = None
-        with self.assertRaisesRegex(OperationError, r"^Activating Coordinator needs --operator-reference\.$"):
-            installation.apply()
-        self.assertNotIn(("apply-initial", "coordinator"),
-                         [(call.args[0], call.kwargs.get("product", "breg")) for call in installation.job.call_args_list])
-        installation.stop.assert_not_called()
-        self.assertEqual(attempts, [])
-
-    def test_coordinator_only_activation_with_a_reference_activates_coordinator(self):
-        installation, attempts = self.coordinator_installation(deployed=release_values(self.target, serve=False))
-        report = installation.apply()
-        self.assertEqual(report["coordinator"]["active"]["activationId"], "initial")
-        self.assertIn(("apply-initial", "coordinator"),
-                      [(call.args[0], call.kwargs.get("product", "breg")) for call in installation.job.call_args_list])
-        installation.stop.assert_not_called()
-        self.assertTrue(attempts[-1]["session"]["serve"])
-
-    def test_reviewed_breg_activation_still_needs_operator_reference(self):
-        installation, attempts = self.coordinator_installation()
-        installation.args.operator_reference = None
-        with self.assertRaisesRegex(OperationError, "Activating the package needs --operator-reference"):
-            installation.apply()
-        self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["plan"])
-        self.assertEqual(attempts, [])
-
-    def test_reopen_requires_recorded_identity_for_same_digest(self):
-        installation, attempts = self.coordinator_installation(deployed=self.target)
-        original = installation.job.side_effect
-        independent = original("deployment-status", OTHER_DIGEST, product="coordinator")[0]["active"]
-        independent["activationId"] = "independent"
-
-        def job(kind, digest, *, product="breg"):
-            if product == "coordinator" and kind == "plan":
-                plan, _ = original(kind, digest, product=product)
-                return dict(plan, active=independent, workflows=[
-                    {"change": "unchanged", "packageDigest": DIGEST, "activePackageDigest": DIGEST},
-                ]), digest
-            if product == "coordinator" and kind == "deployment-status":
-                status, _ = original(kind, digest, product=product)
-                return dict(status, active=independent), digest
-            return original(kind, digest, product=product)
-
-        installation.job.side_effect = job
-        installation.coordinator_activation_evidence = Mock(
-            side_effect=OperationError("The live activation differs from the recorded Coordinator activation.")
-        )
-        with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
-            installation.apply()
-        self.assertEqual(attempts, [])
-
-    def test_reopen_refuses_settings_that_were_not_applied_before_it_stops_the_service(self):
-        # The BReg package needs an activation, so this install stops the service.
-        for changed in (False, True):
-            with self.subTest(changed=changed):
-                installation, attempts = self.coordinator_installation(deployed=self.target)
-                original = installation.job.side_effect
-                active = original("deployment-status", OTHER_DIGEST, product="coordinator")[0]["active"]
-
-                def job(kind, digest, overrides=None, *, product="breg"):
-                    report, observed = original(kind, digest, overrides, product=product)
-                    if kind == "plan" and product == "breg":
-                        report = dict(report, pending=True, activation="initial", activePackageDigest=None)
-                    elif kind == "plan":
-                        report = dict(report, active=active, settingsChanged=changed, workflows=[
-                            {"change": "unchanged", "packageDigest": DIGEST, "activePackageDigest": DIGEST},
-                        ])
-                    return report, observed
-
-                installation.job.side_effect = job
-                if changed:
-                    with self.assertRaisesRegex(OperationError, "connections.*not the ones that were last applied"):
-                        installation.apply()
-                    installation.stop.assert_not_called()
-                    self.assertEqual(attempts, [])
-                else:
-                    installation.apply()
-                    installation.stop.assert_called_once()
-
-    def test_lost_apply_receipt_recovers_only_from_completed_exact_job(self):
-        installation, _ = self.coordinator_installation()
-        installation.args.bundle_manifest_sha256 = "d" * 64
-        metadata = {
-            "name": "directory-initial-dddddddddddddddd", "namespace": "pilot", "uid": "job-uid",
-            "annotations": {"registrystack.org/reviewed-bundle-sha256": "d" * 64},
-        }
-        job = {"metadata": metadata, "status": {"conditions": [{"type": "Complete", "status": "True"}]}}
-        installation.render_job = Mock(return_value=(job, None, OTHER_DIGEST))
-        active = {"activationId": "committed", "databaseId": "workflows-db", "packageDigest": OTHER_DIGEST,
-                  "roleMode": "split", "posture": "production"}
-        report = {"ok": True, "command": "apply", "workflowsDigest": OTHER_DIGEST, "activation": active}
-        record = None
-
-        def kubectl(command, *args, data=None):
-            nonlocal record
-            if (command, args[0]) == ("get", "configmap"):
-                return json.dumps(record) if record is not None else ""
-            if (command, args[0]) == ("get", "job"):
-                return json.dumps(job)
-            if command == "logs":
-                return json.dumps(report)
-            if command == "create":
-                record = json.loads(data)
-                record["metadata"]["uid"] = "receipt-uid"
-                raise OperationError("Lost create response")
-            raise AssertionError(f"Unexpected kubectl call: {command} {args}")
-
-        installation.kubectl = Mock(side_effect=kubectl)
-        evidence = Installation.coordinator_activation_evidence.__get__(installation)
-        with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
-            evidence(OTHER_DIGEST, dict(active, activationId="independent"))
-        self.assertIsNone(record)
-        self.assertEqual(evidence(OTHER_DIGEST, active), "committed")
-        self.assertEqual(record["data"]["activationId"], "committed")
-        installation.render_job.reset_mock()
-        self.assertEqual(evidence(OTHER_DIGEST, active), "committed")
-        installation.render_job.assert_not_called()
-        with self.assertRaisesRegex(OperationError, "recorded Coordinator activation"):
-            evidence(OTHER_DIGEST, dict(active, activationId="independent"))
-
-    def test_existing_initial_job_preserves_recovery_evidence_without_creating_resources(self):
-        installation, _ = self.coordinator_installation()
-        installation.render_job = Mock(return_value=({"metadata": {"name": "initial"}}, {}, OTHER_DIGEST))
-        installation.kubectl = Mock(return_value="job.batch/initial")
-        with self.assertRaisesRegex(
-            OperationError,
-            r"(?s)Job initial already exists.*deployment-status.*no activation.*`kubectl delete job initial`",
-        ):
-            Installation.job(installation, "apply-initial", OTHER_DIGEST, product="coordinator")
-        installation.kubectl.assert_called_once_with("get", "job", "initial", "--ignore-not-found", "-o", "name")
-        self.assertIsNone(installation.active_job)
-
-    def test_partial_stop_retains_dependencies_until_coordinator_terminates(self):
-        installation, attempts = self.coordinator_installation(deployed=self.target)
-        installation.releases.return_value = [{"revision": "2"}]
-        installation.require_reviewed_revision.return_value = release_values(installation.target, serve=True)
-        installation.stop = Installation.stop.__get__(installation)
-        installation.refuse_surviving_front = Mock()
-        installation.wait_for_pods = Mock(side_effect=[None, OperationError("Coordinator did not terminate")])
-        with self.assertRaisesRegex(OperationError, "Coordinator did not terminate"):
-            installation.stop()
-        self.assertEqual(
-            [(v["breg"]["serve"], v["coordinator"]["serve"], v["session"]["serve"]) for v in attempts],
-            [(True, True, False), (True, False, False)],
-        )
-        installation.require_reviewed_revision.return_value = attempts[-1]
-        installation.wait_for_pods.side_effect = None
-        installation.stop()
-        self.assertFalse(attempts[-1]["breg"]["serve"])
-        self.assertIn("app.kubernetes.io/component=coordinator",
-                      installation.wait_for_pods.call_args_list[-2].args[0])
 
 
 POLICY_PATH = "/apis/networking.k8s.io/v1/namespaces/pilot/networkpolicies/"
@@ -1461,47 +1145,6 @@ class RenderJobTest(unittest.TestCase):
         job["spec"]["template"]["spec"]["containers"][0]["args"][-1] = self.args.operator_reference
         self.assertEqual((actual_job, actual_policy, digest), (job, policy, DIGEST))
 
-    def test_reviewed_coordinator_activation_carries_only_the_command_line_reference(self):
-        self.args.bundle_review = self.args.values.parent
-        self.args.bundle_manifest_sha256 = "d" * 64
-        operations = self.args.bundle_review / "operations"
-        operations.mkdir()
-        labels = {"registry.stack/operation": "apply-initial", "registrystack.org/operation-id": "review-apply-initial"}
-        args = ["--format", "json", "--runtime-config", "/etc/registry-coordinator/runtime.yaml",
-                "apply", "--initial-only", "--operator-reference", "reviewed-change-reference"]
-        job = {
-            "kind": "Job",
-            "metadata": {**self.job["metadata"], "name": "directory-coordinator-review-apply-initial",
-                         "namespace": "pilot", "labels": labels},
-            "spec": {"template": {
-                "metadata": {"labels": labels},
-                "spec": {"containers": [{"name": "coordinatorctl", "image": "pinned-image", "args": args}]},
-            }},
-        }
-        documents = json.dumps(job)
-        (operations / "coordinator-apply-initial.yaml").write_text(documents)
-
-        def render():
-            installation = Installation(self.args)
-            installation.kubectl = Mock(return_value=documents)
-            with patch("stack_operator.command_output") as helm:
-                rendered, _, _ = installation.render_job("apply-initial", product="coordinator")
-            helm.assert_not_called()
-            return rendered["spec"]["template"]["spec"]["containers"][0]["args"]
-
-        self.assertEqual(render(), [*args[:-1], self.args.operator_reference])
-        # Reopen reads the reviewed Job only to compare it with the retained
-        # one, so it needs no reference and submits nothing.
-        del self.args.operator_reference
-        self.assertEqual(render(), args)
-        for broken in ([*args[:-2]], [*args[:-1], "another-reference"]):
-            with self.subTest(args=broken):
-                job["spec"]["template"]["spec"]["containers"][0]["args"] = broken
-                documents = json.dumps(job)
-                (operations / "coordinator-apply-initial.yaml").write_text(documents)
-                with self.assertRaisesRegex(OperationError, "reviewed initial activation must contain"):
-                    render()
-
     def test_operation_jobs_render_with_breg_serving_disabled(self):
         for kind in ("status", "doctor", "plan", "claim-status", "claim-adopt", "apply-initial"):
             with self.subTest(kind=kind):
@@ -1518,11 +1161,11 @@ class RenderJobTest(unittest.TestCase):
     def test_operation_jobs_render_with_the_other_product_jobs_off(self):
         # A values file may leave another product's operation on; the chart
         # validates the whole values document, even for one template.
-        for module in ("coordinator", "messaging", "documents", "casework", "evidence"):
+        for module in ("messaging", "documents", "casework", "evidence"):
             self.target[module] = {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}}
         self.args.values.write_text(json.dumps(self.target))
         _, values = self.render("status")
-        for module in ("coordinator", "messaging", "documents", "casework", "evidence"):
+        for module in ("messaging", "documents", "casework", "evidence"):
             with self.subTest(module=module):
                 self.assertIs(values[module]["operation"]["enabled"], False)
                 self.assertEqual(values[module]["operation"]["kind"], "apply")
@@ -1629,12 +1272,23 @@ class StopTest(unittest.TestCase):
         # An interrupted install or reopen can resume from the stopped release.
         require_install_retry(self.target, self.recorded)
 
-    def test_ordinary_stop_accepts_enabled_coordinator_held_stopped(self):
+    def test_stop_omits_only_disabled_recorded_coordinator(self):
+        self.recorded["coordinator"] = {"enabled": False, "serve": False, "operation": {"enabled": False}}
+        installation = self.installation()
+        with patch.object(installation, "helm_apply", wraps=installation.helm_apply) as apply:
+            installation.stop()
+        self.assertTrue(apply.called)
+        for call in apply.call_args_list:
+            self.assertNotIn("coordinator", call.args[1])
+        self.assertEqual(self.recorded, release_values(self.target, serve=False))
+
+    def test_ordinary_stop_refuses_a_stopped_coordinator(self):
         self.target["coordinator"] = {"enabled": True, "serve": False}
         self.recorded = release_values(self.target, serve=True)
-        self.installation().stop()
-        self.assertEqual(self.recorded, release_values(self.target, serve=False))
-        self.assertTrue(self.helm_calls)
+
+        with self.assertRaisesRegex(OperationError, "Coordinator.*original installation"):
+            self.installation().stop()
+        self.assertFalse(self.helm_calls)
 
     def test_stop_keeps_the_recorded_inputs_of_the_active_package(self):
         self.recorded = release_values({**self.target, "breg": {**self.target["breg"], "runtimeConfig": {"configMapName": "active"}}}, serve=True)
@@ -2075,24 +1729,20 @@ class FrontStopStartTest(StopTest):
         self.installation().apply_release(serve=False)
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
-    def test_release_values_keep_coordinator_messaging_and_documents_jobs_off(self):
+    def test_release_values_keep_messaging_and_documents_jobs_off(self):
         # Their Jobs render whenever operation.enabled is set, serving or not.
         target = {
             "breg": {"enabled": True, "serve": True},
-            "coordinator": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
             "messaging": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
             "documents": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
         }
         for serve in (True, False):
             values = release_values(target, serve=serve)
-            self.assertIs(values["coordinator"]["operation"]["enabled"], False)
             self.assertIs(values["messaging"]["operation"]["enabled"], False)
             self.assertIs(values["documents"]["operation"]["enabled"], False)
             self.assertEqual(values["documents"]["operation"]["kind"], "apply")
-            self.assertEqual(values["coordinator"]["operation"]["kind"], "apply")
         # Values without them, such as a recorded release, gain no keys.
         values = release_values({"breg": {"enabled": True, "serve": True}}, serve=True)
-        self.assertNotIn("coordinator", values)
         self.assertNotIn("messaging", values)
         self.assertNotIn("documents", values)
 
@@ -2314,16 +1964,11 @@ class UpgradeRetryTest(unittest.TestCase):
             self.assertEqual(override["breg"]["package"], {"existingClaim": "previous", "expectedDigest": OTHER_DIGEST}, kind)
         self.assertEqual(self.deployed["breg"]["runtimeConfig"], {"configMapName": "successor"})
 
-    def test_ordinary_upgrade_accepts_enabled_coordinator_held_stopped(self):
-        coordinator = {"enabled": True, "serve": False}
-        self.target["coordinator"] = coordinator.copy()
-        self.deployed["coordinator"] = coordinator.copy()
-        self.args.operator_reference = None
-        self.fail_helm = False
-        self.target["breg"]["package"] = copy.deepcopy(self.deployed["breg"]["package"])
-        status = self.installation().apply()
-        self.assertEqual(status["activePackageDigest"], OTHER_DIGEST)
-        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+    def test_ordinary_upgrade_refuses_a_stopped_coordinator(self):
+        self.deployed["coordinator"] = {"enabled": True, "serve": False}
+        with self.assertRaisesRegex(OperationError, "Coordinator.*original installation"):
+            self.installation().apply()
+        self.assertFalse(self.helm_inputs)
 
     def test_finished_upgrade_says_so_before_the_receipt_check(self):
         self.fail_helm = False
@@ -2756,13 +2401,13 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(self.deployed, release_values(self.target, serve=True))
         self.assertEqual(self.policies, {})
 
-    def test_ordinary_adopt_accepts_enabled_coordinator_held_stopped(self):
+    def test_ordinary_adopt_refuses_a_stopped_coordinator(self):
         self.target["coordinator"] = {"enabled": True, "serve": False}
         code, stdout, stderr = self.adopt_restored()
-        self.assertEqual((code, stderr), (0, ""))
-        self.assertIn("job claim-adopt", self.events)
-        self.assertEqual(json.loads(stdout), self.report("status"))
-        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+
+        self.assertEqual(code, 1)
+        self.assertIn("Coordinator", stderr)
+        self.assertNotIn("job claim-adopt", self.events)
 
     def test_adoption_refuses_a_serving_release_and_claims_the_copy_after_stop(self):
         for prepare, action in self.adoptions():
@@ -2811,7 +2456,7 @@ class CommandLineTest(unittest.TestCase):
                         refused = self.run_operator(*action)
                     self.assert_adoption_refused(
                         refused, "Could not confirm that every Pod of this release has ended", "Nothing was changed",
-                        "a lost server", "`stop` does not stop Coordinator, Messaging", "keep breg.serve false",
+                        "a lost server", "`stop` does not stop Messaging", "keep breg.serve false",
                     )
                     self.assertEqual(refused[2].count(waiting), 1)
                     self.assertEqual(sum(slept), 5)
@@ -4025,35 +3670,6 @@ class LeaseTest(unittest.TestCase):
                     self.take_lease_away()
                     installation.remove_upgrade_record({"metadata": {"uid": "record-uid"}})
         self.assertEqual(removed, [])
-
-    def test_the_coordinator_activation_receipt_checks_the_lease_first(self):
-        self.args.bundle_manifest_sha256 = "c" * 64
-        self.args.coordinator_database_id = "workflows-db"
-        installation = self.installation()
-        active = {"activationId": "initial", "databaseId": "workflows-db", "packageDigest": DIGEST,
-                  "roleMode": "split", "posture": "production"}
-        job = {"kind": "Job", "metadata": {"name": "directory-coordinator-apply",
-                                           "annotations": {"registrystack.org/review": "reviewed"}}}
-        retained = {"metadata": {**job["metadata"], "namespace": "pilot", "uid": "job-uid"},
-                    "status": {"conditions": [{"type": "Complete", "status": "True"}]}}
-        report = {"ok": True, "command": "apply", "workflowsDigest": DIGEST, "activation": active}
-        installation.render_job = Mock(return_value=(job, None, DIGEST))
-        installation.bundle_configmap = Mock(return_value=None)
-
-        def kubectl(command, *args, data=None, **kwargs):
-            if command == "get" and args[0] == "job":
-                return json.dumps(retained)
-            if command == "logs":
-                return json.dumps(report)
-            return self.kubectl(command, *args, data=data, **kwargs)
-
-        installation.kubectl.side_effect = kubectl
-        with redirect_stderr(io.StringIO()):
-            with self.assertRaisesRegex(OperationError, "Lease directory-operator-lock .*another operation"):
-                with installation.lock():
-                    self.take_lease_away()
-                    installation.coordinator_activation_evidence(DIGEST, active)
-        self.assertEqual(self.created, [])
 
     def test_fencing_refuses_a_lease_recreated_under_the_same_holder(self):
         installation = self.installation()

@@ -122,7 +122,7 @@ clientActorKinds:
   records-service: service
 ```
 
-Casework, Messaging, Document Store and Coordinator admitted a service client with these token-type,
+Casework, Messaging and the Document Store admitted a service client with these token-type,
 scope-claim and kind settings on their tested authenticated routes. Scheduling admitted the client
 on the catalogue route.
 
@@ -166,10 +166,10 @@ Casework and Document Store profiles require scopes, so omit those modules from 
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `user-access` | `recipe` | Admits as human in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
-| `client-credentials` | `recipe` | Admits as service in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
+| `user-access` | `recipe` | Admits as human in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
+| `client-credentials` | `recipe` | Admits as service in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
 | `id-token` | `jwt-accepted` | Refuses at `audience` across all fixture verifiers. |
-| `exchanged-holder` (ThunderID 1.1.0) | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
+| `exchanged-holder` (ThunderID 1.1.0) | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
 | `exchanged-holder-no-scope` (ThunderID 1.1.0) | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `refresh-token` | `default` | Refuses at `token-type` across all fixture verifiers. |
 | `user-access-attribute-claims` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
@@ -201,10 +201,10 @@ Use `scopeClaim: scp` for a delegated access token with API scopes in `scp`.
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `v2-user-access` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
+| `v2-user-access` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
 | `v2-app-access` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `id-token` | `jwt-accepted` | Refuses at `token-type` across all fixture verifiers. |
-| `v2-app-access` | `recipe-declared-kind` | Admits as service in BReg. Admits in Adapter. Refuses at `scope` in Casework, Messaging, Scheduling, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI, OID4VP. |
+| `v2-app-access` | `recipe-declared-kind` | Admits as service in BReg. Admits in Adapter. Refuses at `scope` in Casework, Messaging, Scheduling, Document Store, Evidence, Render, MCP edge, OID4VCI, OID4VP. |
 
 ### Supabase Auth
 
@@ -220,14 +220,14 @@ clientActorKinds:
 
 | Fixture | Test configuration | Observed verifier results |
 | --- | --- | --- |
-| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Evidence, Render, OID4VP. Refuses at `client` in Coordinator, Adapter, MCP edge. Production refuses the unrestricted client list at startup in Casework, OID4VCI. |
+| `user-access` | `recipe` | Refuses at `actor-kind` in BReg, Evidence, Render, OID4VP. Refuses at `client` in Adapter, MCP edge. Production refuses the unrestricted client list at startup in Casework, OID4VCI. |
 | `oauth-server-user-access` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `id-token` | `jwt-accepted` | Refuses at `audience` across all fixture verifiers. |
 | `api-key-anon` | `default` | Refuses at `issuer` across all fixture verifiers. |
 | `api-key-service-role` | `default` | Refuses at `issuer` across all fixture verifiers. |
 | `api-key-opaque` | `default` | Refuses at `header` across all fixture verifiers. |
-| `user-access` | `recipe-declared-kind` | Admits as human in BReg. Refuses at `client` in Coordinator, Adapter, MCP edge. Refuses at `scope` in Evidence, Render, OID4VP. Production refuses the unrestricted client list at startup in Casework, OID4VCI. |
-| `oauth-server-user-access` | `recipe-declared-kind` | Admits as human in BReg. Admits in Adapter. Refuses at `scope` in Casework, Messaging, Scheduling, Document Store, Coordinator, Evidence, Render, MCP edge, OID4VCI, OID4VP. |
+| `user-access` | `recipe-declared-kind` | Admits as human in BReg. Refuses at `client` in Adapter, MCP edge. Refuses at `scope` in Evidence, Render, OID4VP. Production refuses the unrestricted client list at startup in Casework, OID4VCI. |
+| `oauth-server-user-access` | `recipe-declared-kind` | Admits as human in BReg. Admits in Adapter. Refuses at `scope` in Casework, Messaging, Scheduling, Document Store, Evidence, Render, MCP edge, OID4VCI, OID4VP. |
 
 For the Supabase `user-access` fixture, the OID4VP presentation reader refuses at `client`
 under both recipe configurations because the service role requires a listed client. In
@@ -243,7 +243,6 @@ development, Casework and OID4VCI load those two recipes and refuse the token at
     crates/registry-documents/src/http/token_characterisation.rs;
     crates/registry-evidence/src/runtime/token_characterisation.rs;
     crates/registry-adapter/src/serve/token_characterisation.rs;
-    crates/registry-coordinator/src/access/token_characterisation.rs;
     crates/registry-render/src/auth/token_characterisation.rs;
     crates/registry-mcp-edge/src/token_characterisation.rs;
     crates/registry-evidence-oid4vci/src/service/token_characterisation.rs;
@@ -292,7 +291,6 @@ refused the call.
     crates/registry-platform-oidc/src/diagnostics.rs, DelegationNotAccepted, SenderConstrained;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/concealment_refusals.rs;
-    crates/registry-coordinator/tests/refusal_golden.rs;
     crates/registry-documents/tests/refusal_golden.rs. */}
 
 ## Choose the issuer connection
@@ -328,7 +326,7 @@ accepted origin cannot redirect a key fetch to a different destination.
 
 Each product applies its own policy to HTTP issuers and key URIs on loopback.
 
-- Base Registry Engine (BReg), Casework, Scheduling, Messaging, Document Store and Coordinator
+- Base Registry Engine (BReg), Casework, Scheduling, Messaging and the Document Store
   accept an HTTP issuer or configured key URI on IPv4 or IPv6 loopback in either posture.
 - The BReg and Registry MCP gateways accept loopback HTTP issuers and configured key URIs.
 - BReg Review accepts a loopback HTTP sign-in issuer in either posture.
@@ -339,7 +337,6 @@ Each product applies its own policy to HTTP issuers and key URIs on loopback.
 
 {/* Evidence: crates/registry-platform-config/src/blocks.rs, OidcIssuerConfig;
     crates/registry-casework/src/config.rs, loopback_issuer_http_needs_no_setting_in_production;
-    crates/registry-coordinator/src/access.rs, AccessConfig::findings;
     crates/registry-breg-mcp/src/config.rs, resource_server_finding;
     crates/registry-mcp/src/config.rs, ResourceServerConfigError;
     crates/registry-breg-review/src/config.rs, SignInConfig;

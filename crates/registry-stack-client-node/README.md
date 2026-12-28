@@ -1,11 +1,10 @@
 # @registrystack/client-node
 
 One versioned Node.js package for the Discovery, Evidence, Base Registry
-Engine, Casework, Messaging, Scheduling, and Coordinator client APIs in Registry Stack.
+Engine, Casework, Messaging, and Scheduling client APIs in Registry Stack.
 
 Registry Stack v0.49.0 moves the native Node package from `@registrystack/client`
-to `@registrystack/client-node`. The Coordinator namespace entered the client
-roster in v0.44.0. Check the version-specific release assets before installing.
+to `@registrystack/client-node`. Check the version-specific release assets before installing.
 
 ## Install
 
@@ -15,13 +14,13 @@ npm install "@registrystack/client-node@<version>"
 
 Requires Node.js 24.11 or newer. Supported targets are macOS arm64, Linux
 arm64 with glibc, and Linux x64 with glibc; installing the package pulls in
-one platform-specific optional dependency containing all seven native
+one platform-specific optional dependency containing all six native
 bindings.
 
 ## Usage
 
 ```js
-const { discovery, evidence, breg, casework, messaging, scheduling, coordinator } = require('@registrystack/client-node');
+const { discovery, evidence, breg, casework, messaging, scheduling } = require('@registrystack/client-node');
 
 const registry = new breg.BaseRegistryClient({
   baseUrl: 'https://registry.example.invalid/',
@@ -34,9 +33,6 @@ const messages = new messaging.MessagingClient({
 });
 const appointments = new scheduling.SchedulingClient({
   baseUrl: 'https://scheduling.example.invalid/',
-});
-const workflows = new coordinator.CoordinatorClient({
-  baseUrl: 'https://coordinator.example.invalid/',
 });
 ```
 
@@ -54,9 +50,6 @@ const workflows = new coordinator.CoordinatorClient({
   institution-owned messages.
 - `scheduling`: Registry Scheduling, published offerings, availability,
   holds, and appointments over operator-anchored supply.
-
-- `coordinator`: Registry Coordinator, workflow contracts, admission, run status,
-  inspection, and operator recovery. It is optional for direct product composition.
 
 Each product remains in its own namespace because its routing,
 authentication, errors, and verification rules are different.
@@ -222,11 +215,10 @@ without the cursor after `410 review.result-expired`.
 
 Apache-2.0
 
-Coordinator joins the seven-product roster at v0.44.0. The source facade also
+The source facade also
 contains held `render` and `@registrystack/client-node/render` namespaces. Default
 assembly omits Render; `--include-render` adds it to an explicit local candidate
 and does not authorize publication. Render takes a token or a resource-bound provider with
 `bearerToken()` and performs one bounded render or seal exchange, without an
 `Idempotency-Key`. `outcomeUnknown` and `transportKind` preserve
 whether an exchange may have completed; provider errors keep their own class.
-Coordinator is optional.

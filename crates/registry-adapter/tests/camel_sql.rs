@@ -258,13 +258,16 @@ source:
     digest: {pack_digest}
   route: ledger-page
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: ledger-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:ledger-daily
-  eventType: org.example.ledger-submitted.v1
-  dataSchema: urn:example:schema:ledger-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields:
     - name
@@ -365,6 +368,11 @@ bindings: []
     )
     .expect("the project");
     let job = root.join("job.yaml");
+    std::fs::write(
+        root.join("map.rhai"),
+        "fn map_item(exchange) { exchange.body }\n",
+    )
+    .expect("the fixture mapping");
     std::fs::write(&job, fixture_job(&pack_digest, rows_per_page)).expect("the job");
     let runtime = root.join("runtime.yaml");
     std::fs::write(&runtime, fixture_runtime()).expect("the runtime config");

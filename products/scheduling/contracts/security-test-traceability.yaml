@@ -90,8 +90,6 @@ entries:
       - {path: crates/registry-scheduling/src/runtime.rs, name: a_reminder_purpose_signs_with_its_own_key}
       - {path: crates/registry-scheduling/src/runtime.rs, name: reminder_rendering_converts_the_given_instant_to_unix_seconds}
       - {path: crates/registry-scheduling/src/runtime.rs, name: reminders_use_the_outbox_id_as_webhook_id}
-      - {path: crates/registry-coordinator/tests/scheduling_event_native.rs, name: native_signed_scheduling_confirmation_drives_one_deduplicated_message, features: [postgres-test]}
-      - {path: crates/registry-coordinator/tests/scheduling_event_native.rs, name: native_authored_scheduling_reminder_drives_one_deduplicated_message, features: [postgres-test]}
   - id: SCHEDULING-SEC-35
     tests:
       - {path: crates/registry-scheduling-core/src/admission.rs, name: dated_resource_supply_controls_the_whole_occupied_interval}

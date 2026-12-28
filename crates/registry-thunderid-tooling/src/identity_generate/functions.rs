@@ -38,7 +38,6 @@ struct Callers {
     #[allow(dead_code)] // Page callers need no hosted machine credentials.
     page: Option<serde::de::IgnoredAny>,
     machine: Option<Machine>,
-    coordinator: Option<Coordinator>,
     public: Option<Public>,
     // Session alone verifies webhook deliveries, so they need no hosted
     // machine credentials. The service compiler checks the declaration.
@@ -50,10 +49,6 @@ struct Callers {
 struct Machine {
     roles: Option<UniqueList<LocalId>>,
 }
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Coordinator {}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,7 +241,6 @@ fn check_public_functions(
         if let Some(callers) = function.callers.as_ref().filter(|_| function.public()) {
             if callers.page.is_some()
                 || callers.machine.is_some()
-                || callers.coordinator.is_some()
                 || callers.webhook.is_some()
                 || function.as_service.is_none()
                 || service
@@ -378,21 +372,10 @@ pub(super) fn bind(
         document,
         found: Vec::new(),
     };
-    let has_coordinator = declarations.values().any(|function| {
-        function
-            .callers
-            .as_ref()
-            .is_some_and(|callers| callers.coordinator.is_some())
-    });
     let inventory = if service.root().pointer("/products").is_some()
-        && (has_coordinator
-            || declarations
-                .values()
-                .any(|function| function.as_service.is_some())
-            || deployment
-                .clients
-                .iter()
-                .any(|client| client.coordinator_project.is_some()))
+        && declarations
+            .values()
+            .any(|function| function.as_service.is_some())
     {
         service
             .decode_at::<BTreeMap<String, InventoryEntry>>("/products")
@@ -400,50 +383,12 @@ pub(super) fn bind(
     } else {
         BTreeMap::new()
     };
-    let mut coordinators = BTreeMap::new();
-    let projects = inventory.get("coordinator");
-    for (index, client) in deployment.clients.iter().enumerate() {
-        let Some(project) = &client.coordinator_project else {
-            continue;
-        };
-        let pointer = format!("/clients/{index}/coordinatorProject");
-        if !projects.is_some_and(|entry| entry.projects.contains_key(project)) {
-            findings.error(
-                &pointer,
-                "identity.deployment.unknown-coordinator-project",
-                &format!("Coordinator project {project} is absent from service.yaml"),
-                "Use a project declared under products.coordinator.projects.",
-            );
-        } else if coordinators.insert(project, client).is_some() {
-            findings.error(
-                &pointer,
-                "identity.deployment.duplicate-coordinator-client",
-                &format!("Coordinator project {project} has more than one caller client"),
-                "Set coordinatorProject on exactly one client for this project.",
-            );
-        }
-    }
-    if has_coordinator {
-        for project in projects.into_iter().flat_map(|entry| entry.projects.keys()) {
-            if !coordinators.contains_key(project) {
-                findings.error(
-                    "/clients",
-                    "identity.deployment.coordinator-client-required",
-                    &format!("Coordinator project {project} has no caller client"),
-                    "Set coordinatorProject on the client the project uses for function calls.",
-                );
-            }
-        }
-    }
-    if !findings.found.is_empty() {
-        return Err(refused(document, findings.found));
-    }
     let has_function_identity = declarations.values().any(|function| {
         function.as_service.is_some()
             || function
                 .callers
                 .as_ref()
-                .is_some_and(|callers| callers.machine.is_some() || callers.coordinator.is_some())
+                .is_some_and(|callers| callers.machine.is_some())
     });
     if !has_function_identity {
         if deployment.clients.is_empty()
@@ -482,14 +427,6 @@ pub(super) fn bind(
     let mut service_error = |pointer: &str, code: &str, message: &str, remedy: &str| {
         errors.push(service.diagnostic_at_value(Severity::Error, code, pointer, message, remedy));
     };
-    if has_coordinator && projects.is_none_or(|entry| entry.projects.is_empty()) {
-        service_error(
-            "/products/coordinator/projects",
-            "identity.deployment.no-coordinator-project",
-            "a function admits Coordinator calls but the service declares no Coordinator project",
-            "Declare a Coordinator project or remove callers.coordinator.",
-        );
-    }
     for (function, declaration) in &declarations {
         let pointer = format!("/functions/{function}");
         if let Some(callers) = &declaration.callers {
@@ -513,12 +450,6 @@ pub(super) fn bind(
                             .iter()
                             .any(|role| machine_roles.iter().any(|id| id.as_str() == role))
                         {
-                            if client.coordinator_project.is_some() && callers.coordinator.is_some()
-                            {
-                                findings.error("/clients", "identity.deployment.function-caller-overlap",
-                                    "a client is both a named machine caller and a Coordinator caller of one function",
-                                    "Use distinct clients for the two caller kinds.");
-                            }
                             bindings
                                 .clients
                                 .entry(client.id.clone())
@@ -533,16 +464,6 @@ pub(super) fn bind(
                     bindings
                         .clients
                         .entry(default.clone())
-                        .or_default()
-                        .insert(scope.clone());
-                }
-            }
-            if callers.coordinator.is_some() {
-                bindings.scopes.insert(scope.clone());
-                for client in coordinators.values() {
-                    bindings
-                        .clients
-                        .entry(client.id.clone())
                         .or_default()
                         .insert(scope.clone());
                 }
@@ -584,7 +505,7 @@ pub(super) fn bind(
                         "breg" => {
                             projects(kind).is_some_and(|projects| projects.contains_key(product))
                         }
-                        "coordinator" | "evidence" => projects(kind).is_some_and(|projects| {
+                        "evidence" => projects(kind).is_some_and(|projects| {
                             if projects.len() > 1 {
                                 projects.contains_key(product)
                             } else {
@@ -631,7 +552,7 @@ pub(super) fn bind(
                     );
                 }
                 let project = match kind.as_str() {
-                    "breg" | "coordinator" | "evidence" => projects(kind)
+                    "breg" | "evidence" => projects(kind)
                         .and_then(|projects| projects.keys().next())
                         .cloned(),
                     _ => None,
@@ -662,7 +583,7 @@ pub(super) fn bind(
             findings.error(
                 "/publicOrigin",
                 "identity.deployment.public-origin-required",
-                "a machine or Coordinator callable function requires publicOrigin",
+                "a machine callable function requires publicOrigin",
                 "Declare the service's public HTTPS origin.",
             );
         }
@@ -676,7 +597,7 @@ pub(super) fn bind(
             "/clients",
             "identity.deployment.too-many-function-scopes",
             "a caller would hold more than 32 scopes on the functions resource",
-            "Grant each machine or Coordinator client at most 32 function scopes.",
+            "Grant each machine client at most 32 function scopes.",
         );
     }
     let known_clients: BTreeSet<_> = deployment

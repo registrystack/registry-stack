@@ -177,8 +177,7 @@ class ComposeReference(unittest.TestCase):
     @staticmethod
     def run_config(*overlays, session_digest=SESSION_DIGEST):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                   REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64,
-                   REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64)
+                   REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64)
         env.pop("REFERENCE_SESSION_IMAGE", None)
         env.pop("REFERENCE_SESSION_DIGEST", None)
         if session_digest is not None:
@@ -305,32 +304,6 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual(app["environment"]["REGISTRY_FUNCTIONS_BUNDLE_SHA256"], "0" * 64)
         # The image holds the host and its locked dependencies. Every function comes from the bundle.
         self.assertNotIn("additional_contexts", app["build"])
-
-    def test_the_coordinator_overlay_has_no_reference_host_key_and_uses_the_public_edge(self):
-        services = self.render("coordinator/compose.yaml")["services"]
-        app = services["application"]
-        self.assertNotIn("FUNCTION_HOST_KEY_FILE", app["environment"])
-        self.assertEqual({mount["target"] for mount in app["volumes"]}, {"/run/bundle", "/run/registry/functions"})
-        self.assertEqual(app["network_mode"], "service:function-relay")
-        self.assertEqual(services["coordinator"]["network_mode"], "service:upstreams")
-        self.assertEqual(services["session"]["network_mode"], "service:edge")
-        holders = {name for name, service in services.items()
-                   if any(mount["target"] == "/run/machine-edge" for mount in service.get("volumes", []))}
-        self.assertEqual(holders, {"edge", "upstreams"})
-
-    def test_the_machine_door_proof_runs_once_in_the_products_namespace(self):
-        probe = self.render("coordinator/compose.yaml")["services"]["machine-door-proof"]
-        self.assertEqual(probe["profiles"], ["setup"])
-        self.assertEqual(probe["network_mode"], "service:upstreams")
-        self.assertEqual(probe["entrypoint"], ["node", "/run/reference/machine-door-proof.mjs"])
-        self.assertTrue(probe["read_only"])
-        self.assertEqual(probe["cap_drop"], ["ALL"])
-        self.assertIn("no-new-privileges:true", probe["security_opt"])
-        self.assertEqual({mount["target"] for mount in probe["volumes"]},
-                         {"/run/reference/machine-door-proof.mjs", "/run/proof/coordinator.jwk",
-                          "/run/proof/default-caller.jwk", "/run/trust"})
-        self.assertTrue(all(mount.get("read_only") for mount in probe["volumes"]))
-        self.assertEqual(probe["environment"], {"NODE_EXTRA_CA_CERTS": "/run/trust/https-ca.pem"})
 
     def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
         for name in ("breg-admin", "thunderid-setup"):

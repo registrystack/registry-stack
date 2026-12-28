@@ -4,10 +4,6 @@
 use anyhow::{bail, ensure, Context, Result};
 use registry_platform_config::{
     identity_facts::{ActorKind, ACTOR_KIND_CLAIM},
-    service_authoring::{
-        self, review_tool_failure, run_review_tool, ActionContracts, NamedProject,
-        ReviewToolFailure,
-    },
     session_functions::{FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX},
     DatabaseTransport,
 };
@@ -265,23 +261,12 @@ struct ApplicationFrontend {
 }
 
 /// The preview's private function host: a loopback port reserved before any
-/// product starts, so Coordinator can name it. The gateway presents the run
-/// host key. Named Coordinator projects each have their own host credential.
+/// product starts. The gateway presents the run host key.
 struct FunctionHost {
     listener: RefCell<Option<ReservedListener>>,
     claim: PortClaim,
     port: u16,
-    key_ref: String,
     key_file: PathBuf,
-    coordinator_key_files: BTreeMap<LocalId, PathBuf>,
-    coordinator_machine: Option<CoordinatorMachine>,
-}
-
-struct CoordinatorMachine {
-    gateway: RefCell<Option<ReservedListener>>,
-    origin: String,
-    issuer: super::bindings::TokenServer,
-    keys: BTreeMap<String, (String, String)>,
 }
 
 pub(super) struct PreparedApplication {
@@ -778,7 +763,6 @@ pub(super) struct ProductRunner<'a> {
     issuer_listener: Option<TcpListener>,
     /// The loopback key set server Evidence's target names, stopped with the run.
     jwks: Option<evidence::JwksServer>,
-    coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
     preview_gateway: RefCell<Option<ReservedListener>>,
     /// The metrics port that Messaging's runtime file names, until Messaging starts.
@@ -799,14 +783,10 @@ pub(super) struct ProductRunner<'a> {
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
-    /// Where the run's BReg sends its hooks. It passes a destination bound to
-    /// a Coordinator trigger on and captures the others.
+    /// Capture the run's local BReg hooks without forwarding them.
     hook_receiver: Option<GatewayServer>,
     signed_hook_sinks: BTreeMap<String, GatewayServer>,
     project_breg_hooks: BTreeMap<String, GatewayServer>,
-    /// The run's BReg hook destinations matched to the Coordinator's event
-    /// triggers, decided before any product starts.
-    breg_event_triggers: Option<super::bindings::BregEventTriggers>,
     /// Where each Messaging provider's sent messages can be read, by provider
     /// ID.
     sinks: BTreeMap<String, Value>,
@@ -982,7 +962,6 @@ impl<'a> ProductRunner<'a> {
             issuer: None,
             issuer_listener: None,
             jwks: None,
-            coordinator_issuers: BTreeMap::new(),
             function_host: None,
             preview_gateway: RefCell::new(None),
             messaging_metrics: RefCell::new(None),
@@ -998,7 +977,6 @@ impl<'a> ProductRunner<'a> {
             hook_receiver: None,
             signed_hook_sinks: BTreeMap::new(),
             project_breg_hooks: BTreeMap::new(),
-            breg_event_triggers: None,
             sinks: BTreeMap::new(),
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
@@ -1134,57 +1112,10 @@ impl<'a> ProductRunner<'a> {
                 )?;
                 continue;
             }
-            let staged = match entry.product {
-                Product::Coordinator => self.coordinator_check_copy(entry, &project)?,
-                _ => None,
-            };
-            let project = staged
-                .as_ref()
-                .map_or(project, |copy| copy.path().join("project"));
             let args = product_check_arguments(entry.product, &project);
             self.tool(entry.product, "check", &args)?;
         }
         Ok(())
-    }
-
-    /// A copy of the Coordinator `project` for its check, when the run's BReg
-    /// feeds its event triggers and the authored runtime.yaml leaves some
-    /// without a key entry. The run writes those entries, so the copy's
-    /// runtime.yaml adds them as [`super::bindings::check_runtime_text`]
-    /// describes. The copy holds what the check reads: the YAML files of the
-    /// project root and of `fixtures/`, the drawing, the installed `packs/`, and
-    /// the assets the workflow declares.
-    fn coordinator_check_copy(
-        &self,
-        entry: &plan::ProductPlan,
-        project: &Path,
-    ) -> Result<Option<tempfile::TempDir>> {
-        let input = self.input.clone();
-        // An unreadable workflow is the check's to report, with its position.
-        let Ok(Some((_, coordinator, workflow))) = self.breg_fed_coordinator(&input) else {
-            return Ok(None);
-        };
-        if coordinator.key() != entry.key() {
-            return Ok(None);
-        }
-        let path = project.join("runtime.yaml");
-        if !fs::symlink_metadata(&path).is_ok_and(|info| info.is_file()) {
-            return Ok(None);
-        }
-        let Ok(runtime) = authored_document(&path) else {
-            return Ok(None);
-        };
-        let text = fs::read_to_string(&path)?;
-        let Some(text) = super::bindings::check_runtime_text(&text, &runtime, &workflow)? else {
-            return Ok(None);
-        };
-        let copy = tempfile::Builder::new()
-            .prefix("coordinator-check-")
-            .tempdir_in(self.root)?;
-        let target = copy.path().join("project");
-        copy_coordinator_check_files(project, &workflow, &target)?;
-        write_private(&target.join("runtime.yaml"), text.as_bytes())?;
-        Ok(Some(copy))
     }
 
     /// Prepare the private project that activation will pair and package.
@@ -1348,16 +1279,6 @@ impl<'a> ProductRunner<'a> {
         self.session_store = self.stage_session_store(database.as_deref_mut())?;
         let (ports, urls) = self.reserve_addresses(&issuer)?;
         let mut breg_package = None;
-        // A BReg that feeds the run's Coordinator starts right before it, once
-        // every slower product is up. It resumes kept deliveries as it starts,
-        // and waits longer after each failed attempt, so an earlier start would
-        // only delay them. It starts first because Coordinator resumes kept
-        // workflows, whose calls BReg must answer.
-        let feeds_coordinator = self
-            .breg_event_triggers
-            .as_ref()
-            .is_some_and(super::bindings::BregEventTriggers::feeds);
-        let mut waiting_breg = None;
         let input = self.input.clone();
         let identity_client = input
             .session_binary
@@ -1438,24 +1359,7 @@ impl<'a> ProductRunner<'a> {
                     id: id.as_str().to_owned(),
                     name,
                 });
-            let feeding = feeds_coordinator && entry.id.is_none();
-            if feeding && product == Product::Breg {
-                waiting_breg = Some((kind, command, reservation));
-                continue;
-            }
-            let fed = feeding && product == Product::Coordinator;
-            if fed {
-                let (kind, command, reservation) = waiting_breg
-                    .take()
-                    .context("the BReg that feeds the Coordinator was not prepared")?;
-                self.start_runtime(kind, command, reservation, "/ready")?;
-            }
             self.start_runtime(kind, command, reservation, "/ready")?;
-            if fed {
-                if let Some(receiver) = &self.hook_receiver {
-                    receiver.open();
-                }
-            }
         }
         Ok(urls)
     }
@@ -1617,18 +1521,9 @@ impl<'a> ProductRunner<'a> {
 
     fn prepare_preview_gateway(&mut self) -> Result<String> {
         self.reserve_function_host()?;
-        let origin = if let Some(machine) = self
-            .function_host
-            .as_ref()
-            .and_then(|host| host.coordinator_machine.as_ref())
-        {
-            machine.origin.clone()
-        } else {
-            let listener = session_run::reserve_listener()?;
-            let origin = format!("http://{}", listener.local_addr()?);
-            *self.preview_gateway.borrow_mut() = Some(listener);
-            origin
-        };
+        let listener = session_run::reserve_listener()?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        *self.preview_gateway.borrow_mut() = Some(listener);
         self.call_context = Some(session_run::PreviewCallContext::prepare(
             self.root,
             self.input.public_origin.as_deref().unwrap_or(&origin),
@@ -2439,11 +2334,9 @@ impl<'a> ProductRunner<'a> {
         let reservation = match replacement {
             Some(replacement) => replacement.previous.application.reservation.deferred(),
             None => LaunchListener::held(
-                self.function_host
-                    .as_ref()
-                    .and_then(|host| host.coordinator_machine.as_ref())
-                    .and_then(|machine| machine.gateway.borrow_mut().take())
-                    .or_else(|| self.preview_gateway.borrow_mut().take())
+                self.preview_gateway
+                    .borrow_mut()
+                    .take()
                     .map_or_else(|| ReservedListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
                     .context("reserve application loopback listener")
                     .map_err(operational)?,
@@ -2536,10 +2429,7 @@ impl<'a> ProductRunner<'a> {
                             .context("missing preview service grant")?;
                         let profile = if matches!(
                             entry.product,
-                            Product::Coordinator
-                                | Product::Evidence
-                                | Product::Adapter
-                                | Product::Render
+                            Product::Evidence | Product::Adapter | Product::Render
                         ) {
                             None
                         } else {
@@ -3454,16 +3344,8 @@ impl<'a> ProductRunner<'a> {
         if destinations.is_empty() {
             return Ok(());
         }
-        let triggers = self
-            .breg_event_triggers
-            .as_ref()
-            .filter(|_| entry.id.is_none());
-        // BReg refuses to start while a retained delivery waits on a binding
-        // the run no longer writes, and a binding holds the address. So BReg
-        // sends every hook to one receiver at an address the project keeps,
-        // and only gaining or losing a Coordinator trigger changes its path.
-        let forwards = triggers.map(|triggers| triggers.urls()).unwrap_or_default();
-        let fed: BTreeSet<_> = forwards.keys().cloned().collect();
+        // BReg binds pending deliveries to the receiver address and path.
+        // Keep the address and only accept the original capture path.
         let receiver = if external_hooks.is_none() {
             let state = self.product_state(&name);
             let listener = retained_loopback_listener(
@@ -3473,12 +3355,7 @@ impl<'a> ProductRunner<'a> {
                 "for the hook deliveries this project keeps",
             )?
             .into_listener();
-            let deliveries = state.map(|state| state.join(format!("{name}-hook-deliveries.jsonl")));
-            Some(GatewayServer::start_hooks(
-                listener,
-                forwards,
-                deliveries.as_deref(),
-            )?)
+            Some(GatewayServer::start_hooks(listener)?)
         } else {
             None
         };
@@ -3494,12 +3371,10 @@ impl<'a> ProductRunner<'a> {
                     self.secret(&file, &key)?,
                 )
             } else {
-                // Each destination signs with its own key, which the
-                // Coordinator trigger it feeds verifies.
                 let receiver = receiver.as_ref().expect("internal hook receiver");
                 (
                     receiver.origin.clone(),
-                    super::sinks::hook_path(&id, fed.contains(&id)),
+                    super::sinks::hook_path(&id),
                     self.retained_secret(&name, &file, random_secret()?.as_bytes())?,
                 )
             };
@@ -3572,26 +3447,6 @@ impl<'a> ProductRunner<'a> {
         &mut self,
         issuer: &Arc<Issuer>,
     ) -> Result<(Vec<ReservedListener>, BTreeMap<String, String>)> {
-        if self.input.plan.jwks_uri().is_none() {
-            for entry in self
-                .input
-                .plan
-                .products
-                .iter()
-                .filter(|entry| entry.product == Product::Coordinator)
-            {
-                let runtime = authored_document(&self.product_project(entry).join("runtime.yaml"))?;
-                let name = entry.resource_name();
-                let state = needs_stable_issuer(&runtime, self.input.plan.jwks_uri())
-                    .then(|| self.product_state(&name))
-                    .flatten();
-                let listener = coordinator_issuer_listener(state.as_deref(), &name)?;
-                self.coordinator_issuers.insert(
-                    entry.key().to_owned(),
-                    evidence::JwksServer::start(listener, &issuer.public_jwks())?,
-                );
-            }
-        }
         self.reserve_function_host()?;
         self.review_door = PreviewReviewDoor::reserve(&self.input)?;
         // Keep the reservations for later products until each is ready to bind.
@@ -3609,7 +3464,6 @@ impl<'a> ProductRunner<'a> {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        self.plan_breg_event_triggers(&urls)?;
         self.bindings = Some(RuntimeBindings::prepare(
             self.root,
             self.input.clone(),
@@ -3621,102 +3475,12 @@ impl<'a> ProductRunner<'a> {
 
     /// A loopback listener for each product in the plan, in plan order.
     fn reserve_product_listeners(&self) -> Result<Vec<ReservedListener>> {
-        let state = self.input.workflow_state(self.root);
         self.input
             .plan
             .products
             .iter()
-            .map(|entry| {
-                let name = entry.resource_name();
-                retained_loopback_listener(
-                    state.as_deref(),
-                    &format!("{name}-listener-port"),
-                    &format!("the {name} listener"),
-                    "for resumable workflow connections",
-                )
-            })
+            .map(|_| Ok(ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))?))
             .collect()
-    }
-
-    /// The unnamed BReg and Coordinator of the plan, with the Coordinator's
-    /// workflow, when that workflow declares event triggers. Only these
-    /// projects take part in hook matching.
-    fn breg_fed_coordinator<'i>(
-        &self,
-        input: &'i RunInput,
-    ) -> Result<Option<(&'i plan::ProductPlan, &'i plan::ProductPlan, Value)>> {
-        let unnamed = |product| {
-            input
-                .plan
-                .products
-                .iter()
-                .find(|entry| entry.product == product && entry.id.is_none())
-        };
-        let (Some(breg), Some(coordinator)) =
-            (unnamed(Product::Breg), unnamed(Product::Coordinator))
-        else {
-            return Ok(None);
-        };
-        let workflow = authored_document(&self.product_project(coordinator).join("workflow.yaml"))?;
-        let triggers = workflow
-            .pointer("/workflow/eventTriggers")
-            .and_then(Value::as_object)
-            .is_some_and(|triggers| !triggers.is_empty());
-        Ok(triggers.then_some((breg, coordinator, workflow)))
-    }
-
-    /// Matches the hooks of the run's BReg to the event triggers of its
-    /// Coordinator, so an ambiguous match is refused before any product
-    /// runtime starts.
-    fn plan_breg_event_triggers(&mut self, origins: &BTreeMap<String, String>) -> Result<()> {
-        self.breg_event_triggers = None;
-        let input = self.input.clone();
-        let Some((breg, coordinator, workflow)) = self.breg_fed_coordinator(&input)? else {
-            return Ok(());
-        };
-        let project = self.product_project(breg);
-        let deliveries = self.breg_event_inventory(&project)?;
-        let registry = authored_document(&project.join("registry.yaml"))?;
-        let registry_id = registry
-            .pointer("/project/id")
-            .and_then(Value::as_str)
-            .context("the BReg project does not name an id")?;
-        let name = breg.resource_name();
-        // BReg stamps this source on every delivery from the identity the
-        // run writes into its runtime file.
-        let source = format!(
-            "urn:registrystack:registry:{registry_id}:instance:{}",
-            bounded_breg_identity(self.database_identity(&name))
-        );
-        let external = input
-            .plan
-            .external_breg
-            .as_ref()
-            .map(|bindings| bindings.hooks.keys().cloned().collect())
-            .unwrap_or_default();
-        self.breg_event_triggers = Some(super::bindings::BregEventTriggers::plan(
-            &deliveries,
-            &workflow,
-            &external,
-            origins
-                .get(coordinator.key())
-                .context("missing Coordinator origin")?,
-            &source,
-            &name,
-        )?);
-        Ok(())
-    }
-
-    /// Where each BReg hook destination delivers: its Coordinator trigger or
-    /// the capture sink.
-    pub(super) fn breg_hook_bindings_report(&self) -> Option<Value> {
-        self.breg_event_triggers.as_ref().map(|triggers| {
-            triggers.report(
-                self.hook_receiver
-                    .as_ref()
-                    .map(|receiver| receiver.origin.as_str()),
-            )
-        })
     }
 
     fn breg_event_inventory(&self, project: &Path) -> Result<Vec<Value>> {
@@ -3738,21 +3502,14 @@ impl<'a> ProductRunner<'a> {
             .context("bregctl explain events did not return an event inventory")
     }
 
-    /// The receiver, when it captures a destination no trigger takes.
+    /// The local receiver for captured BReg deliveries.
     pub(super) fn breg_hook_report(&self) -> Option<Value> {
-        self.hook_receiver
-            .as_ref()
-            .filter(|_| {
-                self.breg_event_triggers
-                    .as_ref()
-                    .is_none_or(super::bindings::BregEventTriggers::captures)
+        self.hook_receiver.as_ref().map(|receiver| {
+            json!({
+                "origin": receiver.origin,
+                "receivedUrl": format!("{}/received", receiver.origin),
             })
-            .map(|receiver| {
-                json!({
-                    "origin": receiver.origin,
-                    "receivedUrl": format!("{}/received", receiver.origin),
-                })
-            })
+        })
     }
 
     pub(super) fn signed_hook_reports(&self) -> serde_json::Map<String, Value> {
@@ -3913,19 +3670,9 @@ impl<'a> ProductRunner<'a> {
         let path = self.root.join(format!("{name}-runtime.yaml"));
         write_private(&path, &generated_yaml(&configuration)?)?;
 
-        if matches!(
-            product,
-            Product::Scheduling | Product::Documents | Product::Coordinator
-        ) {
+        if matches!(product, Product::Scheduling | Product::Documents) {
             let args = ["--runtime-config".as_ref(), path.as_os_str()];
-            let kept = self.input.project_state(self.root).is_some();
-            self.tool(product, "apply", &args).map_err(|error| {
-                if product == Product::Coordinator && kept {
-                    retained_coordinator_refusal(error)
-                } else {
-                    error
-                }
-            })?;
+            self.tool(product, "apply", &args)?;
             if product == Product::Scheduling {
                 self.apply_scheduling_records(project, &path)?;
             }
@@ -4003,7 +3750,7 @@ impl<'a> ProductRunner<'a> {
         let identity = self.database_identity(name);
         let product_exchanges = matches!(
             product,
-            Product::Documents | Product::Scheduling | Product::Coordinator | Product::Render
+            Product::Documents | Product::Scheduling | Product::Render
         )
         .then(|| {
             self.external_preview_session
@@ -4068,187 +3815,6 @@ impl<'a> ProductRunner<'a> {
                         bindings.configure(product, &mut config);
                     }
                 }
-            }
-            Product::Coordinator => {
-                let runtime = authored_document(&project.join("runtime.yaml"))?;
-                let workflow = authored_document(&project.join("workflow.yaml"))?;
-                let workflow_id = workflow
-                    .pointer("/project/id")
-                    .and_then(Value::as_str)
-                    .context("coordinator workflow does not name an id")?;
-                let checksum =
-                    registry_platform_config::sha256_uri(&fs::read(package.join("SHA256SUMS"))?);
-                let filter_profiles = |pointer: &str, selected: &serde_json::Map<String, Value>| {
-                    runtime
-                        .pointer(pointer)
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(|item| {
-                                    let id = item.as_str()?;
-                                    selected.contains_key(id).then(|| json!(id))
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                };
-                let (profiles, dep_operators, dep_recovery, wf_starting, wf_operators, wf_recovery) =
-                    if self.input.authored_digests.is_some() {
-                        let profiles = super::dev_facts::coordinator_project_profiles(
-                            &runtime,
-                            &self.input.plan,
-                            entry,
-                        )?;
-                        let selected = profiles.as_object().expect("profiles object");
-                        let dep_operators =
-                            filter_profiles("/deployment/operatorProfiles", selected);
-                        let dep_recovery =
-                            filter_profiles("/deployment/recoveryProfiles", selected);
-                        let wf_starting = filter_profiles(
-                            &format!("/deployment/workflows/{workflow_id}/startingProfiles"),
-                            selected,
-                        );
-                        let wf_operators = filter_profiles(
-                            &format!("/deployment/workflows/{workflow_id}/operatorProfiles"),
-                            selected,
-                        );
-                        let wf_recovery = filter_profiles(
-                            &format!("/deployment/workflows/{workflow_id}/recoveryProfiles"),
-                            selected,
-                        );
-                        (
-                            profiles,
-                            dep_operators,
-                            dep_recovery,
-                            wf_starting,
-                            wf_operators,
-                            wf_recovery,
-                        )
-                    } else {
-                        // Older captured runs retain their resolved policy.
-                        let mut profiles = serde_json::Map::new();
-                        for person in self.input.plan.people.values() {
-                            if let Some(grant) = person.grant_for(entry) {
-                                let profile =
-                                    profiles.entry(grant.profile.clone()).or_insert_with(|| {
-                                        json!({
-                                            "actsAs": "requester",
-                                            "requesterClients": [person.client],
-                                            "subjects": [],
-                                            "requiredScopes": grant.scopes,
-                                        })
-                                    });
-                                let subjects =
-                                    profile["subjects"].as_array_mut().expect("subjects array");
-                                if !subjects.contains(&json!(person.subject)) {
-                                    subjects.push(json!(person.subject));
-                                }
-                            }
-                        }
-                        let wf_starting: Vec<Value> = profiles.keys().map(|id| json!(id)).collect();
-                        (
-                            Value::Object(profiles),
-                            Vec::new(),
-                            Vec::new(),
-                            wf_starting,
-                            Vec::new(),
-                            Vec::new(),
-                        )
-                    };
-                let key = |file| self.retained_secret(name, file, random_key_bytes()?.as_slice());
-                let mut connections = runtime["connections"].clone();
-                self.bind_service_functions(entry, &mut connections)?;
-                if let Some(connections) = connections.as_object_mut() {
-                    for (id, connection) in connections {
-                        registry_platform_yaml::LocalId::new(id.as_str())
-                            .context("invalid Coordinator connection identifier")?;
-                        let preview_function = connection["type"] == "service-function"
-                            && self.coordinator_function_client(entry).is_some();
-                        for field in ["authorization", "observationAuthorization"] {
-                            if self.input.plan.jwks_uri().is_some() || preview_function {
-                                continue;
-                            }
-                            let Some(authorization) =
-                                connection.get_mut(field).and_then(Value::as_object_mut)
-                            else {
-                                continue;
-                            };
-                            let origin = self
-                                .coordinator_issuers
-                                .get(entry.key())
-                                .context("missing Coordinator development issuer")?
-                                .origin();
-                            let client_key = registry_platform_crypto::generate_private_jwk(
-                                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
-                            )?;
-                            let reference = self.retained_secret(
-                                name,
-                                &format!("{name}-{id}-{field}-key"),
-                                &super::bindings::encode_private_jwk(&client_key)?,
-                            )?;
-                            // The starter reads workflow metadata. Its outbound
-                            // clients cannot acquire tokens from an external issuer.
-                            authorization
-                                .insert("tokenEndpoint".into(), json!(format!("{origin}/token")));
-                            authorization.insert("clientAssertionAudience".into(), json!(origin));
-                            authorization.insert("signingKeyRef".into(), json!(reference));
-                        }
-                    }
-                }
-                if let Some(casework) =
-                    product_root(&self.input.project, &self.input.plan, Product::Casework)?
-                {
-                    checked_coordinator_review_runtime(&self.input.plan, &casework.root, &runtime)?;
-                }
-                checked_coordinator_breg_runtime(&self.input.plan, &runtime)?;
-                oidc["allowedClients"] = json!("from-access-profiles");
-                let mut authentication = issuer_set(oidc);
-                authentication["accessProfiles"] = json!(profiles);
-                authentication["callContext"] = self.call_context()?.verifier();
-                let mut coordinator = json!({
-                    "apiVersion": config["apiVersion"],
-                    "kind": "CoordinatorRuntimeConfig",
-                    "secretProviders": config["secretProviders"],
-                    "database": config["database"],
-                    "namespace": "coordinator_dev",
-                    "connections": connections,
-                    "deployment": {
-                        "databaseId": identity,
-                        "runtimeRole": url::Url::parse(&urls.context(NEEDS_DATABASE)?.runtime)?.username(),
-                        "operatorProfiles": dep_operators,
-                        "recoveryProfiles": dep_recovery,
-                        "workflows": {
-                            workflow_id: {
-                                "package": {"root": package, "expectedDigest": checksum},
-                                "startingProfiles": wf_starting,
-                                "operatorProfiles": wf_operators,
-                                "recoveryProfiles": wf_recovery,
-                            }
-                        },
-                        "listener": config["listener"],
-                        "authentication": authentication,
-                        "auditFile": config["audit"]["path"],
-                        "auditKeyRef": key("coordinator-audit-key")?,
-                        "activeStateKey": 1,
-                        "stateKeys": {"1": {"keyRef": key("coordinator-state-key")?}},
-                        "admissionKeyRef": key("coordinator-admission-key")?,
-                    }
-                });
-                if let Some(bindings) = &self.bindings {
-                    bindings.configure(Product::Coordinator, &mut coordinator);
-                }
-                if let Some(triggers) = self
-                    .breg_event_triggers
-                    .as_ref()
-                    .filter(|_| entry.id.is_none())
-                {
-                    for file in triggers.unbound_key_files() {
-                        self.secret(&file, random_secret()?.as_bytes())?;
-                    }
-                    triggers.configure_coordinator(&mut coordinator);
-                }
-                return Ok(coordinator);
             }
             Product::Adapter => {
                 let template = authored_document(&project.join("runtime.example.yaml"))?;
@@ -4536,9 +4102,7 @@ impl<'a> ProductRunner<'a> {
         Ok(path)
     }
 
-    /// Reserve the preview function host before products start. The port is
-    /// kept with the Coordinator state, like its issuer, because a live
-    /// workflow binds the function host address.
+    /// Reserve the preview function host before products start.
     fn reserve_function_host(&mut self) -> Result<()> {
         self.reserve_preview_function_host(
             self.input
@@ -4552,195 +4116,15 @@ impl<'a> ProductRunner<'a> {
         if !needed || self.function_host.is_some() {
             return Ok(());
         }
-        let state = self.input.workflow_state(self.root);
-        let listener = retained_loopback_listener(
-            state.as_deref(),
-            "preview-function-host-port",
-            "the preview function host",
-            "for resumable workflow connections",
-        )?;
+        let listener = ReservedListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
-        let key_ref = self.secret(FUNCTION_HOST_KEY, random_secret()?.as_bytes())?;
-        let coordinator_machine = self.prepare_coordinator_machine()?;
-        let mut coordinator_key_files = BTreeMap::new();
-        for entry in self
-            .input
-            .plan
-            .products
-            .iter()
-            .filter(|_| coordinator_machine.is_none())
-        {
-            if let Some(id) = entry
-                .id
-                .as_ref()
-                .filter(|_| entry.product == Product::Coordinator)
-            {
-                let name = format!("{}-function-host-key", entry.resource_name());
-                self.secret(&name, random_secret()?.as_bytes())?;
-                coordinator_key_files.insert(id.clone(), self.root.join(name));
-            }
-        }
+        self.secret(FUNCTION_HOST_KEY, random_secret()?.as_bytes())?;
         self.function_host = Some(FunctionHost {
             claim: listener.claim(),
             listener: RefCell::new(Some(listener)),
             port,
-            key_ref,
             key_file: self.root.join(FUNCTION_HOST_KEY),
-            coordinator_key_files,
-            coordinator_machine,
         });
-        Ok(())
-    }
-
-    fn prepare_coordinator_machine(&self) -> Result<Option<CoordinatorMachine>> {
-        let Some(build) = self.input.preview.as_ref().map(|preview| &preview.plan) else {
-            return Ok(None);
-        };
-        let mut clients = Vec::new();
-        let mut keys = BTreeMap::new();
-        for product in &build.route_products {
-            let Some(entry) = product
-                .entry_in(&self.input.plan)
-                .filter(|entry| entry.product == Product::Coordinator)
-            else {
-                continue;
-            };
-            let client_id = super::preview::coordinator_client(product.id.as_str());
-            let scopes = build.functions_scopes(&client_id);
-            if scopes.is_empty() {
-                continue;
-            }
-            let key = registry_platform_crypto::generate_private_jwk(
-                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
-            )?;
-            let public_key = key.public();
-            let key_ref = self.secret(
-                &format!("{}-function-client-key", entry.resource_name()),
-                &super::bindings::encode_private_jwk(&key)?,
-            )?;
-            keys.insert(entry.key().to_owned(), (client_id.clone(), key_ref));
-            clients.push(super::bindings::PreviewCoordinatorClient {
-                client_id,
-                public_key,
-                scopes,
-            });
-        }
-        if clients.is_empty() {
-            return Ok(None);
-        }
-        let state = self.product_state("coordinator");
-        let gateway = retained_loopback_listener(
-            state.as_deref(),
-            "preview-function-gateway-port",
-            "the preview's public function gateway",
-            "for resumable workflow connections",
-        )?;
-        let origin = format!("http://{}", gateway.local_addr()?);
-        let token_endpoint = retained_loopback_listener(
-            state.as_deref(),
-            "preview-function-token-port",
-            "the token endpoint for the preview's functions",
-            "for resumable workflow connections",
-        )?
-        .into_listener();
-        let issuer = super::bindings::start_preview_coordinator_issuer(
-            token_endpoint,
-            self.issuer.as_ref().context("missing preview issuer")?,
-            &self.input.plan.issuer,
-            build
-                .functions_audience()
-                .context("missing functions audience")?,
-            clients,
-        )?;
-        Ok(Some(CoordinatorMachine {
-            gateway: RefCell::new(Some(gateway)),
-            origin,
-            issuer,
-            keys,
-        }))
-    }
-
-    fn coordinator_function_client(&self, entry: &plan::ProductPlan) -> Option<&(String, String)> {
-        self.function_host
-            .as_ref()?
-            .coordinator_machine
-            .as_ref()?
-            .keys
-            .get(entry.key())
-    }
-
-    /// Bind each `service-function` connection to the preview machine door.
-    /// Its run-scoped OAuth client has scopes only for declared Coordinator callers.
-    fn bind_service_functions(
-        &self,
-        entry: &plan::ProductPlan,
-        connections: &mut Value,
-    ) -> Result<()> {
-        let Some(connections) = connections.as_object_mut() else {
-            return Ok(());
-        };
-        for (id, connection) in connections {
-            if connection["type"] != "service-function" {
-                continue;
-            }
-            let host = self.function_host.as_ref().with_context(|| {
-                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare the function in service.yaml functions with callers.coordinator.")
-            })?;
-            let function = connection["function"]
-                .as_str()
-                .with_context(|| format!("Coordinator connection {id} names no function"))?;
-            let preview = &self
-                .input
-                .preview
-                .as_ref()
-                .context("missing preview function policy")?
-                .plan;
-            let machine = host.coordinator_machine.as_ref();
-            let client = self.coordinator_function_client(entry);
-            let scope = format!("function:{function}");
-            let callable = if preview.machine_callers.is_empty() {
-                preview.machine_callable(function)
-            } else {
-                client.is_some_and(|(client_id, _)| {
-                    preview.functions_scopes(client_id).contains(&scope)
-                })
-            };
-            ensure!(
-                callable,
-                "Coordinator connection {id} binds function {function}, which the preview does not serve to Coordinator. Declare it in service.yaml functions with callers.coordinator."
-            );
-            let object = connection
-                .as_object_mut()
-                .context("a Coordinator connection must be a mapping")?;
-            if let (Some(machine), Some((client_id, key_ref))) = (machine, client) {
-                object.remove("hostKeyRef");
-                object.insert(
-                    "baseUrl".into(),
-                    json!(format!("{}/api/machine/", machine.origin)),
-                );
-                object.insert("authorization".into(), json!({
-                    "tokenEndpoint": machine.issuer.endpoint, "clientAssertionAudience": self.input.plan.issuer,
-                    "clientId": client_id, "signingKeyRef": key_ref,
-                    "resource": preview.functions_audience(), "scopes": [scope],
-                }));
-                continue;
-            }
-            object.remove("authorization");
-            object.insert(
-                "baseUrl".into(),
-                json!(format!("http://127.0.0.1:{}/", host.port)),
-            );
-            let key_ref = if let Some(id) = &entry.id {
-                let file = host.coordinator_key_files[id]
-                    .file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .context("missing Coordinator project host key file name")?;
-                secret_ref(file)
-            } else {
-                host.key_ref.clone()
-            };
-            object.insert("hostKeyRef".into(), json!(key_ref));
-        }
         Ok(())
     }
 
@@ -4813,11 +4197,7 @@ impl<'a> ProductRunner<'a> {
             .function_host
             .as_ref()
             .context("missing preview function host reservation")?;
-        let mut input = json!({"port": host.port, "keyFile": host.key_file});
-        if !host.coordinator_key_files.is_empty() {
-            input["coordinatorKeyFiles"] = json!(host.coordinator_key_files);
-        }
-        Ok(input)
+        Ok(json!({"port": host.port, "keyFile": host.key_file}))
     }
 
     fn product_state(&self, name: &str) -> Option<PathBuf> {
@@ -5005,12 +4385,10 @@ impl<'a> ProductRunner<'a> {
         );
         drop(self.bindings.take());
         drop(self.jwks.take());
-        self.coordinator_issuers.clear();
         drop(self.gateway.take());
         drop(self.hook_receiver.take());
         self.signed_hook_sinks.clear();
         self.project_breg_hooks.clear();
-        self.breg_event_triggers = None;
         Ok(())
     }
 
@@ -5127,33 +4505,6 @@ fn bounded_breg_identity(identity: String) -> String {
     let digest = registry_platform_config::sha256_uri(identity.as_bytes());
     let hex = &digest["sha256:".len()..];
     format!("{HASH_PREFIX}{}", &hex[..MAXIMUM_BYTES - HASH_PREFIX.len()])
-}
-
-/// Coordinator binds the token endpoint into its live workflows. Keep the
-/// local issuer address as long as those workflows can be resumed.
-fn needs_stable_issuer(runtime: &Value, external_jwks: Option<&str>) -> bool {
-    external_jwks.is_none()
-        && runtime["connections"]
-            .as_object()
-            .is_some_and(|connections| {
-                connections.values().any(|connection| {
-                    ["authorization", "observationAuthorization"]
-                        .iter()
-                        .any(|field| connection[*field].is_object())
-                })
-            })
-}
-
-/// The listener of the issuer that the Coordinator project `name` gets its
-/// tokens from. Every Coordinator project has an issuer of its own.
-fn coordinator_issuer_listener(state: Option<&Path>, name: &str) -> Result<TcpListener> {
-    retained_loopback_listener(
-        state,
-        &format!("{name}-issuer-port"),
-        &format!("the {name} development issuer"),
-        "for resumable workflow connections",
-    )
-    .map(ReservedListener::into_listener)
 }
 
 /// The run file holding the preview function host key.
@@ -5455,8 +4806,6 @@ fn retain_tool_receipt(
 pub(super) struct LoggedToolFailure {
     message: String,
     codes: BTreeSet<String>,
-    /// The live runs a Coordinator refusal counts, and those it names.
-    conflicting_runs: (u64, Vec<String>),
     status: ExitStatus,
 }
 
@@ -5478,7 +4827,7 @@ fn explain_kept_hooks<T>(result: Result<T>) -> Result<T> {
         if !kept {
             return error;
         }
-        error.context(format!("BReg did not start. It keeps events for a hook destination that has since lost its Coordinator trigger, gained one or been removed. Editing the hook's projection or the trigger's dataSchema also disconnects them, without removing either. Restore the trigger and the hook as they were and start the project, so that BReg delivers the events. While it runs, list those BReg gave up on with bregctl hook list --posture development --runtime-config FILE, where FILE is runtimeConfigs.breg in the start report, and settle each with bregctl hook replay or bregctl hook discard and the same two options. Then make the change again. {CLEAN_START_HINT}"))
+        error.context("BReg did not start. It keeps events for a hook destination that changed or was removed. Restore the original hook, projection and dataSchema on the original installation. Check pending deliveries with bregctl hook list --posture development --runtime-config FILE, where FILE is runtimeConfigs.breg in the start report.")
     })
 }
 
@@ -5526,34 +4875,6 @@ fn retained_breg_refusal(
     }
 }
 
-/// `coordinatorctl apply` has no upgrade for a database of another version, and
-/// the run names the namespace, so only a clean start gets past its refusal. A
-/// live run continues only with its original connections.
-fn retained_coordinator_refusal(error: anyhow::Error) -> anyhow::Error {
-    const NAMED_RUNS: usize = 5;
-    let Some(failure) = error.downcast_ref::<LoggedToolFailure>() else {
-        return error;
-    };
-    if failure
-        .codes
-        .contains("coordinator.command.live-binding-conflict")
-    {
-        let (total, runs) = &failure.conflicting_runs;
-        let shown = runs.len().min(NAMED_RUNS);
-        let more = total.saturating_sub(shown as u64);
-        let named = match (shown, more) {
-            (0, _) => String::new(),
-            (_, 0) => format!(" ({})", runs[..shown].join(", ")),
-            _ => format!(" ({} and {more} more)", runs[..shown].join(", ")),
-        };
-        error.context(format!("Coordinator keeps live workflow runs{named} that are bound to other connections than this start gives them: an address, a client, an issuer or scopes changed. If you changed a connection of the workflow, change it back and start again. The runs then continue, and you can finish them before you make the change. Runs from an rstack dev version that did not keep its addresses cannot continue. {CLEAN_START_HINT}"))
-    } else if failure.codes.contains("deployment.refused") {
-        error.context(format!("Coordinator refused its deployment. If an earlier version last ran this project, this version cannot use the Coordinator data it kept, and there is no upgrade in place. A clean start deletes the kept data of every product in this development project. {CLEAN_START_HINT}"))
-    } else {
-        error
-    }
-}
-
 fn logged_tool_result(
     status: ExitStatus,
     output: &mut fs::File,
@@ -5589,23 +4910,10 @@ fn logged_tool_result(
         .filter(|item| item["severity"] == "error")
         .filter_map(|item| item["code"].as_str().map(str::to_owned))
         .collect();
-    let conflict = report.as_ref().map(|report| &report["conflictingRuns"]);
-    let conflicting_runs = (
-        conflict
-            .and_then(|conflict| conflict["total"].as_u64())
-            .unwrap_or_default(),
-        conflict
-            .and_then(|conflict| conflict["runIds"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|run| run.as_str().map(str::to_owned))
-            .collect(),
-    );
     Err(LoggedToolFailure {
         message: format!("{product} {stage} failed{shown}{detail}"),
         status,
         codes,
-        conflicting_runs,
     }
     .into())
 }
@@ -6027,99 +5335,6 @@ fn copy_directory(
     copy_dir(source, target, what, not_a_file, 0, &mut 0, &mut 0)
 }
 
-/// Copies what `coordinatorctl check` reads of the Coordinator `project` to
-/// the new directory `target`: the YAML files of its root and of `fixtures/`,
-/// `procedure.bpmn`, the installed `packs/`, and the assets its `workflow`
-/// declares. The check refuses a directory inside `fixtures/`, so the copy
-/// keeps one there, empty. It also refuses a drawing that the workflow does not
-/// name, so the copy keeps that one too.
-fn copy_coordinator_check_files(project: &Path, workflow: &Value, target: &Path) -> Result<()> {
-    fn not_a_file(path: &Path) -> String {
-        format!(
-            "the Coordinator project entry {} is not a regular file, so the run cannot check a copy of the project. Replace it with a regular file.",
-            path.display()
-        )
-    }
-    fn copy_yaml_files(source: &Path, target: &Path, directories: bool) -> Result<()> {
-        private_directory(target)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            let path = entry.path();
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                if directories {
-                    private_directory(&target.join(entry.file_name()))?;
-                }
-                continue;
-            }
-            if !matches!(
-                path.extension().and_then(|value| value.to_str()),
-                Some("yaml" | "yml")
-            ) {
-                continue;
-            }
-            ensure!(kind.is_file(), not_a_file(&path));
-            fs::copy(&path, target.join(entry.file_name()))?;
-        }
-        Ok(())
-    }
-    copy_yaml_files(project, target, false)?;
-    let fixtures = project.join("fixtures");
-    if let Ok(info) = fs::symlink_metadata(&fixtures) {
-        ensure!(
-            info.is_dir(),
-            "the Coordinator project entry {} is not a directory, so the run cannot check a copy of the project. Replace it with a directory of fixture files.",
-            fixtures.display()
-        );
-        copy_yaml_files(&fixtures, &target.join("fixtures"), true)?;
-    }
-    let drawing = project.join("procedure.bpmn");
-    if let Ok(info) = fs::symlink_metadata(&drawing) {
-        ensure!(info.is_file(), not_a_file(&drawing));
-        fs::copy(&drawing, target.join("procedure.bpmn"))?;
-    }
-    let packs = project.join("packs");
-    if let Ok(info) = fs::symlink_metadata(&packs) {
-        ensure!(
-            info.is_dir(),
-            "the Coordinator project entry {} is not a directory, so the run cannot check a copy of the project. Replace it with a directory of installed packs.",
-            packs.display()
-        );
-        copy_directory(
-            &packs,
-            &target.join("packs"),
-            "the Coordinator packs directory",
-            &not_a_file,
-        )?;
-    }
-    let root = project.canonicalize()?;
-    for asset in ["contracts", "transforms"]
-        .iter()
-        .filter_map(|member| workflow[member].as_object())
-        .flat_map(serde_json::Map::values)
-        .filter_map(|declared| declared["source"].as_str())
-    {
-        let relative = Path::new(asset);
-        // The check reports an asset it cannot read, at the entry naming it.
-        let Ok(source) = root.join(relative).canonicalize() else {
-            continue;
-        };
-        let destination = target.join(relative);
-        if !relative
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-            || !source.starts_with(&root)
-            || !source.is_file()
-            || destination.exists()
-        {
-            continue;
-        }
-        fs::create_dir_all(destination.parent().context("asset has no directory")?)?;
-        fs::copy(&source, &destination)?;
-    }
-    Ok(())
-}
-
 pub(super) struct ProductInspection {
     pub(super) preview_review_source: Option<PreviewReviewSource>,
     pub(super) breg_projects: BTreeMap<LocalId, BregAuthority>,
@@ -6313,15 +5528,6 @@ pub(super) fn inspect_with(
         terminate,
         &tool,
     )?;
-    for (index, entry) in plan
-        .products
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.product == Product::Coordinator)
-    {
-        let coordinator = select_product_root(root, index, entry)?;
-        checked_coordinator_breg_client(plan, &coordinator.root)?;
-    }
     if let Some(binding) = &plan.bindings.evidence_source {
         let evidence = product_root(root, plan, Product::Evidence)?
             .context("missing bound Evidence project")?;
@@ -6339,43 +5545,6 @@ pub(super) fn inspect_with(
         breg_projects,
         casework_principals,
         rules,
-    })
-}
-
-/// Compare the Action contracts the plan's workflows pin with the contracts
-/// its BReg projects generate.
-pub(super) fn check_action_contracts(
-    root: &Path,
-    plan: &Plan,
-    terminate: &AtomicBool,
-) -> Result<ActionContracts> {
-    let mut roots = Vec::new();
-    for (index, entry) in plan.products.iter().enumerate() {
-        if matches!(entry.product, Product::Breg | Product::Coordinator) {
-            roots.push((entry, select_product_root(root, index, entry)?.root));
-        }
-    }
-    let projects: Vec<_> = roots
-        .iter()
-        .map(|(entry, root)| NamedProject {
-            name: entry.key(),
-            product: entry.product.name(),
-            root,
-        })
-        .collect();
-    service_authoring::check_action_contracts(&projects, |product, args| {
-        let product = match product {
-            "breg" => Product::Breg,
-            _ => Product::Coordinator,
-        };
-        let tool = super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
-        run_review_tool(&tool, args, terminate)
-    })
-    .map_err(|report| match review_tool_failure(&report) {
-        Some(item) => {
-            InspectionUnavailable::new(&item.path, &item.message, &item.suggested_action).into()
-        }
-        None => report.into(),
     })
 }
 
@@ -6718,8 +5887,7 @@ fn validate_automatic_review_status(plan: &Plan, facts: &BregFacts) -> plan::Sem
 }
 
 /// Check the completion declarations before Casework generates identity facts.
-/// The facts runtime can load authored destinations, but the development
-/// runtime only renders the hook owned by its bound Coordinator producer.
+/// The development runtime polls for results and hosts no completion destination.
 pub(super) fn check_automatic_review_completions<Person>(
     root: &Path,
     plan: &Plan<Person>,
@@ -6740,28 +5908,15 @@ pub(super) fn check_automatic_review_completions<Person>(
         .map(|binding| &binding.producer);
     let mut findings = Vec::new();
     for (producer, entry) in policy["trustedProducers"].as_object().into_iter().flatten() {
-        let Some(destination) = entry["completion"]["destinationId"].as_str() else {
+        if entry["completion"]["destinationId"].as_str().is_none() {
             continue;
-        };
-        let receiver = plan
-            .bindings
-            .coordinator_review_producer
-            .as_ref()
-            .filter(|binding| binding.completion_destination == destination);
-        let (message, remedy) = match receiver {
-            _ if breg_producer == Some(producer) => (
-                "The automatic BReg review producer uses polling and cannot declare a completion hook.",
-                "Remove completion from the BReg review producer. Use a separate producer for the Coordinator hook.",
-            ),
-            Some(binding) if &binding.producer == producer => continue,
-            Some(_) => (
-                "The local completion destination belongs to the bound Coordinator producer.",
-                "Remove completion from this producer. Keep the local hook on the bound Coordinator producer.",
-            ),
-            None => (
-                "This producer declares a completion destination the development run does not configure.",
-                "Remove completion from this producer or use the destination of its bound Coordinator connection.",
-            ),
+        }
+        let (message, remedy) = if breg_producer == Some(producer) {
+            ("The automatic BReg review producer uses polling and cannot declare a completion hook.",
+            "Remove completion from the BReg review producer.")
+        } else {
+            ("This producer declares a completion destination the development run does not configure.",
+            "Remove completion from this producer.")
         };
         findings.push(casework_completion_diagnostic(
             &source,
@@ -6889,9 +6044,6 @@ fn casework_principals(
             write_bound_casework_project(plan, &project.root, &bound.root, document, &issuer)?;
             inspect_projected_casework(&tool, &bound, terminate)?;
         }
-    }
-    if let Some(coordinator) = product_root(root, plan, Product::Coordinator)? {
-        checked_coordinator_review_producer(plan, &project.root, &coordinator.root)?;
     }
     if let Some(binding) = &plan.bindings.casework_context_provider {
         check_casework_binding(&tool, &project, plan, binding, terminate)?;
@@ -8294,15 +7446,6 @@ fn guarded_producers(plan: &Plan) -> Vec<GuardedProducer<'_>> {
             });
         }
     }
-    if let Some(binding) = &plan.bindings.coordinator_review_producer {
-        producers.push(GuardedProducer {
-            binding: "/bindings/coordinatorReviewProducer",
-            producer: &binding.producer,
-            identity: &binding.identity,
-            guard: &binding.run_issuer_binding.producer,
-            initiator: None,
-        });
-    }
     producers
 }
 
@@ -8521,179 +7664,12 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
     Ok(document)
 }
 
-/// Refuses, at the authored field, a Coordinator review producer the run
-/// cannot bind exactly: a `casework-review-producer` connection without the
-/// binding, a binding whose connection, producer, profile or completion does
-/// not match the Coordinator runtime and `casework.yaml`, or a producer whose
-/// guards do not match. `check` runs this before any product starts and
-/// `start` again before rendering the Coordinator.
-fn checked_coordinator_review_producer(
-    plan: &Plan,
-    casework: &Path,
-    coordinator: &Path,
-) -> Result<()> {
-    let runtime = authored_document(&coordinator.join("runtime.yaml"))?;
-    checked_coordinator_review_runtime(plan, casework, &runtime)
-}
-
-/// The same check over a Coordinator runtime document already read, so
-/// `start` checks exactly the document it renders.
-fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Value) -> Result<()> {
-    const BINDING: &str = "/bindings/coordinatorReviewProducer";
-    let refuse = |pointer: String, message: &str, action: &str| {
-        anyhow::Error::from(plan::SemanticRefusal::new(&pointer, message, action))
-    };
-    let Some(binding) = &plan.bindings.coordinator_review_producer else {
-        let producers = runtime["connections"]
-            .as_object()
-            .is_some_and(|connections| {
-                connections
-                    .values()
-                    .any(|connection| connection["type"] == "casework-review-producer")
-            });
-        if producers
-            && plan
-                .products
-                .iter()
-                .any(|entry| entry.product == Product::Casework)
-        {
-            return Err(refuse(
-                "/bindings".to_owned(),
-                "A Coordinator casework-review-producer connection needs bindings.coordinatorReviewProducer before Casework trusts it in this run.",
-                "Add bindings.coordinatorReviewProducer naming the connection, producer, identity, completion destination and run issuer guards.",
-            ));
-        }
-        return Ok(());
-    };
-    let unbound = runtime["connections"]
-        .as_object()
-        .is_some_and(|connections| {
-            connections.iter().any(|(name, connection)| {
-                name != &binding.connection && connection["type"] == "casework-review-producer"
-            })
-        });
-    if unbound {
-        return Err(refuse(
-            format!("{BINDING}/connection"),
-            "Another Coordinator casework-review-producer connection has no binding, so Casework would not trust it in this run.",
-            "Keep one casework-review-producer connection, the one this binding names.",
-        ));
-    }
-    let connection = &runtime["connections"][&binding.connection];
-    if connection["type"] != "casework-review-producer" {
-        return Err(refuse(
-            format!("{BINDING}/connection"),
-            "The Coordinator runtime.yaml has no casework-review-producer connection with this name.",
-            "Set connection to the Coordinator connection that submits review requests to Casework.",
-        ));
-    }
-    if connection["producer"].as_str() != Some(binding.producer.as_str()) {
-        return Err(refuse(
-            format!("{BINDING}/producer"),
-            "The Coordinator connection names another Casework producer.",
-            "Set producer to the producer the Coordinator connection names.",
-        ));
-    }
-    let grant = &plan.people[&binding.identity].grants[&Product::Casework];
-    if connection["profile"].as_str() != Some(grant.profile.as_str()) {
-        return Err(refuse(
-            format!("{BINDING}/connection"),
-            "The Coordinator connection's profile is not the identity's Casework grant profile.",
-            "Set the connection's profile to the producer's Casework profile.",
-        ));
-    }
-    let Some(recipient) = connection["completion"]["recipientBinding"].as_str() else {
-        return Err(refuse(
-            format!("{BINDING}/connection"),
-            "The Coordinator connection has no completion, so Casework could not wake the waiting run.",
-            "Add completion with the recipientBinding casework.yaml names; the run supplies its key.",
-        ));
-    };
-    let document = checked_casework_run_issuer(plan, casework)?;
-    let completion = &document["trustedProducers"][&binding.producer]["completion"];
-    if completion["destinationId"].as_str() != Some(binding.completion_destination.as_str()) {
-        return Err(refuse(
-            format!("{BINDING}/completionDestination"),
-            "The producer's completion destination in casework.yaml is not the binding's.",
-            "Set completionDestination to the producer's completion destinationId in casework.yaml.",
-        ));
-    }
-    if completion["recipientBinding"].as_str() != Some(recipient) {
-        if plan.automatic_review {
-            let source = casework.join("casework.yaml");
-            let tree = authored_tree(&source)?;
-            return Err(Report::new(vec![casework_completion_diagnostic(
-                &source,
-                &tree,
-                &binding.producer,
-                "recipientBinding",
-                "The completion recipientBinding must match the bound Coordinator connection.",
-                "Use the same recipientBinding in the producer's completion and the Coordinator connection.",
-            )])
-            .into());
-        }
-        return Err(refuse(
-            format!("{BINDING}/connection"),
-            "The Coordinator connection's completion recipientBinding is not the one casework.yaml names for this producer.",
-            "Use the same recipientBinding in the Coordinator connection and the producer's completion.",
-        ));
-    }
-    Ok(())
-}
-
 fn preview_profile(product: Product, profile: &str) -> Option<&str> {
     matches!(
         product,
         Product::Breg | Product::Casework | Product::Scheduling
     )
     .then_some(profile)
-}
-
-/// Refuses, at the dev.yaml pointer, a Coordinator BReg client binding whose
-/// connection is not a `breg` connection without task authority, using the
-/// identity's BReg grant profile. `check` runs this before any product starts
-/// and `start` again before rendering the Coordinator.
-fn checked_coordinator_breg_client(plan: &Plan, coordinator: &Path) -> Result<()> {
-    if plan.bindings.coordinator_breg_client.is_none() {
-        return Ok(());
-    }
-    let runtime = authored_document(&coordinator.join("runtime.yaml"))?;
-    checked_coordinator_breg_runtime(plan, &runtime)
-}
-
-/// The same check over a Coordinator runtime document already read, so
-/// `start` checks exactly the document it renders.
-fn checked_coordinator_breg_runtime(plan: &Plan, runtime: &Value) -> Result<()> {
-    const CONNECTION: &str = "/bindings/coordinatorBregClient/connection";
-    let Some(binding) = &plan.bindings.coordinator_breg_client else {
-        return Ok(());
-    };
-    let refuse = |message: &str, action: &str| {
-        Err(anyhow::Error::from(plan::SemanticRefusal::new(
-            CONNECTION, message, action,
-        )))
-    };
-    let connection = &runtime["connections"][&binding.connection];
-    if connection["type"] != "breg" {
-        return refuse(
-            "The Coordinator runtime.yaml has no breg connection with this name.",
-            "Set connection to the Coordinator connection that invokes BReg Actions.",
-        );
-    }
-    if !connection["authorization"]["taskAuthority"].is_null() {
-        return refuse(
-            "The connection delegates to task authority, which this binding never supplies.",
-            "Remove taskAuthority from the bound connection.",
-        );
-    }
-    let grant = &plan.people[&binding.identity].grants[&Product::Breg];
-    if connection["profile"].as_str() != Some(grant.profile.as_str()) {
-        return refuse(
-            "The connection's profile is not the identity's BReg grant profile.",
-            "Set the connection's profile to the identity's BReg grant profile.",
-        );
-    }
-    Ok(())
 }
 
 /// Only a reserved loopback run URL is bound, never a remote issuer.
@@ -9690,8 +8666,6 @@ mod tests {
                 action: "review-action".to_owned(),
                 deployment_ref: None,
             }),
-            coordinator_review_producer: None,
-            coordinator_breg_client: None,
             evidence_source: None,
         }
     }
@@ -9857,127 +8831,8 @@ mod tests {
         validate(&plan, &report).unwrap();
     }
 
-    /// A Casework and Coordinator plan whose Coordinator `review` connection is
-    /// bound as the `coordinator` producer, with its casework.yaml and the
-    /// Coordinator runtime.yaml.
-    fn coordinator_producer_fixture() -> (Value, Value, Value) {
-        let plan = json!({
-            "issuer": "http://127.0.0.1:41000/",
-            "products": [
-                {"product": "casework", "project": "casework", "audience": "review"},
-                {"product": "coordinator", "project": "coordinator", "audience": "urn:coordinator"}
-            ],
-            "people": {"coordinator": {
-                "subject": "coordinator-producer", "client": "coordinator-client",
-                "grants": {"casework": {"profile": "coordinator-producer", "scopes": ["review.write"]}}
-            }},
-            "journeyFile": "dev-journeys.yaml",
-            "bindings": {"coordinatorReviewProducer": {
-                "connection": "review", "producer": "coordinator", "identity": "coordinator",
-                "completionDestination": "coordinator-wake",
-                "runIssuerBinding": {"producer": {
-                    "expectedIssuer": PRODUCER_ISSUER,
-                    "expectedProfile": "coordinator-producer",
-                    "expectedSubject": "coordinator-producer"
-                }}
-            }}
-        });
-        let casework = json!({
-            "name": "synthetic-project",
-            "accessProfiles": {"coordinator-producer": {"requiredScopes": ["review.write"]}},
-            "trustedProducers": {
-                "coordinator": {
-                    "issuer": PRODUCER_ISSUER, "profile": "coordinator-producer",
-                    "subject": "coordinator-producer",
-                    "completion": {"destinationId": "coordinator-wake", "recipientBinding": "coordinator-v1"}
-                },
-                "other-producer": {"issuer": "https://other.example.invalid/"}
-            }
-        });
-        let coordinator = json!({"connections": {"review": {
-            "type": "casework-review-producer", "baseUrl": "http://127.0.0.1:1",
-            "profile": "coordinator-producer", "producer": "coordinator",
-            "completion": {"recipientBinding": "coordinator-v1", "hmacSha256KeyRef": "secret:file/authored"}
-        }}});
-        (plan, casework, coordinator)
-    }
-
-    fn coordinator_producer_projects(
-        root: &Path,
-        casework: &Value,
-        coordinator: &Value,
-    ) -> (PathBuf, PathBuf) {
-        let casework = write_casework_project(root, casework);
-        let project = root.join("coordinator");
-        fs::create_dir(&project).unwrap();
-        fs::write(
-            project.join("runtime.yaml"),
-            serde_norway::to_string(coordinator).unwrap(),
-        )
-        .unwrap();
-        (casework, project)
-    }
-
     #[test]
-    fn automatic_review_accepts_the_rendered_coordinator_hook_and_breg_polling() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let (plan, mut policy, mut runtime) = coordinator_producer_fixture();
-        let mut plan: Plan = serde_json::from_value(plan).unwrap();
-        plan.automatic_review = true;
-        plan.products[0].project = PathBuf::from("project");
-        policy["trustedProducers"]["breg-producer"] = json!({});
-        let (casework, coordinator) = coordinator_producer_projects(&root, &policy, &runtime);
-
-        check_automatic_review_completions(&root, &plan).unwrap();
-        checked_coordinator_review_producer(&plan, &casework, &coordinator).unwrap();
-        let mut sender = json!({});
-        super::super::bindings::render_for_check(&plan, Product::Casework, &mut sender);
-        super::super::bindings::render_for_check(&plan, Product::Coordinator, &mut runtime);
-        let completion = &policy["trustedProducers"]["coordinator"]["completion"];
-        let destination = completion["destinationId"].as_str().unwrap();
-        let hook = &sender["destinations"]["hooks"][destination];
-        let receiver = &runtime["connections"]["review"]["completion"];
-        assert_eq!(
-            sender["destinations"]["hooks"].as_object().unwrap().len(),
-            1
-        );
-        assert_eq!(
-            hook["url"],
-            format!(
-                "{}{}",
-                super::super::bindings::CHECK_ORIGIN,
-                super::super::bindings::REVIEW_COMPLETIONS_PATH
-            )
-        );
-        assert!(hook["hmacSha256KeyRef"].is_string());
-        assert_eq!(hook["hmacSha256KeyRef"], receiver["hmacSha256KeyRef"]);
-        assert_eq!(completion["recipientBinding"], receiver["recipientBinding"]);
-
-        // A shared producer ID must not divert BReg's review results to the
-        // Coordinator even if the configured destination and recipient match.
-        let mut breg = product_bindings().breg_review_authority.unwrap();
-        breg.producer = plan
-            .bindings
-            .coordinator_review_producer
-            .as_ref()
-            .unwrap()
-            .producer
-            .clone();
-        plan.bindings.breg_review_authority = Some(breg);
-        let error = check_automatic_review_completions(&root, &plan).unwrap_err();
-        let report = error.downcast_ref::<Report>().unwrap();
-        assert_eq!(
-            report.diagnostics()[0].path,
-            "/trustedProducers/coordinator/completion/destinationId"
-        );
-        assert!(report.diagnostics()[0]
-            .message
-            .contains("BReg review producer uses polling"));
-    }
-
-    #[test]
-    fn automatic_review_without_coordinator_has_no_completion_destination() {
+    fn automatic_review_has_no_completion_destination() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let mut plan = plan::paired_test_plan();
@@ -10009,374 +8864,37 @@ mod tests {
 
     #[test]
     fn automatic_review_refuses_all_unserved_completion_declarations_at_the_policy() {
-        for (producer, destination, recipient, member) in [
-            (
-                "other-producer",
-                "unserved-canary",
-                "coordinator-v1",
-                "destinationId",
-            ),
-            (
-                "breg-producer",
-                "coordinator-wake",
-                "coordinator-v1",
-                "destinationId",
-            ),
-            (
-                "coordinator",
-                "coordinator-wake",
-                "recipient-canary",
-                "recipientBinding",
-            ),
-        ] {
+        for producer in ["other-producer", "breg-producer"] {
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
-            let (plan, mut policy, runtime) = coordinator_producer_fixture();
-            let mut plan: Plan = serde_json::from_value(plan).unwrap();
+            let mut plan = plan::paired_test_plan();
             plan.automatic_review = true;
-            plan.products[0].project = PathBuf::from("project");
+            plan.products[1].project = PathBuf::from("project");
+            plan.bindings
+                .breg_review_authority
+                .as_mut()
+                .unwrap()
+                .producer = "breg-producer".into();
+            let mut policy = json!({"trustedProducers": {} });
             policy["trustedProducers"][producer]["completion"] = json!({
-                "destinationId": destination, "recipientBinding": recipient
+                "destinationId": "unserved-canary", "recipientBinding": "recipient-canary"
             });
-            let (casework, coordinator) = coordinator_producer_projects(&root, &policy, &runtime);
+            write_casework_project(&root, &policy);
 
-            let error = check_automatic_review_completions(&root, &plan)
-                .and_then(|()| checked_coordinator_review_producer(&plan, &casework, &coordinator))
-                .unwrap_err();
+            let error = check_automatic_review_completions(&root, &plan).unwrap_err();
             let report = error
                 .downcast_ref::<registry_platform_yaml::Report>()
                 .unwrap();
             let finding = &report.diagnostics()[0];
             assert_eq!(
                 finding.path,
-                format!("/trustedProducers/{producer}/completion/{member}")
+                format!("/trustedProducers/{producer}/completion/destinationId")
             );
             let source = finding.source.as_ref().unwrap();
             assert!(source.file.ends_with("casework.yaml"));
             assert!(source.line.is_some() && source.column.is_some());
             assert!(!error.to_string().contains("-canary"));
         }
-    }
-
-    #[test]
-    fn a_coordinator_review_producer_refuses_each_mismatch_at_its_pointer() {
-        type Break = fn(&mut Value, &mut Value, &mut Value);
-        // Each case names its pointer and a fragment of its own refusal, so
-        // two refusals at one pointer cannot stand in for each other.
-        const BINDING: &str = "/bindings/coordinatorReviewProducer";
-        let cases: [(&str, String, &str, Break); 13] = [
-            (
-                "the producer issuer differs from the binding",
-                format!("{BINDING}/runIssuerBinding/producer/expectedIssuer"),
-                "issuer in casework.yaml",
-                |_, casework, _| {
-                    casework["trustedProducers"]["coordinator"]["issuer"] =
-                        json!("https://elsewhere.example.invalid/")
-                },
-            ),
-            (
-                "casework.yaml profile differs from the binding",
-                format!("{BINDING}/runIssuerBinding/producer/expectedProfile"),
-                "profile in casework.yaml",
-                |_, casework, _| {
-                    casework["trustedProducers"]["coordinator"]["profile"] = json!("other-profile")
-                },
-            ),
-            (
-                "the identity subject differs from the binding",
-                format!("{BINDING}/runIssuerBinding/producer/expectedSubject"),
-                "subject in casework.yaml",
-                |plan, _, _| plan["people"]["coordinator"]["subject"] = json!("someone-else"),
-            ),
-            (
-                "the producer is not in casework.yaml",
-                format!("{BINDING}/producer"),
-                "no trusted producer",
-                |_, casework, _| {
-                    casework["trustedProducers"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("coordinator");
-                },
-            ),
-            (
-                "the connection is missing",
-                format!("{BINDING}/connection"),
-                "no casework-review-producer connection",
-                |_, _, coordinator| {
-                    coordinator["connections"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("review");
-                },
-            ),
-            (
-                "the connection is of another type",
-                format!("{BINDING}/connection"),
-                "no casework-review-producer connection",
-                |_, _, coordinator| coordinator["connections"]["review"]["type"] = json!("breg"),
-            ),
-            (
-                "the connection names another producer",
-                format!("{BINDING}/producer"),
-                "names another Casework producer",
-                |_, _, coordinator| {
-                    coordinator["connections"]["review"]["producer"] = json!("other-producer")
-                },
-            ),
-            (
-                "the connection profile differs from the grant",
-                format!("{BINDING}/connection"),
-                "profile is not the identity",
-                |_, _, coordinator| {
-                    coordinator["connections"]["review"]["profile"] = json!("other-profile")
-                },
-            ),
-            (
-                "the producer has no completion destination",
-                format!("{BINDING}/completionDestination"),
-                "completion destination in casework.yaml",
-                |_, casework, _| {
-                    casework["trustedProducers"]["coordinator"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("completion");
-                },
-            ),
-            (
-                "the completion destination differs",
-                format!("{BINDING}/completionDestination"),
-                "completion destination in casework.yaml",
-                |_, casework, _| {
-                    casework["trustedProducers"]["coordinator"]["completion"]["destinationId"] =
-                        json!("elsewhere")
-                },
-            ),
-            (
-                "the recipient binding differs",
-                format!("{BINDING}/connection"),
-                "recipientBinding is not",
-                |_, _, coordinator| {
-                    coordinator["connections"]["review"]["completion"]["recipientBinding"] =
-                        json!("other-v1")
-                },
-            ),
-            (
-                "the connection has no completion key",
-                format!("{BINDING}/connection"),
-                "has no completion",
-                |_, _, coordinator| {
-                    coordinator["connections"]["review"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("completion");
-                },
-            ),
-            (
-                "a second casework-review-producer connection is unbound",
-                format!("{BINDING}/connection"),
-                "Another Coordinator",
-                |_, _, coordinator| {
-                    let second = coordinator["connections"]["review"].clone();
-                    coordinator["connections"]["second-review"] = second;
-                },
-            ),
-        ];
-        let root = tempfile::tempdir().unwrap();
-        for (index, (name, pointer, fragment, break_it)) in cases.into_iter().enumerate() {
-            let (mut plan, mut casework, mut coordinator) = coordinator_producer_fixture();
-            break_it(&mut plan, &mut casework, &mut coordinator);
-            let case_root = root.path().join(index.to_string());
-            fs::create_dir(&case_root).unwrap();
-            let (casework, coordinator) =
-                coordinator_producer_projects(&case_root, &casework, &coordinator);
-            let plan: Plan = serde_json::from_value(plan).unwrap();
-            let error =
-                checked_coordinator_review_producer(&plan, &casework, &coordinator).unwrap_err();
-            let refusal = error
-                .downcast_ref::<plan::SemanticRefusal>()
-                .unwrap_or_else(|| panic!("{name}: not a semantic refusal: {error}"));
-            assert!(
-                refusal
-                    .to_string()
-                    .starts_with(&format!("dev.yaml {pointer}: "))
-                    && refusal.to_string().contains(fragment),
-                "{name}: {refusal}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_coordinator_casework_producer_without_its_binding_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let (mut plan, casework, coordinator) = coordinator_producer_fixture();
-        plan.as_object_mut().unwrap().remove("bindings");
-        let (casework, coordinator) =
-            coordinator_producer_projects(root.path(), &casework, &coordinator);
-        let plan: Plan = serde_json::from_value(plan).unwrap();
-        let error =
-            checked_coordinator_review_producer(&plan, &casework, &coordinator).unwrap_err();
-        let refusal = error.downcast_ref::<plan::SemanticRefusal>().unwrap();
-        assert!(
-            refusal.to_string().starts_with("dev.yaml /bindings: "),
-            "{refusal}"
-        );
-        assert!(
-            refusal.to_string().contains("coordinatorReviewProducer"),
-            "{refusal}"
-        );
-    }
-
-    #[test]
-    fn a_bound_coordinator_producer_trusts_only_the_run_issuer_for_that_producer() {
-        let root = tempfile::tempdir().unwrap();
-        let (plan, casework, coordinator) = coordinator_producer_fixture();
-        let (project, coordinator_project) =
-            coordinator_producer_projects(root.path(), &casework, &coordinator);
-        let plan: Plan = serde_json::from_value(plan).unwrap();
-        checked_coordinator_review_producer(&plan, &project, &coordinator_project).unwrap();
-        assert!(has_run_source(&plan));
-        let bound = root.path().join("bound");
-        bind_casework_run_issuer(&plan, &project, &bound).unwrap();
-        // Only the bound producer's issuer changes; every other member of the
-        // document stays exactly as written.
-        let mut expected = casework.clone();
-        expected["trustedProducers"]["coordinator"]["issuer"] = json!(plan.issuer);
-        let document = authored_document(&bound.join("casework.yaml")).unwrap();
-        assert_eq!(document, expected);
-    }
-
-    #[test]
-    fn both_bound_producers_are_checked_and_rebound() {
-        let (breg_plan, breg_casework) = run_issuer_fixture(false);
-        let (mut plan, mut casework, _) = coordinator_producer_fixture();
-        plan["products"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"product": "breg", "project": "breg", "audience": "registry"}));
-        plan["people"]["authority"] = breg_plan["people"]["authority"].clone();
-        plan["bindings"]["bregReviewAuthority"] =
-            breg_plan["bindings"]["bregReviewAuthority"].clone();
-        casework["accessProfiles"]["review-producer"] =
-            breg_casework["accessProfiles"]["review-producer"].clone();
-        casework["trustedProducers"]["producer"] =
-            breg_casework["trustedProducers"]["producer"].clone();
-        let root = tempfile::tempdir().unwrap();
-        let project = write_casework_project(root.path(), &casework);
-        let checked: Plan = serde_json::from_value(plan.clone()).unwrap();
-        let bound = root.path().join("bound");
-        bind_casework_run_issuer(&checked, &project, &bound).unwrap();
-        let mut expected = casework.clone();
-        expected["trustedProducers"]["producer"]["issuer"] = json!(checked.issuer);
-        expected["trustedProducers"]["coordinator"]["issuer"] = json!(checked.issuer);
-        assert_eq!(
-            authored_document(&bound.join("casework.yaml")).unwrap(),
-            expected
-        );
-
-        // The second producer's guards are checked as well as the first's.
-        let mut broken = casework.clone();
-        broken["trustedProducers"]["coordinator"]["issuer"] =
-            json!("https://elsewhere.example.invalid/");
-        let other = root.path().join("broken");
-        fs::create_dir(&other).unwrap();
-        let project = write_casework_project(&other, &broken);
-        let error = checked_casework_run_issuer(&checked, &project).unwrap_err();
-        assert!(
-            error.to_string().contains(
-                "/bindings/coordinatorReviewProducer/runIssuerBinding/producer/expectedIssuer"
-            ),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn a_coordinator_breg_client_refuses_each_mismatch_at_its_connection() {
-        const CONNECTION: &str = "/bindings/coordinatorBregClient/connection";
-        let plan: Plan = serde_json::from_value(json!({
-            "issuer": "http://127.0.0.1:41000/",
-            "products": [
-                {"product": "breg", "project": "breg", "audience": "registry"},
-                {"product": "coordinator", "project": "coordinator", "audience": "urn:coordinator"}
-            ],
-            "people": {"coordinator": {
-                "subject": "coordinator-service", "client": "coordinator-client",
-                "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
-            }},
-            "journeyFile": "dev-journeys.yaml",
-            "bindings": {"coordinatorBregClient": {"connection": "registry", "identity": "coordinator"}}
-        }))
-        .unwrap();
-        let connection = json!({
-            "type": "breg", "baseUrl": "http://127.0.0.1:1", "profile": "permit-coordinator"
-        });
-        type Break = fn(&mut Value);
-        // Each case names a fragment of its own refusal.
-        let cases: [(&str, &str, Break); 4] = [
-            (
-                "the connection is missing",
-                "no breg connection",
-                |runtime| {
-                    runtime["connections"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("registry");
-                },
-            ),
-            (
-                "the connection is of another type",
-                "no breg connection",
-                |runtime| {
-                    runtime["connections"]["registry"]["type"] = json!("messaging");
-                },
-            ),
-            (
-                "the connection names another profile",
-                "grant profile",
-                |runtime| {
-                    runtime["connections"]["registry"]["profile"] = json!("permit-reader");
-                },
-            ),
-            (
-                "the connection delegates to task authority",
-                "task authority",
-                |runtime| {
-                    runtime["connections"]["registry"]["authorization"] =
-                        json!({"taskAuthority": {"issuer": "https://casework.example"}});
-                },
-            ),
-        ];
-        let root = tempfile::tempdir().unwrap();
-        for (index, (name, fragment, break_it)) in cases.into_iter().enumerate() {
-            let mut runtime = json!({"connections": {"registry": connection.clone()}});
-            break_it(&mut runtime);
-            let project = root.path().join(index.to_string());
-            fs::create_dir(&project).unwrap();
-            fs::write(
-                project.join("runtime.yaml"),
-                serde_norway::to_string(&runtime).unwrap(),
-            )
-            .unwrap();
-            let error = checked_coordinator_breg_client(&plan, &project).unwrap_err();
-            let refusal = error
-                .downcast_ref::<plan::SemanticRefusal>()
-                .unwrap_or_else(|| panic!("{name}: not a semantic refusal: {error}"));
-            assert!(
-                refusal
-                    .to_string()
-                    .starts_with(&format!("dev.yaml {CONNECTION}: "))
-                    && refusal.to_string().contains(fragment),
-                "{name}: {refusal}"
-            );
-        }
-        let project = root.path().join("accepted");
-        fs::create_dir(&project).unwrap();
-        fs::write(
-            project.join("runtime.yaml"),
-            serde_norway::to_string(&json!({"connections": {"registry": connection}})).unwrap(),
-        )
-        .unwrap();
-        checked_coordinator_breg_client(&plan, &project).unwrap();
     }
 
     #[test]
@@ -10799,60 +9317,6 @@ mod tests {
             .windows(2)
             .any(|pair| pair[0] == "--posture" && pair[1] == "development"));
         assert!(!args.contains(&std::ffi::OsStr::new("--local")));
-    }
-
-    #[test]
-    fn coordinator_check_and_package_arguments_are_positional() {
-        use std::ffi::OsStr;
-
-        let project = Path::new("coordinator-project");
-        let package = Path::new("coordinator-package");
-        assert_eq!(
-            product_check_arguments(Product::Coordinator, project),
-            vec![OsStr::new("coordinator-project")]
-        );
-        assert_eq!(
-            additional_package_arguments(Product::Coordinator, project, package),
-            vec![
-                OsStr::new("coordinator-project"),
-                OsStr::new("--output"),
-                OsStr::new("coordinator-package"),
-            ]
-        );
-        // Preserve other products' current check and package flags.
-        assert_eq!(
-            product_check_arguments(Product::Discovery, project),
-            vec![OsStr::new("coordinator-project")]
-        );
-        assert_eq!(
-            product_check_arguments(Product::Messaging, project),
-            vec![OsStr::new("coordinator-project")]
-        );
-        assert_eq!(
-            product_check_arguments(Product::Documents, project),
-            vec![OsStr::new("coordinator-project")]
-        );
-        assert_eq!(
-            product_check_arguments(Product::Render, project),
-            vec![OsStr::new("--bundle"), OsStr::new("coordinator-project")]
-        );
-        assert_eq!(
-            additional_package_arguments(Product::Discovery, project, package),
-            vec![
-                OsStr::new("coordinator-project"),
-                OsStr::new("--output"),
-                OsStr::new("coordinator-package"),
-            ]
-        );
-        assert_eq!(
-            additional_package_arguments(Product::Render, project, package),
-            vec![
-                OsStr::new("--bundle"),
-                OsStr::new("coordinator-project"),
-                OsStr::new("--output"),
-                OsStr::new("coordinator-package"),
-            ]
-        );
     }
 
     #[test]
@@ -12027,106 +10491,6 @@ exit 1
     }
 
     #[test]
-    fn coordinator_retains_an_issuer_port_only_for_local_authenticated_connections() {
-        let unauthenticated = json!({"connections": {"target": {}}});
-        assert!(!needs_stable_issuer(&unauthenticated, None));
-        for field in ["authorization", "observationAuthorization"] {
-            let authenticated = json!({"connections": {"target": {(field): {}}}});
-            assert!(needs_stable_issuer(&authenticated, None));
-            assert!(!needs_stable_issuer(
-                &authenticated,
-                Some("http://127.0.0.1:41000/keys")
-            ));
-        }
-    }
-
-    #[test]
-    fn coordinator_names_the_occupied_issuer_port_and_the_fix() {
-        let state = tempfile::tempdir().unwrap();
-        let retained = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
-        let port = retained.local_addr().unwrap().port();
-        let error = coordinator_issuer_listener(Some(state.path()), "coordinator")
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(&port.to_string()));
-        assert!(error.contains("resumable workflow connections") && error.contains("--clean"));
-        let ephemeral = coordinator_issuer_listener(None, "coordinator").unwrap();
-        assert_ne!(ephemeral.local_addr().unwrap().port(), port);
-    }
-
-    #[test]
-    fn coordinator_reopens_the_same_managed_development_issuer() {
-        let state = tempfile::tempdir().unwrap();
-        let listener = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let restarted = rebind(|| coordinator_issuer_listener(Some(state.path()), "coordinator"));
-        assert_eq!(restarted.local_addr().unwrap(), address);
-    }
-
-    /// A live run is bound to the product addresses, so a project with a
-    /// Coordinator keeps them for as long as it keeps its data.
-    #[test]
-    fn a_project_with_a_coordinator_keeps_its_product_addresses() {
-        let scratch = tempfile::tempdir().unwrap();
-        let terminate = AtomicBool::new(false);
-        let project = |key: &str, mut input: RunInput| {
-            input.project_key = Some(key.to_owned());
-            let state = scratch.path().join(format!("development-project-{key}"));
-            if !state.exists() {
-                super::super::private_directory(&state).unwrap();
-            }
-            (Arc::new(input), state)
-        };
-        let reserve = |input: &Arc<RunInput>| {
-            let root = scratch.path().join(&input.run_id);
-            let runner = ProductRunner::new(input.clone(), &root, &terminate).unwrap();
-            runner.reserve_product_listeners()
-        };
-        let addresses = |listeners: &[ReservedListener]| {
-            listeners
-                .iter()
-                .map(|listener| listener.local_addr().unwrap())
-                .collect::<Vec<_>>()
-        };
-
-        let (input, _) = project("a", function_runner_input(None));
-        let first = reserve(&input).unwrap();
-        let kept = addresses(&first);
-        assert!(kept.iter().all(|address| address.ip().is_loopback()));
-
-        // The port is in use: the start refuses at once and says what to do.
-        let refused = reserve(&input).unwrap_err();
-        assert!(crate::is_operational(&refused));
-        let text = format!("{refused:#}");
-        for part in [
-            "breg",
-            &kept[0].port().to_string(),
-            "Free the port",
-            CLEAN_START_HINT,
-        ] {
-            assert!(text.contains(part), "{text}");
-        }
-
-        // A copy of the project has its own state and runs beside it.
-        let (copy, copy_state) = project("b", function_runner_input(None));
-        let beside = reserve(&copy).unwrap();
-        assert!(addresses(&beside)
-            .iter()
-            .all(|address| !kept.contains(address)));
-        assert!(copy_state.join("coordinator-listener-port").exists());
-
-        drop(first);
-        let resumed = rebind(|| reserve(&input));
-        assert_eq!(addresses(&resumed), kept);
-
-        // Nothing resumes without a Coordinator, so no port is kept.
-        let (alone, alone_state) = project("c", breg_input(false));
-        reserve(&alone).unwrap();
-        assert_eq!(fs::read_dir(alone_state).unwrap().count(), 0);
-    }
-
-    #[test]
     fn a_port_chosen_for_the_first_time_is_none_that_the_project_keeps() {
         let state = tempfile::tempdir().unwrap();
         let free = || ReservedListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -12147,300 +10511,17 @@ exit 1
         assert_eq!(port(&chosen), expected);
     }
 
-    /// A project whose Coordinator runtime declares two functions of the
-    /// preview and connections to other products. Answers its workflow package.
-    fn connected_project(project: &Path) -> PathBuf {
-        fs::create_dir(project).unwrap();
-        let package = function_project(project);
-        let authorization = json!({
-            "tokenEndpoint": "http://127.0.0.1:1/token",
-            "clientAssertionAudience": "http://127.0.0.1:1", "clientId": "authored",
-            "signingKeyRef": "secret:file/authored-key",
-            "resource": "urn:example:authored", "scopes": ["x"],
-        });
-        let function = |name: &str| {
-            json!({
-                "type": "service-function", "baseUrl": "http://127.0.0.1:1/", "function": name,
-                "authorization": authorization, "responseSchema": {"type": "object"},
-            })
-        };
-        let product = |kind: &str, profile: &str| {
-            json!({
-                "type": kind, "baseUrl": "http://127.0.0.1:1", "profile": profile,
-                "authorization": authorization,
-            })
-        };
-        let mut payments = product("payments", "payment-requester");
-        payments["paymentConnection"] = json!("synthetic");
-        let (_, casework, coordinator) = coordinator_producer_fixture();
-        fs::create_dir(project.join("casework")).unwrap();
-        fs::write(
-            project.join("casework/casework.yaml"),
-            super::super::generated_yaml(&casework).unwrap(),
-        )
-        .unwrap();
-        let runtime = json!({"connections": {
-            "drafts": function("draft-notice"),
-            "publication": function("publish-notice"),
-            "registry": product("breg", "permit-coordinator"),
-            "messages": product("messaging", "notice-sender"),
-            "payments": payments,
-            "review": coordinator["connections"]["review"],
-            "findings": {
-                "type": "evidence", "baseUrl": "http://127.0.0.1:1",
-                "issuedBy": "urn:example:issuer", "providedBy": "urn:example:provider",
-                "audience": "urn:example:findings", "trustedKeyId": "synthetic-key",
-                "trustedJwksRef": "secret:file/findings-jwks",
-                "tokenRef": "secret:file/findings-token",
-                "enrollmentsRef": "secret:file/findings-enrollments",
-            },
-        }});
-        fs::write(
-            project.join("runtime.yaml"),
-            super::super::generated_yaml(&runtime).unwrap(),
-        )
-        .unwrap();
-        package
-    }
-
-    /// One start and its stop, of the kept project `a` in `scratch`: every
-    /// address is free again on return. Answers the runtime file of each
-    /// Coordinator project, where only the run directory is replaced.
-    fn start_kept(
-        scratch: &Path,
-        mut input: RunInput,
-        package: &Path,
-    ) -> Result<BTreeMap<String, Value>> {
-        // Every start is a run with its own directory.
-        let run = tempfile::Builder::new()
-            .prefix("run-")
-            .tempdir_in(scratch)?;
-        let root = run.path();
-        let project = scratch.join("project");
-        input.project = project.clone();
-        input.project_key = Some("a".to_owned());
-        let terminate = AtomicBool::new(false);
-        let mut runner = ProductRunner::new(Arc::new(input), root, &terminate)?;
-        let issuer = Arc::new(Issuer::create(root)?);
-        runner.issuer = Some(issuer.clone());
-        runner.prepare_preview_gateway()?;
-        let (_ports, urls) = runner.reserve_addresses(&issuer)?;
-        let database = DatabaseUrls {
-            runtime: "postgresql://runtime@localhost/database".to_owned(),
-            migration: "postgresql://migration@localhost/database".to_owned(),
-            transport: DatabaseTransport::VerifiedTls,
-        };
-        let configs = runner
-            .input
-            .plan
-            .products
-            .iter()
-            .filter(|entry| entry.product == Product::Coordinator)
-            .map(|entry| {
-                let bind = urls[entry.key()].strip_prefix("http://").unwrap();
-                let config = runner
-                    .additional_project_config(entry, &project, bind, package, Some(&database))?
-                    .to_string()
-                    .replace(root.to_str().unwrap(), "RUN");
-                Ok((entry.key().to_owned(), serde_json::from_str(&config)?))
-            })
-            .collect::<Result<_>>()?;
-        Ok(configs)
-    }
-
-    /// The ports that a project state keeps, by file name.
-    fn kept_ports(state: &Path) -> BTreeMap<String, u16> {
-        fs::read_dir(state)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().unwrap();
-                name.ends_with("-port").then(|| {
-                    let port = fs::read_to_string(entry.path()).unwrap();
-                    (name, port.parse().unwrap())
-                })
-            })
-            .collect()
-    }
-
-    /// A live run is bound to the addresses of its connections. The whole
-    /// runtime file is compared, so any address in it that changes fails, for
-    /// each kind of connection in `connected_project`. The run issuer is
-    /// reserved before this and has its own test.
-    #[test]
-    fn a_kept_project_gives_its_coordinator_the_same_runtime_file_at_every_start() {
-        const TOKEN_PORT: &str = "preview-function-token-port";
-        let scratch = tempfile::tempdir().unwrap();
-        let package = connected_project(&scratch.path().join("project"));
-        let state = scratch.path().join("development-project-a");
-        super::super::private_directory(&state).unwrap();
-        let start = || {
-            let mut input = function_preview_input(Some(
-                crate::preview::BuildPlan::serving(&[], &["draft-notice", "publish-notice"])
-                    .called_by_coordinator("permits"),
-            ));
-            input.plan.people.insert(
-                "coordinator".to_owned(),
-                serde_json::from_value(json!({
-                    "subject": "coordinator-service", "client": "coordinator-breg-client",
-                    "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
-                }))
-                .unwrap(),
-            );
-            let (review, _, _) = coordinator_producer_fixture();
-            input.plan.products.insert(
-                0,
-                serde_json::from_value(review["products"][0].clone()).unwrap(),
-            );
-            input.plan.people.insert(
-                "producer".to_owned(),
-                serde_json::from_value(review["people"]["coordinator"].clone()).unwrap(),
-            );
-            let mut producer = review["bindings"]["coordinatorReviewProducer"].clone();
-            producer["identity"] = json!("producer");
-            input.plan.bindings = serde_json::from_value(json!({
-                "coordinatorBregClient": {"connection": "registry", "identity": "coordinator"},
-                "coordinatorReviewProducer": producer,
-            }))
-            .unwrap();
-            start_kept(scratch.path(), input, &package)
-        };
-
-        let first = start().unwrap();
-        assert_eq!(rebind(start), first);
-        let ports = kept_ports(&state);
-        for connection in ["drafts", "publication"] {
-            assert_eq!(
-                first["coordinator"]["connections"][connection]["authorization"]["tokenEndpoint"],
-                format!("http://127.0.0.1:{}/oauth2/token", ports[TOKEN_PORT])
-            );
-        }
-        assert_eq!(
-            first["coordinator"]["connections"]["review"]["baseUrl"],
-            format!("http://127.0.0.1:{}", ports["casework-listener-port"])
-        );
-
-        // Any kept port in use: the start refuses at once and says what to do.
-        assert_eq!(
-            ports.keys().map(String::as_str).collect::<Vec<_>>(),
-            [
-                "breg-listener-port",
-                "casework-listener-port",
-                "client-credentials-port",
-                "coordinator-issuer-port",
-                "coordinator-listener-port",
-                "preview-function-gateway-port",
-                "preview-function-host-port",
-                TOKEN_PORT,
-            ]
-        );
-        let hold = |port: u16| rebind(|| Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?));
-        for (name, port) in &ports {
-            let _held = hold(*port);
-            let names = |text: &str, port: &u16| text.contains(&format!("port {port},"));
-            // Another kept port can still be busy for a moment after the start
-            // before, see `rebind`. Only that refusal is tried again.
-            let deadline = Instant::now() + REBIND_WAIT;
-            let refused = loop {
-                let refused = start().unwrap_err();
-                let text = refused.to_string();
-                if names(&text, port) {
-                    break refused;
-                }
-                assert!(
-                    Instant::now() < deadline && ports.values().any(|other| names(&text, other)),
-                    "{name}: {refused:#}"
-                );
-                thread::sleep(Duration::from_millis(20));
-            };
-            assert!(crate::is_operational(&refused), "{name}: {refused:#}");
-            let text = refused.to_string();
-            for part in ["Free the port", CLEAN_START_HINT] {
-                assert!(text.contains(part), "{name}: {text}");
-            }
-        }
-
-        // A clean start removes the project state, and so chooses a new port.
-        let _held = hold(ports[TOKEN_PORT]);
-        fs::remove_dir_all(&state).unwrap();
-        super::super::private_directory(&state).unwrap();
-        start().unwrap();
-        assert_ne!(kept_ports(&state)[TOKEN_PORT], ports[TOKEN_PORT]);
-    }
-
-    /// Each Coordinator project has a listener and an issuer of its own. The
-    /// preview has one gateway and one token endpoint for all of them.
-    #[test]
-    fn a_kept_project_with_two_coordinators_keeps_the_addresses_of_each() {
-        let scratch = tempfile::tempdir().unwrap();
-        let package = connected_project(&scratch.path().join("project"));
-        let state = scratch.path().join("development-project-a");
-        super::super::private_directory(&state).unwrap();
-        let start = || {
-            let mut input = function_preview_input(Some(
-                crate::preview::BuildPlan::serving(&[], &["draft-notice", "publish-notice"])
-                    .called_by_coordinator("permits")
-                    .called_by_coordinator("renewals"),
-            ));
-            input.plan.products = serde_json::from_value(json!([
-                {"product": "breg", "project": ".", "audience": "registry"},
-                {"id": "permits", "product": "coordinator", "project": ".", "audience": "urn:example:permits"},
-                {"id": "renewals", "product": "coordinator", "project": ".", "audience": "urn:example:renewals"}
-            ]))
-            .unwrap();
-            start_kept(scratch.path(), input, &package)
-        };
-
-        let first = start().unwrap();
-        assert_eq!(rebind(start), first);
-        let ports = kept_ports(&state);
-        assert_eq!(
-            ports.values().collect::<BTreeSet<_>>().len(),
-            ports.len(),
-            "{ports:?}"
-        );
-        for id in ["permits", "renewals"] {
-            let config = &first[id];
-            assert_eq!(
-                config["connections"]["messages"]["authorization"]["tokenEndpoint"],
-                format!(
-                    "http://127.0.0.1:{}/token",
-                    ports[&format!("project-{id}-issuer-port")]
-                )
-            );
-            assert_eq!(
-                config["deployment"]["listener"]["bind"],
-                format!(
-                    "127.0.0.1:{}",
-                    ports[&format!("project-{id}-listener-port")]
-                )
-            );
-            let function = &config["connections"]["drafts"]["authorization"];
-            assert_eq!(function["clientId"], format!("coordinator-{id}"));
-            assert_eq!(
-                function["tokenEndpoint"],
-                format!(
-                    "http://127.0.0.1:{}/oauth2/token",
-                    ports["preview-function-token-port"]
-                )
-            );
-        }
-    }
-
-    /// A Coordinator project whose runtime declares one service function
-    /// connection, run with a preview serving `served` to Coordinator.
     fn function_runner_input(served: Option<&[&str]>) -> RunInput {
         function_preview_input(
             served.map(|machine| crate::preview::BuildPlan::serving(&[], machine)),
         )
     }
 
-    /// The same project, run with a preview that serves as `build` does.
+    /// A BReg project with the selected preview.
     fn function_preview_input(build: Option<crate::preview::BuildPlan>) -> RunInput {
         let mut input = breg_input(false);
         input.plan.products = serde_json::from_value(json!([
             {"product": "breg", "project": ".", "audience": "registry"},
-            {"product": "coordinator", "project": ".", "audience": "urn:example:local"}
         ]))
         .unwrap();
         input.plan.people.clear();
@@ -12448,7 +10529,7 @@ exit 1
             "tester".to_owned(),
             serde_json::from_value(json!({
                 "subject": "tester", "client": "console",
-                "grants": {"coordinator": {"profile": "local-console", "scopes": ["read"]}}
+            "grants": {"breg": {"profile": "local-console", "scopes": ["read"]}}
             }))
             .unwrap(),
         );
@@ -12460,255 +10541,6 @@ exit 1
             plan,
         });
         input
-    }
-
-    fn function_project(root: &Path) -> PathBuf {
-        let package = root.join("package");
-        fs::create_dir(&package).unwrap();
-        fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
-        fs::write(root.join("workflow.yaml"), "project: {id: notices}").unwrap();
-        fs::write(
-            root.join("runtime.yaml"),
-            "connections:\n  drafts:\n    type: service-function\n    baseUrl: http://127.0.0.1:1/\n    function: draft-notice\n    authorization: {tokenEndpoint: 'http://127.0.0.1:1/token', clientAssertionAudience: 'http://127.0.0.1:1', clientId: authored, signingKeyRef: 'secret:file/authored-key', resource: 'urn:example:authored', scopes: [x]}\n    responseSchema: {type: object}\n",
-        )
-        .unwrap();
-        package
-    }
-
-    fn coordinator_config(runner: &ProductRunner, root: &Path, package: &Path) -> Result<Value> {
-        let database = DatabaseUrls {
-            runtime: "postgresql://runtime@localhost/database".to_owned(),
-            migration: "postgresql://migration@localhost/database".to_owned(),
-            transport: DatabaseTransport::VerifiedTls,
-        };
-        runner.additional_config(
-            Product::Coordinator,
-            root,
-            "127.0.0.1:34567",
-            package,
-            Some(&database),
-        )
-    }
-
-    #[test]
-    fn start_rechecks_the_bound_breg_connection_it_renders() {
-        // check passed earlier; the runtime.yaml start renders has since
-        // changed the bound connection's profile.
-        let root = tempfile::tempdir().unwrap();
-        let package = root.path().join("package");
-        fs::create_dir(&package).unwrap();
-        fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
-        fs::write(root.path().join("workflow.yaml"), "project: {id: permits}").unwrap();
-        fs::write(
-            root.path().join("runtime.yaml"),
-            "connections:\n  registry:\n    type: breg\n    baseUrl: http://127.0.0.1:1\n    profile: changed-profile\n",
-        )
-        .unwrap();
-        let mut input = breg_input(false);
-        input.plan.products = serde_json::from_value(json!([
-            {"product": "breg", "project": ".", "audience": "registry"},
-            {"product": "coordinator", "project": ".", "audience": "urn:example:local"}
-        ]))
-        .unwrap();
-        input.plan.people.clear();
-        input.plan.people.insert(
-            "coordinator".to_owned(),
-            serde_json::from_value(json!({
-                "subject": "coordinator-service", "client": "coordinator-client",
-                "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
-            }))
-            .unwrap(),
-        );
-        input.plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
-            "connection": "registry", "identity": "coordinator"
-        }}))
-        .unwrap();
-        let terminate = AtomicBool::new(false);
-        let runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
-        let database = DatabaseUrls {
-            runtime: "postgresql://runtime@localhost/database".to_owned(),
-            migration: "postgresql://migration@localhost/database".to_owned(),
-            transport: DatabaseTransport::VerifiedTls,
-        };
-        let error = runner
-            .additional_config(
-                Product::Coordinator,
-                root.path(),
-                "127.0.0.1:34567",
-                &package,
-                Some(&database),
-            )
-            .unwrap_err();
-        let refusal = error
-            .downcast_ref::<plan::SemanticRefusal>()
-            .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"));
-        assert!(
-            refusal
-                .to_string()
-                .starts_with("dev.yaml /bindings/coordinatorBregClient/connection: ")
-                && refusal.to_string().contains("grant profile"),
-            "{refusal}"
-        );
-    }
-
-    #[test]
-    fn a_service_function_connection_names_the_preview_host_and_its_run_key() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let package = function_project(root.path());
-        let terminate = AtomicBool::new(false);
-        let mut runner = runner_with_context(
-            Arc::new(function_runner_input(Some(&[
-                "draft-notice",
-                "publish-notice",
-            ]))),
-            root.path(),
-            &terminate,
-        );
-        runner.reserve_function_host().unwrap();
-        let host = runner.function_host.as_ref().unwrap();
-        let port = host.port;
-        let config = coordinator_config(&runner, root.path(), &package).unwrap();
-        let drafts = &config["connections"]["drafts"];
-        assert_eq!(drafts["baseUrl"], format!("http://127.0.0.1:{port}/"));
-        assert_eq!(drafts["hostKeyRef"], secret_ref(FUNCTION_HOST_KEY));
-        assert!(drafts.get("authorization").is_none(), "{drafts}");
-
-        // The key is an owner-only bearer-safe secret in the run directory,
-        // the same file the preview host reads.
-        let key_file = root.path().join(FUNCTION_HOST_KEY);
-        let key = fs::read_to_string(&key_file).unwrap();
-        assert!(
-            key.len() >= 32
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        );
-        assert_eq!(
-            fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            runner.function_host_input().unwrap(),
-            json!({"port": port, "keyFile": key_file})
-        );
-        // The port stays reserved until the preview host starts.
-        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
-    }
-
-    #[test]
-    fn a_coordinator_only_preview_reserves_the_host_and_binds_the_connection() {
-        let root = tempfile::tempdir().unwrap();
-        let package = function_project(root.path());
-        let terminate = AtomicBool::new(false);
-        let input = function_runner_input(Some(&["draft-notice"]));
-        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
-        runner.reserve_function_host().unwrap();
-        let host = runner.function_host.as_ref().unwrap();
-        let mut run_preview = json!({});
-        runner
-            .add_preview_function_host(
-                &mut run_preview,
-                &runner.input.preview.as_ref().unwrap().plan,
-            )
-            .unwrap();
-        assert_eq!(
-            run_preview["functionHost"],
-            json!({"port": host.port, "keyFile": root.path().join(FUNCTION_HOST_KEY)})
-        );
-        let config = coordinator_config(&runner, root.path(), &package).unwrap();
-        let drafts = &config["connections"]["drafts"];
-        assert_eq!(
-            drafts["baseUrl"],
-            format!("http://127.0.0.1:{}/", host.port)
-        );
-        assert_eq!(drafts["hostKeyRef"], secret_ref(FUNCTION_HOST_KEY));
-        assert!(drafts.get("authorization").is_none());
-    }
-
-    #[test]
-    fn a_function_free_preview_skips_host_reservation_and_refuses_a_coordinator_binding() {
-        let root = tempfile::tempdir().unwrap();
-        let package = function_project(root.path());
-        let terminate = AtomicBool::new(false);
-        let mut runner = ProductRunner::new(
-            Arc::new(function_runner_input(Some(&[]))),
-            root.path(),
-            &terminate,
-        )
-        .unwrap();
-        runner.reserve_function_host().unwrap();
-        let mut run_preview = json!({});
-        runner
-            .add_preview_function_host(
-                &mut run_preview,
-                &runner.input.preview.as_ref().unwrap().plan,
-            )
-            .unwrap();
-        assert!(run_preview.get("functionHost").is_none());
-        assert!(runner.function_host.is_none());
-        assert!(!root.path().join(FUNCTION_HOST_KEY).exists());
-        let error = coordinator_config(&runner, root.path(), &package)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("callers.coordinator"), "{error}");
-    }
-
-    #[test]
-    fn a_service_function_the_preview_does_not_serve_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let package = function_project(root.path());
-        let terminate = AtomicBool::new(false);
-        let mut runner = ProductRunner::new(
-            Arc::new(function_runner_input(Some(&["publish-notice"]))),
-            root.path(),
-            &terminate,
-        )
-        .unwrap();
-        runner.reserve_function_host().unwrap();
-        let error = coordinator_config(&runner, root.path(), &package)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("draft-notice") && error.contains("callers.coordinator"),
-            "{error}"
-        );
-
-        // A function only the page may call is not Coordinator's to call.
-        let root = tempfile::tempdir().unwrap();
-        let package = function_project(root.path());
-        let mut runner = ProductRunner::new(
-            Arc::new(function_preview_input(Some(
-                crate::preview::BuildPlan::serving(&["draft-notice"], &[]),
-            ))),
-            root.path(),
-            &terminate,
-        )
-        .unwrap();
-        runner.reserve_function_host().unwrap();
-        assert!(runner.function_host.is_some());
-        let error = coordinator_config(&runner, root.path(), &package)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("draft-notice") && error.contains("callers.coordinator"),
-            "{error}"
-        );
-
-        let root = tempfile::tempdir().unwrap();
-        let package = function_project(root.path());
-        let mut runner = ProductRunner::new(
-            Arc::new(function_runner_input(None)),
-            root.path(),
-            &terminate,
-        )
-        .unwrap();
-        runner.reserve_function_host().unwrap();
-        assert!(runner.function_host.is_none());
-        let error = coordinator_config(&runner, root.path(), &package)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("callers.coordinator"), "{error}");
     }
 
     #[test]
@@ -12967,7 +10799,6 @@ exit 1
         let package = root.join("package");
         fs::create_dir(&package).unwrap();
         fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
-        fs::write(root.join("workflow.yaml"), "project: {id: standalone}").unwrap();
         fs::write(root.join("runtime.yaml"), "connections: {}").unwrap();
         fs::write(
             root.join("runtime.example.yaml"),
@@ -12989,7 +10820,6 @@ exit 1
         for product in [
             Product::Scheduling,
             Product::Documents,
-            Product::Coordinator,
             Product::Adapter,
             Product::Render,
             Product::Discovery,
@@ -13001,11 +10831,7 @@ exit 1
             .unwrap();
             input.plan.people.clear();
             if product.verifies_tokens() {
-                let profile = if product == Product::Coordinator {
-                    "local-console"
-                } else {
-                    "console"
-                };
+                let profile = "console";
                 input.plan.people.insert(
                     "tester".to_owned(),
                     serde_json::from_value(json!({
@@ -13027,7 +10853,7 @@ exit 1
                 )
                 .unwrap();
             let version = match product {
-                Product::Coordinator | Product::Discovery => "v1",
+                Product::Discovery => "v1",
                 _ => "v1alpha1",
             };
             assert_eq!(
@@ -13040,25 +10866,11 @@ exit 1
             // Every product that verifies tokens reads one issuer set: the
             // run issuer is its only entry, and nothing sits at the flat place.
             let (listener, issuer_set) = match product {
-                Product::Coordinator => (
-                    &config["deployment"]["listener"],
-                    &config["deployment"]["authentication"],
-                ),
                 Product::Adapter => (&config["listener"], &config["oidc"]),
                 _ => (&config["listener"], &config["authentication"]["oidc"]),
             };
             let auth = &issuer_set["issuers"]["main"];
-            let clients = match product {
-                Product::Coordinator => {
-                    assert_eq!(auth["allowedClients"], "from-access-profiles");
-                    let profiles = issuer_set["accessProfiles"].as_object().unwrap();
-                    assert_eq!(profiles.len(), 1);
-                    assert_eq!(profiles["local-console"]["subjects"], json!(["tester"]));
-                    assert_eq!(profiles["local-console"]["requiredScopes"], json!(["read"]));
-                    profiles["local-console"]["requesterClients"].clone()
-                }
-                _ => auth["allowedClients"].clone(),
-            };
+            let clients = auth["allowedClients"].clone();
             match product {
                 Product::Scheduling => assert_eq!(config["retention"], json!({})),
                 Product::Documents => {
@@ -13300,7 +11112,6 @@ exit 1
         let (package, database) = additional_runtime_fixture(root);
         input.project = root.canonicalize().unwrap();
         fs::write(root.join("casework.yaml"), "{}").unwrap();
-        // An external bearer key source keeps Coordinator's issuer server out of startup.
         input.plan.issuer = format!("http://{CHECK_BIND}");
         input.plan.external_jwks_uri = Some(format!("{}/keys", input.plan.issuer));
         input.plan.products = serde_json::from_value(json!([
@@ -13310,7 +11121,6 @@ exit 1
             {"product": "scheduling", "project": "scheduling", "audience": "urn:test:appointments"},
             {"product": "casework", "project": ".", "audience": "urn:test:casework"},
             {"product": "messaging", "project": ".", "audience": "urn:test:messaging"},
-            {"product": "coordinator", "project": ".", "audience": "urn:test:coordinator"},
             {"product": "adapter", "project": ".", "audience": "urn:test:adapter"},
             {"product": "render", "project": ".", "audience": "urn:test:render"}
         ]))
@@ -13364,11 +11174,7 @@ exit 1
                     .additional_project_config(entry, root, CHECK_BIND, &package, Some(&database))
                     .unwrap(),
             };
-            let runtime = if product == Product::Coordinator {
-                &config["deployment"]
-            } else {
-                &config
-            };
+            let runtime = &config;
             let block = &runtime["authentication"]["callContext"];
             assert!(block == &shared, "different verifier for {product:?}");
             let provider_root = if product == Product::Evidence {
@@ -14285,11 +12091,7 @@ INVENTORY
         }
     }
 
-    const PROPOSAL_EVENT: &str = "https://id.registrystack.org/contracts/breg/proposal-event/v1";
-
-    /// A BReg and a Coordinator project in `root`, whose bregctl reports the
-    /// `deliveries` and whose workflow declares the event `triggers`.
-    fn event_trigger_input(root: &Path, deliveries: &Value, triggers: &Value) -> RunInput {
+    fn hook_input(root: &Path, deliveries: &Value) -> RunInput {
         let tool = root.join("bregctl");
         crate::write_executable_fixture(
             &tool,
@@ -14300,25 +12102,8 @@ INVENTORY
         )
         .unwrap();
         fs::write(root.join("registry.yaml"), "project: {id: licences}\n").unwrap();
-        fs::write(
-            root.join("workflow.yaml"),
-            serde_json::to_vec(
-                &json!({"project": {"id": "notices"}, "workflow": {"eventTriggers": triggers}}),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        fs::write(root.join("runtime.yaml"), "connections: {}\n").unwrap();
-        let package = root.join("package");
-        fs::create_dir_all(&package).unwrap();
-        fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
         let mut input = breg_input(false);
         input.project = root.to_owned();
-        input.plan.products = serde_json::from_value(json!([
-            {"product": "breg", "project": ".", "audience": "registry"},
-            {"product": "coordinator", "project": ".", "audience": "urn:example:local"}
-        ]))
-        .unwrap();
         input.binaries.insert(
             Product::Breg,
             crate::Binaries {
@@ -14327,619 +12112,6 @@ INVENTORY
             },
         );
         input
-    }
-
-    fn event_trigger_origins() -> BTreeMap<String, String> {
-        BTreeMap::from([
-            ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
-            (
-                "coordinator".to_owned(),
-                "http://127.0.0.1:31006".to_owned(),
-            ),
-        ])
-    }
-
-    #[test]
-    fn a_record_event_and_a_proposal_transition_each_reach_their_coordinator_trigger() {
-        for (hook, trigger, event, schema) in [
-            (
-                json!({"destinationId": "licence-events", "owner": {"type": "record-type", "recordType": "licence", "trigger": "created"},
-                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}),
-                "licence-created",
-                "licence-created-v1",
-                "urn:breg:event-schema:licence-created-v1",
-            ),
-            (
-                json!({"destinationId": "applications", "owner": {"type": "proposal-action", "action": "apply"},
-                    "eventId": "application-submitted", "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"]}),
-                "application-submitted",
-                "proposal.submitted",
-                PROPOSAL_EVENT,
-            ),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let mut hook = hook;
-            hook["classificationCeiling"] = json!("internal");
-            hook["attemptTimeoutMs"] = json!(2000);
-            hook["maximumAttempts"] = json!(4);
-            let destination = hook["destinationId"].as_str().unwrap().to_owned();
-            let input = event_trigger_input(
-                root.path(),
-                &json!([hook]),
-                &json!({trigger: {"source": "registry", "eventType": event, "dataSchema": schema}}),
-            );
-            let terminate = AtomicBool::new(false);
-            let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
-            runner
-                .plan_breg_event_triggers(&event_trigger_origins())
-                .unwrap();
-            runner.prepare_breg_hooks(root.path()).unwrap();
-            let (breg, _) = breg_config(&runner, root.path(), "breg");
-            // BReg stamps its source from this identity, which the trigger's
-            // source names.
-            assert_eq!(
-                breg["identity"]["instanceId"],
-                "dev-0123456789abcdef0123456789abcdef-breg"
-            );
-            let binding = &breg["destinations"]["hooks"][&destination];
-            // BReg sends to the run's hook receiver, never to a trigger's own
-            // URL, so a changed trigger leaves the binding as it was.
-            assert_ne!(binding["origin"], "http://127.0.0.1:31006", "{destination}");
-            assert_eq!(binding["path"], format!("/events/{destination}"));
-            assert!(runner.breg_hook_report().is_none(), "nothing is captured");
-            let coordinator =
-                coordinator_config(&runner, root.path(), &root.path().join("package")).unwrap();
-            assert_eq!(
-                coordinator["eventSources"],
-                json!({"registry": {
-                    "source": "urn:registrystack:registry:licences:instance:dev-0123456789abcdef0123456789abcdef-breg",
-                    "triggers": {"notices": {trigger: {"hmacSha256KeyRef": binding["hmacSha256KeyRef"]}}},
-                }})
-            );
-            assert_eq!(
-                runner.breg_hook_bindings_report().unwrap(),
-                json!({
-                    "destinations": {destination.as_str(): {
-                        "workflow": "notices", "trigger": trigger,
-                        "url": format!("http://127.0.0.1:31006/v1/events/notices/{trigger}"),
-                    }},
-                    "unboundTriggers": [],
-                    "nearMisses": {},
-                })
-            );
-            let source = coordinator["eventSources"]["registry"]["source"]
-                .as_str()
-                .unwrap();
-            assert_eq!(
-                source
-                    .rsplit_once(":instance:")
-                    .map(|(_, instance)| instance),
-                breg["identity"]["instanceId"].as_str(),
-                "the trigger's source is the URI BReg stamps"
-            );
-        }
-    }
-
-    #[test]
-    fn a_named_breg_or_coordinator_project_takes_no_part_in_hook_matching() {
-        for named in ["breg", "coordinator"] {
-            let root = tempfile::tempdir().unwrap();
-            let mut input = event_trigger_input(
-                root.path(),
-                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
-                &json!({"licence-created": {"source": "registry", "eventType": "licence-created-v1",
-                    "dataSchema": "urn:breg:event-schema:licence-created-v1"}}),
-            );
-            let entry = input
-                .plan
-                .products
-                .iter_mut()
-                .find(|entry| entry.product.name() == named)
-                .unwrap();
-            entry.id = Some(LocalId::new("licensing").unwrap());
-            let terminate = AtomicBool::new(false);
-            let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
-            runner
-                .plan_breg_event_triggers(&BTreeMap::from([
-                    ("breg".to_owned(), "http://127.0.0.1:31001".to_owned()),
-                    (
-                        "coordinator".to_owned(),
-                        "http://127.0.0.1:31006".to_owned(),
-                    ),
-                    ("licensing".to_owned(), "http://127.0.0.1:31007".to_owned()),
-                ]))
-                .unwrap();
-            assert_eq!(runner.breg_hook_bindings_report(), None, "named {named}");
-        }
-    }
-
-    /// The authored runtime.yaml of a Coordinator the run's BReg feeds, which
-    /// declares no `eventSources` of its own.
-    const AUTHORED_COORDINATOR_RUNTIME: &str = "\
-apiVersion: id.registrystack.org/formats/coordinator/runtime/v1
-kind: CoordinatorRuntimeConfig
-# Offline check reads references, never their secret values.
-secretProviders:
-  file:
-    root: /run/registry-coordinator/secrets
-database:
-  runtimeUrlRef: secret:file/runtime-database-url
-  migrationUrlRef: secret:file/migration-database-url
-namespace: coordinator_notices
-connections: {}
-";
-
-    /// Records each stage's arguments, and the runtime.yaml and file list of
-    /// the project `check` was given.
-    const RECORDING_CTL: &str = "#!/bin/sh
-stage=\"$1\"
-printf '%s\\n' \"$@\" > \"$0.$stage.args\"
-if [ \"$stage\" = check ] && [ -f \"$2/runtime.yaml\" ]; then
-  cp \"$2/runtime.yaml\" \"$0.checked-runtime.yaml\"
-  (cd \"$2\" && find . -type f | sort) > \"$0.checked-files\"
-fi
-";
-
-    /// The check refuses a directory inside `fixtures/` and a `fixtures` that
-    /// is none, and only warns about a directory beside it.
-    #[test]
-    fn the_checked_copy_keeps_what_the_check_refuses() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        for directory in ["fixtures/nested", "fixtures/named.yaml", "notes.yaml"] {
-            fs::create_dir_all(project.join(directory)).unwrap();
-        }
-        fs::write(project.join("workflow.yaml"), "{}\n").unwrap();
-        fs::write(project.join("fixtures/notice.yaml"), "{}\n").unwrap();
-        fs::write(project.join("fixtures/nested/notice.yaml"), "{}\n").unwrap();
-        let copy = root.path().join("copy");
-        copy_coordinator_check_files(&project, &json!({}), &copy).unwrap();
-        for directory in ["fixtures/nested", "fixtures/named.yaml"] {
-            assert!(copy.join(directory).is_dir(), "{directory}");
-        }
-        assert!(copy.join("fixtures/notice.yaml").is_file());
-        assert!(!copy.join("notes.yaml").exists());
-
-        let linked = root.path().join("linked");
-        private_directory(&linked).unwrap();
-        std::os::unix::fs::symlink(project.join("fixtures"), linked.join("fixtures")).unwrap();
-        let refusal =
-            copy_coordinator_check_files(&linked, &json!({}), &root.path().join("linked-copy"))
-                .unwrap_err()
-                .to_string();
-        assert!(refusal.contains("is not a directory"), "{refusal}");
-    }
-
-    /// The check refuses a drawing that no workflow names, and it reads no link.
-    #[test]
-    fn the_checked_copy_keeps_the_drawing_and_refuses_links_by_their_path() {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("project");
-        fs::create_dir_all(project.join("packs/org.example/reader/1")).unwrap();
-        fs::write(project.join("procedure.bpmn"), "<definitions/>\n").unwrap();
-        let copy = root.path().join("copy");
-        copy_coordinator_check_files(&project, &json!({}), &copy).unwrap();
-        assert!(copy.join("procedure.bpmn").is_file());
-
-        let elsewhere = root.path().join("elsewhere");
-        fs::write(&elsewhere, "text\n").unwrap();
-        for (case, name) in ["packs/org.example/reader/1/pack.yaml", "procedure.bpmn"]
-            .into_iter()
-            .enumerate()
-        {
-            let link = project.join(name);
-            if link.exists() {
-                fs::remove_file(&link).unwrap();
-            }
-            std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-            let refusal = copy_coordinator_check_files(
-                &project,
-                &json!({}),
-                &root.path().join(format!("linked-{case}")),
-            )
-            .unwrap_err()
-            .to_string();
-            assert!(
-                refusal.contains(link.to_str().unwrap())
-                    && refusal.contains("Replace it with a regular file"),
-                "{refusal}"
-            );
-            fs::remove_file(&link).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_coordinator_fed_by_the_run_breg_is_checked_with_a_key_entry_for_every_trigger() {
-        let partner = "eventSources:
-  partner:
-    source: urn:example:partner
-    triggers:
-      notices:
-        partner-notice:
-          hmacSha256KeyRef: secret:file/partner-key
-";
-        for (case, authored) in [
-            ("no eventSources", AUTHORED_COORDINATOR_RUNTIME.to_owned()),
-            (
-                "one authored entry",
-                format!("{AUTHORED_COORDINATOR_RUNTIME}{partner}"),
-            ),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let run = root.path().join("run");
-            private_directory(&run).unwrap();
-            let mut input = event_trigger_input(
-                root.path(),
-                &json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"}]),
-                &json!({
-                    "licence-created": {"source": "registry", "eventType": "licence-created-v1",
-                        "dataSchema": "urn:breg:event-schema:licence-created-v1"},
-                    "renewed": {"source": "registry", "eventType": "licence-renewed-v1",
-                        "dataSchema": "urn:breg:event-schema:licence-renewed-v1"},
-                    "partner-notice": {"source": "partner", "eventType": "notice-v1",
-                        "dataSchema": "urn:example:notice-v1"},
-                }),
-            );
-            fs::write(root.path().join("runtime.yaml"), &authored).unwrap();
-            // The check reads the Transform source the workflow names and the
-            // fixtures, and skips other child directories.
-            let mut workflow: Value =
-                serde_json::from_slice(&fs::read(root.path().join("workflow.yaml")).unwrap())
-                    .unwrap();
-            workflow["transforms"] = json!({"route": {"source": "transforms/route.rhai"}});
-            workflow["contracts"] = json!({"licence": {"source": "contracts/licence.json"}});
-            workflow["workflow"]["procedure"] = json!("procedure.bpmn");
-            workflow["workflow"]["steps"] =
-                json!({"finished": {"type": "finish", "outcome": "sent"}});
-            fs::write(
-                root.path().join("workflow.yaml"),
-                serde_json::to_vec(&workflow).unwrap(),
-            )
-            .unwrap();
-            for (path, bytes) in [
-                ("transforms/route.rhai", "fn route() { \"send\" }\n"),
-                ("contracts/licence.json", "{}\n"),
-                ("procedure.bpmn", "<definitions/>\n"),
-                ("fixtures/notice.yaml", "kind: CoordinatorFixture\n"),
-                (
-                    "packs/org.example/reader/1/pack.yaml",
-                    "kind: ActivityPack\n",
-                ),
-                (".coordinator/state", "runtime custody\n"),
-                // Neither a trigger's source alias nor an outcome names a
-                // file, and no asset names the rest.
-                ("registry/export.csv", "a,b\n"),
-                ("sent/archive.csv", "a,b\n"),
-                ("transforms/node_modules/readme.md", "unread\n"),
-                ("export.csv", "a,b\n"),
-            ] {
-                let path = root.path().join(path);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, bytes).unwrap();
-            }
-            std::os::unix::fs::symlink(
-                root.path().join("export.csv"),
-                root.path().join("registry/latest.csv"),
-            )
-            .unwrap();
-            for product in [Product::Breg, Product::Coordinator] {
-                let tool = root.path().join(format!("{}-ctl", product.name()));
-                crate::write_executable_fixture(&tool, RECORDING_CTL).unwrap();
-                input.binaries.insert(
-                    product,
-                    crate::Binaries {
-                        tool: tool.clone(),
-                        runtime: tool,
-                    },
-                );
-            }
-            let terminate = AtomicBool::new(false);
-            let runner = runner_with_context(Arc::new(input), &run, &terminate);
-            runner.check().unwrap();
-
-            let args = fs::read_to_string(root.path().join("coordinator-ctl.check.args")).unwrap();
-            let checked = PathBuf::from(args.lines().nth(1).unwrap());
-            assert_ne!(
-                checked,
-                root.path(),
-                "{case}: the authored project is untouched"
-            );
-            assert!(checked.starts_with(&run), "{case}: {}", checked.display());
-            assert_eq!(
-                fs::read_to_string(root.path().join("runtime.yaml")).unwrap(),
-                authored,
-                "{case}"
-            );
-            let files =
-                fs::read_to_string(root.path().join("coordinator-ctl.checked-files")).unwrap();
-            for file in [
-                "./workflow.yaml",
-                "./runtime.yaml",
-                "./registry.yaml",
-                "./transforms/route.rhai",
-                "./contracts/licence.json",
-                "./procedure.bpmn",
-                "./fixtures/notice.yaml",
-                "./packs/org.example/reader/1/pack.yaml",
-            ] {
-                assert!(
-                    files.lines().any(|line| line == file),
-                    "{case}: {file}\n{files}"
-                );
-            }
-            for skipped in [
-                "./.coordinator/",
-                "./package/",
-                "./run/",
-                "./registry/",
-                "./sent/",
-                "./transforms/node_modules/",
-                "./export.csv",
-            ] {
-                assert!(
-                    !files.lines().any(|line| line.starts_with(skipped)),
-                    "{case}: {skipped}\n{files}"
-                );
-            }
-            assert!(
-                !checked.exists(),
-                "{case}: the copy is removed after its check"
-            );
-            let text = fs::read_to_string(root.path().join("coordinator-ctl.checked-runtime.yaml"))
-                .unwrap();
-            if case == "no eventSources" {
-                assert!(
-                    text.starts_with(&authored),
-                    "{case}: authored lines keep their place\n{text}"
-                );
-            }
-            // The rule `coordinatorctl check` applies: every trigger names a
-            // key under its own source alias, from an enabled provider.
-            let runtime =
-                authored_document(&root.path().join("coordinator-ctl.checked-runtime.yaml"))
-                    .unwrap();
-            for (alias, trigger) in [
-                ("registry", "licence-created"),
-                ("registry", "renewed"),
-                ("partner", "partner-notice"),
-            ] {
-                let key = runtime["eventSources"][alias]["triggers"]["notices"][trigger]
-                    ["hmacSha256KeyRef"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{case}: {trigger} has a key entry\n{text}"));
-                assert!(key.starts_with("secret:file/"), "{case}: {key}");
-            }
-            assert!(
-                runtime["eventSources"]["registry"]["source"]
-                    .as_str()
-                    .is_some_and(|source| source.starts_with("urn:")),
-                "{case}"
-            );
-            let expected_partner = if case == "no eventSources" {
-                json!({"source": "urn:registrystack:rstack-dev:check:partner",
-                    "triggers": {"notices": {"partner-notice": {"hmacSha256KeyRef": "secret:file/coordinator-trigger-partner-notice"}}}})
-            } else {
-                json!({"source": "urn:example:partner",
-                    "triggers": {"notices": {"partner-notice": {"hmacSha256KeyRef": "secret:file/partner-key"}}}})
-            };
-            assert_eq!(
-                runtime["eventSources"]["partner"], expected_partner,
-                "{case}"
-            );
-            assert_eq!(runtime["namespace"], "coordinator_notices", "{case}");
-        }
-    }
-
-    #[test]
-    fn a_coordinator_whose_triggers_all_have_key_entries_is_checked_in_place() {
-        let root = tempfile::tempdir().unwrap();
-        let run = root.path().join("run");
-        private_directory(&run).unwrap();
-        let mut input = event_trigger_input(
-            root.path(),
-            &json!([]),
-            &json!({"partner-notice": {"source": "partner", "eventType": "notice-v1",
-                "dataSchema": "urn:example:notice-v1"}}),
-        );
-        fs::write(
-            root.path().join("runtime.yaml"),
-            format!(
-                "{AUTHORED_COORDINATOR_RUNTIME}eventSources:
-  partner:
-    source: urn:example:partner
-    triggers:
-      notices:
-        partner-notice:
-          hmacSha256KeyRef: secret:file/partner-key
-"
-            ),
-        )
-        .unwrap();
-        for product in [Product::Breg, Product::Coordinator] {
-            let tool = root.path().join(format!("{}-ctl", product.name()));
-            crate::write_executable_fixture(&tool, RECORDING_CTL).unwrap();
-            input.binaries.insert(
-                product,
-                crate::Binaries {
-                    tool: tool.clone(),
-                    runtime: tool,
-                },
-            );
-        }
-        let terminate = AtomicBool::new(false);
-        let runner = runner_with_context(Arc::new(input), &run, &terminate);
-        runner.check().unwrap();
-        let args = fs::read_to_string(root.path().join("coordinator-ctl.check.args")).unwrap();
-        assert_eq!(PathBuf::from(args.lines().nth(1).unwrap()), root.path());
-    }
-
-    #[test]
-    fn unmatched_hooks_stay_captured_and_two_bindings_get_distinct_keys() {
-        let root = tempfile::tempdir().unwrap();
-        let limits = |mut hook: Value| {
-            hook["classificationCeiling"] = json!("internal");
-            hook["attemptTimeoutMs"] = json!(2000);
-            hook["maximumAttempts"] = json!(4);
-            hook
-        };
-        let input = event_trigger_input(
-            root.path(),
-            &json!([
-                limits(
-                    json!({"destinationId": "licence-events", "owner": {"type": "record-type"},
-                    "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"})
-                ),
-                limits(
-                    json!({"destinationId": "applications", "owner": {"type": "proposal-action"},
-                    "eventId": "application-submitted", "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"]})
-                ),
-                limits(
-                    json!({"destinationId": "audit", "owner": {"type": "record-type"},
-                    "eventId": "licence-revoked-v1", "dataSchema": "urn:breg:event-schema:licence-revoked-v1"})
-                ),
-            ]),
-            &json!({
-                "licence-created": {"source": "registry", "eventType": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1"},
-                "applications": {"source": "registry", "eventType": "proposal.submitted", "dataSchema": PROPOSAL_EVENT},
-                "renewed": {"source": "registry", "eventType": "licence-renewed-v1", "dataSchema": "urn:breg:event-schema:licence-renewed-v1"},
-                "partner-notice": {"source": "partner", "eventType": "notice-v1", "dataSchema": "urn:example:notice-v1"},
-            }),
-        );
-        let terminate = AtomicBool::new(false);
-        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
-        runner
-            .plan_breg_event_triggers(&event_trigger_origins())
-            .unwrap();
-        runner.prepare_breg_hooks(root.path()).unwrap();
-        let (breg, _) = breg_config(&runner, root.path(), "breg");
-        let hooks = &breg["destinations"]["hooks"];
-        let sink = runner
-            .breg_hook_report()
-            .expect("the unmatched hook is captured");
-        assert_eq!(hooks["audit"]["origin"], sink["origin"]);
-        assert_eq!(hooks["audit"]["path"], "/captured/audit");
-        let first = fs::read(root.path().join("breg-hook-licence-events")).unwrap();
-        let second = fs::read(root.path().join("breg-hook-applications")).unwrap();
-        assert!(first.len() >= 32 && second.len() >= 32);
-        assert_ne!(first, second, "each binding has its own key");
-        let report = runner.breg_hook_bindings_report().unwrap();
-        assert_eq!(
-            report["destinations"]["audit"],
-            json!({"captured": sink["receivedUrl"]})
-        );
-        assert_eq!(
-            report["unboundTriggers"],
-            json!(["notices/partner-notice", "notices/renewed"])
-        );
-        // Coordinator refuses to start without a key for every trigger, so an
-        // unbound trigger gets its own fresh key that no sender holds, under
-        // a source no producer stamps when no BReg trigger shares its alias.
-        let coordinator =
-            coordinator_config(&runner, root.path(), &root.path().join("package")).unwrap();
-        let sources = &coordinator["eventSources"];
-        let mut keys = BTreeSet::new();
-        for (alias, trigger) in [
-            ("registry", "licence-created"),
-            ("registry", "applications"),
-            ("registry", "renewed"),
-            ("partner", "partner-notice"),
-        ] {
-            let key = sources[alias]["triggers"]["notices"][trigger]["hmacSha256KeyRef"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{trigger} has a key: {sources}"));
-            let file = root.path().join(key.strip_prefix("secret:file/").unwrap());
-            let bytes = fs::read(&file).unwrap_or_else(|_| panic!("{key} is written"));
-            assert!(bytes.len() >= 32, "{key}");
-            assert!(keys.insert(bytes), "{trigger} has its own key");
-        }
-        assert_eq!(
-            sources["registry"]["source"],
-            "urn:registrystack:registry:licences:instance:dev-0123456789abcdef0123456789abcdef-breg"
-        );
-        assert_eq!(
-            sources["partner"]["source"],
-            "urn:registrystack:rstack-dev:unbound:partner"
-        );
-    }
-
-    /// BReg binds each retained delivery to its destination's address and
-    /// refuses to start while one waits on an address the run no longer
-    /// writes. A kept project therefore writes the same binding for a renamed
-    /// trigger, and another one when the destination loses its trigger, so an
-    /// event kept for that trigger is not captured instead.
-    #[test]
-    fn a_kept_project_keeps_its_hook_bindings_when_its_triggers_change() {
-        let scratch = tempfile::tempdir().unwrap();
-        let project_key = crate::project_key(scratch.path(), scratch.path());
-        let hook = json!([{"destinationId": "licence-events", "owner": {"type": "record-type"},
-            "eventId": "licence-created-v1", "dataSchema": "urn:breg:event-schema:licence-created-v1",
-            "classificationCeiling": "internal", "attemptTimeoutMs": 2000, "maximumAttempts": 4}]);
-        let matching = json!({"source": "registry", "eventType": "licence-created-v1",
-            "dataSchema": "urn:breg:event-schema:licence-created-v1"});
-        let other = json!({"source": "registry", "eventType": "licence-renewed-v1",
-            "dataSchema": "urn:breg:event-schema:licence-renewed-v1"});
-        let bindings = |run: &str, triggers: &Value, kept: bool| {
-            let root = scratch.path().join(run);
-            private_directory(&root).unwrap();
-            let mut input = event_trigger_input(&root, &hook, triggers);
-            if kept {
-                input.project_key = Some(project_key.clone());
-                crate::ensure_private(input.project_state(&root).as_ref().unwrap(), true).unwrap();
-            }
-            let terminate = AtomicBool::new(false);
-            let mut runner = runner_with_context(Arc::new(input), &root, &terminate);
-            runner
-                .plan_breg_event_triggers(&event_trigger_origins())
-                .unwrap();
-            rebind(|| runner.prepare_breg_hooks(&root));
-            let bindings: Value =
-                serde_json::from_slice(&fs::read(root.join("breg-hook-bindings.json")).unwrap())
-                    .unwrap();
-            let report = runner.breg_hook_bindings_report();
-            (
-                bindings,
-                report,
-                fs::read(root.join("breg-hook-licence-events")).unwrap(),
-            )
-        };
-        let (first, report, key) = bindings("first", &json!({"licence-created": matching}), true);
-        assert_eq!(
-            report.unwrap()["destinations"]["licence-events"]["trigger"],
-            "licence-created"
-        );
-        for (run, triggers, delivered) in [
-            ("renamed", json!({"issued": matching}), json!("issued")),
-            ("unmatched", json!({"renewed": other}), Value::Null),
-            ("removed", json!({}), Value::Null),
-        ] {
-            let (kept, report, kept_key) = bindings(run, &triggers, true);
-            if delivered.is_string() {
-                assert_eq!(kept, first, "{run}");
-            } else {
-                let mut captured = first.clone();
-                captured["licence-events"]["path"] = json!("/captured/licence-events");
-                assert_eq!(kept, captured, "{run}");
-            }
-            assert_eq!(kept_key, key, "{run}");
-            assert_eq!(
-                report.unwrap_or_default()["destinations"]["licence-events"]["trigger"],
-                delivered,
-                "{run}"
-            );
-        }
-
-        // A run that keeps nothing records no port.
-        let recorded = |root: &Path| {
-            walk_files(root)
-                .into_iter()
-                .filter(|path| path.ends_with("breg-hook-port"))
-                .count()
-        };
-        assert_eq!(recorded(scratch.path()), 1);
-        bindings("unkept", &json!({"licence-created": matching}), false);
-        assert_eq!(recorded(scratch.path()), 1);
     }
 
     #[test]
@@ -14952,7 +12124,7 @@ fi
         let origins = |run: &str| {
             let root = scratch.path().join(run);
             private_directory(&root).unwrap();
-            let mut input = event_trigger_input(&root, &hook, &json!({}));
+            let mut input = hook_input(&root, &hook);
             input.plan.products = serde_json::from_value(json!([
                 {"product": "breg", "id": "land", "project": ".", "audience": "land"},
                 {"product": "breg", "id": "water", "project": ".", "audience": "water"}
@@ -14978,9 +12150,7 @@ fi
         assert_eq!(origins("second"), first);
     }
 
-    /// A project may keep a delivery this run cannot bind, because a trigger or
-    /// a hook changed. BReg refuses it as the run applies the changed package. No
-    /// other failure gets the advice.
+    /// Only a retained delivery refusal gets recovery advice.
     #[test]
     fn a_refused_start_names_the_recovery_for_kept_hook_deliveries() {
         use std::os::unix::process::ExitStatusExt as _;
@@ -15010,10 +12180,9 @@ fi
         let refusal = explain(apply_refusal(KEPT_HOOKS_CODE));
         for part in [
             "dataSchema",
-            "Restore the trigger",
+            "Restore the original hook",
             "--posture development --runtime-config",
             "runtimeConfigs.breg",
-            CLEAN_START_HINT,
             "apply.hooks.retained-bindings",
         ] {
             assert!(refusal.contains(part), "{refusal}");
@@ -15025,53 +12194,6 @@ fi
             assert!(message.contains(code), "{message}");
             assert_eq!(explain(refused), message);
         }
-    }
-
-    fn walk_files(root: &Path) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        for entry in fs::read_dir(root).unwrap() {
-            let path = entry.unwrap().path();
-            if fs::symlink_metadata(&path).unwrap().is_dir() {
-                files.extend(walk_files(&path));
-            } else {
-                files.push(path);
-            }
-        }
-        files
-    }
-
-    #[test]
-    fn an_ambiguous_hook_match_is_refused_before_any_product_starts() {
-        let root = tempfile::tempdir().unwrap();
-        let input = event_trigger_input(
-            root.path(),
-            &json!([
-                {"destinationId": "applications", "owner": {"type": "proposal-action"}, "eventId": "a",
-                    "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"], "classificationCeiling": "internal",
-                    "attemptTimeoutMs": 2000, "maximumAttempts": 4},
-                {"destinationId": "renewals", "owner": {"type": "proposal-action"}, "eventId": "r",
-                    "dataSchema": PROPOSAL_EVENT, "transitions": ["submitted"], "classificationCeiling": "internal",
-                    "attemptTimeoutMs": 2000, "maximumAttempts": 4},
-            ]),
-            &json!({"submitted": {"source": "registry", "eventType": "proposal.submitted", "dataSchema": PROPOSAL_EVENT}}),
-        );
-        let terminate = AtomicBool::new(false);
-        let mut runner = runner_with_context(Arc::new(input), root.path(), &terminate);
-        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
-        // Without a database the first product to start would fail on it, so
-        // the refusal proves the match is decided before any product starts.
-        let error = runner
-            .start(None, &mut None, issuer)
-            .expect_err("an ambiguous match starts nothing")
-            .to_string();
-        assert!(
-            error.contains(
-                "notices/submitted matches the BReg hook destinations applications, renewals"
-            ),
-            "{error}"
-        );
-        assert!(!root.path().join("breg-hook-bindings.json").exists());
-        assert_eq!(runner.runtime_configs(), json!({}));
     }
 
     #[test]
@@ -15165,7 +12287,6 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             Product::Messaging,
             Product::Scheduling,
             Product::Documents,
-            Product::Coordinator,
             Product::Adapter,
             Product::Render,
             Product::Discovery,
@@ -15228,7 +12349,6 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
                 | Product::Messaging
                 | Product::Scheduling
                 | Product::Adapter
-                | Product::Coordinator
                 | Product::Documents
                 | Product::Discovery => vec![
                     "check".to_owned(),
@@ -15241,11 +12361,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
 
             if matches!(
                 product,
-                Product::Scheduling
-                    | Product::Documents
-                    | Product::Coordinator
-                    | Product::Render
-                    | Product::Discovery
+                Product::Scheduling | Product::Documents | Product::Render | Product::Discovery
             ) {
                 let entry = &input.plan.products[0];
                 let bind = format!("{}:0", Ipv4Addr::LOCALHOST);
@@ -15282,7 +12398,7 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
                         "--output".to_owned(),
                         package_str,
                     ],
-                    Product::Scheduling | Product::Documents | Product::Coordinator => vec![
+                    Product::Scheduling | Product::Documents => vec![
                         "package".to_owned(),
                         project_str,
                         "--output".to_owned(),
@@ -15614,81 +12730,6 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         terminate.store(true, Ordering::Relaxed);
         let stopped = runner.ensure_active().unwrap_err();
         assert_eq!(class(&stopped), "domain", "{stopped:#}");
-    }
-
-    /// A kept Coordinator database of another version has no upgrade in place,
-    /// so the refusal names the only start that works.
-    #[test]
-    fn a_refused_kept_coordinator_database_names_the_clean_start() {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        let root = tempfile::tempdir().unwrap();
-        for (code, expected) in [("deployment.refused", true), ("package.refused", false)] {
-            let mut output = tempfile::tempfile_in(root.path()).unwrap();
-            serde_json::to_writer(
-                &mut output,
-                &json!({"diagnostics": [{"code": code, "severity": "error"}]}),
-            )
-            .unwrap();
-            let source = logged_tool_result(
-                ExitStatus::from_raw(1 << 8),
-                &mut output,
-                root.path(),
-                ("coordinator", "apply"),
-            )
-            .unwrap_err();
-            let refusal = retained_coordinator_refusal(source);
-            let text = format!("{refusal:#}");
-            for part in ["no upgrade in place", CLEAN_START_HINT] {
-                assert_eq!(text.contains(part), expected, "{text}");
-            }
-            assert!(text.contains(code), "{text}");
-            assert!(refusal.downcast_ref::<LoggedToolFailure>().is_some());
-        }
-    }
-
-    #[test]
-    fn a_live_run_bound_to_other_connections_is_named_with_both_ways_out() {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        let root = tempfile::tempdir().unwrap();
-        for count in [1_usize, 6] {
-            let runs: Vec<_> = (0..count)
-                .map(|run| format!("00000000-0000-7000-8000-00000000000{run}"))
-                .collect();
-            let mut output = tempfile::tempfile_in(root.path()).unwrap();
-            serde_json::to_writer(
-                &mut output,
-                &json!({
-                    "diagnostics": [{
-                        "code": "coordinator.command.live-binding-conflict",
-                        "severity": "error",
-                    }],
-                    "conflictingRuns": {"total": count, "runIds": runs},
-                }),
-            )
-            .unwrap();
-            let refusal = retained_coordinator_refusal(
-                logged_tool_result(
-                    ExitStatus::from_raw(1 << 8),
-                    &mut output,
-                    root.path(),
-                    ("coordinator", "apply"),
-                )
-                .unwrap_err(),
-            );
-            let text = format!("{refusal:#}");
-            for run in runs.iter().take(5) {
-                assert!(text.contains(run), "{text}");
-            }
-            assert_eq!(text.contains("and 1 more"), count > 5, "{text}");
-            assert_eq!(text.contains(&runs[count - 1]), count <= 5, "{text}");
-            for part in ["change it back", CLEAN_START_HINT, "coordinator-apply.log"] {
-                assert!(text.contains(part), "{text}");
-            }
-            let log = fs::read_to_string(root.path().join("logs/coordinator-apply.log")).unwrap();
-            assert!(log.contains(&runs[count - 1]), "{log}");
-        }
     }
 
     #[test]

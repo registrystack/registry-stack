@@ -54,7 +54,7 @@
 #      so no Documents cell targets `admitted/unspecified`.
 
 schema: registry.token-fixture-expectations/v1
-products: [breg, casework, messaging, scheduling, documents, coordinator, adapter, evidence, render, mcp-edge, evidence-oid4vci, evidence-oid4vp]
+products: [breg, casework, messaging, scheduling, documents, adapter, evidence, render, mcp-edge, evidence-oid4vci, evidence-oid4vp]
 configurations:
   default: the issuer block as the product's starter writes it
   recipe: the documented lines for the fixture's provider, which name the token type, the scope claim, the client rule and an audience that a fixture states literally. none where main has no such setting
@@ -70,7 +70,6 @@ rows:
       messaging: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
       scheduling: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
       documents: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
-      coordinator: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: admitted/human, changedBy: caller-contract, landed: false }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
@@ -86,7 +85,6 @@ rows:
       messaging: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
       scheduling: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
       documents: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
-      coordinator: { main: admitted, basis: observed, target: admitted, changedBy: none }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: admitted/human, changedBy: caller-contract, landed: false }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
@@ -102,7 +100,6 @@ rows:
       messaging: { main: admitted/service, basis: observed, target: admitted/service, changedBy: none }
       scheduling: { main: admitted/service, basis: observed, target: admitted/service, changedBy: none }
       documents: { main: admitted/service, basis: observed, target: admitted/service, changedBy: none }
-      coordinator: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: admitted/service, changedBy: caller-contract, landed: false }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
@@ -118,7 +115,6 @@ rows:
       messaging: { main: admitted/service, basis: observed, target: admitted/service, changedBy: none }
       scheduling: { main: admitted/service, basis: observed, target: admitted/service, changedBy: none }
       documents: { main: admitted/service, basis: observed, target: admitted/service, changedBy: none }
-      coordinator: { main: admitted, basis: observed, target: admitted, changedBy: none }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: admitted/service, changedBy: caller-contract, landed: false }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
@@ -134,7 +130,6 @@ rows:
       messaging: { main: refused/profile, basis: observed, target: refused/profile, changedBy: none }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "Scheduling records the actor kind and no access profile pins it" }
       documents: { main: refused/profile, basis: observed, target: refused/profile, changedBy: none }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/profile, changedBy: caller-contract, landed: false }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
@@ -150,7 +145,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -166,7 +160,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
@@ -182,7 +175,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -198,7 +190,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
@@ -214,7 +205,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/audience, changedBy: none }
@@ -230,7 +220,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -246,7 +235,6 @@ rows:
       messaging: { main: none, basis: inferred, target: none, changedBy: none, reason: "the product requires a listed requester client and the fixture names no client" }
       scheduling: { main: none, basis: inferred, target: none, changedBy: none, reason: "Scheduling does not accept allowedClients unrestricted, and a token that names no client is refused at the client check before its kind is read" }
       documents: { main: none, basis: inferred, target: none, changedBy: none, reason: "the product requires a listed requester client and the fixture names no client" }
-      coordinator: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, targetReason: "the token has no client claim, and the client check runs before the actor kind is settled, so Coordinator refuses it at client" }
       adapter: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, targetReason: "the token has no client claim, and the client check runs before the actor kind is settled, so Adapter refuses it at client" }
       evidence: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
@@ -262,7 +250,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -278,7 +265,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       scheduling: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       documents: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      coordinator: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       adapter: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
@@ -294,7 +280,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -310,7 +295,6 @@ rows:
       messaging: { main: none, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: true, reason: "the baseline had no compatible issuer recipe for Entra delegated JWT access tokens carrying scopes in scp" }
       scheduling: { main: none, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: true, reason: "the baseline had no compatible issuer recipe for Entra delegated JWT access tokens carrying scopes in scp" }
       documents: { main: none, basis: observed, target: refused/profile, changedBy: caller-contract, landed: true, targetReason: "every Documents profile names a kind, service or human, and this token names none" }
-      coordinator: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "the baseline had no compatible issuer recipe for Entra delegated JWT access tokens carrying scopes in scp" }
       adapter: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "the baseline had no compatible issuer recipe for Entra delegated JWT access tokens carrying scopes in scp" }
       evidence: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: false }
       render: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "the baseline had no compatible issuer recipe for Entra delegated JWT access tokens carrying scopes in scp" }
@@ -326,7 +310,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -342,7 +325,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       scheduling: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       documents: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      coordinator: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       adapter: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
@@ -358,7 +340,6 @@ rows:
       messaging: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
       scheduling: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
       documents: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
-      coordinator: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
       adapter: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
       evidence: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
       render: { main: refused/client, basis: observed, target: refused/client, changedBy: none }
@@ -374,7 +355,6 @@ rows:
       messaging: { main: none, basis: inferred, target: none, changedBy: none, reason: "the product requires a listed requester client and the fixture names no client" }
       scheduling: { main: none, basis: inferred, target: none, changedBy: none, reason: "Scheduling does not accept allowedClients unrestricted, and a token that names no client is refused at the client check before its kind is read" }
       documents: { main: none, basis: inferred, target: none, changedBy: none, reason: "the product requires a listed requester client and the fixture names no client" }
-      coordinator: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, targetReason: "the token has no client claim, and the client check runs before the actor kind is settled, so Coordinator refuses it at client" }
       adapter: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, targetReason: "the token has no client claim, and the client check runs before the actor kind is settled, so Adapter refuses it at client" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
@@ -390,7 +370,6 @@ rows:
       messaging: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits", developmentTarget: admitted/unspecified }
       scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits", developmentTarget: admitted/unspecified }
       documents: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "production refuses the development mark, and the development profile still requires an admitted actor kind", developmentTarget: refused/profile }
-      coordinator: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits", developmentTarget: admitted }
       adapter: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits", developmentTarget: admitted }
       evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "production refuses the development mark, and the development authenticator still requires Evidence claims", developmentTarget: refused/claims }
       render: { main: refused/claims, basis: observed, target: refused/claims, changedBy: dev-posture, landed: true, targetReason: "rstack dev tokens carry registry_posture: development, which production refuses while development admits", developmentTarget: admitted }
@@ -406,7 +385,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "Scheduling records the actor kind and no access profile pins it" }
       documents: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       evidence: { main: none, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
@@ -422,7 +400,6 @@ rows:
       messaging: { main: none, basis: inferred, target: none, changedBy: none, reason: "Messaging does not accept allowedClients unrestricted, and a token that names no client is refused at the client check before its kind is read" }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "Scheduling records the actor kind and no access profile pins it" }
       documents: { main: none, basis: inferred, target: none, changedBy: none, reason: "Documents does not accept allowedClients unrestricted, and a token that names no client is refused at the client check before its kind is read" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
@@ -438,7 +415,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -454,7 +430,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
       scheduling: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
       documents: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
-      coordinator: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
       adapter: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
       evidence: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
       render: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the ThunderID ID token past the default token-type gate" }
@@ -470,7 +445,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -486,7 +460,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
       scheduling: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
       documents: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
-      coordinator: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
       adapter: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
       evidence: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
       render: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Keycloak ID token past the default token-type gate" }
@@ -502,7 +475,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -518,7 +490,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
       scheduling: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
       documents: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
-      coordinator: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
       adapter: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
       evidence: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
       render: { main: none, basis: observed, target: refused/audience, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Supabase ID token past the default token-type gate" }
@@ -534,7 +505,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -550,7 +520,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
       scheduling: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
       documents: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
-      coordinator: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
       adapter: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
       evidence: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
       render: { main: none, basis: observed, target: refused/token-type, changedBy: caller-contract, landed: true, reason: "the baseline had no JWT-accepted issuer recipe to test the Entra ID token past the default token-type gate" }
@@ -566,7 +535,6 @@ rows:
       messaging: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
       scheduling: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
       documents: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
-      coordinator: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
       adapter: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
       evidence: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
       render: { main: refused/algorithm, basis: observed, target: refused/algorithm, changedBy: none }
@@ -582,7 +550,6 @@ rows:
       messaging: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       scheduling: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       documents: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      coordinator: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       adapter: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
@@ -598,7 +565,6 @@ rows:
       messaging: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       scheduling: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       documents: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      coordinator: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       adapter: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/algorithm, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
@@ -614,7 +580,6 @@ rows:
       messaging: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
       scheduling: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
       documents: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
-      coordinator: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
       adapter: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
       evidence: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
       render: { main: refused/header, basis: observed, target: refused/header, changedBy: none }
@@ -630,7 +595,6 @@ rows:
       messaging: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       scheduling: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       documents: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
-      coordinator: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       adapter: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       evidence: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       render: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
@@ -646,7 +610,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       scheduling: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       documents: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       adapter: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
@@ -662,7 +625,6 @@ rows:
       messaging: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
       scheduling: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
       documents: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
-      coordinator: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
       adapter: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
       evidence: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
       render: { main: refused/audience, basis: observed, target: refused/audience, changedBy: none, reason: "observed: the token's literal aud (https://resource.example.test) is not the audience the driver configures for the product. The caller contract does not change audience matching" }
@@ -678,7 +640,6 @@ rows:
       messaging: { main: admitted/unspecified, basis: observed, target: admitted/unspecified, changedBy: none }
       scheduling: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: true }
       documents: { main: refused/profile, basis: observed, target: refused/profile, changedBy: caller-contract, landed: true, reason: "observed in the characterisation run: the cause was not traced", targetReason: "every Documents profile names a kind, service or human, and this token names none" }
-      coordinator: { main: admitted, basis: observed, target: admitted, changedBy: none }
       adapter: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: admitted/unspecified, changedBy: caller-contract, landed: false }
       render: { main: refused/scope, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries records:get" }
@@ -694,7 +655,6 @@ rows:
       messaging: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       documents: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       evidence: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
@@ -710,7 +670,6 @@ rows:
       messaging: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       documents: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       evidence: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
@@ -726,7 +685,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       scheduling: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed in the characterisation run: the cause was not traced", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries no scope claim", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
@@ -742,7 +700,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       scheduling: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "Render requires the fixed scope render:render and has no scope setting; the fixture carries no scope claim", targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
@@ -758,7 +715,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       scheduling: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       documents: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       adapter: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       render: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
@@ -774,7 +730,6 @@ rows:
       messaging: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       scheduling: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       documents: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
-      coordinator: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       adapter: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       evidence: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
       render: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
@@ -790,7 +745,6 @@ rows:
       messaging: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       scheduling: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       documents: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
-      coordinator: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       adapter: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       evidence: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
       render: { main: refused/token-type, basis: observed, target: refused/token-type, changedBy: none }
@@ -806,7 +760,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
@@ -822,7 +775,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
@@ -839,7 +791,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
@@ -855,7 +806,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token grants no scope and its actor kind is a claim, not a declaration, so it is refused at authentication until the operator declares the client's kind" }
@@ -871,7 +821,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
@@ -887,7 +836,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: refused/claims, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       adapter: { main: admitted, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
@@ -903,7 +851,6 @@ rows:
       messaging: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "Scheduling records the actor kind and no access profile pins it" }
       documents: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
       evidence: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, reason: "observed: the token carries no registry scope, so the scope the profile requires is not met", targetReason: "the token carries only OpenID Connect scopes and no declared actor kind, so it is refused at authentication until the operator declares the client's kind" }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "no access profile in this product pins an actor kind" }
@@ -919,7 +866,6 @@ rows:
       messaging: { main: none, basis: inferred, target: none, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the product chooses its profile by client and offers no unrestricted client rule, so a token with no client claim has no profile to reach" }
       scheduling: { main: none, basis: inferred, target: none, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Scheduling offers no unrestricted client rule, so a token that names no client is refused at the client check" }
       documents: { main: none, basis: inferred, target: none, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the product chooses its profile by client and offers no unrestricted client rule, so a token with no client claim has no profile to reach" }
-      coordinator: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Coordinator requires a listed client and the token names none" }
       adapter: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "a matched client is required and the token names none" }
       evidence: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
@@ -935,7 +881,6 @@ rows:
       messaging: { main: none, basis: inferred, target: none, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the product chooses its profile by client and offers no unrestricted client rule, so a token with no client claim has no profile to reach" }
       scheduling: { main: none, basis: inferred, target: none, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Scheduling offers no unrestricted client rule, so a token that names no client is refused at the client check" }
       documents: { main: none, basis: inferred, target: none, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the product chooses its profile by client and offers no unrestricted client rule, so a token with no client claim has no profile to reach" }
-      coordinator: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Coordinator requires a listed client and the token names none" }
       adapter: { main: none, basis: observed, target: refused/client, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "a matched client is required and the token names none" }
       evidence: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
@@ -951,7 +896,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none. The declared kind matches the profile" }
       scheduling: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       documents: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none. The declared kind matches the profile" }
-      coordinator: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none. The declared kind matches the profile" }
       adapter: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "this check requires no scope and a declared kind satisfies the actor kind" }
       evidence: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
@@ -967,7 +911,6 @@ rows:
       messaging: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none. The declared kind matches the profile" }
       scheduling: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       documents: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none. The declared kind matches the profile" }
-      coordinator: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none. The declared kind matches the profile" }
       adapter: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "this check requires no scope and a declared kind satisfies the actor kind" }
       evidence: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "the profile requires a scope and the token carries none" }
       render: { main: none, basis: observed, target: refused/scope, changedBy: caller-contract, landed: true, reason: "no setting declares an actor kind", targetReason: "Render requires a scope and the token carries none" }
@@ -984,7 +927,6 @@ rows:
       messaging: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
       scheduling: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
       documents: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
-      coordinator: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
       adapter: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
       evidence: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
       render: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
@@ -1000,7 +942,6 @@ rows:
       messaging: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this bearer surface does not consume task-grant bounds" }
       scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none, developmentTarget: admitted/agent }
       documents: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this bearer surface does not consume task-grant bounds" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this bearer surface does not consume task-grant bounds" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this bearer surface does not consume task-grant bounds" }
       evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none, developmentTarget: refused/claims }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this bearer surface does not consume task-grant bounds" }
@@ -1016,7 +957,6 @@ rows:
       messaging: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       documents: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
-      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       evidence: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
       render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this fixture tests the BReg record task-grant profile" }
@@ -1032,7 +972,6 @@ rows:
       messaging: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       documents: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
-      coordinator: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       adapter: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       render: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
@@ -1048,7 +987,6 @@ rows:
       messaging: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       scheduling: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       documents: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
-      coordinator: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       adapter: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       evidence: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }
       render: { main: refused/claims, basis: observed, target: refused/claims, changedBy: none }

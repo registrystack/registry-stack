@@ -214,30 +214,6 @@ test('staging a serving copy takes the runtime, the package and only the serving
   assert.notEqual(again.status, 0, 'Staging refuses an existing serving copy.')
 })
 
-// The shared-process host checks each package against the project service.yaml
-// names, so the workspace holds the copies that were packaged.
-function stagedWorkspace(source, command) {
-  const text = readFileSync(join(recipe, source), 'utf8').replaceAll('\\\n', '')
-  const line = text.split('\n').find(item => item.trim().startsWith(command + ' --workspace '))
-  assert.ok(line, source + ' stages the workspace.')
-  const entries = line.slice(line.indexOf('--workspace ') + '--workspace '.length).trim().split(/\s+/u)
-  return Object.fromEntries(entries.map(entry => entry.replaceAll('"', '').split('=')))
-}
-
-test('the runner and the guide stage the packaged projects beside the unchanged declaration', () => {
-  const runner = stagedWorkspace('tests/run-reviewed-notice.sh', 'stage_runtime')
-  assert.deepEqual(runner, {
-    'reviewed-notice-service/service.yaml': '$service/service.yaml',
-    'reviewed-notice-service/breg': '$service/breg',
-    'reviewed-notice-service/casework': '$projects/casework',
-    'reviewed-notice-service/messaging': '$service/messaging',
-    'reviewed-notice': '$projects/reviewed-notice',
-  })
-  const guide = stagedWorkspace('reviewed-notice/README.md', 'bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG"')
-  const spelled = value => value.replace('$service', '$SERVICE').replace('$projects', '$WORK/projects')
-  assert.deepEqual(guide, Object.fromEntries(Object.entries(runner).map(([to, from]) => [to, spelled(from)])))
-})
-
 test('staging a workspace copies each named source privately and refuses to escape or overwrite', t => {
   const root = scratch(t)
   const source = join(root, 'source')
@@ -284,9 +260,7 @@ function assertPrivateDirectories(root, paths) {
 
 for (const [source, paths] of [
   ['README.md', socketDirs],
-  ['reviewed-notice/README.md', socketDirs],
   ['tests/run-reference.sh', socketDirs],
-  ['tests/run-reviewed-notice.sh', socketDirs],
   ['tests/run-reviewed-source.sh', [...socketDirs, 'doors/review']],
 ]) {
   test(source + ' creates the private socket directories before first start', t => {
@@ -326,34 +300,13 @@ test('the configuration archive restores private socket directories without runt
   assertPrivateDirectories(config, paths)
 })
 
-test('the reviewed-notice runner proves backup and restore after the token check and before the receipt', () => {
-  const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
-  const call = runner.indexOf('bash "$recipe/tests/backup-restore.sh" "$project" "$REFERENCE_CONFIG" "$scratch" ' +
-    '"$REFERENCE_ISSUER_PORT" \\\n    "${compose[@]}" >"$scratch/backup-restore.log" 2>&1')
-  assert.notEqual(call, -1, 'The runner calls backup-restore.sh with its project, inputs, scratch, issuer port and Compose.')
-  assert.ok(runner.indexOf("phase 'check logs and audit files carry no token'") < call,
-    'The token check reads the journey logs before the restore replaces the containers.')
-  assert.ok(call < runner.indexOf('>"$proof" <<\'JS\''), 'A failed restore leaves no receipt.')
-})
-
-test('the restore check reads and writes the private inputs as root on Linux, as the README does', () => {
-  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
-  assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
-  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  for (const command of [configBackup, configRestore]) {
-    assert.ok(readme.includes('\nsudo ' + command + '\n'), 'The README runs ' + command)
-    assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
-  }
-  assert.doesNotMatch(script, /\ntar -C "\$REFERENCE_CONFIG"/)
-})
-
 // The archives hold every credential of the instance.
 const archivesPrivate =
   'chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz'
 
 // A new host can give a system user's name another ID, so every host archive
 // keeps and restores numeric owners, and the archives are owner-only.
-for (const readmePath of ['README.md', 'reviewed-notice/README.md']) {
+for (const readmePath of ['README.md']) {
   test(readmePath + ' keeps numeric owners in its host archives and makes them owner-only', () => {
     const readme = readFileSync(join(recipe, readmePath), 'utf8')
     const section = readme.slice(readme.indexOf('ack up and restore the instance\n'))
@@ -379,11 +332,8 @@ function outsideInputCommands(readme) {
   return { backup: command('c'), restore: command('x') }
 }
 
-// Each recipe's outside inputs: the base recipe mounts a bundle; reviewed-notice
-// has none.
 const outsideInputs = {
   'README.md': ['REGISTRY_FUNCTIONS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
-  'reviewed-notice/README.md': ['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
 }
 
 for (const [readmePath, names] of Object.entries(outsideInputs)) {
@@ -433,9 +383,9 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
 // separate client for it.
 test('no guide, image or runner builds or names a host client', () => {
   const files = [
-    'README.md', 'reviewed-notice/README.md', 'reviewed-source/README.md', 'Dockerfile', 'compose.yaml',
-    'casework/compose.yaml', 'coordinator/compose.yaml', 'tests/run-reference.sh', 'tests/run-reviewed-notice.sh',
-    'tests/run-reviewed-source.sh', 'tests/backup-restore.sh', '../../README.md',
+    'README.md', 'reviewed-source/README.md', 'Dockerfile', 'compose.yaml',
+    'casework/compose.yaml', 'casework/compose.service-runtime.yaml', 'tests/run-reference.sh',
+    'tests/run-reviewed-source.sh', '../../README.md',
     '../../helm/registry-stack/tests/cluster/run-one-host.sh',
   ]
   for (const file of files) {
@@ -494,42 +444,6 @@ test('the base restore makes the parents for owner 1000 when REFERENCE_UID and R
   const lines = readFileSync(calls, 'utf8').trim().split('\n')
   assert.equal(lines.length, outsideInputs['README.md'].length)
   for (const line of lines) assert.match(line, /^-d -m 0700 -o 1000 -g 1000 \//)
-})
-
-test('reviewed-notice backs up and restores with its own commands, and the restore check runs them', () => {
-  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
-  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
-  assert.doesNotMatch(readme, /base recipe's\s+commands/i,
-    "The base recipe's backup archives a bundle this overlay does not have.")
-  const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
-  assert.match(section, /\nbackup=\/srv\/backups\/\$PROJECT-/)
-  assert.doesNotMatch(section, /^PROJECT=/mu, 'The project comes from REFERENCE_ENV.')
-  assert.doesNotMatch(section, /REGISTRY_FUNCTIONS_BUNDLE|--build/,
-    'The overlay has no bundle and no application image to build.')
-  const { backup, restore } = outsideInputCommands(section)
-  for (const command of [backup, restore, configBackup, configRestore]) {
-    assert.ok(section.includes('\nsudo ' + command + '\n'), 'The section runs ' + command)
-    assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)
-  }
-  assert.ok(script.includes('\nas_root ' + archivesPrivate + '\n'), 'The restore check makes the archives owner-only.')
-  const parents = parentsStep(section).replace('sudo install', 'as_root install')
-  const restoring = script.indexOf('\nas_root_' + restore + '\n')
-  assert.ok(script.includes('\n' + parents + '\n') && script.indexOf(parents) < restoring,
-    'The restore check makes the missing parents as the section does, before the restore.')
-  const unprivileged = script.indexOf('[[ -O "$outside" && -r "$REFERENCE_ENV" && -x "$REFERENCE_ARTIFACTS/bregctl" ]]')
-  assert.ok(unprivileged > restoring, 'The restore check reads the restored inputs as the operator, not as root.')
-  assert.ok(script.indexOf('mv "$outside" "$scratch/replaced-outside"') < script.indexOf(parents),
-    'The parents do not exist when the restore check makes them.')
-  const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
-  assert.ok(create, 'The section restore creates the project.')
-  assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')
-  assert.doesNotMatch(script, /create --build/)
-  // The outside inputs are gone, link target included, before the restore.
-  const removed = script.indexOf('mv "$outside" "$scratch/replaced-outside"')
-  assert.ok(removed != -1 && removed < script.indexOf('\nas_root_' + restore + '\n'),
-    'The restore check removes the outside inputs before restoring them.')
-  assert.match(script, /\nln -s releases\/current "\$outside\/artifacts"\n/,
-    'The restore check keeps REFERENCE_ARTIFACTS as a link to a release directory.')
 })
 
 // On Linux the runner hands some inputs to a service's user with owner-only
@@ -592,18 +506,10 @@ test('the service-owned check catches a host-side glob of an owned directory', (
   ])
 })
 
-test('the reviewed-notice runner never globs or reads a directory it handed to a service user', () => {
-  const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
-  assert.deepEqual(readsOfServiceOwnedPaths(runner), [])
-})
-
-test('the restore check tears down the instance with the README command', () => {
+test('the base restore removes the instance and rebuilds the application', () => {
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   const teardown = '"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local'
   assert.ok(readme.includes('\n' + teardown + '\n'), 'The README removes the instance with this command.')
-  assert.ok(script.split('\n').some(line => line.trim() === teardown),
-    'The restore check removes the locally built image as the README does, so a restore must rebuild it.')
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/
   const restored = create.exec(readme.slice(readme.indexOf('To restore, start from no instance')))
   assert.ok(restored, 'The README restore creates the project.')
@@ -613,7 +519,6 @@ test('the restore check tears down the instance with the README command', () => 
 
 test('each runner removes the copied issuer secrets once the agent bootstrap has read them', () => {
   for (const [name, directory] of [
-    ['run-reviewed-notice.sh', '"$agent_secrets"'],
     ['run-reviewed-source.sh', '"$agent_secrets"'],
     ['run-reference.sh', '"$REFERENCE_CONFIG/thunderid/agent-secrets"'],
   ]) {
@@ -647,72 +552,6 @@ test('the restore names the outside inputs the backup archives', () => {
   assert.deepEqual([...restore[1].matchAll(/`([A-Z_]+)`/gu)].map(match => match[1]), inputs)
 })
 
-// The candidate runner requires the staged workflow check, so a missing yaml package fails the
-// Coordinator suite instead of skipping that check.
-test('the Coordinator suite fails without the yaml package when a run requires it', () => {
-  const env = { ...process.env, REFERENCE_YAML_REQUIRED: '1' }
-  delete env.REFERENCE_YAML_MODULE
-  delete env.NODE_TEST_CONTEXT
-  const run = spawnSync(process.execPath, ['--test', join(recipe, 'tests/coordinator.test.mjs')], { env, encoding: 'utf8' })
-  assert.notEqual(run.status, 0, run.stdout)
-  assert.match(run.stdout, /Set REFERENCE_YAML_MODULE to the staged yaml package/u)
-})
-
-// Function code runs in the host's process and can log its own objects with a caller field, so
-// a failed Coordinator proof prints only the validated outcome fields of each line.
-test('a failed Coordinator proof prints only the validated outcome fields', () => {
-  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
-  const program = /^\s*coordinator_outcome_fields='([^']+)'$/mu.exec(runner)?.[1]
-  assert.ok(program, 'The runner names the outcome projection.')
-  const logged = [
-    { function: 'coordinator-check', caller: 'coordinator', status: 400, input: 'synthetic value' },
-    { function: 'Bearer synthetic', caller: 'coordinator', status: '401 synthetic' },
-    { function: null, caller: 'coordinator', status: 404 },
-    // A well-formed name the bundle does not serve, which function code could log.
-    { function: 'synthetic-value', caller: 'coordinator', status: 200 },
-  ]
-  const run = spawnSync('jq', ['-c', program], { input: JSON.stringify(logged), encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr)
-  assert.deepEqual(JSON.parse(run.stdout), [
-    { function: 'coordinator-check', caller: 'coordinator', status: 400 },
-    { function: null, caller: 'coordinator', status: null },
-    { function: null, caller: 'coordinator', status: 404 },
-    { function: null, caller: 'coordinator', status: 200 },
-  ])
-  assert.match(runner, /printf 'Coordinator calls the reference host logged: %s\\n' "\$\(coordinator_outcomes\)" >&2/u)
-  assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
-})
-
-test('the runner checks machine-door refusals before the proof and requires one host call', () => {
-  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
-  const serving = runner.indexOf('\nwait_for_serving || refuse ')
-  const ready = runner.indexOf('"${run[@]}" --no-deps machine-door-proof')
-  const proof = runner.indexOf(' coordinator-proof ')
-  assert.ok(serving !== -1 && serving < ready && ready < proof, 'The runner checks the door between serving and the proof.')
-  const program = /^\s*coordinator_calls \| jq -e '([^']+)'/mu.exec(runner)?.[1]
-  assert.ok(program, 'The runner requires exact host outcomes.')
-  const receipt = { function: 'coordinator-check', caller: 'coordinator', status: 200 }
-  const accepts = calls => spawnSync('jq', ['-e', program], { input: JSON.stringify(calls), encoding: 'utf8' }).status === 0
-  assert.ok(accepts([receipt]))
-  for (const calls of [
-    [], [receipt, receipt], [{ ...receipt, status: 403 }], [{ ...receipt, caller: 'machine' }],
-    [{ ...receipt, function: 'register-business' }], [{ ...receipt, input: 'synthetic' }],
-  ]) {
-    assert.ok(!accepts(calls), JSON.stringify(calls))
-  }
-  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  assert.match(readme, /runs `machine-door-proof`[\s\S]*?then runs `coordinator-proof`/u)
-})
-
-test('the Coordinator proof runs once the reference host serves', () => {
-  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
-  const serving = runner.indexOf('\nwait_for_serving || refuse ')
-  const proof = runner.indexOf(' coordinator-proof ')
-  assert.notEqual(serving, -1, 'The runner waits for the host to serve.')
-  assert.notEqual(proof, -1, 'The runner runs the Coordinator proof.')
-  assert.ok(serving < proof, 'The proof calls the host only after its listeners answer.')
-})
-
 test('the BReg runner mounts a bounded journal and runs the live host-failure proof', () => {
   const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
   assert.match(runner, /journal_size=512k/u)
@@ -722,162 +561,4 @@ test('the BReg runner mounts a bounded journal and runs the live host-failure pr
   const proof = readFileSync(join(recipe, 'tests/door-proof.mjs'), 'utf8')
   assert.match(proof, /await proveHostFailure\(/u)
   assert.match(proof, /await proveJournalRecovery\(/u)
-})
-
-// The commands of the reviewed-notice upgrade by the marker before each block,
-// in the order of the page. tests/rehearse-upgrade.sh runs the same blocks.
-function upgradeBlocks() {
-  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
-  const section = readme.slice(readme.indexOf('\n### Upgrade\n'), readme.indexOf('\n### Go back after a failed upgrade\n'))
-  return new Map([...section.matchAll(/^ *<!-- (?:upgrade|online-backup): (\S+) -->\n *```bash\n([\s\S]*?)\n *```$/gmu)]
-    .map(match => [match[1], match[2]]))
-}
-
-test('the reviewed-notice upgrade gives BReg a package beside the active one', () => {
-  const runtime = readFileSync(join(recipe, 'reviewed-notice/breg-runtime.yaml'), 'utf8')
-  const active = /^ {2}root: (\/run\/breg\/\S+)$/mu.exec(runtime)?.[1]
-  assert.ok(active, 'The runtime file names the active package.')
-  const blocks = upgradeBlocks()
-  for (const [name, command] of [['plan', 'plan'], ['apply', 'apply'], ['apply-as-a-person', 'apply']]) {
-    const call = new RegExp('breg-admin ' + command + ' [\\s\\S]*?--package (\\S+)', 'u').exec(blocks.get(name) ?? '')
-    assert.ok(call, 'The page has a block that runs breg-admin ' + command + '.')
-    // With the new package in the place of the active one, bregctl answers apply.package.active-mismatch.
-    assert.notEqual(call[1], active)
-    assert.equal(call[1], '/run/breg/successor')
-  }
-  assert.match(blocks.get('packages'), /breg\/admin\/successor"/u)
-  assert.doesNotMatch(blocks.get('packages'), /breg\/admin\/package/u)
-  const names = [...blocks.keys()]
-  assert.ok(names.indexOf('apply') < names.indexOf('activate'), 'The folders change after the activation.')
-})
-
-test('the reviewed-notice upgrade changes the BReg runtime file only after the stop', () => {
-  const blocks = upgradeBlocks()
-  // The running release refuses the new member, so until the stop the new bregctl reads a copy.
-  for (const name of ['breg-check', 'roles']) {
-    assert.match(blocks.get(name), /--volume "\$NEW_WORK\/breg-runtime\.yaml:\/run\/breg\/runtime\.yaml:ro"/u, name)
-  }
-  const changes = [...blocks].filter(([, block]) => /state-tls-termination\.mjs" "\$YAML_MODULE" \\\n *"\$REFERENCE_CONFIG\/breg\/admin\/runtime\.yaml" "\$REFERENCE_CONFIG\/breg\/admin\/runtime\.yaml"/u.test(block))
-  assert.deepEqual(changes.map(([name]) => name), ['packages'])
-})
-
-test('the reviewed-notice upgrade asks the new Coordinator before anything stops', () => {
-  const names = [...upgradeBlocks().keys()]
-  assert.deepEqual(names, ['env-lines', 'open-cases', 'schema-test', 'build', 'coordinator-check', 'retain-check', 'retain', 'breg-check', 'roles', 'stop', 'dump', 'switch', 'packages',
-    'plan', 'apply', 'apply-as-a-person', 'activate', 'stage', 'serve'])
-  const blocks = upgradeBlocks()
-  assert.match(blocks.get('coordinator-check'), /\$NEW_ARTIFACTS\/coordinatorctl:[\s\S]* plan$/u)
-  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
-  assert.ok(readme.indexOf('`Another version created this namespace`') < readme.indexOf('<!-- upgrade: stop -->'),
-    'The page explains the refusal before the stop.')
-})
-
-test('the reviewed-notice upgrade builds without a change to the running instance', () => {
-  const blocks = upgradeBlocks()
-  for (const name of ['build', 'coordinator-check', 'breg-check', 'roles']) {
-    assert.doesNotMatch(blocks.get(name), /(?:--output|>|cp -R [^\n]*) *"\$REFERENCE_CONFIG/u, name)
-    assert.doesNotMatch(blocks.get(name), /\b(?:mv|rm|sed -i)\b/u, name)
-  }
-})
-
-test('the reviewed-notice upgrade applies the BReg package without a person only when bregctl allows it', () => {
-  const blocks = upgradeBlocks()
-  // One command for each line of a block, with its continuation lines.
-  const commands = name => blocks.get(name).replace(/\\\n\s*/gu, '').split('\n').map(line => line.trim())
-  const bregApply = name => commands(name).filter(line => line.includes(' breg-admin apply '))
-  const [unattended, person] = [bregApply('apply'), bregApply('apply-as-a-person')]
-  assert.equal(unattended.length, 1)
-  assert.equal(commands('apply').at(-1), unattended[0], 'BReg comes last, so its refusal stops no other product.')
-  assert.match(unattended[0], / --unattended /u)
-  assert.match(unattended[0], / --expected-digest "\$BREG_PACKAGE_DIGEST" --operator-reference "\$\{OPERATOR_REFERENCE:\?/u)
-  // The person applies the same package under the same reference. Only the question is gone.
-  assert.deepEqual(person, [unattended[0].replace(' --unattended', '')])
-  // The other products have no such answer and keep their own command.
-  const others = commands('apply').filter(line => / (?:casework|messaging|coordinator)-admin /u.test(line))
-  assert.equal(others.length, 3)
-  assert.ok(others.every(line => !/unattended|operator-reference/u.test(line)))
-  // Only a missing role needs the administrator.
-  for (const name of ['breg-check', 'plan', 'apply', 'apply-as-a-person']) assert.doesNotMatch(blocks.get(name), /admin-(?:url|database)/u, name)
-  assert.match(blocks.get('roles'), /--admin-url-file/u)
-})
-
-test('the reviewed-notice upgrade explains each answer of bregctl before the command that follows it', () => {
-  const upgrade = noticeSection('Upgrade', 'Go back after a failed upgrade').replace(/\s+/gu, ' ')
-  const inOrder = texts => {
-    const places = texts.map(text => upgrade.indexOf(text))
-    texts.forEach((text, index) => assert.ok(places[index] >= 0, 'The page says: ' + text))
-    assert.deepEqual(places, places.toSorted((one, other) => one - other), texts[0])
-  }
-  inOrder(['<!-- upgrade: breg-check -->', 'Look for `applies unattended` in the answer', '**`yes`:**', '**`no`:**', '`needs a person because`',
-    '`breg.unattended.trial-not-finished` is no reason to decide', '`breg.unattended.open-hook-answers-refused`', '`apply.database.prerequisite-missing`', 'Only for a missing role',
-    '<!-- upgrade: roles -->', '<!-- upgrade: stop -->', 'Run the block of step 2 that asks BReg once more', 'Now make a backup'])
-  // The files change in step 4, so after it the old release must not start again.
-  inOrder(['<!-- upgrade: stop -->', 'Start the old release again', '<!-- upgrade: switch -->', '<!-- upgrade: plan -->', 'Do not start the old release now', '<!-- upgrade: apply -->'])
-  inOrder(['<!-- upgrade: apply -->', '`Activated the package over its predecessor`', '`this package does not apply unattended, and nothing was changed`',
-    '`No activation was started`', 'after a person has read the reasons and accepted them', '<!-- upgrade: apply-as-a-person -->', '<!-- upgrade: activate -->'])
-  // The words of the page are the words of bregctl.
-  const bregctl = readFileSync(join(recipe, '../../../crates/registry-bregctl/src/lib.rs'), 'utf8')
-  for (const words of ['"applies unattended"', '"needs a person because"', '"Activated the package over its predecessor."',
-    '"this package does not apply unattended, and nothing was changed: {}"']) assert.ok(bregctl.includes(words), words)
-})
-
-// The section of the reviewed-notice page from one heading to the next one.
-function noticeSection(heading, next) {
-  const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
-  const [start, end] = [readme.indexOf('\n### ' + heading + '\n'), readme.indexOf('\n### ' + next + '\n')]
-  assert.ok(start >= 0 && end > start, 'The page has the section ' + heading + '.')
-  return readme.slice(start, end)
-}
-
-test('the reviewed-notice restore marks and settles the waiting notices before anything starts', () => {
-  const drill = noticeSection('Restore drill', 'What the backup holds')
-  const names = [...drill.matchAll(/^<!-- online-backup: (\S+) -->$/gmu)].map(match => match[1])
-  assert.deepEqual(names, ['sink', 'check', 'put-back', 'adopt', 'sign-out', 'park-check', 'park', 'unknown',
-    'settle-sent', 'settle-not-sent', 'start', 'open'])
-  const block = name => drill.split('<!-- online-backup: ' + name + ' -->\n```bash\n')[1].split('\n```')[0]
-  assert.match(block('park-check'), /park-restored [\s\S]*--accepted-before "\$\(date -u \+%Y-%m-%dT%H:%M:%SZ\)"$/u)
-  assert.equal(block('park'), block('park-check') + ' --apply')
-  assert.match(block('settle-sent'), / --outcome sent --apply "\$message"$/u)
-  assert.match(block('settle-not-sent'), / --outcome not-sent --apply "\$message"$/u)
-  assert.match(drill, /Nothing keeps back Coordinator and the hooks of BReg and Casework/u)
-})
-
-test('serving again after a lost server holds every send, also of Coordinator', () => {
-  const again = noticeSection('Serve again after a lost server', 'What the backup holds').replace(/^ {3}/gmu, '')
-  const names = [...again.matchAll(/^<!-- online-backup: (\S+) -->$/gmu)].map(match => match[1])
-  assert.deepEqual(names, ['hold-all', 'hold-open', 'hold-messaging', 'queued', 'cancel', 'release', 'hold-ended'])
-  const block = name => again.split('<!-- online-backup: ' + name + ' -->\n```bash\n')[1].split('\n```')[0]
-  // The hold is in the environment file alone, so no shell and no script can lose it.
-  const hold = name => /echo 'REFERENCE_RESTORE_HOLD=(\w+)'/u.exec(block(name))?.[1]
-  assert.deepEqual(['hold-all', 'hold-messaging', 'release'].map(hold), ['all', 'messaging', undefined])
-  assert.doesNotMatch(again, /export|compose\+=/u)
-  for (const name of ['hold-all', 'hold-messaging']) assert.match(block(name), / --scale gateway=0$/mu)
-  assert.match(block('hold-open'), / --no-deps gateway$/mu)
-  assert.doesNotMatch(block('release'), /gateway/u)
-  // People reach the server only after those whom the restore brought back are out again.
-  const order = ['Close everything that leads people to this server', 'names `breg`,\n`casework`, `coordinator` and `messaging`',
-    'take away again whom you\nremoved', '<!-- online-backup: hold-open -->', '<!-- online-backup: release -->', '<!-- online-backup: hold-ended -->', 'undo step 1']
-    .map(text => again.indexOf(text))
-  assert.ok(order[0] >= 0, 'The page closes the way to the server first.')
-  assert.deepEqual(order, order.toSorted((one, other) => one - other))
-  const drill = readFileSync(join(recipe, 'tests/online-backup-restore.sh'), 'utf8')
-  // An operator needs days for these steps, so the later ones run in a new shell.
-  const later = ['hold-messaging', 'release', 'hold-ended']
-  assert.match(drill, /^new_shell renew-certificates\b/mu)
-  for (const name of names) assert.match(drill, new RegExp(`^${later.includes(name) ? 'new_shell' : '(?:run|timed)_page'} ${name}\\b`, 'mu'))
-})
-
-test('going back after the new release was started marks the notices first', () => {
-  const back = noticeSection('Go back after a failed upgrade', 'Return to separate containers').replace(/\s+/gu, ' ')
-  assert.match(back, /Did you run step 8 of the upgrade\?\*\* If not, nothing left the server after the backup/u)
-  assert.match(back, /If you did, notices may have left, also when the start failed/u)
-  assert.match(back, /mark and settle the notices as in step 6 of the \[restore drill\]\(#restore-drill\) before anything starts/u)
-  // The restore block of a stopped backup ends with a start of everything.
-  assert.match(back, /If you ran step 8 of the upgrade, leave out the last line of that block/u)
-  assert.match(back, /messagingctl:\/opt\/native\/messagingctl:ro/u)
-  const stopped = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
-    .split('<!-- upgrade: stopped-restore -->\n```bash\n')[1].split('\n```')[0]
-  assert.match(stopped.split('\n').at(-1), /^"\$\{compose\[@\]\}" up /u)
-  assert.match(upgradeBlocks().get('serve'), /^ *"\$\{compose\[@\]\}" up /mu)
-  assert.match(noticeSection('Upgrade', 'Go back after a failed upgrade'), /\n8\. Start the instance:/u)
 })

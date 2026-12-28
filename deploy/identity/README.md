@@ -260,10 +260,9 @@ describes. Pass this issuer's HTTPS origin as the Session issuer origin, and
 put the Session client secret in the credentials Secret under the key derived
 from its `requiredEnvironment` name.
 
-For a service with machine or Coordinator callable functions, set
+For a service with machine-callable functions, set
 `publicOrigin` to the service's HTTPS origin. Each Session app uses that
-same origin. Set `coordinatorProject` on the client that each Coordinator
-project uses to call the machine door.
+same origin.
 
 The generator gives the default caller access to functions whose
 `callers.machine` has no roles. Use a client holding a listed role when the

@@ -7,9 +7,8 @@ import yaml
 
 from casework_fixture import PROJECT
 from messaging_fixture import STARTER
-from services import PERMIT
 
-_PRODUCTS = {"breg", "coordinator", "evidence", "casework", "messaging"}
+_PRODUCTS = {"breg", "evidence", "casework", "messaging"}
 
 
 def _relative(root, path):
@@ -50,16 +49,12 @@ def _named(root, filename, projects):
     return {"projects": entries}
 
 
-def prepare_service(root: Path, fixtures, *, peer=False, function=False) -> Path:
+def prepare_service(root: Path, fixtures) -> Path:
     """Reference the prepared projects without copying runtime configuration."""
     root = root.resolve(strict=True)
     selected = set(fixtures)
     if not selected or not selected <= _PRODUCTS:
         raise ValueError("Expected a nonempty selection of supported products")
-    if peer and not {"breg", "coordinator"} <= selected:
-        raise ValueError("The contact read needs BReg and Coordinator")
-    if function and "coordinator" not in selected:
-        raise ValueError("The permit digest needs Coordinator")
 
     products = {}
     service = {
@@ -69,14 +64,6 @@ def prepare_service(root: Path, fixtures, *, peer=False, function=False) -> Path
     }
     if "breg" in selected:
         products["breg"] = _named(root, "registry.yaml", [root / "breg/directory"])
-    if "coordinator" in selected:
-        base = root / "coordinator"
-        projects = [base / "workflow"]
-        if peer:
-            projects.append(base / "read-contact")
-        if function:
-            projects.append(base / "digest-application")
-        products["coordinator"] = _named(root, "workflow.yaml", projects)
     if "evidence" in selected:
         project = fixtures["evidence"].config.parent.parent / "project"
         products["evidence"] = _named(root, "evidence.yaml", [project])
@@ -101,23 +88,6 @@ def prepare_service(root: Path, fixtures, *, peer=False, function=False) -> Path
             ),
         )
         products["messaging"] = {"path": project.relative_to(root).as_posix()}
-    if function:
-        preview = yaml.safe_load((PERMIT.parent / "service.yaml").read_bytes())
-        service["service"] = preview["service"]
-        service["functions"] = {
-            "digest-application": preview["functions"]["digest-application"]
-        }
-        _stage(
-            root,
-            PERMIT.parent,
-            root,
-            (
-                "manifest.yaml",
-                "functions/digest-application/index.ts",
-                "functions/digest-application/digest.ts",
-            ),
-        )
-
     path = root / "service.yaml"
     _write(root, path, yaml.safe_dump(service, sort_keys=False).encode())
     return path

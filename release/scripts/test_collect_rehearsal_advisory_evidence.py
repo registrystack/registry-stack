@@ -367,8 +367,7 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             ),
             (
                 "1.0.0",
-                tools
-                | {"coordinator": "coordinatorctl", "documents": "documentsctl"},
+                tools | {"documents": "documentsctl"},
             ),
         ):
             with self.subTest(version=version):
@@ -390,8 +389,7 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
                 self.assertEqual(
                     expected, MODULE.parse_operator_tools(results[1], roster)
                 )
-                # The collector supports exactly the newest roster, so an
-                # older roster is a subset of it.
+                # Historical evidence remains readable after retirement.
                 self.assertLessEqual(set(roster), MODULE.IMAGE_NAMES)
         current = subprocess.run(
             [
@@ -409,8 +407,8 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             held = release_candidate._candidate_image_names("0.61.0")
         self.assertNotIn("registry-compact", held)
         self.assertEqual(held, set(MODULE.parse_roster("\n".join(held))))
-        # The collector supports no image the roster holds out.
-        self.assertEqual(MODULE.IMAGE_NAMES, set(MODULE.parse_roster(current)))
+        # Only historical Coordinator evidence extends the current roster.
+        self.assertEqual(MODULE.IMAGE_NAMES - {"coordinator"}, set(MODULE.parse_roster(current)))
 
     def test_each_operator_tool_gets_its_own_exposure_report(self) -> None:
         tools = {"breg": "bregctl"}

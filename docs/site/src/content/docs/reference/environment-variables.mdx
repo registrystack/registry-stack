@@ -105,7 +105,7 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 | `TOKIO_WORKER_THREADS` | Sets a total number of worker threads for the shared products to divide, with at least one each. Without it, each product has two. |
 
 Logs from all products go to stderr.
-Coordinator, Scheduling and the Adapter log at `info` in the shared process, and `RUST_LOG` does not change this.
+Scheduling and the Adapter log at `info` in the shared process, and `RUST_LOG` does not change this.
 Discovery uses the level in its runtime file.
 
 The shared products can also read `secret:env/` references from this environment.

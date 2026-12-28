@@ -5,7 +5,6 @@ export { DeliveryError, verifyDelivery, verifyRequest, verifyStandardDelivery, v
 export * as bregMinimal from './generated/breg-minimal.ts'
 export * as bregFacility from './generated/breg-facility.ts'
 export * as casework from './generated/casework.ts'
-export * as coordinator from './generated/coordinator.ts'
 export * as documents from './generated/documents.ts'
 export * as evidence from './generated/evidence.ts'
 export * as messaging from './generated/messaging.ts'

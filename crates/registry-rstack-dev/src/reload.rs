@@ -507,10 +507,7 @@ fn restart_needed(before: &Value, after: &Value, host: bool) -> Option<String> {
         if !host {
             return refusal(name, "function host");
         }
-        if ["machine", "coordinator"]
-            .into_iter()
-            .any(|key| !function["callers"][key].is_null())
-        {
+        if !function["callers"]["machine"].is_null() {
             return refusal(name, "callers");
         }
         for field in ["asCaller", "connections"] {

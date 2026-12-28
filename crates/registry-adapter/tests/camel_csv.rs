@@ -67,13 +67,16 @@ source:
     digest: {pack_digest}
   route: drop-page
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: drop-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:drop-daily
-  eventType: org.example.drop-submitted.v1
-  dataSchema: urn:example:schema:drop-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields:
     - name
@@ -183,6 +186,11 @@ bindings: []
     )
     .expect("the project");
     let job = root.join("job.yaml");
+    std::fs::write(
+        root.join("map.rhai"),
+        "fn map_item(exchange) { exchange.body }\n",
+    )
+    .expect("the fixture mapping");
     std::fs::write(&job, job_yaml(&pack_digest)).expect("the job");
     let runtime = root.join("runtime.yaml");
     std::fs::write(

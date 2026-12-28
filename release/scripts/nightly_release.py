@@ -190,6 +190,13 @@ V2_8_PAYLOAD_TEMPLATES = tuple(
     )
 )
 V2_9_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.9"
+# Earlier nightlies from the same base version retain their recorded profile.
+V2_10_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.10"
+V2_10_INSTALLERS = tuple(name for name in V2_8_INSTALLERS if name != "coordinator")
+V2_10_PAYLOAD_TEMPLATES = tuple(
+    name for name in V2_8_PAYLOAD_TEMPLATES
+    if not name.startswith(("coordinator-", "coordinatorctl-"))
+)
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -201,8 +208,10 @@ V2_ROSTER_PROFILES = {
     V2_7_ROSTER_PROFILE: (V2_1_IMAGES, V2_4_INSTALLERS, V2_6_PAYLOAD_TEMPLATES),
     V2_8_ROSTER_PROFILE: (V2_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
     V2_9_ROSTER_PROFILE: (V2_1_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
+    V2_10_ROSTER_PROFILE: (V2_IMAGES, V2_10_INSTALLERS, V2_10_PAYLOAD_TEMPLATES),
 }
 INSTALLERS.update(release_roster.ADDITIONAL_INSTALLERS)
+INSTALLERS["coordinator"] = release_roster.COORDINATOR_INSTALLER
 
 
 class NightlyError(ValueError):
@@ -398,6 +407,8 @@ def current_roster(version: str, tag: str) -> dict:
     if base != version:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
+    if parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
+        return frozen_roster(V2_10_ROSTER_PROFILE, tag)
     if parsed >= release_roster.ALL_PLATFORMS_FIRST_RELEASE:
         coordinator_image = release_roster.coordinator_nightly_image_in_release(parsed)
         if release_roster.documents_in_release(parsed):

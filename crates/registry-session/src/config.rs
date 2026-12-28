@@ -350,7 +350,6 @@ pub enum ModuleProduct {
     Adapter,
     Breg,
     Casework,
-    Coordinator,
     Documents,
     Evidence,
     #[serde(rename = "evidence-oid4vp")]
@@ -366,7 +365,6 @@ impl ModuleProduct {
             Self::Adapter => "adapter",
             Self::Breg => "breg",
             Self::Casework => "casework",
-            Self::Coordinator => "coordinator",
             Self::Documents => "documents",
             Self::Evidence => "evidence",
             Self::EvidenceOid4vp => "evidence-oid4vp",
@@ -388,7 +386,6 @@ impl ModuleProduct {
             Self::Adapter
             | Self::Breg
             | Self::Casework
-            | Self::Coordinator
             | Self::Documents
             | Self::Evidence
             | Self::Messaging
@@ -407,7 +404,6 @@ impl ModuleProduct {
             Self::Adapter => Some(ProductKind::Adapter),
             Self::Breg => Some(ProductKind::Breg),
             Self::Casework => Some(ProductKind::Casework),
-            Self::Coordinator => Some(ProductKind::Coordinator),
             Self::Documents => Some(ProductKind::Documents),
             Self::Evidence => Some(ProductKind::Evidence),
             Self::EvidenceOid4vp => None,

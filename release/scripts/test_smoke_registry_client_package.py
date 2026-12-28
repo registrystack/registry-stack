@@ -89,6 +89,10 @@ class SmokeRegistryClientPackageTest(unittest.TestCase):
     def test_a_complete_wheel_passes(self) -> None:
         self.assertIn("smoke passed", self.run_smoke())
 
+    def test_a_current_wheel_without_coordinator_passes(self) -> None:
+        del self.package.coordinator
+        self.assertIn("smoke passed", self.run_smoke())
+
     def test_a_historical_wheel_without_messaging_passes(self) -> None:
         delattr(self.package, "messaging")
         self.assertIn("smoke passed", self.run_smoke())

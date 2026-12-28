@@ -128,22 +128,13 @@ pub const FILE_ROW_IDENTITY_VERSION: &str = "file-row-v1";
 /// host's explicit feature; interval reconciliation remains mandatory.
 pub const TRIGGER_KIND_VALUES: &[&str] = &["interval", "hook"];
 
-/// The most triggers one job may declare. Coordinator holds its
-/// workflows to the same bound on `eventTriggers`
-/// (crates/registry-coordinator/src/event_trigger.rs), so a deployment
-/// reasons about one trigger-count shape across products.
+/// The most triggers one job may declare.
 pub const MAXIMUM_JOB_TRIGGERS: usize = 16;
 
 /// The longest direct-BReg receipt horizon a job may declare, in days.
 /// Ten years is deliberately generous while keeping age arithmetic and
 /// operator warning windows bounded.
 pub const MAXIMUM_RECEIPT_RETENTION_DAYS: u16 = 3_650;
-
-/// The longest authored Coordinator event source or data-schema identifier.
-pub const MAXIMUM_EVENT_URI_BYTES: usize = 2_048;
-
-/// The longest authored Coordinator event type.
-pub const MAXIMUM_EVENT_TYPE_BYTES: usize = 256;
 
 /// The shortest interval between two passes, in milliseconds: one
 /// second. Camel's scheduler consumer defaults to a 500-millisecond
@@ -525,8 +516,7 @@ pub struct AdapterJob {
     pub profile: JobProfile,
 }
 
-/// The two governed-ingestion destinations. The authored job selects one;
-/// a refusal never selects or falls back to the other.
+/// A governed-ingestion destination selected by the authored job.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -555,39 +545,6 @@ pub enum JobDestination {
         #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 3650)))]
         receipt_retention_days: u16,
     },
-    /// Sign the declared projection as an event for one Coordinator workflow
-    /// trigger. Coordinator owns any lookup, choice, wait, or review flow.
-    SignedCoordinatorEvent {
-        /// The runtime destination binding id.
-        binding: LocalId,
-        /// The reviewed Coordinator workflow id.
-        workflow: LocalId,
-        /// The reviewed event trigger id inside the workflow.
-        trigger: LocalId,
-        /// The event source identifier.
-        source: String,
-        /// The event type identifier.
-        event_type: String,
-        /// The schema identifier for the projected event data.
-        data_schema: String,
-        /// Optional receiver for a changed item, inside the same workflow and
-        /// runtime binding. Absent, revised items remain held.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        revised_receiver: Option<RevisedEventReceiver>,
-    },
-}
-
-/// The explicitly reviewed event receiver for revised source items.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RevisedEventReceiver {
-    /// The revised-item trigger inside the destination workflow.
-    pub trigger: LocalId,
-    /// The revised event type identifier.
-    pub event_type: String,
-    /// The revised event data schema identifier.
-    pub data_schema: String,
 }
 
 registry_platform_yaml::tagged_union!(JobDestination, tag = "type");
@@ -1289,8 +1246,8 @@ pub fn check_job(job: &AdapterJob, pack: &AdapterPack) -> Vec<Diagnostic> {
     findings.extend(profile_read_checks(job, pack));
     findings.extend(profile_endpoint_checks(job, pack));
     findings.extend(destination_checks(&job.destination));
-    let reviewed = matches!(&job.destination, JobDestination::DirectBreg { mapping, .. }
-        if mapping.model.is_some());
+    let JobDestination::DirectBreg { mapping, .. } = &job.destination;
+    let reviewed = mapping.model.is_some();
     findings.extend(projection_checks(&job.projection, reviewed));
     findings.extend(trigger_checks(&job.triggers));
     findings.extend(call_budget_checks(job, pack));
@@ -1298,115 +1255,66 @@ pub fn check_job(job: &AdapterJob, pack: &AdapterPack) -> Vec<Diagnostic> {
 }
 
 /// The authored destination carries no secret or origin, but every selector
-/// and event identifier is still finite and printable. The direct receipt
+/// is still finite and printable. The direct receipt
 /// horizon is mandatory and bounded because it decides when an uncertain
 /// pending delivery must stop retrying and become held.
 fn destination_checks(destination: &JobDestination) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
-    match destination {
-        JobDestination::DirectBreg {
-            access_profile,
-            action,
-            mapping,
-            receipt_retention_days,
-            ..
-        } => {
-            for (field, value) in [("accessProfile", access_profile), ("action", action)] {
-                if !visible_bounded(value, 128) {
-                    findings.push(job_finding(
-                        JobCode::DestinationShape,
-                        &format!("/destination/{field}"),
-                        "the direct destination selector is empty, contains a control character, or exceeds its bound",
-                        "Declare a printable selector of at most 128 bytes.",
-                    ));
-                }
-            }
-            if !(1..=MAXIMUM_RECEIPT_RETENTION_DAYS).contains(receipt_retention_days) {
-                findings.push(job_finding(
-                    JobCode::DestinationBound,
-                    "/destination/receiptRetentionDays",
-                    "the direct destination receipt horizon lies outside its 1-to-maximum range",
-                    &format!(
-                        "Declare the BReg receipt horizon inside its 1 to {MAXIMUM_RECEIPT_RETENTION_DAYS} day range."
-                    ),
-                ));
-            }
-            if !clean_job_artifact_path(&mapping.file) {
-                findings.push(job_finding(
-                    JobCode::DestinationShape,
-                    "/destination/mapping/file",
-                    "the direct destination mapping path is not a clean bounded job-relative path",
-                    "Declare a non-empty relative path of at most 256 bytes with no empty, dot, parent, or backslash segment.",
-                ));
-            }
-            if mapping.model.is_some() != mapping.schema.is_some()
-                || [&mapping.model, &mapping.schema]
-                    .into_iter()
-                    .flatten()
-                    .any(|pin| !clean_job_artifact_path(&pin.file))
-            {
-                findings.push(job_finding(
-                    JobCode::DestinationShape,
-                    "/destination/mapping",
-                    "the reviewed mapping requires both a model and a schema inside the job directory",
-                    "Pin both files by clean relative path and digest alongside the generated script.",
-                ));
-            }
-            if !visible_bounded(&mapping.entrypoint, 128) {
-                findings.push(job_finding(
-                    JobCode::DestinationShape,
-                    "/destination/mapping/entrypoint",
-                    "the direct destination mapping entrypoint is empty, contains a control character, or exceeds its bound",
-                    "Declare a printable entrypoint of at most 128 bytes.",
-                ));
-            }
+    let JobDestination::DirectBreg {
+        access_profile,
+        action,
+        mapping,
+        receipt_retention_days,
+        ..
+    } = destination;
+    for (field, value) in [("accessProfile", access_profile), ("action", action)] {
+        if !visible_bounded(value, 128) {
+            findings.push(job_finding(
+                JobCode::DestinationShape,
+                &format!("/destination/{field}"),
+                "the direct destination selector is empty, contains a control character, or exceeds its bound",
+                "Declare a printable selector of at most 128 bytes.",
+            ));
         }
-        JobDestination::SignedCoordinatorEvent {
-            trigger,
-            source,
-            event_type,
-            data_schema,
-            revised_receiver,
-            ..
-        } => {
-            if let Some(receiver) = revised_receiver {
-                if receiver.trigger == *trigger {
-                    findings.push(job_finding(
-                        JobCode::DestinationShape,
-                        "/destination/revisedReceiver/trigger",
-                        "the revised receiver selects the registration trigger",
-                        "Declare a distinct revised-item trigger in the same workflow.",
-                    ));
-                }
-                for (field, value, maximum) in [
-                    ("eventType", &receiver.event_type, MAXIMUM_EVENT_TYPE_BYTES),
-                    ("dataSchema", &receiver.data_schema, MAXIMUM_EVENT_URI_BYTES),
-                ] {
-                    if !visible_bounded(value, maximum) {
-                        findings.push(job_finding(
-                            JobCode::DestinationShape,
-                            &format!("/destination/revisedReceiver/{field}"),
-                            "the revised-event identifier is outside its printable bound",
-                            &format!("Declare a printable identifier of at most {maximum} bytes."),
-                        ));
-                    }
-                }
-            }
-            for (field, value, maximum) in [
-                ("source", source, MAXIMUM_EVENT_URI_BYTES),
-                ("eventType", event_type, MAXIMUM_EVENT_TYPE_BYTES),
-                ("dataSchema", data_schema, MAXIMUM_EVENT_URI_BYTES),
-            ] {
-                if !visible_bounded(value, maximum) {
-                    findings.push(job_finding(
-                        JobCode::DestinationShape,
-                        &format!("/destination/{field}"),
-                        "the signed-event identifier is empty, contains a control character, or exceeds its bound",
-                        &format!("Declare a printable identifier of at most {maximum} bytes."),
-                    ));
-                }
-            }
-        }
+    }
+    if !(1..=MAXIMUM_RECEIPT_RETENTION_DAYS).contains(receipt_retention_days) {
+        findings.push(job_finding(
+            JobCode::DestinationBound,
+            "/destination/receiptRetentionDays",
+            "the direct destination receipt horizon lies outside its 1-to-maximum range",
+            &format!(
+                "Declare the BReg receipt horizon inside its 1 to {MAXIMUM_RECEIPT_RETENTION_DAYS} day range."
+            ),
+        ));
+    }
+    if !clean_job_artifact_path(&mapping.file) {
+        findings.push(job_finding(
+            JobCode::DestinationShape,
+            "/destination/mapping/file",
+            "the direct destination mapping path is not a clean bounded job-relative path",
+            "Declare a non-empty relative path of at most 256 bytes with no empty, dot, parent, or backslash segment.",
+        ));
+    }
+    if mapping.model.is_some() != mapping.schema.is_some()
+        || [&mapping.model, &mapping.schema]
+            .into_iter()
+            .flatten()
+            .any(|pin| !clean_job_artifact_path(&pin.file))
+    {
+        findings.push(job_finding(
+            JobCode::DestinationShape,
+            "/destination/mapping",
+            "the reviewed mapping requires both a model and a schema inside the job directory",
+            "Pin both files by clean relative path and digest alongside the generated script.",
+        ));
+    }
+    if !visible_bounded(&mapping.entrypoint, 128) {
+        findings.push(job_finding(
+            JobCode::DestinationShape,
+            "/destination/mapping/entrypoint",
+            "the direct destination mapping entrypoint is empty, contains a control character, or exceeds its bound",
+            "Declare a printable entrypoint of at most 128 bytes.",
+        ));
     }
     findings
 }
@@ -1699,7 +1607,7 @@ fn trigger_checks(triggers: &[JobTrigger]) -> Vec<Diagnostic> {
             JobCode::TriggerBound,
             "/triggers",
             "the job declares more than the 16-trigger bound",
-            "Declare at most 16 triggers, the bound Coordinator holds its workflows to.",
+            "Declare at most 16 triggers.",
         ));
     }
     if triggers.iter().any(|trigger| trigger.kind == "hook")
@@ -2099,15 +2007,12 @@ mod tests {
                 },
                 route: source_route.to_string(),
             },
-            destination: JobDestination::SignedCoordinatorEvent {
-                binding: LocalId::new("case-coordinator").expect("id"),
-                workflow: LocalId::new("register-household").expect("id"),
-                trigger: LocalId::new("submission-received").expect("id"),
-                source: "urn:registry-adapter:job:kobo-daily".to_string(),
-                event_type: "org.openspp.registry.household-submitted.v1".to_string(),
-                data_schema: "urn:registry-adapter:schema:household-submitted:v1".to_string(),
-                revised_receiver: None,
-            },
+            destination: serde_json::from_value(serde_json::json!({
+                "type":"direct-breg", "binding":"registry", "accessProfile":"writer",
+                "action":"register-household","mode":"proposal","receiptRetentionDays":7,
+                "mapping":{"file":"map.rhai","entrypoint":"map_item","digest":DIGEST}
+            }))
+            .expect("destination"),
             projection: projection(),
             triggers: vec![interval_trigger()],
             profile: profile(),
@@ -2218,19 +2123,6 @@ mod tests {
             direct["destination"]
         );
 
-        let mut coordinator = direct;
-        coordinator["destination"] = serde_json::json!({
-            "type": "signed-coordinator-event",
-            "binding": "case-coordinator",
-            "workflow": "register-household",
-            "trigger": "submission-received",
-            "source": "urn:registry-adapter:job:kobo-daily",
-            "eventType": "org.openspp.registry.household-submitted.v1",
-            "dataSchema": "urn:registry-adapter:schema:household-submitted:v1"
-        });
-        serde_json::from_value::<AdapterJob>(coordinator)
-            .expect("a signed Coordinator event destination is admitted");
-
         let mut missing = serde_json::to_value(job("kobo-submissions")).expect("serialize");
         missing
             .as_object_mut()
@@ -2281,26 +2173,6 @@ mod tests {
                 .count(),
             1,
             "the receipt horizon is governed: {findings:?}"
-        );
-
-        let mut signed = job("kobo-submissions");
-        signed.destination = JobDestination::SignedCoordinatorEvent {
-            binding: LocalId::new("coordinator-main").expect("id"),
-            workflow: LocalId::new("case-ingestion").expect("id"),
-            trigger: LocalId::new("submitted").expect("id"),
-            source: "contains whitespace".to_string(),
-            event_type: "case.submitted".to_string(),
-            data_schema: "urn:example:case-submitted:v1".to_string(),
-            revised_receiver: None,
-        };
-        let findings = check_job(&signed, &pack());
-        assert_eq!(
-            findings
-                .iter()
-                .filter(|finding| finding.code == JobCode::DestinationShape.code())
-                .count(),
-            1,
-            "the signed source identifier is governed: {findings:?}"
         );
     }
 
@@ -2845,8 +2717,7 @@ mod tests {
     }
 
     /// A job past the 16-trigger bound refuses under
-    /// `adapter.job.trigger-bound`, the bound Coordinator holds its
-    /// workflows to.
+    /// `adapter.job.trigger-bound`.
     #[test]
     fn check_job_refuses_more_than_sixteen_triggers() {
         let bad = AdapterJob {
@@ -3348,7 +3219,7 @@ mod tests {
         assert_eq!(DEFAULT_TRIGGER_DELAY_MILLISECONDS, 60_000);
     }
     #[test]
-    fn hook_binding_and_revised_receiver_read_as_closed_authored_contracts() {
+    fn hook_binding_reads_as_a_closed_authored_contract() {
         let mut authored = serde_json::to_value(job("kobo-submissions")).expect("job");
         authored["triggers"]
             .as_array_mut()
@@ -3356,15 +3227,10 @@ mod tests {
             .push(serde_json::json!({
                 "kind": "hook", "path": "/hooks/submissions", "binding": "kobo-hook"
             }));
-        authored["destination"]["revisedReceiver"] = serde_json::json!({
-            "trigger": "submission-revised", "eventType": "case.revised",
-            "dataSchema": "urn:example:case-revised:v1"
-        });
         let parsed: AdapterJob =
             serde_json::from_value(authored.clone()).expect("closed supported contract");
         assert!(check_job(&parsed, &pack()).is_empty());
-        authored["destination"]["revisedReceiver"]["workflow"] =
-            serde_json::json!("other-workflow");
+        authored["triggers"][1]["extra"] = serde_json::json!("unsupported");
         assert!(serde_json::from_value::<AdapterJob>(authored).is_err());
     }
 
@@ -3578,19 +3444,5 @@ mod tests {
                         .starts_with("the hook path repeats another hook's path")),
             "{findings:?}"
         );
-    }
-    #[test]
-    fn revised_receiver_refuses_the_registration_trigger() {
-        let mut authored = serde_json::to_value(job("kobo-submissions")).expect("job");
-        authored["destination"]["revisedReceiver"] = serde_json::json!({
-            "trigger": authored["destination"]["trigger"],
-            "eventType": authored["destination"]["eventType"],
-            "dataSchema": authored["destination"]["dataSchema"]
-        });
-        let parsed: AdapterJob = serde_json::from_value(authored).expect("semantic validation");
-        assert!(check_job(&parsed, &pack())
-            .iter()
-            .any(|f| f.code == JobCode::DestinationShape.code()
-                && f.path == "/destination/revisedReceiver/trigger"));
     }
 }

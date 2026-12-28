@@ -35,7 +35,7 @@ secrets the function declared.
 
 The host checks the manifest's shape before it imports
 anything: a manifest of at most 1 MiB, distinct function names of 1 to 64 lowercase letters, digits, `-` or
-`_`, starting with a letter, exactly the page and Coordinator-only functions
+`_`, starting with a letter, exactly the page, machine and webhook functions
 the preview selects, a relative `staticOutput` with no empty, `.` or `..`
 segment, the preview's HTML page in it, only directories and regular files,
 and every named module present and covered by the bundle digest. It loads each
@@ -84,7 +84,7 @@ through without inspection.
 
 Without `limits.stream` in `service.yaml`, `limits.timeoutSeconds` (10 seconds
 by default) covers the upload and the whole answer, even if the handler
-returns a stream. A function with a Coordinator caller must use this form.
+returns a stream.
 
 With `limits.stream`, `timeoutSeconds` covers the upload and the wait for
 the first non-empty chunk or an empty answer. Each non-empty chunk restarts
@@ -102,7 +102,7 @@ Signing out revokes the pass immediately. An answer in progress can continue
 until `maximumSeconds`.
 
 If the handler misses its deadline or a declared stream starts too late,
-a page gets 504 `function.timeout` with the call ID. A machine or Coordinator
+a page gets 504 `function.timeout` with the call ID. A machine
 caller gets 503 `function.timeout` with `Retry-After: 1`.
 Once bytes have gone out, a timeout or stream failure aborts the transfer.
 The status already sent stands, even a 200. Treat an
@@ -121,7 +121,7 @@ It gets no `Retry-After`, so treat a cut answer as an unknown outcome.
 To read how a call ended, look at two places. The function host logs one
 line per call, such as `{"function":"receive","caller":"webhook","status":503}`.
 Session's audit journal under `session/audit/` holds one `function-end`
-entry per page, machine, Coordinator or webhook call. It names the `door`
+entry per page, machine or webhook call. It names the `door`
 (`cookie`, `machine` or `webhook`), the `callerKind`, the product calls the
 pass made (`swaps`), and `ended`, how Session learned the call was over:
 
@@ -135,15 +135,15 @@ pass made (`swaps`), and `ended`, how Session learned the call was over:
 - `session-ended` or `stopped`: the person signed out, or Session stopped,
   while the call was running.
 
-With the [Coordinator overlay](coordinator/compose.yaml), Session checks the
-Coordinator's OAuth token at the public machine route. It admits the exact
-function and caller configured in its runtime file, gives the call a fresh
+Session checks the client's OAuth token at the public machine route.
+It admits the exact function and caller configured in its runtime file,
+gives the call a fresh
 ID and deadline, and forwards it through the same private function listener
-that serves page calls. The Coordinator's bearer and browser cookies stay
+that serves page calls. The client's bearer and browser cookies stay
 outside the function host.
 
 Public calls produce no log line on the function host.
-For each page, machine or Coordinator call, the host logs one line naming
+For each page, machine or webhook call, the host logs one line naming
 the function, the caller kind and the HTTP status, for example
 `{"function":"register-business","caller":"page","status":200}`. A path that
 names no function in the bundle logs `"function":null`. The line carries no
@@ -153,7 +153,7 @@ cannot tell you whether the transfer finished.
 The [parity test](tests/function-parity.test.mjs) covers these differences
 from `rstack dev`:
 
-- The page listener runs a Coordinator-only function when a call for it
+- The page listener runs a machine-only function when a call for it
   reaches the listener, because Session's check decides which functions a page
   may call. The `rstack dev` function host answers 404 to its gateway for one.
 - The page listener has no bearer check. A call without the platform's call
@@ -209,10 +209,6 @@ session:
       nginx.ingress.kubernetes.io/proxy-read-timeout: "65"
       nginx.ingress.kubernetes.io/proxy-send-timeout: "65"
 ```
-
-If Coordinator reaches functions through this proxy, set both timeouts above
-the longest `attemptTimeoutMilliseconds` of its `service-function` connections,
-or give Coordinator the internal address.
 
 ## Plain HTTP issuer hops
 
@@ -713,13 +709,11 @@ issue.
 
 #### Machine client overlays
 
-The overlay's machine clients stand in for an institution's backends:
-`casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
-their tokens from the issuer, so they run in a namespace of their own, held
-by the `backend-relay` Envoy on the internal `issuer` network, never in the
-function host's. That relay reaches Casework, or BReg and Coordinator for
-`intake`, only through its own owner-only sockets, and never the function
-host.
+The `casework-seed` client stands in for an institution's backend. It fetches
+its token from the issuer in a separate network namespace held by the
+`backend-relay` Envoy on the internal `issuer` network. This relay reaches
+Casework only through its own owner-only sockets. It cannot reach the
+function host.
 
 In the reviewed-source overlay, Casework and its relay have their own
 network namespace. Casework's loopback relay is the only route from a
@@ -729,11 +723,7 @@ can reach the Casework API through a different private socket.
 Every process in the products' namespace (`upstreams`) can bind or read the
 loopback hops that carry reviewers' tokens, and only platform processes and
 products run there: the `upstreams` Envoy, `breg`, `issuer-ready` and, with
-the overlays, `casework`, `coordinator` and `messaging`. The reviewed-notice
-overlay adds `mail-relay`, the Mailpit sink that stands in for the
-institution's mail relay, because Messaging's plaintext SMTP transport
-requires a loopback relay. A deployment points Messaging at the institution's
-relay with `starttls` or `implicit` TLS instead.
+the Casework overlay, `casework`.
 
 Other reach is wider than the function needs:
 
@@ -830,13 +820,6 @@ client-credentials request carries no scope, so BReg refuses the
 The runner writes only the checked receipt to the path you supply. On a
 failure it prints the disposable scratch directory for diagnosis. Keep that
 directory private because it holds the fixture credentials and TLS keys.
-
-## Run the reviewed-notice service
-
-The [reviewed-notice overlay](reviewed-notice/) runs BReg, Casework,
-Coordinator and Messaging on this host in production posture, with the issuer
-generated from the service's own `service.yaml`. Its README has the runner
-command and what the journey checks.
 
 ## Run the reviewed-source service
 
@@ -1345,52 +1328,20 @@ is refused, the protected page asks for sign-in again, and the second registrar
 can still read its Record. It checks application requests for browser-sent
 Authorization headers throughout.
 
-## Add the Coordinator proof
+## Run with a local service runtime image
 
-The [Coordinator overlay](coordinator/compose.yaml) adds an independent
-synthetic workflow. It reads ThunderID's discovery document and calls
-`coordinator-check` over HTTPS at Session's public machine door. That function
-returns a fixed message and has no registry or Casework access. The
-workflow's connection requests the functions resource and the single
-`function:coordinator-check` scope. ThunderID uses a fresh per-run key for
-the Coordinator client. Session validates its token, applies the function's
-caller policy and sends the call to the host. The overlay's loopback relay
-passes TLS through to the public edge without publishing a port.
-
-The automated profile exports the bundle with that function, stages
-[Session's function entries](coordinator/session-functions.yaml), generates
-the issuer configuration and checks the staged functions against the identity
-receipt and exact exported declaration. It provisions Coordinator's own
-PostgreSQL database. It runs `machine-door-proof` to check that Session returns
-404 for a page-only function at the machine door, refuses a Coordinator with
-the wrong scope, refuses a correctly scoped Coordinator outside the machine-only
-function's caller list, and refuses a machine write without an idempotency key.
-The default caller's keyed write proves the binding receives its verified client
-ID. It then runs `coordinator-proof` to start and separately read back one
-finished workflow. The refusals reach no function handler. The workflow must
-produce exactly one Coordinator host outcome with HTTP 200.
-
-For a source-checkout run, build the `registry-coordinator` package along
-with the other reference binaries, then pass `coordinator` in place of
-`casework` to `tests/run-reference.sh`. The receipt covers both registrars'
-browser journeys and identifies the finished Coordinator run, workflow and
-revision. The Coordinator proof and the reviewed-notice overlay each own
-the Coordinator service, so run them in separate Compose projects.
-
-### Run with a local service runtime image
-
-The [service runtime overlay](coordinator/compose.service-runtime.yaml)
-runs BReg and Coordinator in separate containers from one image. Session,
+The [service runtime overlay](casework/compose.service-runtime.yaml)
+runs BReg and Casework in separate containers from one image. Session,
 the gateway, Node.js Functions and the administration tools stay separate.
 Use the [disposable host setup](#run-the-browser-smoke-on-a-disposable-host)
-above with `coordinatorctl` built too. Load and verify a matching Linux
+above with `caseworkctl` built too. Load and verify a matching Linux
 [runtime image](../../../release/docker/Dockerfile.registry-service-runtime)
 locally. Set `image` to its full `sha256:…` image ID or `repository@sha256:…`
 digest and choose a new receipt path.
 
 ```bash
 REFERENCE_SERVICE_RUNTIME_IMAGE="$image" \
-  bash "$recipe/tests/run-reference.sh" coordinator "$PWD/target/release" \
+  bash "$recipe/tests/run-reference.sh" casework "$PWD/target/release" \
     "$client/node_modules/playwright-core/index.mjs" \
     "$client/node_modules/yaml/dist/index.js" "$PWD/reference-service-runtime-receipt.json"
 ```
@@ -1398,8 +1349,8 @@ REFERENCE_SERVICE_RUNTIME_IMAGE="$image" \
 The runner never pulls this image and rejects tags and candidate mode.
 The receipt's `service_runtime.image_id` records the immutable local image ID
 matched by both containers. It establishes no release or publication status.
-Between the admission checks and the workflow, the runner restarts Functions
-alone. It checks container IDs and start times for Functions, BReg, Coordinator,
+Before the browser checks, the runner restarts Functions
+alone. It checks container IDs and start times for Functions, BReg, Casework,
 the gateway, Session and the function relay before recording
 `functions_restarted` and `peers_unchanged`.
 
@@ -1545,12 +1496,8 @@ check that the issuer still serves the same signing keys.
 
 ### Renew the certificates
 
-The certificates of the [manual steps](#prepare-the-breg-deployment-inputs-manually)
-and their CA last 30 days, and nothing renews them by itself. The three blocks
-of [Renew the certificates](reviewed-notice/README.md#renew-the-certificates) of
-the reviewed-notice recipe work here too. This recipe has no "Use a new shell".
 Set `RECIPE`, `REFERENCE_ENV`, `REFERENCE_CONFIG`, `REFERENCE_CA` and the
-`compose` array as in the manual steps, and run this block in its place:
+`compose` array as in the [manual steps](#prepare-the-breg-deployment-inputs-manually).
 
 <!-- upgrade: base-same-instance -->
 ```bash
@@ -1564,7 +1511,113 @@ same_instance() {
 }
 ```
 
-Afterwards, take the [backup of this recipe](#back-up-and-restore-the-instance).
+The three certificates and their CA last 30 days. After that the products cannot
+reach PostgreSQL or the issuer, and nobody can sign in. Nothing renews them by
+itself. Run this check each day and raise an alert when it prints `Renew now`,
+which is ten days before the end:
+
+<!-- upgrade: certificate-dates -->
+```bash
+for file in app-tls/app.crt issuer-tls/issuer.crt postgres/server.crt trust/https-ca.pem trust/postgres-ca.pem; do
+  sudo openssl x509 -in "$REFERENCE_CONFIG/$file" -noout -subject -enddate -checkend 864000 || printf 'Renew now: %s\n' "$file"
+done
+```
+
+Run the next block to renew the certificates. It keeps the keys and the names and changes only the dates, so old and new
+files fit together also when it stops halfway. It writes nothing to
+`REFERENCE_CONFIG` before all new files are made and checked, and it refuses
+certificates that the CA in `REFERENCE_CA` did not sign. It also works after the
+certificates and the CA have ended. **It stops the whole
+instance** for a minute or two, because every service reads these files only at
+its start:
+
+<!-- upgrade: renew-certificates -->
+```bash
+(
+  set -euo pipefail
+  umask 077
+  same_instance
+  ca=$REFERENCE_CA/reference-ca
+  leaves=(app-tls/app.crt issuer-tls/issuer.crt postgres/server.crt)
+  copies=(trust/https-ca.pem trust/postgres-ca.pem session/secrets/database-ca breg/rehearsal/secrets/database-ca)
+  for product in breg casework; do
+    if sudo test -d "$REFERENCE_CONFIG/$product/runtime/secrets"; then copies+=("$product"/{admin,runtime}/secrets/database-ca); fi
+  done
+  for file in "${leaves[@]}" "${copies[@]}"; do
+    if ! sudo test -f "$REFERENCE_CONFIG/$file"; then
+      printf 'Stopped: %s is not there.\n' "$file" >&2
+      exit 1
+    fi
+  done
+  new=$(mktemp -d "$REFERENCE_CA/renewed.XXXXXX")
+  openssl x509 -in "$ca.pem" -signkey "$ca.key" -days 30 -out "$new/ca.pem"
+  for leaf in "${leaves[@]}"; do
+    name=${leaf##*/}
+    sudo cat "$REFERENCE_CONFIG/$leaf" >"$new/old-$name"
+    openssl verify -no_check_time -CAfile "$new/ca.pem" "$new/old-$name"
+    openssl x509 -x509toreq -copy_extensions copyall -in "$new/old-$name" -out "$new/$name.csr" \
+      -signkey <(sudo cat "$REFERENCE_CONFIG/${leaf%.crt}.key")
+    openssl x509 -req -copy_extensions copyall -in "$new/$name.csr" -CA "$new/ca.pem" -CAkey "$ca.key" -days 30 -out "$new/$name"
+    openssl verify -purpose sslserver -CAfile "$new/ca.pem" "$new/$name"
+  done
+
+  # Each file keeps its owner and its mode.
+  put() {
+    local owner group mode
+    read -r owner group mode < <(sudo stat -c '%u %g %a' "$2")
+    sudo install -o "$owner" -g "$group" -m "$mode" "$1" "$2.renewed"
+    sudo mv -T "$2.renewed" "$2"
+  }
+  for file in "${copies[@]}"; do put "$new/ca.pem" "$REFERENCE_CONFIG/$file"; done
+  for leaf in "${leaves[@]}"; do put "$new/${leaf##*/}" "$REFERENCE_CONFIG/$leaf"; done
+  put "$new/ca.pem" "$ca.pem"
+
+  "${compose[@]}" stop
+  "${compose[@]}" up --detach --wait --wait-timeout 120 --no-build
+
+  # Connect to each service. It must show the new certificate.
+  serves() { # serves NAME COMMAND...: the command prints what the service shows
+    local name=$1 try wanted served
+    shift
+    wanted=$(openssl x509 -in "$new/$name.crt" -noout -fingerprint -sha256)
+    for ((try = 0; try < 30; try++)); do
+      served=$("$@" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null) || served=
+      if [[ "$served" == "$wanted" ]]; then return 0; fi
+      sleep 2
+    done
+    printf 'Stopped: %s does not serve its new certificate.\n' "$name" >&2
+    return 1
+  }
+  app=$("${compose[@]}" port edge 8080)
+  issuer=$("${compose[@]}" port edge 9443)
+  serves app openssl s_client -connect "$app" -CAfile "$new/ca.pem" -verify_return_error
+  serves issuer openssl s_client -connect "$issuer" -CAfile "$new/ca.pem" -verify_return_error
+  serves server "${compose[@]}" exec -T postgres openssl s_client -starttls postgres -connect 127.0.0.1:5432
+  "${run[@]}" breg-admin status --runtime-config /run/breg/runtime.yaml
+  printf 'Certificates renewed until %s\n' "$(openssl x509 -in "$new/ca.pem" -noout -enddate)"
+)
+```
+
+It ends with `Certificates renewed until`. Anything else is a failure. Correct
+the cause and run the block again. Then check that each product has a new
+`serving` line in its log, [take a backup](#back-up-and-restore-the-instance), and delete
+the folder `renewed.*` in `REFERENCE_CA`. A browser or a client that trusts
+`trust/https-ca.pem` needs the new file before the old one ends.
+
+The issuer has two more certificates, in the `issuer-certs` volume. They hold the
+keys that sign the tokens. Look at their dates each day too:
+
+<!-- upgrade: issuer-dates -->
+```bash
+for file in signing.cert ecdsa-signing.cert; do
+  printf '%s ' "$file"
+  "${compose[@]}" exec -T thunderid cat "config/certs/$file" | openssl x509 -noout -enddate -checkend 7776000 ||
+    printf 'Ends within 90 days, or cannot be read: %s\n' "$file"
+done
+```
+
+`signing.cert` ends one year after the installation, `ecdsa-signing.cert` after
+ten years. Check issuer compatibility on an isolated copy before upgrading. Keep both files to preserve the signing keys.
 
 ### List provided databases for a logical backup
 
@@ -1805,7 +1858,7 @@ Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
 because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
 `REGISTRY_FUNCTIONS_BUNDLE` and the identity work directory.
 
-To replay the BReg, Casework, or Coordinator proof with an attested candidate,
+To replay the BReg or Casework proof with an attested candidate,
 follow the [candidate reference-host replay](../../../release/OPERATIONS.md#replay-the-candidate-reference-host-locally).
 
 ## Check browser route parity

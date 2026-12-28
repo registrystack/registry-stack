@@ -12,11 +12,9 @@ import copy
 from dataclasses import dataclass
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -35,20 +33,13 @@ REQUIRED = bool(os.environ.get("REFERENCE_COMPOSE_REQUIRED"))
 BASE = RECIPE / "compose.yaml"
 LOCAL = RECIPE / "compose.local.yaml"
 CASEWORK = RECIPE / "casework" / "compose.yaml"
-COORDINATOR = RECIPE / "coordinator" / "compose.yaml"
-COORDINATOR_LOCAL = RECIPE / "coordinator" / "compose.local.yaml"
-SERVICE_RUNTIME = RECIPE / "coordinator" / "compose.service-runtime.yaml"
+SERVICE_RUNTIME = RECIPE / "casework" / "compose.service-runtime.yaml"
 IMAGE_ID = "sha256:" + "d" * 64
-REVIEWED_NOTICE = RECIPE / "reviewed-notice" / "compose.yaml"
-NOTICE_RUNTIME = RECIPE / "reviewed-notice" / "compose.service-runtime.yaml"
-NOTICE_COMPACT = RECIPE / "reviewed-notice" / "compose.compact.yaml"
-NOTICE_PRODUCTS = ("breg", "casework", "coordinator", "messaging")
 REVIEWED_SOURCE = RECIPE / "reviewed-source" / "compose.yaml"
 BROWSER_EDGE = RECIPE / "tests" / "browser-edge.compose.yaml"
 CLAIM_PROVIDER = RECIPE / "tests" / "claim-provider.compose.yaml"
 CANDIDATE_HOST = CANDIDATE / "candidate-host.compose.yaml"
 CANDIDATE_CASEWORK = CANDIDATE / "candidate-host-casework.compose.yaml"
-CANDIDATE_WORKFLOW = CANDIDATE / "candidate-host-workflow.compose.yaml"
 
 # The relay owns the namespace. The host, or the desk page that stands in for
 # it where an overlay drops the host, is the only other member.
@@ -61,7 +52,7 @@ HOST_SOCKET = ("/reference/config/functions", "/run/registry/functions", False)
 DOOR_SOCKET = ("/reference/config/doors/functions", "/run/registry/doors/functions", True)
 OUTBOUND_DOOR = [["127.0.0.1:8130", "pipe:/run/registry/doors/functions/functions.sock"]]
 # The relay reads one of these. relays.test.mjs checks the base file, and the
-# Casework, reviewed-notice and reviewed-source input tests check the file
+# Casework and reviewed-source input tests check the file
 # each profile generates.
 BASE_RELAY = str(RECIPE / "function-relay.yaml")
 GENERATED_RELAY = "/reference/config/casework/function-relay.yaml"
@@ -70,7 +61,6 @@ GENERATED_RELAY = "/reference/config/casework/function-relay.yaml"
 UPSTREAMS_TARGET = "/run/reference/upstreams.yaml"
 BASE_UPSTREAMS = str(RECIPE / "upstreams.yaml")
 GENERATED_UPSTREAMS = "/reference/config/casework/upstreams.yaml"
-COORDINATOR_UPSTREAMS = "/reference/config/coordinator/upstreams.yaml"
 BACKEND_RELAY = "backend-relay"
 BACKEND_TARGET = "/run/reference/backend-relay.yaml"
 GENERATED_BACKEND = "/reference/config/casework/backend-relay.yaml"
@@ -78,32 +68,26 @@ GENERATED_BACKEND = "/reference/config/casework/backend-relay.yaml"
 GATEWAY_REGISTRY = "/run/products-relay/registry.sock"
 GATEWAY_REGISTRY_ROUTES = [[f"pipe:{GATEWAY_REGISTRY}", "127.0.0.1:8100"]]
 # Each machine client socket with the one product the products' side of it
-# reaches. The Casework seeding client files review work at Casework; the
-# reviewed-notice intake backend files at BReg and starts its run at
-# Coordinator.
+# reaches. The Casework seeding client files review work at Casework.
 SEEDING_CLIENT = (("/run/products-relay/backend-casework.sock", "127.0.0.1:8500"),)
-INTAKE_CLIENT = (("/run/products-relay/backend-registry.sock", "127.0.0.1:8100"),
-                 ("/run/products-relay/backend-coordinator.sock", "127.0.0.1:8108"))
 
 # Each member's host mounts, as (source, target, read-only).
 BUNDLE = ("/reference/bundle", "/run/bundle", True)
 HOST_CODE = ("/reference/host", "/app", True)
-DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs", True)
+DESK = (str(RECIPE / "reviewed-source" / "desk.mjs"), "/run/reference/desk.mjs", True)
 
 # Each function relay's listeners on its relay sockets, as [where it listens,
 # where it forwards]. Session's Envoy reaches the host's page and function
-# ports, Coordinator its function port, and Casework's admin pages the host's
+# ports, and Casework's admin pages the host's
 # pages or the reviewed desk. The relay binds no product socket.
 BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"]]
 CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8200"]]
 DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
                 ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8501"]]
 INBOUND = {"breg": BASE_INBOUND, "breg claim": BASE_INBOUND,
-           "casework": CASEWORK_INBOUND, "coordinator": BASE_INBOUND, "service runtime": BASE_INBOUND,
+           "casework": CASEWORK_INBOUND, "service runtime": CASEWORK_INBOUND,
            "breg candidate": BASE_INBOUND, "casework candidate": CASEWORK_INBOUND,
-           "coordinator candidate": BASE_INBOUND, "reviewed-notice": DESK_INBOUND,
-           "reviewed-notice runtime": DESK_INBOUND, "reviewed-notice candidate": DESK_INBOUND,
-           "reviewed-notice compact": DESK_INBOUND, "reviewed-source": DESK_INBOUND,
+           "reviewed-source": DESK_INBOUND,
            "reviewed-source candidate": DESK_INBOUND}
 
 # The yaml package the recipe's Node scripts read. The reference-host CI job
@@ -149,34 +133,15 @@ COMPOSITIONS = {
                               BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, BASE_UPSTREAMS, claim=True),
     "casework": Composition(("run-reference.sh", "casework", False), (BASE, LOCAL, CASEWORK, BROWSER_EDGE),
                             GENERATED_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
-    "coordinator": Composition(("run-reference.sh", "coordinator", False),
-                               (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, BROWSER_EDGE),
-                               BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, COORDINATOR_UPSTREAMS),
-    "service runtime": Composition(("run-reference.sh", "coordinator", False),
-                                   (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, SERVICE_RUNTIME, BROWSER_EDGE),
-                                   BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, COORDINATOR_UPSTREAMS),
+    "service runtime": Composition(("run-reference.sh", "casework", False),
+                                   (BASE, LOCAL, CASEWORK, SERVICE_RUNTIME, BROWSER_EDGE),
+                                   GENERATED_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
     "breg candidate": Composition(("run-reference.sh", "breg", True), (BASE, CANDIDATE_HOST, BROWSER_EDGE),
                                   BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, BASE_UPSTREAMS),
     "casework candidate": Composition(("run-reference.sh", "casework", True),
                                       (BASE, CASEWORK, CANDIDATE_HOST, CANDIDATE_CASEWORK, BROWSER_EDGE),
                                       GENERATED_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, GENERATED_UPSTREAMS,
                                       SEEDING_CLIENT),
-    "coordinator candidate": Composition(("run-reference.sh", "coordinator", True),
-                                         (BASE, COORDINATOR, CANDIDATE_HOST, BROWSER_EDGE),
-                                         BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET, HOST_CODE}}, COORDINATOR_UPSTREAMS),
-    "reviewed-notice": Composition(("run-reviewed-notice.sh", None, False),
-                                   (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE),
-                                   GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
-    "reviewed-notice runtime": Composition(("run-reviewed-notice.sh", None, False),
-                                           (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE, NOTICE_RUNTIME),
-                                           GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
-    "reviewed-notice compact": Composition(("run-reviewed-notice.sh", None, False),
-                                           (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE, NOTICE_COMPACT),
-                                           GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
-    "reviewed-notice candidate": Composition(("run-reviewed-notice.sh", None, True),
-                                             (BASE, CANDIDATE_HOST, CASEWORK, CANDIDATE_CASEWORK, REVIEWED_NOTICE,
-                                              CANDIDATE_WORKFLOW),
-                                             GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
     "reviewed-source": Composition(("run-reviewed-source.sh", None, False),
                                    (BASE, LOCAL, CASEWORK, REVIEWED_SOURCE),
                                    GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS),
@@ -227,8 +192,6 @@ def relay_generator(runner, profile, claim, root):
             args.extend(["", "--claim"])
         return "tests/prepare-inputs.mjs", args
     overlay, service = {
-        "run-reviewed-notice.sh": ("reviewed-notice", REPO / "products" / "coordinator" / "examples"
-                                   / "reviewed-notice-service"),
         "run-reviewed-source.sh": ("reviewed-source", REPO / "products" / "breg" / "acceptance"
                                    / "reviewed-evidence-journey"),
     }[runner]
@@ -298,20 +261,18 @@ class ServiceRuntimeImage(unittest.TestCase):
     def test_operator_uid_can_enter_the_runtime_working_directory(self):
         # The image's default working directory is private to UID 65532.
         # The recipe uses the disposable input owner's UID instead.
-        for path, names in ((SERVICE_RUNTIME, ("breg", "coordinator")), (NOTICE_RUNTIME, NOTICE_PRODUCTS)):
-            [overlay] = parse_yaml([path])
-            for name in names:
-                service = overlay["services"][name]
-                self.assertEqual(service.get("working_dir"), f"/run/{name}")
-                self.assertIn("${REFERENCE_CONFIG}/" + name + f"/runtime:/run/{name}:ro", service["volumes"])
+        [overlay] = parse_yaml([SERVICE_RUNTIME])
+        for name in ("breg", "casework"):
+            service = overlay["services"][name]
+            self.assertEqual(service.get("working_dir"), f"/run/{name}")
+            self.assertIn("${REFERENCE_CONFIG}/" + name + f"/runtime:/run/{name}:ro", service["volumes"])
 
     @unittest.skipUnless(REQUIRED or (NODE and YAML_MODULE.is_file()), "Node and yaml are needed to read CI")
-    def test_ci_loads_only_the_shared_binary_and_keeps_both_receipts_for_each_profile(self):
+    def test_ci_loads_only_the_shared_binary_and_keeps_both_receipts_for_casework(self):
         [workflow] = parse_yaml([REPO / ".github/workflows/ci.yml"])
         steps = workflow["jobs"]["reference-host-smoke"]["steps"]
         [proof] = [step for step in steps if "REFERENCE_SERVICE_RUNTIME_IMAGE" in step.get("run", "")]
-        self.assertEqual(proof["if"], "matrix.profile == 'coordinator-image' || matrix.profile == 'workflow-image'")
-        self.assertEqual(proof["env"]["REFERENCE_PROFILE"], "${{ matrix.profile }}")
+        self.assertEqual(proof["if"], "matrix.profile == 'casework-image'")
         [upload] = [step for step in steps if "service-runtime-receipt" in step.get("with", {}).get("name", "")]
         self.assertEqual(upload["if"], proof["if"])
         self.assertIn("${{ matrix.profile }}", upload["with"]["name"])
@@ -347,7 +308,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
                                     env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
                                              TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
-                                             REFERENCE_PROFILE="coordinator-image"), check=False)
+                                             REFERENCE_PROFILE="casework-image"), check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             args = (root / "build").read_text().splitlines()
             self.assertIn("--load", args)
@@ -361,237 +322,23 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
                               "dist/image-bin/registry-service-runtime"})
             self.assertEqual((context / "dist/image-bin/registry-service-runtime").read_bytes(), binary.read_bytes())
             invocation = (root / "proof").read_text().splitlines()
-            self.assertEqual(invocation[:4], [IMAGE_ID, str(RECIPE / "tests/run-reference.sh"), "coordinator",
+            self.assertEqual(invocation[:4], [IMAGE_ID, str(RECIPE / "tests/run-reference.sh"), "casework",
                                               str(programs)])
             self.assertEqual(invocation[-1], str(root / "reference-host-service-runtime-receipt.json"))
-            result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
-                                    env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
-                                             TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
-                                             REFERENCE_PROFILE="workflow-image"), check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((root / "proof").read_text().splitlines(), [
-                IMAGE_ID, str(RECIPE / "tests/run-reviewed-notice.sh"), str(programs),
-                str(REPO / "clients/typescript/node_modules/yaml/dist/index.js"), invocation[-1],
-            ])
-
-    def test_workflow_rejects_mutable_or_unverified_images_and_candidate_overrides(self):
-        runner = RECIPE / "tests/run-reviewed-notice.sh"
-        for variable, name, composition in (
-            ("REFERENCE_SERVICE_RUNTIME_IMAGE", "service runtime image", "reviewed-notice runtime"),
-            ("REFERENCE_COMPACT_IMAGE", "compact image", "reviewed-notice compact"),
-        ):
-            with self.subTest(variable=variable):
-                self.assertEqual(runner_files(runner.read_text(), None, False, False, image=variable),
-                                 COMPOSITIONS[composition].files)
-                self.assert_image_pins(runner, variable, name)
-
-    def test_workflow_refuses_both_shared_images_at_once(self):
-        with tempfile.TemporaryDirectory() as stage:
-            result = subprocess.run([BASH, str(RECIPE / "tests/run-reviewed-notice.sh"), stage, "/yaml", stage + "/receipt"],
-                                    env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID,
-                                             REFERENCE_COMPACT_IMAGE=IMAGE_ID), capture_output=True, text=True, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("either", result.stderr)
-
-    def assert_image_pins(self, runner, variable, name):
-        with tempfile.TemporaryDirectory() as stage:
-            for pin, reason in (("local:latest", name), ("", name),
-                                ("sha256:" + "f" * 64, name), (IMAGE_ID, "Missing executable"),
-                                ("registry.invalid/runtime@" + IMAGE_ID, "Missing executable"),
-                                ("--candidate", "local")):
-                args = ["--candidate", stage] if pin == "--candidate" else [stage, "/yaml"]
-                result = subprocess.run([
-                    BASH, "-c", 'docker() { printf "%s\\n" "$INSPECT"; }; source "$@"', "test",
-                    str(runner), *args, stage + "/receipt",
-                ], env=dict(os.environ, **{variable: pin}, INSPECT=json.dumps([{
-                    "Id": IMAGE_ID, "RepoDigests": ["registry.invalid/runtime@" + IMAGE_ID], "Os": "linux",
-                }])), capture_output=True, text=True, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(reason, result.stderr)
-
-    def test_workflow_rollback_requires_the_local_image_and_every_native_server(self):
-        for shared in ("SERVICE_RUNTIME", "COMPACT"):
-            with self.subTest(shared=shared):
-                self.assert_rollback_inputs(f"REFERENCE_{shared}_ROLLBACK", f"REFERENCE_{shared}_IMAGE")
-
-    def assert_rollback_inputs(self, rollback, variable):
-        runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text().split("recipe=$(", 1)[0]
-        with tempfile.TemporaryDirectory() as stage:
-            for name in ("rstack", "registry-session", *(name + "ctl" for name in NOTICE_PRODUCTS)):
-                (Path(stage) / name).touch(mode=0o700)
-            def select(option, image=None, candidate=False):
-                env = dict(os.environ, **{rollback: option},
-                           INSPECT=json.dumps([{"Id": IMAGE_ID, "Os": "linux"}]))
-                env.pop(variable, None)
-                if image:
-                    env[variable] = image
-                args = ["--candidate", stage] if candidate else [stage, "/yaml"]
-                return subprocess.run([BASH, "-c", 'docker() { echo "$INSPECT"; }\n' + runner, "test",
-                                       *args, stage + "/receipt"], env=env, capture_output=True, text=True, check=False)
-
-            for result in (select("1"), select("1", IMAGE_ID, candidate=True), select("other", IMAGE_ID)):
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("rollback", result.stderr)
-            for name in NOTICE_PRODUCTS:
-                result = select("1", IMAGE_ID)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Missing executable " + name, result.stderr)
-                (Path(stage) / name).touch(mode=0o700)
-            result = select("1", IMAGE_ID)
-            self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_the_runner_refuses_an_unknown_or_unavailable_recovery_part(self):
-        runner = RECIPE / "tests/run-reviewed-notice.sh"
-        for part, image in (("", IMAGE_ID), ("both", IMAGE_ID), ("online-all", IMAGE_ID), ("online", ""),
-                            ("online-held", ""), ("online-released", ""), ("stopped", "")):
-            with self.subTest(part=part, image=image):
-                environment = {name: value for name, value in os.environ.items() if not name.startswith("REFERENCE_")}
-                environment |= {"REFERENCE_RECOVERY": part} | ({"REFERENCE_COMPACT_IMAGE": image} if image else {})
-                result = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=environment, check=False)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Set REFERENCE_RECOVERY to stopped, online, online-held or online-released", result.stderr)
-
-    def test_the_two_parts_of_the_online_drill_are_the_whole_drill(self):
-        drill = (RECIPE / "tests/online-backup-restore.sh").read_text()
-        choice = drill[drill.index("drill_part="):drill.index("recipe=$(cd")]
-        # Without a part, everything runs. A part runs its own guards alone.
-        for part, expected in ((None, "held released"), ("held", "held"), ("released", "released"),
-                               ("", None), ("all", "held released"), ("both", None)):
-            with self.subTest(part=part):
-                environment = {name: value for name, value in os.environ.items() if name != "ONLINE_DRILL_PART"}
-                environment |= {} if part is None else {"ONLINE_DRILL_PART": part}
-                result = subprocess.run(
-                    [BASH, "-euc", "refuse() { exit 7; }\n" + choice
-                     + 'ran=(); for one in held released; do if in_part "$one"; then ran+=("$one"); fi; done; echo "${ran[*]}"'],
-                    capture_output=True, text=True, env=environment, check=False)
-                self.assertEqual((result.returncode, result.stdout.strip()), (7, "") if expected is None else (0, expected))
-        # Each command is in one part at least. A guard names a part, and has no
-        # other branch. Only the part that ends first may leave the script early.
-        code = [line for line in drill[drill.index("in_part() {"):].splitlines()[1:] if not line.lstrip().startswith("#")]
-        guards = [line for line in code if "in_part" in line]
-        for line in guards:
-            self.assertRegex(line, r"^(if ! in_part released; then|  if in_part held && \[\[ .+; then"
-                                   r"|if in_part (held|released); then( .+; fi)?)$")
-        self.assertIn("if in_part held; then", guards)
-        for line in code:
-            if "drill_part" in line.lower():
-                self.assertRegex(line, "^ *printf 'Online backup and restore drill")
-        self.assertEqual([line for line in code if re.match(r"\s*(exit|return) 0", line)], ["  exit 0"])
-        early = drill[drill.index("if ! in_part released; then"):]
-        self.assertEqual([line.split()[0] for line in early[:early.index("\nfi\n")].splitlines()], ["if", "printf", "exit"])
-        depth = 0
-        for line in code:
-            if re.match(r"if .*; then$", line):
-                depth, guarded = 1, "in_part" in line
-            elif line == "fi":
-                depth = 0
-            elif depth and guarded:
-                self.assertNotRegex(line, r"^(else|elif)\b")
-
-    def test_workflow_checks_all_four_runtime_images_before_the_journey_and_after_restore(self):
-        self.assert_image_checks("REFERENCE_SERVICE_RUNTIME_IMAGE", NOTICE_PRODUCTS, "service_runtime")
-
-    def test_workflow_checks_the_compact_image_before_the_journey_and_after_restore(self):
-        self.assert_image_checks("REFERENCE_COMPACT_IMAGE", ("compact",), "compact")
-
-    def assert_image_checks(self, variable, containers, key):
-        runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text()
-        start = runner.index("check_runtime_images() {")
-        restored = runner.index("check_runtime_images\n", runner.index("backup-restore.sh"))
-        checks = runner[start:runner.index("phase 'drive the journey'")]
-        tail = checks + runner[restored:]
-        parts = checks + runner[runner.index('if [[ "$recovery" != online* ]]'):]
-        prelude = r'''set -euo pipefail
-started=0
-recovery=${recovery:-both}
-proof="$scratch/proof"
-breg_digest=b coordinator_digest=c journey_seconds=3
-recipe="$scratch/recipe" project=proof REFERENCE_CONFIG=config REFERENCE_APP_PORT=1 REFERENCE_ISSUER_PORT=2
-compose=(fake_compose)
-fake_compose() { printf '%s\n' "${!#}"; }
-phase() { :; }
-docker() {
-  printf '%s\n' "${!#}" >>"$scratch/inspected"
-  if [[ "${!#}" == "$wrong" ]]; then printf 'mismatch\n'; else printf '%s\n' "$runtime_id"; fi
-}
-refuse() { printf '%s\n' "$1" >&2; exit 1; }
-'''
-        with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            (root / "journey.json").write_text('{"runId":"one"}')
-            # The restore drill has its own test. Here it only leaves a mark.
-            (root / "recipe/tests").mkdir(parents=True)
-            (root / "recipe/tests/online-backup-restore.sh").write_text(
-                'printf %s "${ONLINE_DRILL_PART-all}" >"$3/drill"\nprintf "Online backup and restore drill passed.\\n"\n')
-            # Each mark is one of the two parts of the recovery proof.
-            (root / "recipe/tests/backup-restore.sh").write_text('touch "$3/stopped"\n')
-            marks = {"stopped": root / "stopped", "online": root / "drill"}
-            linux_compact = key == "compact" and sys.platform == "linux"
-            for recovery, expected in (("both", {"stopped", "online"} if linux_compact else {"stopped"}),
-                                       *((("stopped", {"stopped"}), ("online", {"online"}), ("online-held", {"online"}),
-                                          ("online-released", {"online"})) if linux_compact else ())):
-                for mark in marks.values():
-                    mark.unlink(missing_ok=True)
-                result = subprocess.run([BASH, "-c", prelude + parts], capture_output=True, text=True,
-                                        env=dict(os.environ, scratch=scratch, wrong="", runtime_id=IMAGE_ID,
-                                                 recovery=recovery, **{variable: IMAGE_ID}), check=False)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual({part for part, mark in marks.items() if mark.exists()}, expected)
-                if "online" in expected:
-                    self.assertEqual(marks["online"].read_text(),
-                                     recovery.partition("-")[2] if "-" in recovery else "all")
-            for path in (*marks.values(), root / "proof"):
-                path.unlink(missing_ok=True)
-            for wrong in (*containers, ""):
-                (root / "inspected").write_text("")
-                result = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
-                                        env=dict(os.environ, scratch=scratch, wrong=wrong, runtime_id=IMAGE_ID,
-                                                 **{variable: IMAGE_ID}), check=False)
-                if wrong:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(wrong, result.stderr)
-                    self.assertFalse((root / "proof").exists())
-                    self.assertFalse((root / "drill").exists())
-                    continue
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((root / "inspected").read_text().splitlines(), list(containers) * 2)
-                receipt = json.loads((root / "proof").read_text())
-                self.assertEqual(receipt[key], {"image_id": IMAGE_ID, "products": list(NOTICE_PRODUCTS)})
-                self.assertEqual({"service_runtime", "compact"} & set(receipt), {key})
-                self.assertEqual(receipt["journey"], {"runId": "one"})
-                self.assertEqual((root / "drill").exists(), key == "compact" and sys.platform == "linux")
-            # The native runner still produces the original receipt without inspecting runtime images.
-            (root / "inspected").write_text("")
-            native = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
-                                    env=dict(os.environ, scratch=scratch, runtime_id="", wrong=""), check=False)
-            self.assertEqual(native.returncode, 0, native.stderr)
-            self.assertEqual((root / "inspected").read_text(), "")
-            self.assertEqual(set(json.loads((root / "proof").read_text())),
-                             {"profile", "version", "posture", "packages", "seconds", "journey"})
-
-    def test_workflow_restore_keeps_operator_supplied_images(self):
-        script = (RECIPE / "tests/backup-restore.sh").read_text()
-        fragment = script[script.index("if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x}"):script.index('[[ -z "$(docker volume ls')]
-        for variable in ("REFERENCE_SERVICE_RUNTIME_IMAGE", "REFERENCE_COMPACT_IMAGE"):
-            result = subprocess.run([BASH, "-euc", 'compose=(echo)\n' + fragment], capture_output=True, text=True,
-                                    env=dict(os.environ, **{variable: IMAGE_ID}), check=False)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), "--profile setup down --volumes --remove-orphans")
 
     def test_receipt_requires_a_measured_functions_restart_and_unchanged_peers(self):
         script = (RECIPE / "tests/run-reference.sh").read_text()
-        begin = script.index("  if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then", script.index("--no-deps machine-door-proof"))
-        end = script.index("  if ! timeout", begin)
-        fragment = script[begin:end] + script[script.index("coordinator_receipt=()"):]
+        begin = script.index("if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then", script.index("wait_for_serving || refuse"))
+        end = script.index("phase 'start test-only browser edge'", begin)
+        fragment = script[begin:end] + script[script.rindex('if "$candidate"; then'):]
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
-            (root / "coordinator-receipt.json").write_text('{"state":"finished"}')
             (root / "browser-receipt.json").write_text('{}')
             timeout = {"status": 504, "outcomeUnknown": True, "committed": 1, "replayed": True}
             (root / "door-proof.json").write_text(json.dumps({"committedTimeout": timeout}))
             prelude = r'''#!/usr/bin/env bash
 set -euo pipefail
-profile=coordinator
+profile=casework
 candidate=false
 phase() { :; }
 refuse() { printf '%s\n' "$1" >&2; exit 1; }
@@ -635,10 +382,10 @@ restarted=false
                     "committed_timeout": timeout,
                 })
 
-    def test_only_the_local_coordinator_proof_accepts_an_inspected_immutable_image(self):
+    def test_only_the_local_casework_proof_accepts_an_inspected_immutable_image(self):
         # A missing binary stops an accepted pin before any setup or live Docker calls.
         with tempfile.TemporaryDirectory() as stage:
-            def run(pin, expected, profile="coordinator"):
+            def run(pin, expected, profile="casework"):
                 args = [profile, stage, "/playwright", "/yaml", stage + "/receipt"]
                 if profile == "--candidate":
                     args = [profile, stage, stage + "/receipt"]
@@ -656,8 +403,8 @@ restarted=false
                 run(pin, "Missing executable rstack")
             for pin in ("", "sensitive-canary:latest", "sha256:" + "c" * 64, "registry.invalid/other@" + IMAGE_ID):
                 run(pin, "service runtime image")
-            for profile in ("breg", "casework", "--candidate"):
-                run(IMAGE_ID, "local coordinator", profile)
+            for profile in ("breg", "--candidate"):
+                run(IMAGE_ID, "local casework", profile)
 
 
 class FunctionHostNetwork(unittest.TestCase):
@@ -679,18 +426,16 @@ class FunctionHostNetwork(unittest.TestCase):
     @staticmethod
     def render(files, *, model=False, settings=None):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                   REFERENCE_SESSION_DIGEST="sha256:" + "a" * 64, REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64,
+                   REFERENCE_SESSION_DIGEST="sha256:" + "a" * 64,
                    REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64,
                    REFERENCE_HOST="/reference/host", CANDIDATE_BREG_ADMIN_DIR="/reference/config/breg/admin")
-        for name in ("SESSION", "BREG", "CASEWORK", "COORDINATOR", "MESSAGING"):
+        for name in ("SESSION", "BREG", "CASEWORK"):
             env[f"CANDIDATE_{name}_IMAGE"] = f"registry.invalid/{name.lower()}@sha256:" + "c" * 64
         for name in ("COMPOSE_PROFILES", "COMPOSE_FILE", "COMPOSE_PROJECT_NAME"):
             env.pop(name, None)
-        if SERVICE_RUNTIME in files or NOTICE_RUNTIME in files:
+        if SERVICE_RUNTIME in files:
             env.update(REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID, REGISTRY_FUNCTIONS_DECLARATION_SHA256="e" * 64,
                        REGISTRY_FUNCTIONS_MANIFEST_SHA256="f" * 64)
-        if NOTICE_COMPACT in files:
-            env["REFERENCE_COMPACT_IMAGE"] = IMAGE_ID
         env.update(settings or {})
         args = [arg for path in files for arg in ("-f", str(path))]
         rendered = subprocess.run(
@@ -868,22 +613,16 @@ class FunctionHostNetwork(unittest.TestCase):
             if not composition.claim:
                 expected += (Path("/reference/config/connections.compose.json"),)
         image = None
-        if SERVICE_RUNTIME in expected or NOTICE_RUNTIME in expected:
+        if SERVICE_RUNTIME in expected:
             image = "REFERENCE_SERVICE_RUNTIME_IMAGE"
-        elif NOTICE_COMPACT in expected:
-            image = "REFERENCE_COMPACT_IMAGE"
         self.assertEqual(runner_files(script, profile, candidate, composition.claim, image=image), expected)
 
     def test_service_runtime_changes_only_the_two_servers_and_pins_the_independent_host(self):
-        expected = copy.deepcopy(self.rendered["coordinator"])
+        expected = copy.deepcopy(self.rendered["casework"])
         served = copy.deepcopy(self.rendered["service runtime"])
         expected["application"]["environment"].update(REGISTRY_FUNCTIONS_DECLARATION_SHA256="e" * 64,
                                                        REGISTRY_FUNCTIONS_MANIFEST_SHA256="f" * 64)
-        self.assert_runtime_overlay(expected, served, ("breg", "coordinator"))
-
-    def test_reviewed_notice_runtime_changes_only_the_four_servers(self):
-        self.assert_runtime_overlay(copy.deepcopy(self.rendered["reviewed-notice"]),
-                                    copy.deepcopy(self.rendered["reviewed-notice runtime"]), NOTICE_PRODUCTS)
+        self.assert_runtime_overlay(expected, served, ("breg", "casework"))
 
     def assert_runtime_overlay(self, expected, served, names):
         for name in names:
@@ -953,15 +692,6 @@ class FunctionHostNetwork(unittest.TestCase):
         files = {path for path in files if "node_modules" not in path.parts}
         checked = {path for composition in COMPOSITIONS.values() for path in composition.files}
         self.assertEqual(files - checked, set())
-
-    def test_the_hold_after_a_restore_adds_only_to_the_command(self):
-        name = "reviewed-notice compact"
-        for hold in ("all", ""):
-            with self.subTest(hold=hold):
-                restored = self.render(COMPOSITIONS[name].files, settings={"REFERENCE_RESTORE_HOLD": hold})
-                expected = copy.deepcopy(self.rendered[name])
-                expected["compact"]["command"] += ["--restore-hold", *hold.split()]
-                self.assertEqual(restored, expected)
 
     def test_each_runner_merges_the_checked_files_in_order(self):
         for name, composition in COMPOSITIONS.items():
@@ -1041,12 +771,12 @@ class FunctionHostNetwork(unittest.TestCase):
         for label, name, edit in (
             ("the products' relay reads the base config", "casework", base_upstreams),
             ("the products' relay reads another config", "breg", other_command),
-            ("the machine clients' relay is missing", "reviewed-notice", drop_backend),
+            ("the machine clients' relay is missing", "casework", drop_backend),
             ("an undeclared machine clients' relay runs", "reviewed-source", add_backend),
             ("the products' relay starts another way", "breg", other_entrypoint("upstreams")),
             ("the machine clients' relay starts another way", "casework", other_entrypoint(BACKEND_RELAY)),
-            ("the products' relay takes another service's mounts", "coordinator", shared_volumes("upstreams")),
-            ("the machine clients' relay takes another service's mounts", "reviewed-notice",
+            ("the products' relay takes another service's mounts", "breg", shared_volumes("upstreams")),
+            ("the machine clients' relay takes another service's mounts", "casework",
              shared_volumes(BACKEND_RELAY)),
         ):
             with self.subTest(label), self.assertRaises(AssertionError):
@@ -1077,7 +807,7 @@ class FunctionHostNetwork(unittest.TestCase):
             services[RELAY]["network_mode"] = "host"
 
         for label, name, edit in (
-            ("the desk leaves the namespace", "reviewed-notice", leave_namespace),
+            ("the desk leaves the namespace", "reviewed-source", leave_namespace),
             ("an overlay restores the host beside the desk", "reviewed-source", add_host),
             ("the seeding client joins the relay", "casework", share(f"service:{RELAY}")),
             ("the seeding client joins the host", "casework", share("service:application")),
@@ -1288,14 +1018,14 @@ class FunctionRelayConfig(unittest.TestCase):
             ("a listener binds the gateway's BReg socket", "breg",
              bind(GATEWAY_REGISTRY, "pages")),
             ("a listener binds BReg's products socket", "casework", bind("/run/relay/registry.sock", "functions")),
-            ("a listener binds another relay socket", "reviewed-notice", bind("/run/relay/other.sock", "pages")),
+            ("a listener binds another relay socket", "reviewed-source", bind("/run/relay/other.sock", "pages")),
             ("a listener binds the function host's products socket through a dot", "casework candidate",
              bind("/run/relay/./function-registry.sock", "pages")),
             ("a listener binds BReg's products socket through a double slash", "breg candidate",
              bind("/run/relay//registry.sock", "pages")),
             ("the admin pages reach the host's pages in place of the desk", "reviewed-source",
              retarget("/run/relay/admin-pages.sock", 8200)),
-            ("the page socket reaches the function port", "coordinator", retarget("/run/relay/pages.sock", 8300)),
+            ("the page socket reaches the function port", "breg", retarget("/run/relay/pages.sock", 8300)),
         ):
             config = copy.deepcopy(self.relays[name])
             edit(config["static_resources"])
@@ -1382,10 +1112,6 @@ class FunctionRelayConfig(unittest.TestCase):
             cluster_behind(upstreams, SEEDING_CLIENT[0][0])["load_assignment"]["endpoints"].append(
                 {"lb_endpoints": [endpoint(8100)]})
 
-        def coordinator_behind_intake_registry(upstreams, backend):
-            cluster_behind(upstreams, INTAKE_CLIENT[0][0])["load_assignment"]["endpoints"][0]["lb_endpoints"].append(
-                endpoint(8108))
-
         def undeclared_machine_socket(upstreams, backend):
             resources = backend["static_resources"]
             resources["listeners"].append({"name": "to_function_host_socket", "address": loopback(8101),
@@ -1400,8 +1126,6 @@ class FunctionRelayConfig(unittest.TestCase):
             ("the function host's socket logs to Casework over gRPC", "breg", logged_to_casework),
             ("the machine clients' relay logs to BReg over gRPC", "casework", backend_logged_to_registry),
             ("BReg behind the seeding client's socket", "casework", registry_behind_seeding_client),
-            ("Coordinator behind the intake backend's BReg socket", "reviewed-notice",
-             coordinator_behind_intake_registry),
             ("a machine client reaches an undeclared socket", "casework", undeclared_machine_socket),
         ):
             with self.subTest(label), self.assertRaises(AssertionError):

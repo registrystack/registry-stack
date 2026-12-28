@@ -187,13 +187,6 @@ jitter, `Hold` or retry-then-hold on an uncertain outcome, the message's
 replay of dead-lettered and unknown jobs, and the provider's timeout as the
 attempt timeout, from 1 to 60 seconds. See `crates/registry-messaging/src/dispatch.rs`.
 
-Registry Coordinator runs process steps on this core over the `jobs` table of
-its `coordinator_` namespace, with a frozen backoff from 1 second doubling to
-five minutes under equal jitter, ten attempts, `Hold` on an uncertain outcome,
-the run deadline as the expiry of every step that calls a product, no
-quarantine, operator replay of dead-lettered and unknown jobs, and a fixed
-10-second attempt timeout. See `crates/registry-coordinator/src/store.rs`.
-
 The `postgres-test` feature enables the PostgreSQL test consumer in
 `tests/postgres_dispatch.rs`. Its tests require `DISPATCH_TEST_DATABASE_URL`,
 naming a disposable database, and fail when it is absent.

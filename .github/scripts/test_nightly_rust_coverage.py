@@ -59,7 +59,6 @@ class NightlyCoverageTests(unittest.TestCase):
             "stack-client": "stack-client",
             "evidence": "evidence",
             "developer-tools": "developer-tools",
-            "coordinator": "coordinator",
             "render": "render",
         }
         self.assertEqual({entry["name"]: entry["flag"] for entry in entries}, expected_flags)

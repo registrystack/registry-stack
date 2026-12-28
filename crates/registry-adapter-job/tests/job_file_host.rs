@@ -69,6 +69,11 @@ impl FileFixture {
 
         let pack = root.path().join("pack.yaml");
         let job = root.path().join("job.yaml");
+        std::fs::write(
+            root.path().join("map.rhai"),
+            "fn map_item(exchange) { exchange.body }\n",
+        )
+        .expect("the fixture mapping");
         let runtime = root.path().canonicalize().unwrap().join("runtime.yaml");
         std::fs::write(&pack, pack_text).expect("the pack");
         std::fs::write(root.path().join("profile.yaml"), BASE_PROFILE).expect("the profile");
@@ -151,13 +156,16 @@ source:
     digest: {pack_digest}
   route: kobo-submissions
 destination:
-  type: signed-coordinator-event
-  binding: coordinator-test
-  workflow: case-ingestion
-  trigger: submitted
-  source: urn:registry-adapter:job:file-daily
-  eventType: org.example.case-submitted.v1
-  dataSchema: urn:example:schema:case-submitted:v1
+  type: direct-breg
+  binding: breg-test
+  accessProfile: writer
+  action: register-case
+  mode: immediate
+  mapping:
+    file: map.rhai
+    entrypoint: map_item
+    digest: sha256:ed2f65a53d7bd1cf29f6c13105ffe88659138c76d6dc0a654be13665d6ddca91
+  receiptRetentionDays: 7
 projection:
   fields: [id, status, note]
 triggers:
@@ -198,10 +206,15 @@ fn runtime_json(source: &Path, component: &str) -> String {
             "runtimeUrlRef": "secret:env/JOB_TEST_DB",
             "transport": "loopback-plaintext"
         },
-        "destinations": {"coordinator-test": {
-            "type": "signed-coordinator-event",
+        "destinations": {"breg-test": {
+            "type": "direct-breg",
             "baseUrl": "http://127.0.0.1:9",
-            "hmacSha256KeyRef": "secret:env/JOB_TEST_SIGNING_KEY",
+            "tokenEndpoint": "http://127.0.0.1:9/token",
+            "clientAssertionAudience": "http://127.0.0.1:9",
+            "clientId": "ingestion",
+            "scopes": ["registry:write"],
+            "resource": "urn:example:registry",
+            "privateKeyRef": "secret:env/JOB_UNRESOLVED_DESTINATION_KEY",
             "attemptTimeoutMilliseconds": 1000
         }}
     });
@@ -246,7 +259,7 @@ fn deliverable(
     }
 }
 
-#[cfg(feature = "signed-coordinator-event")]
+#[cfg(feature = "direct-breg")]
 #[test]
 fn the_actual_check_accepts_a_file_source_when_the_host_feature_is_present() {
     let fixture = FileFixture::new("csv", "file", 1_048_576);
@@ -262,7 +275,7 @@ fn the_actual_check_accepts_a_file_source_when_the_host_feature_is_present() {
     assert_eq!(report["source"]["route"], "kobo-submissions");
 }
 
-#[cfg(feature = "signed-coordinator-event")]
+#[cfg(feature = "direct-breg")]
 #[test]
 fn a_named_plain_http_endpoint_is_refused_whatever_its_private_ranges() {
     let fixture = FileFixture::new("csv", "file", 1_048_576);

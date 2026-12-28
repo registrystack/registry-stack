@@ -469,7 +469,7 @@ fn selected_product_preserves_arguments_directory_and_exit_status() {
     assert_eq!(listing["schema_version"], "registry.rstack.components.v1");
     assert_eq!(listing["release"], current_release());
     let components = listing["components"].as_array().unwrap();
-    assert_eq!(components.len(), 13);
+    assert_eq!(components.len(), 12);
     let session = components
         .iter()
         .find(|component| component["name"] == "session")
@@ -488,14 +488,9 @@ fn selected_product_preserves_arguments_directory_and_exit_status() {
         .as_str()
         .unwrap()
         .ends_with("/components/evidence/evidencectl/evidencectl"));
-    let coordinator = components
+    assert!(components
         .iter()
-        .find(|component| component["name"] == "coordinator")
-        .unwrap();
-    assert_eq!(coordinator["installed"], false);
-    assert_eq!(coordinator["available"], false);
-    assert!(coordinator["version"].is_null());
-    assert!(coordinator["path"].is_null());
+        .all(|component| component["name"] != "coordinator"));
 
     let human = Command::new(bin.join("rstack"))
         .arg("--install-root")
@@ -510,7 +505,7 @@ fn selected_product_preserves_arguments_directory_and_exit_status() {
     assert!(human.contains(&format!(
         "evidence: installed, version {CURRENT_VERSION}, path "
     )));
-    assert!(human.contains("coordinator: unavailable, version unavailable, path none"));
+    assert!(!human.contains("coordinator:"));
     let output = Command::new(bin.join("rstack"))
         .args([
             "--install-root",

@@ -35,12 +35,26 @@ fn product_marker(product: &str) -> Option<&'static str> {
     match product {
         "breg" => Some("registry.yaml"),
         "casework" => Some("casework.yaml"),
-        "coordinator" => Some("workflow.yaml"),
         "discovery" => Some("origins.yaml"),
         "documents" => Some("documents.yaml"),
         "evidence" => Some("evidence.yaml"),
         "messaging" => Some("messaging.yaml"),
         "scheduling" => Some("scheduling.yaml"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retired_workflow_cannot_select_a_saved_connection() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("workflow.yaml"), "").unwrap();
+        assert!(matches!(
+            find_project("coordinator", project.path()),
+            Err(ApiError::Usage(message)) if message.contains("does not define an API project marker")
+        ));
     }
 }

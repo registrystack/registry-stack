@@ -70,7 +70,6 @@ export const deployments = {
     modules: [
       { id: 'permits', product: 'breg', prefix: '/registry/permits/', rewrite: '/' },
       { id: 'casework', product: 'casework', prefix: '/registry/casework/', rewrite: '/' },
-      { id: 'permit-flow', product: 'coordinator', prefix: '/registry/permit-flow/', rewrite: '/' },
     ],
     upstreams: {
       permits: {
@@ -80,10 +79,6 @@ export const deployments = {
       casework: {
         GET: ['/v1/review-tasks', '/v1/review-tasks/{taskId}/context'],
         POST: ['/v1/review-tasks/{taskId}/claim', '/v1/review-tasks/{taskId}/decisions'],
-      },
-      'permit-flow': {
-        GET: ['/v1/workflows/permit-flow', '/v1/runs/{runId}'],
-        POST: ['/v1/runs'],
       },
     },
   },

@@ -8,8 +8,8 @@ separate from this service-facing contract.
 
 BReg owns the bill, frozen tariff and single-use issuance gate. Adapter owns
 provider identifiers, durable attempts, original connection snapshots and
-prepared bind/receipt commands in PostgreSQL. Coordinator owns workflow state
-and bounded observation through the named `collection` completion. Provider
+prepared bind/receipt commands in PostgreSQL. The caller owns the
+observation schedule and stops polling at its deadline. Provider
 acceptance, payment confirmation and a recorded registry receipt are distinct
 facts.
 
@@ -35,7 +35,7 @@ amounts, provider outcomes, tenant/biller routing and Action names are refused.
 `adapterctl payments contract FILE` exports these routes and the generated
 wire schemas. `registry-payment-protocol` owns the DTOs and the bounded problem
 vocabulary; `registry-payment-client` validates responses before exposing them
-to Coordinator. JSON Schema checks structural bounds. Runtime checks also
+to the caller. JSON Schema checks structural bounds. Runtime checks also
 enforce currency scale, portable integer limits, exact correlation and evidence
 consistency.
 
@@ -90,7 +90,7 @@ coverage are not a substitute for a joined native runtime acceptance run.
 | 18 | Missing acceptance remains unknown; elapsed replay windows remain held. Operator recovery has no automated replacement operation or configurable named-owner field. |
 | 19 | Replays retain the original command. Provider conflicts or invalid acknowledgements remain uncertain and never authorize a fresh attempt. |
 | 20 | Reads use the persisted transfer identity and store each validated observation before returning it. |
-| 21 | Coordinator owns the observation deadline/budget. Adapter has no autonomous polling loop. A workflow timeout cannot issue a receipt. |
+| 21 | The caller owns the observation deadline and budget. Adapter has no autonomous polling loop. A timeout cannot issue a receipt. |
 | 22 | Timeouts never manufacture a failed or expired payment. |
 | 23 | Invalid or contradictory status responses return a protocol error and retain the last valid observation. They do not overwrite it with a fabricated terminal state. |
 | 24 | Lost receipt acknowledgements recover through the original prepared command/key or exact matching bill, binding, money, reference and receipt digest. A paid flag alone is insufficient. |
@@ -100,7 +100,7 @@ coverage are not a substitute for a joined native runtime acceptance run.
 | 28 | Provider `COM/PENDING` remains pending. |
 | 29 | `simulation: false` and non-loopback simulator origins are refused. The host does not read composition environment labels. |
 | 30 | Provider and BReg credentials come from secret references. Persisted attempts retain references and logical identities, never credential values. |
-| 31 | The fixture grants a separate client the decision Action. Adapter has no successor grant and Coordinator has no reporting grant. |
+| 31 | The fixture grants a separate client the decision Action. Adapter has no successor grant and the collection caller has no reporting grant. |
 
 Attempts and command receipts currently have no automatic expiry. Original
 provider/registry origins, tenant, biller and credential references remain

@@ -18,8 +18,81 @@ export { deterministicBytes }
 export const clientPackage = process.env.REFERENCE_CLIENT_PACKAGE
 
 
-// A test-only function beside permit-review's own, unchanged ones: it lists
-// records through the binding's client for permits, which acts as the person who called, so
+// Keep page and machine handler parity independent of the product preview projects.
+const handleAssessment = String.raw`import { defineFunction } from '../../generated/server.js'
+
+type Assessment = 'standard' | 'conditions'
+
+function assess(activity: string, site: string): Assessment {
+  const text = (activity + ' ' + site).toLowerCase()
+  return /\bnight\b|\broad\b/u.test(text) ? 'conditions' : 'standard'
+}
+
+function bounded(value: unknown, maximumLength: number) {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  return text.length > 0 && text.length <= maximumLength ? text : undefined
+}
+
+function answer(body: object, status: number) {
+  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
+}
+
+async function handleAssessment(request: Request) {
+  if (request.method !== 'POST') return answer({ message: 'Send a POST request.' }, 405)
+  let submitted: { activity?: unknown; site?: unknown } | null
+  try {
+    submitted = await request.json()
+  } catch {
+    return answer({ message: 'Send the application details as JSON.' }, 400)
+  }
+  const activity = bounded(submitted?.activity, 160)
+  const site = bounded(submitted?.site, 160)
+  if (!activity || !site) return answer({ message: 'Send an activity and a site.' }, 400)
+  return answer({ assessment: assess(activity, site) }, 200)
+}
+
+export default defineFunction('assess-permit', async (request) => handleAssessment(request))
+`
+
+const handleDigest = String.raw`import { defineFunction } from '../../generated/server.js'
+
+function bounded(value: unknown, maximumLength: number) {
+  return typeof value === 'string' && value.length > 0 && value.length <= maximumLength ? value : undefined
+}
+
+function answer(body: object, status: number) {
+  return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
+}
+
+async function digestApplication(applicationId: string, revisionId: string, activity: string, site: string) {
+  const canonical = new TextEncoder().encode(JSON.stringify([applicationId, revisionId, activity, site]))
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', canonical))
+  return 'sha256:' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function handleDigest(request: Request) {
+  if (request.method !== 'POST') return answer({ message: 'Send a POST request.' }, 405)
+  let submitted: Record<string, unknown> | null
+  try {
+    submitted = await request.json()
+  } catch {
+    return answer({ message: 'Send the application content as JSON.' }, 400)
+  }
+  const applicationId = bounded(submitted?.applicationId, 64)
+  const revisionId = bounded(submitted?.revisionId, 64)
+  const activity = bounded(submitted?.activity, 160)
+  const site = bounded(submitted?.site, 160)
+  if (!applicationId || !revisionId || !activity || !site) {
+    return answer({ message: 'Send the application ID, revision, activity and site.' }, 400)
+  }
+  return answer({ digest: await digestApplication(applicationId, revisionId, activity, site) }, 200)
+}
+
+export default defineFunction('digest-application', async (request) => handleDigest(request))
+`
+
+// List records through the binding's client for permits, which acts as the person who called, so
 // a call reaches the stub BReg through the functions door with the call's pass.
 const listRecords = `import { defineFunction } from '../../generated/server.js'
 
@@ -418,25 +491,21 @@ mkdir -p "$5/generated"
 cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
-// permit-review's assess-permit for pages and digest-application for the Coordinator only, plus
+// Test assess-permit for pages and digest-application for machine clients only, plus
 // list-records, echo-request, module-file, fail-always, sized-answer, large-download, encoded-answer,
 // redirect-answer, transport-headers, slow-answer, sse-answer, endless-answer, disconnect-answer, disconnect-stream,
 // silent-stream, idle-stream, total-stream and both late product streams for pages, and webhook-delivery and
 // webhook-slow for a webhook caller only, as one exported bundle. With store, it also declares the service
 // store's one collection, notes, which the page function store-notes lists.
 // list-records and the late product streams declare permits, the one product a function acts on as its
-// caller. A Coordinator may call list-records too. These functions name the plan's product profile
+// caller. A machine client may call list-records too. These functions name the plan's product profile
 // so the functions door that pins it admits a call with a live pass.
 export async function permitReviewBundle(scratch, { store = false } = {}) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
-  // The permit-review example beside the client package in the same checkout.
-  const permitReview = pathToFileURL(join(clientPackage, '..', '..', 'products', 'platform', 'examples', 'service-previews', 'permit-review') + '/')
   const root = await realpath(await mkdtemp(join(scratch ?? tmpdir(), 'reference-service-')))
   const project = join(root, 'service')
-  for (const name of ['assess-permit', 'digest-application']) {
-    await cp(new URL('functions/' + name + '/', permitReview), join(project, 'functions', name), { recursive: true })
-  }
   for (const [name, source] of [
+    ['assess-permit', handleAssessment], ['digest-application', handleDigest],
     ['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile], ['fail-always', failAlways],
     ['sized-answer', sizedAnswer], ['encoded-answer', encodedAnswer], ['redirect-answer', redirectAnswer],
     ['transport-headers', transportHeadersFunction], ['slow-answer', slowAnswer],
@@ -454,7 +523,7 @@ export async function permitReviewBundle(scratch, { store = false } = {}) {
   await writeFile(join(project, 'web', 'src', 'page.ts'), 'document.title = "Permit review"\n')
   await writeFile(join(project, 'web', 'public', 'index.html'), '<script src="/app.js"></script>\n')
   await writeFile(join(project, 'web', 'public', 'service.css'), 'body { margin: 0 }\n')
-  const service = await readFile(new URL('service.yaml', permitReview))
+  const service = 'service: { publicService: review-a-permit }\n'
   await writeFile(join(project, 'service.yaml'), service)
 
   const compiler = join(root, 'bregctl')
@@ -479,7 +548,7 @@ export async function permitReviewBundle(scratch, { store = false } = {}) {
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: {
-      page: '/', breg: {}, functions: pageFunctions, coordinatorFunctions: ['digest-application'], webhookFunctions,
+      page: '/', breg: {}, functions: pageFunctions, machineOnlyFunctions: ['digest-application'], webhookFunctions,
     },
     ...store && { store: { collections: ['notes'] } },
     functionProducts: Object.fromEntries(functions.map(name => [name,

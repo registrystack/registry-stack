@@ -48,13 +48,11 @@ release first adds the Registry Coordinator namespace and native bindings to the
 unified Node and Python client packages, beginning in v0.44.0. Client readiness
 does not admit the runtime artifacts, which follow their own roster gates.
 
-``COORDINATOR_FIRST_RELEASE`` decides when the Registry Coordinator image and
-its image-specific security evidence join. They remain held until that evidence
-is ready. ``COORDINATOR_BINARY_FIRST_RELEASE`` independently adds the runtime,
-operator CLI, and installer in v0.44.0. Client facades are governed independently.
-``COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE`` holds the Coordinator image out of
-nightlies until its release advisory baseline is reviewed. A nightly never
-carries the image ahead of the numbered release.
+``COORDINATOR_BINARY_FIRST_RELEASE`` adds the runtime, operator CLI and
+installer in v0.44.0. ``COORDINATOR_FIRST_RELEASE`` adds the numbered image
+and its security evidence in v0.52.0. ``COORDINATOR_RETIREMENT_RELEASE``
+ends all three rosters in v0.63.0. Frozen nightly profiles retain their
+own inventory, including those built from the same base before retirement.
 
 ``ADAPTER_FIRST_RELEASE`` decides when the Registry Adapter binaries join the
 Stack train: the ``adapter`` facade, the ``adapterctl`` author tool and their
@@ -138,13 +136,15 @@ SCHEDULING_INSTALLER_FIRST_RELEASE: tuple[int, int, int] | None = (0, 42, 0)
 # The first release with the unified local command and component manager.
 RSTACK_FIRST_RELEASE: tuple[int, int, int] | None = (0, 44, 0)
 
+# Existing releases retain their independently introduced client, binary and image rosters.
+COORDINATOR_RETIREMENT_RELEASE = (0, 63, 0)
 COORDINATOR_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 44, 0)
 
 # Held until native facade and packaging checks pass; no image or binary inference.
 RENDER_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
-# Held until the Coordinator release advisory baseline is reviewed.
+# The image never joined the published nightly roster.
 COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = (0, 57, 0)
@@ -192,6 +192,8 @@ ADDITIONAL_PLATFORM_BUILDS = (
     ("registry-documentsctl", "documentsctl"),
 )
 
+# Only the versioned readers need the retired installer's metadata.
+COORDINATOR_INSTALLER = ("registry-coordinator", "COORDINATOR", ("coordinator", "coordinatorctl"))
 ADDITIONAL_INSTALLERS = {
     "breg-mcp": ("registry-breg-mcp", "BREG_MCP", ("breg-mcp",)),
     "breg-review": ("registry-breg-review", "BREG_REVIEW", ("breg-review",)),
@@ -199,7 +201,6 @@ ADDITIONAL_INSTALLERS = {
     "discovery": ("registry-discovery", "DISCOVERY", ("discovery", "discoveryctl")),
     "registry-render": ("registry-render", "REGISTRY_RENDER", ("registry-render",)),
     "registry-manifest": ("registry-manifest-cli", "REGISTRY_MANIFEST", ("registry-manifest",)),
-    "coordinator": ("registry-coordinator", "COORDINATOR", ("coordinator", "coordinatorctl")),
     "adapter": ("registry-adapter", "ADAPTER", ("adapter", "adapterctl")),
     "documents": ("registry-documents", "DOCUMENTS", ("documents", "documentsctl")),
 }
@@ -233,10 +234,12 @@ def additional_installers(version: tuple[int, int, int]):
                "breg-review": breg_services_in_release(version),
                "messaging": messaging_in_release(version),
                "registry-render": render_in_release(version),
-               "coordinator": coordinator_binaries_in_release(version),
                "adapter": adapter_in_release(version),
                "documents": documents_in_release(version)}
-    return {name: spec for name, spec in ADDITIONAL_INSTALLERS.items() if enabled.get(name, True)}
+    installers = {name: spec for name, spec in ADDITIONAL_INSTALLERS.items() if enabled.get(name, True)}
+    if coordinator_binaries_in_release(version):
+        installers["coordinator"] = COORDINATOR_INSTALLER
+    return installers
 
 PYTHON_311_ABI_FIRST_RELEASE: tuple[int, int, int] = (0, 41, 0)
 
@@ -326,7 +329,7 @@ def coordinator_client_in_release(version: tuple[int, int, int]) -> bool:
     The constant is read at call time so tests can patch it.
     """
     first_release = COORDINATOR_CLIENT_FIRST_RELEASE
-    return first_release is not None and tuple(version) >= first_release
+    return first_release is not None and first_release <= tuple(version) < COORDINATOR_RETIREMENT_RELEASE
 
 
 def coordinator_in_release(version: tuple[int, int, int]) -> bool:
@@ -335,7 +338,7 @@ def coordinator_in_release(version: tuple[int, int, int]) -> bool:
     The constant is read at call time so tests can patch it.
     """
     first_release = COORDINATOR_FIRST_RELEASE
-    return first_release is not None and tuple(version) >= first_release
+    return first_release is not None and first_release <= tuple(version) < COORDINATOR_RETIREMENT_RELEASE
 
 
 def coordinator_nightly_image_in_release(version: tuple[int, int, int]) -> bool:
@@ -421,7 +424,10 @@ def session_image_in_release(version: tuple[int, int, int]) -> bool:
 
 def coordinator_binaries_in_release(version: tuple[int, int, int]) -> bool:
     """Binary distribution does not waive the independent image evidence gate."""
-    return tuple(version) >= COORDINATOR_BINARY_FIRST_RELEASE or coordinator_in_release(version)
+    return (
+        COORDINATOR_BINARY_FIRST_RELEASE <= tuple(version) < COORDINATOR_RETIREMENT_RELEASE
+        or coordinator_in_release(version)
+    )
 
 
 def adapter_in_release(version: tuple[int, int, int]) -> bool:

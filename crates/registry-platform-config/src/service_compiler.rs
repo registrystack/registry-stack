@@ -78,7 +78,6 @@ const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "adapter",
     "casework",
     "constructor",
-    "coordinator",
     "documents",
     "evidence",
     "hasOwnProperty",
@@ -263,10 +262,8 @@ struct CallersDeclaration {
     page: Option<PageCallersDeclaration>,
     /// Anyone, without sign-in. Write `{}` for search-only BReg lists or Scheduling availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role.
     public: Option<PublicCallersDeclaration>,
-    /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator.
+    /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call.
     machine: Option<MachineCallersDeclaration>,
-    /// Every Coordinator project of this service. Write `{}`.
-    coordinator: Option<CoordinatorCallersDeclaration>,
     /// A webhook sender. Session verifies each delivery before the function runs.
     webhook: Option<WebhookDeclaration>,
 }
@@ -341,11 +338,6 @@ struct MachineCallersDeclaration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct CoordinatorCallersDeclaration {}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct ServiceIdentityDeclaration {
     /// A service role from this file. Each product admits the function under that role's access profile for the product's kind, which bounds what the function can do as the service.
     role: LocalId,
@@ -372,7 +364,7 @@ struct LimitsDeclaration {
     body_bytes: Option<BoundedU32<1, MAXIMUM_FUNCTION_BODY_BYTES>>,
     /// How many calls may run at once. Omit for 8 per caller and 32 in all.
     concurrency: Option<ConcurrencyDeclaration>,
-    /// Declare `stream: {}` for a streamed answer with default limits. Omit to apply `timeoutSeconds` to the whole answer. A Coordinator caller requires a whole answer.
+    /// Declare `stream: {}` for a streamed answer with default limits. Omit to apply `timeoutSeconds` to the whole answer.
     stream: Option<StreamDeclaration>,
     /// Reserved for long jobs run in rounds.
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -441,12 +433,12 @@ pub struct CompiledFunction {
 /// A product of the service, as a function names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProductRef {
-    /// What the author wrote: a BReg project ID, `coordinator` or `evidence`
+    /// What the author wrote: a BReg project ID, `evidence`
     /// for the one project of that kind, the project ID when the service
     /// has several, or the kind of any other product.
     pub name: LocalId,
     pub kind: ProductKind,
-    /// The project ID, for BReg, Coordinator and Evidence.
+    /// The project ID, for BReg and Evidence.
     pub project: Option<LocalId>,
     /// The member of the generated client that reaches the product.
     pub member: String,
@@ -458,7 +450,6 @@ pub enum ProductKind {
     Adapter,
     Breg,
     Casework,
-    Coordinator,
     Documents,
     Evidence,
     Messaging,
@@ -474,7 +465,6 @@ impl ProductKind {
             Self::Adapter => "adapter",
             Self::Breg => "breg",
             Self::Casework => "casework",
-            Self::Coordinator => "coordinator",
             Self::Documents => "documents",
             Self::Evidence => "evidence",
             Self::Messaging => "messaging",
@@ -489,7 +479,6 @@ impl ProductKind {
             "adapter" => Self::Adapter,
             "breg" => Self::Breg,
             "casework" => Self::Casework,
-            "coordinator" => Self::Coordinator,
             "documents" => Self::Documents,
             "evidence" => Self::Evidence,
             "messaging" => Self::Messaging,
@@ -516,8 +505,6 @@ pub struct CompiledCallers {
     /// Whether `callers.public.browse: owner-approved` was declared.
     pub public_browse: bool,
     pub machine: Option<MachineCallers>,
-    /// Every Coordinator project of the service may call it.
-    pub coordinator: bool,
     /// `None` when no webhook sender may call it. Delivery is inline.
     pub webhook: Option<WebhookCaller>,
 }
@@ -639,7 +626,6 @@ struct ProductReferences {
     adapter: Option<ProjectReference>,
     breg: Option<NamedProjects>,
     casework: Option<ProjectReference>,
-    coordinator: Option<NamedProjects>,
     discovery: Option<ProjectReference>,
     documents: Option<ProjectReference>,
     evidence: Option<NamedProjects>,
@@ -1322,14 +1308,6 @@ impl FunctionFindings<'_> {
         let maximum_seconds = declaration
             .maximum_seconds
             .map_or(DEFAULT_STREAM_MAXIMUM_SECONDS, BoundedU32::get);
-        if callers.coordinator {
-            self.add(
-                "/limits/stream",
-                "rstack.service.function-stream-caller",
-                "A streaming function cannot have a Coordinator caller.",
-                "Remove callers.coordinator, or remove limits.stream. A flow step reads one whole answer.",
-            );
-        }
         if callers.webhook.is_some() {
             self.add(
                 "/limits/stream",
@@ -1388,10 +1366,7 @@ impl FunctionFindings<'_> {
                     &member,
                     "rstack.service.function-product-spelling",
                     &format!("{} names two products of this service.", name.as_str()),
-                    &format!(
-                        "Rename the Coordinator or Evidence project called {}.",
-                        name.as_str()
-                    ),
+                    &format!("Rename the Evidence project called {}.", name.as_str()),
                 );
                 continue;
             }
@@ -1445,15 +1420,10 @@ impl FunctionFindings<'_> {
                 );
                 continue;
             };
-            let named = matches!(
-                kind,
-                ProductKind::Breg | ProductKind::Coordinator | ProductKind::Evidence
-            );
+            let named = matches!(kind, ProductKind::Breg | ProductKind::Evidence);
             let client_member = match (&product.member, kind) {
                 (Some(member), _) => member.clone(),
-                (None, ProductKind::Coordinator | ProductKind::Evidence)
-                    if name.as_str() != product.product =>
-                {
+                (None, ProductKind::Evidence) if name.as_str() != product.product => {
                     camel_case(name.as_str())
                 }
                 (None, kind) => kind.as_str().to_owned(),
@@ -1539,9 +1509,6 @@ fn resolve_functions(
             "Add service with its manifest and publicService.",
         );
     }
-    let has_coordinator = products
-        .iter()
-        .any(|product| product.product == "coordinator");
     // Only Session receives a webhook secret, so no function may list it.
     let webhook_secrets: BTreeSet<_> = declarations
         .values()
@@ -1682,7 +1649,6 @@ fn resolve_functions(
                     public: false,
                     public_browse: false,
                     machine: None,
-                    coordinator: false,
                     webhook: None,
                 }
             }
@@ -1690,20 +1656,18 @@ fn resolve_functions(
                 if callers.page.is_none()
                     && callers.public.is_none()
                     && callers.machine.is_none()
-                    && callers.coordinator.is_none()
                     && callers.webhook.is_none()
                 {
                     findings.add(
                         "/callers",
                         "rstack.service.function-callers-required",
                         "callers names no caller.",
-                        "Declare public, page, machine, coordinator or webhook under callers, or remove callers to let any signed-in person call it from a page.",
+                        "Declare public, page, machine or webhook under callers, or remove callers to let any signed-in person call it from a page.",
                     );
                 }
                 if callers.public.is_some() {
                     if callers.page.is_some()
                         || callers.machine.is_some()
-                        || callers.coordinator.is_some()
                         || callers.webhook.is_some()
                     {
                         findings.add(
@@ -1721,14 +1685,6 @@ fn resolve_functions(
                             "Declare asService with a role used only by public functions.",
                         );
                     }
-                }
-                if callers.coordinator.is_some() && !has_coordinator {
-                    findings.add(
-                        "/callers/coordinator",
-                        "rstack.service.function-no-coordinator",
-                        "This service has no Coordinator.",
-                        "Declare a Coordinator project under products, or remove callers.coordinator.",
-                    );
                 }
                 let webhook = callers.webhook.and_then(|webhook| {
                     match webhook.delivery {
@@ -1788,7 +1744,6 @@ fn resolve_functions(
                     public_browse: callers
                         .public
                         .is_some_and(|public| public.browse == Some(PublicBrowseApproval::OwnerApproved)),
-                    coordinator: callers.coordinator.is_some(),
                     webhook,
                 }
             }
@@ -1845,7 +1800,7 @@ fn resolve_functions(
                 } else {
                     "timeoutSeconds must be between 1 and 60 when a page may call the function."
                 },
-                "Lower timeoutSeconds to 60 or less, or use a machine or Coordinator caller.",
+                "Lower timeoutSeconds to 60 or less, or use a machine caller.",
             );
         }
 
@@ -1860,8 +1815,7 @@ fn resolve_functions(
 
         // A function acts as its caller only for a person.
         if (callers.public
-            || (callers.page.is_none()
-                && (callers.machine.is_some() || callers.coordinator || callers.webhook.is_some())))
+            || (callers.page.is_none() && (callers.machine.is_some() || callers.webhook.is_some())))
             && !as_caller.is_empty()
         {
             findings.add(
@@ -2277,7 +2231,7 @@ fn any_signed_in_person(findings: &mut FunctionFindings<'_>, member: &str) {
 }
 
 /// How a function names one of the service's products: a BReg project by
-/// its ID, the one Coordinator or Evidence project by its kind and each of
+/// its ID, the one Evidence project by its kind and each of
 /// several by its ID, and any other product by its kind.
 fn product_spelling(product: &Product, products: &[Product]) -> String {
     let several = || {
@@ -2289,7 +2243,7 @@ fn product_spelling(product: &Product, products: &[Product]) -> String {
     };
     match product.product {
         "breg" => product.id.as_str().to_owned(),
-        "coordinator" | "evidence" | "flow" if several() => product.id.as_str().to_owned(),
+        "evidence" | "flow" if several() => product.id.as_str().to_owned(),
         kind => kind.to_owned(),
     }
 }
@@ -2487,7 +2441,7 @@ fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Repor
             "rstack.dev.products-list",
             "/products",
             "The development products are a mapping of product kinds, not a list.",
-            "Write each product as products.<kind>.projects.<member>.path for breg, coordinator, evidence and flow, or products.<kind>.path for every other kind, and move its audience to audiences.<member>.",
+            "Write each product as products.<kind>.projects.<member>.path for breg, evidence and flow, or products.<kind>.path for every other kind, and move its audience to audiences.<member>.",
         ));
     }
     let workspace = root.canonicalize().map_err(|_| unreadable(root))?;
@@ -2591,12 +2545,6 @@ fn compile_products(
     let mut members = BTreeMap::new();
     for (kind, label, manifest, named) in [
         ("breg", "BReg", "registry.yaml", references.breg),
-        (
-            "coordinator",
-            "Coordinator",
-            "workflow.yaml",
-            references.coordinator,
-        ),
         ("evidence", "Evidence", "evidence.yaml", references.evidence),
         ("flow", "Flow", "flow.yaml", references.flow),
     ] {
@@ -2853,13 +2801,13 @@ fn project_dev(
             ));
         }
         let repeated = kinds[product.product] > 1;
-        if repeated && !matches!(product.product, "breg" | "coordinator" | "evidence") {
+        if repeated && !matches!(product.product, "breg" | "evidence") {
             return Err(problem(
                 inventory,
                 "rstack.service.dev-product",
                 &product.source,
                 "The development runner accepts only one project of this kind.",
-                "Use multiple projects only for BReg, Coordinator or Evidence.",
+                "Use multiple projects only for BReg or Evidence.",
             ));
         }
         let key = if repeated {
@@ -3019,27 +2967,24 @@ fn connect_review(
             "Set producer to an existing trustedProducers entry that admits this policy and source.",
         ));
     };
-    for binding in [REVIEW_AUTHORITY, "/bindings/coordinatorReviewProducer"] {
-        let guard = format!("{binding}/runIssuerBinding");
-        if dev.pointer(&guard).is_some_and(Value::is_object)
-            && dev
-                .pointer(&format!("{binding}/producer"))
-                .and_then(Value::as_str)
-                .is_some_and(|producer| {
-                    review
-                        .strict_policy_producers
-                        .iter()
-                        .any(|id| id.as_str() == producer)
-                })
-        {
-            return Err(refusal(
-                &guard,
-                "This run issuer binding would change the digest of the Casework policy pinned by the BReg Action.",
-                "Use a fixed issuer without rewriting the pinned policy's producers, or select the policy by ID alone in the BReg Action.",
-            ));
-        }
-    }
     const BREG_RUN_GUARD: &str = "/bindings/bregReviewAuthority/runIssuerBinding";
+    if dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object)
+        && dev
+            .pointer(PRODUCER)
+            .and_then(Value::as_str)
+            .is_some_and(|producer| {
+                review
+                    .strict_policy_producers
+                    .iter()
+                    .any(|id| id.as_str() == producer)
+            })
+    {
+        return Err(refusal(
+            BREG_RUN_GUARD,
+            "This run issuer binding would change the digest of the Casework policy pinned by the BReg Action.",
+            "Use a fixed issuer without rewriting the pinned policy's producers, or select the policy by ID alone in the BReg Action.",
+        ));
+    }
     match dev["issuer"].as_str() {
         Some("run") if !dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object) => {
             return Err(refusal(

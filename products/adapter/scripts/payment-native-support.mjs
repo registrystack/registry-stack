@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Process and transport fixtures for synthetic native payment acceptance.
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { closeSync, openSync } from 'node:fs';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -98,13 +98,13 @@ export function loopback(origin) {
 }
 
 // The portal loads this application under a verified session on each visit.
-// Only its own record can select the run and the bill sent to the owner.
+// Only its own record can select the collection and bill sent to the payment host.
 export async function portalCheckout(application, subject, requested, read) {
-  const { citizen, representatives, bill, runId } = application;
+  const { citizen, representatives, bill, collectionId } = application;
   assert(subject && (citizen === subject || representatives.has(subject))
     && requested.billId === bill.billId && requested.billVersion === bill.billVersion, 'bill not visible');
-  const answer = await read(runId, { billId: bill.billId, billVersion: bill.billVersion });
-  assert(answer.billId === bill.billId && answer.billVersion === bill.billVersion, 'checkout binding changed');
+  const answer = await read(collectionId, { billId: bill.billId, billVersion: bill.billVersion });
+  assert(answer.collectionId === collectionId && answer.billId === bill.billId && answer.billVersion === bill.billVersion, 'checkout binding changed');
   return answer;
 }
 
@@ -166,51 +166,17 @@ export function reservedPort() {
 export async function authorization(secretsRoot) {
   const issuer = 'https://payment-acceptance.example.test';
   const signer = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const client = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwks = { keys: [{ ...signer.publicKey.export({ format: 'jwk' }), kid: 'native-issuer', alg: 'ES256', use: 'sig' }] };
-  const clientJwk = { ...client.privateKey.export({ format: 'jwk' }), kid: 'native-coordinator', alg: 'ES256', use: 'sig' };
   await privateFile(`${secretsRoot}/jwks`, jwks);
-  await privateFile(`${secretsRoot}/coordinator-payments-jwk`, clientJwk);
   const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  function token(subject, audience, scope, clientId = 'coordinator-payments') {
+  function token(subject, audience, scope, clientId = 'other-service') {
     const now = Math.floor(Date.now() / 1000);
     const payload = `${b64({ alg: 'ES256', kid: 'native-issuer', typ: 'at+jwt' })}.${b64({
       iss: issuer, sub: subject, client_id: clientId, aud: audience, scope, iat: now, nbf: now, exp: now + 3600, jti: randomUUID(),
     })}`;
     return `${payload}.${sign('sha256', Buffer.from(payload), { key: signer.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
   }
-  const used = new Set();
-  let grants = 0;
-  const server = http.createServer(async (request, response) => {
-    try {
-      assert(request.method === 'POST' && request.url === '/token');
-      const chunks = []; let size = 0;
-      for await (const chunk of request) { size += chunk.length; assert(size <= 16384); chunks.push(chunk); }
-      const form = new URLSearchParams(Buffer.concat(chunks).toString());
-      assert.equal(form.get('grant_type'), 'client_credentials');
-      assert.equal(form.get('client_assertion_type'), 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer');
-      assert.equal(form.get('resource'), 'urn:registry:payment-adapter');
-      assert.equal(form.get('scope'), 'payments:collect');
-      const parts = form.get('client_assertion').split('.'); assert.equal(parts.length, 3);
-      const header = JSON.parse(Buffer.from(parts[0], 'base64url')); assert.equal(header.alg, 'ES256');
-      assert(verify('sha256', Buffer.from(`${parts[0]}.${parts[1]}`), { key: client.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(parts[2], 'base64url')));
-      const claims = JSON.parse(Buffer.from(parts[1], 'base64url'));
-      assert.equal(claims.iss, 'coordinator-payments'); assert.equal(claims.sub, 'coordinator-payments');
-      assert.equal(claims.aud, issuer);
-      const now = Math.floor(Date.now() / 1000);
-      assert(claims.exp > now && claims.exp <= now + 600 && typeof claims.jti === 'string' && !used.has(claims.jti));
-      used.add(claims.jti); grants += 1;
-      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      response.end(JSON.stringify({ token_type: 'Bearer', expires_in: 3600,
-        access_token: token('payment-coordinator', 'urn:registry:payment-adapter', 'payments:collect') }));
-    } catch {
-      response.writeHead(401, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ error: 'invalid_client' }));
-    }
-  });
-  const origin = await listen(server);
-  return { issuer, origin, token, jwks, get grants() { return grants; },
-    async close() { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); } };
+  return { issuer, token };
 }
 
 export async function relay(origin) {

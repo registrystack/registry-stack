@@ -49,7 +49,7 @@ def inside(layouts):
     # Give the test cluster its own volume, never mounted by a candidate.
     with (
         patch.object(bench, "cluster", lambda _: cluster(POSTGRES)),
-        bench.environment(BINS, bench.PRODUCTS, peer=True) as (fixtures, _),
+        bench.environment(BINS, bench.PRODUCTS) as (fixtures, _),
     ):
         for layout in layouts:
             closed(fixtures)
@@ -64,8 +64,7 @@ def inside(layouts):
             for fixture in fixtures.values():
                 fixture.request()
                 fixture.verify()
-            wrong_caller(fixtures["breg"], fixtures["coordinator"])
-            fixtures["coordinator"].handoff()
+            wrong_caller(fixtures["breg"], fixtures["casework"])
             print(json.dumps("verified"), flush=True)
             if input() != "stopped":
                 raise RuntimeError("expected stopped candidates")
@@ -83,7 +82,6 @@ def fixture_command(name, image, binaries, python_home, *layouts):
         "prototypes/compact",
         "products/breg/examples/minimal",
         "products/casework/examples/standalone-decision",
-        "products/coordinator/examples/record-lookup",
         "products/messaging/examples/starter",
     ):
         mounts[f"/src/{directory}"] = repo / directory
@@ -182,10 +180,10 @@ def run(args):
                 with candidates(name, volume, args.image, launches):
                     print("probe", file=worker.stdin, flush=True)
                     if receive(worker, f"{layout} checks") != "verified":
-                        raise RuntimeError("expected checks for all five products")
+                        raise RuntimeError("expected checks for all four products")
                 print("stopped", file=worker.stdin, flush=True)
                 print(
-                    f"{layout}: all five products verified in {len(launches)} "
+                    f"{layout}: all four products verified in {len(launches)} "
                     + ("container" if len(launches) == 1 else "containers"),
                     flush=True,
                 )

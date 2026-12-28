@@ -2420,21 +2420,15 @@ class CommittedCorpusTest(unittest.TestCase):
             self.assertTrue(case.rules, case.id)
             self.assertLessEqual(set(case.rules), known, case.id)
 
-    def test_cfg_id_8_case_reaches_both_committed_fixture_formats(self) -> None:
+    def test_cfg_id_8_case_reaches_the_evidence_fixture(self) -> None:
         case = next(case for case in self.cases if case.id == "separator-collision")
-        self.assertEqual(set(case.applies_to["formats"]), {"evidence/fixture", "coordinator/fixture"})
-        for fmt in self.registry:
-            if fmt.id in case.applies_to["formats"]:
-                text = (ROOT / fmt.example).read_text(encoding="utf-8")
-                variant = one(runner.mutate(text, case.mutation, fmt))
-                finding = one(runner.resolve_expected(case.expect, case.operation, variant, fmt.example, fmt.id))
-                self.assertEqual(finding["related"][0]["file"], fmt.example)
-                if fmt.id == "coordinator/fixture":
-                    self.assertNotEqual(finding["file"], fmt.example)
-                    self.assertEqual(finding["path"], "/id")
-                    self.assertEqual(finding["related"][0]["path"], "/id")
-                else:
-                    self.assertEqual(finding["file"], fmt.example)
+        self.assertEqual(set(case.applies_to["formats"]), {"evidence/fixture"})
+        fmt = next(fmt for fmt in self.registry if fmt.id == "evidence/fixture")
+        text = (ROOT / fmt.example).read_text(encoding="utf-8")
+        variant = one(runner.mutate(text, case.mutation, fmt))
+        finding = one(runner.resolve_expected(case.expect, case.operation, variant, fmt.example, fmt.id))
+        self.assertEqual(finding["file"], fmt.example)
+        self.assertEqual(finding["related"][0]["file"], fmt.example)
 
     def test_brief_reader_rules_each_have_a_case(self) -> None:
         ids = {case.id for case in self.cases}
@@ -2565,32 +2559,10 @@ class CommittedCorpusTest(unittest.TestCase):
                     self.assertEqual(document, yaml.safe_load(text))
         self.assertGreater(swept, 0)
 
-    def test_cfg_cli_1_coordinator_conformance_commands_are_positional(self) -> None:
-        by_id = {fmt.id: fmt for fmt in self.registry}
-        self.assertEqual(by_id["coordinator/project"].check, "coordinatorctl check {project}")
-        self.assertEqual(by_id["coordinator/fixture"].check, "coordinatorctl check {project}")
-        self.assertEqual(by_id["messaging/template-contracts"].check, "coordinatorctl check {project}")
-        self.assertEqual(
-            by_id["coordinator/runtime"].check,
-            "coordinatorctl check --runtime-config {file}",
-        )
-        for fmt in self.registry:
-            if fmt.check and fmt.check.startswith("coordinatorctl "):
-                self.assertNotIn("--project", fmt.check, fmt.id)
-                self.assertNotIn("--directory", fmt.check, fmt.id)
-
-        harness = runner.load_harness(self.corpus / "formats.yaml")
-        for fmt_id in ("coordinator/project", "coordinator/runtime", "coordinator/fixture"):
-            self.assertEqual(
-                harness[fmt_id]["init"]["command"],
-                "coordinatorctl init {directory}",
-                fmt_id,
-            )
-        for fmt_id, entry in harness.items():
-            init = entry.get("init")
-            if isinstance(init, dict) and str(init.get("command", "")).startswith("coordinatorctl "):
-                self.assertNotIn("--directory", init["command"], fmt_id)
-                self.assertNotIn("--project", init["command"], fmt_id)
+    def test_messaging_template_contracts_are_generated_without_a_check_command(self) -> None:
+        fmt = next(fmt for fmt in self.registry if fmt.id == "messaging/template-contracts")
+        self.assertEqual(fmt.audience, "generated")
+        self.assertIsNone(fmt.check)
 
 
 class WrapperRefusalTest(unittest.TestCase):

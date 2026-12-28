@@ -2,7 +2,7 @@
 
 use std::process::{Command, Output};
 
-const MEMBERS: [&str; 5] = ["breg", "casework", "coordinator", "messaging", "evidence"];
+const MEMBERS: [&str; 4] = ["breg", "casework", "messaging", "evidence"];
 const CONFIG: &str = "/missing-service-runtime/runtime.yaml";
 const CANARY: &str = "sensitive-canary";
 
@@ -55,6 +55,7 @@ fn only_one_explicit_product_and_one_absolute_runtime_file() {
             "--posture",
             "development",
         ],
+        &["coordinator", "--runtime-config", CONFIG],
         &["coordinator", "--runtime-config", CONFIG, "--recovery-only"],
         &["evidence", "--runtime-config", CONFIG, "--help"],
         &[CANARY, "--runtime-config", CONFIG],
@@ -62,6 +63,15 @@ fn only_one_explicit_product_and_one_absolute_runtime_file() {
     for args in invalid {
         assert_refusal(runtime().args(*args).output().unwrap(), 2, "Usage:");
     }
+}
+
+#[test]
+fn retired_products_are_refused_before_reading_the_runtime() {
+    let output = runtime()
+        .args(["coordinator", "--runtime-config", CONFIG])
+        .output()
+        .unwrap();
+    assert_refusal(output, 2, "Coordinator is retired.");
 }
 
 #[test]
@@ -163,6 +173,7 @@ fn standalone_help_and_version_need_no_config() {
     let output = runtime().arg("--help").output().unwrap();
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
+    assert!(!help.contains("coordinator"));
     for member in MEMBERS {
         assert!(help.contains(member));
     }

@@ -124,9 +124,7 @@ verification.
 
 No scheduling crate, directly or through any shared dependency, may reach a Base Registry Engine,
 Casework, Document Store, Evidence, or Messaging crate, and none of those products may reach a
-scheduling crate. Registry Coordinator is the one product that composes Scheduling: its
-`scheduling.*` operations use `registry-scheduling-client` and `registry-scheduling-core` over the
-public HTTP contract, never the runtime or `schedulingctl`, and no scheduling crate reaches a
-Coordinator crate. The source-neutral core sits at the bottom of the product depending on no other
+scheduling crate. The unified client reaches Scheduling through the public client.
+The source-neutral core sits at the bottom of the product depending on no other
 scheduling crate, and the client shares the core without ever linking the runtime or adopter
 tooling.
