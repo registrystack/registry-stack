@@ -646,6 +646,8 @@ def exercise(args, case):
         service = stack.enter_context(owners(args, case))
         submitted = file_change(service)
         host, ledger, plan, activation = installed(args, root, stack, source, digest, service, submitted)
+        # A lifecycle log must never share stdout with the shutdown receipt.
+        host.env["RUST_LOG"] = "duroxide::runtime::lifecycle=info"
         wait_for(lambda: len(service.events) >= 2, 90)
         reference = "/v1/proposals/" + submitted["id"]
         with upgrade.worker(host, plan):
