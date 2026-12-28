@@ -152,3 +152,125 @@ fn reject_ambiguous_mappings_and_untrusted_controls() {
         assert!(refused(v), "{field}");
     }
 }
+
+#[test]
+fn the_platform_reader_and_json_roundtrip_ordered_sources() {
+    use registry_platform_yaml::{Expect, Reader};
+    let mut v = write();
+    v["inputs"]["verb"] = json!({"type":"string","maximumLength":16});
+    v["method"] = json!({"from":"verb"});
+    v["query"] = json!([{"name":"tag","value":{"from":"applicationRef"}},{"name":"tag","value":{"value":true}}]);
+    v["headers"] = json!({"Accept":[{"value":"text/plain"},{"value":"application/json"}]});
+    v["body"]["json"]["/meta/a~1b/~0c"] = json!({"value":23});
+    let source = json!({"apiVersion":"id.registrystack.org/formats/flow/project/v1alpha2","kind":"FlowProject","httpRequests":{"visit":v}});
+    let doc = Reader::new("flow.yaml")
+        .read(
+            &serde_json::to_vec(&source).unwrap(),
+            &Expect::one(&registry_flow_core::PROJECT_V2_FORMAT),
+        )
+        .unwrap();
+    let request: HttpRequest = doc.decode_at("/httpRequests/visit").unwrap();
+    request.validate().unwrap();
+    let roundtrip: HttpRequest = serde_json::from_value(json!(request)).unwrap();
+    let input = json!({"verb":"SURVEY","applicationRef":"x/y%"});
+    let render = roundtrip
+        .mapping()
+        .render(&request.inputs, &input, "key")
+        .unwrap();
+    assert!(matches!(render.body,Some(Payload::Json(v)) if v["meta"]["a/b"]["~c"]==23));
+    assert_eq!(render.method, "SURVEY");
+    assert_eq!(
+        render.query,
+        [
+            ("tag".to_string(), "x/y%".to_string()),
+            ("tag".to_string(), "true".to_string())
+        ]
+    );
+    assert_eq!(render.headers.len(), 2);
+    for method in ["CONNECT", "trace", "PRI", "get\r", "UPGRADE", "PATCH X"] {
+        let mut bad = input.clone();
+        bad["verb"] = json!(method);
+        assert!(request
+            .mapping()
+            .render(&request.inputs, &bad, "key")
+            .is_err());
+    }
+}
+
+#[test]
+fn bounded_fields_and_key_protection_are_checked_per_outcome() {
+    let v = write();
+    for field in ["connection", "inputs", "recovery"] {
+        let mut value = v.clone();
+        value.as_object_mut().unwrap().remove(field);
+        assert!(refused(value));
+    }
+    let mut v = v;
+    v["recovery"]["protection"] = json!("none");
+    assert!(refused(v.clone()));
+    v["recovery"]["maximumAttempts"] = json!(1);
+    assert!(!refused(v.clone()));
+    v["recovery"]["method"] = json!("reconcile");
+    assert!(refused(v.clone()));
+    v["recovery"]["settlement"] = json!("manual");
+    assert!(!refused(v.clone()));
+    v["responses"]["200"] = json!({"status":"booked"});
+    assert!(refused(v.clone()));
+    v["responses"]["201"]["fields"]["id"]["optional"] = json!(true);
+    assert!(!refused(v.clone()));
+    v["responses"]["200"]["fields"] =
+        json!({"id":{"type":"string","pointer":"/id","maximumLength":100,"optional":true}});
+    assert!(refused(v));
+}
+
+#[test]
+fn only_confirmed_private_references_can_supply_file_bytes() {
+    let mut v = write();
+    v["inputs"]["file"] = json!({"type":"reference","basis":"confirmed","resource":{"kind":"file","name":"content","source":"store.archive"}});
+    v["mediaType"] = json!("multipart/form-data");
+    v["body"] = json!({"multipart":[{"name":"key","mediaType":"text/plain","source":{"from":"operationKey"}},
+        {"name":"attachment","mediaType":"application/pdf","source":{"from":"file"}}]});
+    let request: HttpRequest = serde_json::from_value(v.clone()).unwrap();
+    request.validate().unwrap();
+    assert_eq!(
+        request
+            .mapping()
+            .file_inputs(&request.inputs)
+            .collect::<Vec<_>>(),
+        ["file"]
+    );
+    v["query"] = json!([{"name":"private","value":{"from":"file"}}]);
+    assert!(refused(v.clone()));
+    v.as_object_mut().unwrap().remove("query");
+    v["inputs"]["file"]["basis"] = json!("proposed");
+    assert!(refused(v.clone()));
+    v["mediaType"] = json!("application/pdf");
+    v["headers"] = json!({"Idempotency-Key":{"from":"operationKey"}});
+    v["body"] = json!({"file":{"from":"file"}});
+    assert!(refused(v.clone()));
+    v["inputs"]["file"]["basis"] = json!("confirmed");
+    assert!(!refused(v));
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn schema_keeps_closed_boundaries_between_scopes() {
+    let project = json!(schemars::schema_for!(HttpRequest));
+    let named = json!(schemars::schema_for!(HttpMapping));
+    for field in ["connection", "inputs", "recovery"] {
+        assert!(project["properties"].get(field).is_some());
+        assert!(named["properties"].get(field).is_none());
+    }
+    for schema in [project, named] {
+        assert_eq!(schema["additionalProperties"], false);
+        for ty in [
+            "HttpField",
+            "HttpPart",
+            "HttpResponse",
+            "HttpLimits",
+            "HttpWhen",
+        ] {
+            assert_eq!(schema["$defs"][ty]["additionalProperties"], false);
+        }
+    }
+}
