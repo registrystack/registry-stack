@@ -1597,3 +1597,10 @@ async fn a_nonce_is_reusable_across_authorizations_but_one_token_has_one_concurr
     assert_eq!(statuses, [StatusCode::OK, StatusCode::UNAUTHORIZED]);
     assert_eq!(issuer.call_count(), 3, "only one request reached Evidence");
 }
+
+#[cfg(feature = "postgres-test")]
+mod store_support;
+
+#[cfg(feature = "postgres-test")]
+#[path = "operations/wallet.rs"]
+mod operations;

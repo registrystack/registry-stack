@@ -3424,3 +3424,83 @@ fn unseal(root: &Path) {
         }
     }
 }
+
+/// A closed, independently pinned owner question may release either Boolean,
+/// never a first-use assertion, selector, or complete Evidence response.
+#[tokio::test]
+async fn operation_checks_preserve_negative_findings_and_bound_use() {
+    use registry_evidence_client::operations::{Limits, Outcome};
+    for (answer, expected) in [
+        (resolved_source_answer(), Outcome::VerifiedTrue),
+        (
+            json!({"total":1,"date_of_birth":"2022-01-01"}),
+            Outcome::VerifiedFalse,
+        ),
+    ] {
+        let deployment = start(answer).await;
+        let client = deployment.client(&deployment.token());
+        let definitions = client.discover().await.unwrap();
+        let initial = spec(
+            &definitions,
+            "pin-fixture",
+            SubjectExpectations::AcceptFirstUse,
+        );
+        let limits = Limits {
+            freshness_seconds: 60,
+            maximum_age_seconds: 90,
+        };
+        assert!(client.check_boolean(&initial, limits).await.is_err());
+        let verified = client
+            .request_and_verify(&client.prepare(initial).unwrap())
+            .await
+            .unwrap();
+        let pins = verified.pinned_subject_expectations();
+        let pinned = spec(
+            &definitions,
+            "pin-fixture",
+            SubjectExpectations::Pinned(pins.clone()),
+        );
+        let finding = client.check_boolean(&pinned, limits).await.unwrap();
+        assert_eq!(finding.outcome, expected);
+        let start = finding.verified_at.unwrap();
+        let end = finding.usable_until.unwrap();
+        assert!(end > start && end <= start + 60);
+        let mismatch = spec(
+            &definitions,
+            "other-fixture",
+            SubjectExpectations::Pinned(pins),
+        );
+        assert!(client.check_boolean(&mismatch, limits).await.is_err());
+        let mut stale = pinned.clone();
+        stale.configuration_revision = format!("sha256:{}", "1".repeat(64));
+        assert!(client.check_boolean(&stale, limits).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn operation_check_does_not_turn_no_match_into_false() {
+    use registry_evidence_client::operations::{Limits, Outcome};
+    let deployment = start(unresolved_source_answer()).await;
+    let client = deployment.client(&deployment.token());
+    let definitions = client.discover().await.unwrap();
+    let pinned = spec(
+        &definitions,
+        "no-match",
+        SubjectExpectations::Pinned(vec![registry_evidence_client::ExpectedSubjectDocument {
+            role: "subject".into(),
+            binding: format!("urn:evidence:subject:v1_{}", "A".repeat(43)),
+        }]),
+    );
+    let finding = client
+        .check_boolean(
+            &pinned,
+            Limits {
+                freshness_seconds: 60,
+                maximum_age_seconds: 90,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(finding.outcome, Outcome::NotEstablished);
+    assert!(finding.verified_at.is_none() && finding.usable_until.is_none());
+}
