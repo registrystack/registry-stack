@@ -923,6 +923,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             roles: Index::new(),
             local: None,
             local_outputs: Index::new(),
+            decision_inputs: Index::new(),
             exit_codes: Index::new(),
         };
         if kind == Kind::Wait {

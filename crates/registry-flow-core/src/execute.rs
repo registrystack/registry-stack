@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
     fields::{local, validate},
+    local::execute as run_local,
     problem, Call, Checked, Diagnostic, Fields, FlowExample, Index, Kind, Mapping, Plan, Project,
     Step,
 };
@@ -26,6 +27,15 @@ pub struct Progress {
     pub calls: Vec<Call>,
     pub disclosures: Index<Value>,
     pub rule: Index<String>,
+    /// Rich v2 uses preserve selection order, including empty selections.
+    /// The original single-code UNIQUE field above stays wire-compatible.
+    #[serde(
+        rename = "matchedRules",
+        default,
+        skip_serializing_if = "Index::is_empty"
+    )]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub matched_rules: Index<Vec<String>>,
     pub values: Index<Value>,
     pub clock: Vec<crate::ClockAdvance>,
 }
@@ -144,6 +154,7 @@ impl Plan {
             calls: Vec::new(),
             disclosures: Index::new(),
             rule: Index::new(),
+            matched_rules: Index::new(),
             values: Index::new(),
             clock: Vec::new(),
         };
@@ -157,23 +168,19 @@ impl Plan {
             let fields =
                 match step.kind {
                     Kind::Request | Kind::Event => Some(input),
-                    Kind::Local => {
-                        let values = crate::local::execute(self, p, step, &observed, &mut result)?;
-                        for (key, value) in values {
-                            let name = format!("{current}.{key}");
-                            result.values.insert(name.clone(), value.clone());
-                            observed.insert(name, value);
+                    Kind::Local | Kind::Decide => {
+                        let values = if step.kind == Kind::Local {
+                            run_local(self, p, step, &observed, &mut result)?
+                        } else {
+                            let decision = &self.decisions[&step.reference];
+                            let inputs = project(step, &observed, None)?;
+                            decision.apply(&inputs, current, &mut result, None)?
+                        };
+                        for (name, value) in values {
+                            let key = format!("{current}.{name}");
+                            result.values.insert(key.clone(), value.clone());
+                            observed.insert(key, value);
                         }
-                        None
-                    }
-                    Kind::Decide => {
-                        let decision = &self.decisions[&step.reference];
-                        let inputs = project(step, &observed, None)?;
-                        let rule = decision.evaluate(&inputs)?;
-                        let key = format!("{current}.{}", decision.output);
-                        result.rule.insert(step.id.clone(), rule.id.clone());
-                        result.values.insert(key.clone(), json!(rule.result));
-                        observed.insert(key, json!(rule.result));
                         None
                     }
                     Kind::Service | Kind::User => {

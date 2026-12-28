@@ -846,7 +846,13 @@ impl Plan {
             };
             let mut p = pending.remove(&key).unwrap();
             let file = p.definition.file.clone();
-            self.check_process(&mut p, query).map_err(|d| d.at(&file))?;
+            self.check_process(&mut p, query).map_err(|d| {
+                if d.file.is_empty() {
+                    d.at(&file)
+                } else {
+                    d
+                }
+            })?;
             let mut products = BTreeSet::new();
             for s in p.steps.values() {
                 match s.kind {

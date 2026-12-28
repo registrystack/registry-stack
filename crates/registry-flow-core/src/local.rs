@@ -370,7 +370,12 @@ fn one_collection(fields: &Fields) -> bool {
         <= 1
 }
 
-fn infer_each(plan: &Plan, process: &Process, step: &Step, inputs: &Fields) -> Option<Fields> {
+fn infer_each(
+    process: &Process,
+    step: &Step,
+    inputs: &Fields,
+    decide: impl FnOnce(&Fields) -> Option<Fields>,
+) -> Option<Fields> {
     let mut outputs = Fields::new();
     let Local::Each {
         item,
@@ -414,19 +419,10 @@ fn infer_each(plan: &Plan, process: &Process, step: &Step, inputs: &Fields) -> O
     }
     let mut result = Fields::new();
     if !step.reference.is_empty() {
-        let d = plan.decisions.get(&step.reference)?;
-        if d.inputs.len() != fields.len()
-            || !d.inputs.iter().all(|(k, ty)| {
-                fields.get(k).is_some_and(|f| {
-                    f.kind == *ty && matches!(f.basis, Basis::Confirmed | Basis::Derived)
-                })
-            })
-        {
-            return None;
+        result = decide(&fields)?;
+        for field in result.values_mut() {
+            field.publish = false;
         }
-        let mut out = d.prove(&fields).ok()?;
-        out.publish = false;
-        result.insert(d.output.clone(), out);
     } else {
         if !one_collection(&fields) {
             return None;
@@ -458,7 +454,13 @@ fn infer_each(plan: &Plan, process: &Process, step: &Step, inputs: &Fields) -> O
     Some(outputs)
 }
 
-pub(crate) fn check(plan: &Plan, p: &Process, step: &Step, state: &Fields) -> Checked<Fields> {
+pub(crate) fn check(
+    plan: &Plan,
+    p: &Process,
+    step: &Step,
+    state: &Fields,
+    decision_inputs: &mut Fields,
+) -> Checked<Fields> {
     let error = || bad(&step.id);
     let inputs = step
         .inputs
@@ -472,7 +474,28 @@ pub(crate) fn check(plan: &Plan, p: &Process, step: &Step, state: &Fields) -> Ch
         })
         .collect::<Checked<Fields>>()?;
     let Some(Local::Prepare(ops)) = &step.local else {
-        return infer_each(plan, p, step, &inputs).ok_or_else(error);
+        // Keep the table's specific proof failure and witness, including when
+        // only this per-item domain is invalid.
+        let mut failure = None;
+        let decide = |fields: &Fields| {
+            let d = plan.decisions.get(&step.reference)?;
+            if plan.composition.is_some() {
+                let outputs = d
+                    .prove_outputs(fields)
+                    .map_err(|d| failure = Some(d))
+                    .ok()?;
+                decision_inputs.clone_from(fields);
+                return Some(outputs);
+            }
+            if fields
+                .values()
+                .any(|f| !matches!(f.basis, Basis::Confirmed | Basis::Derived))
+            {
+                return None;
+            }
+            Some(Index::from([(d.output.clone(), d.prove(fields).ok()?)]))
+        };
+        return infer_each(p, step, &inputs, decide).ok_or_else(|| failure.unwrap_or_else(error));
     };
     if !one_collection(&inputs) {
         return Err(error());
@@ -666,8 +689,16 @@ pub(crate) fn execute(
     observed: &Index<Value>,
     progress: &mut Progress,
 ) -> Checked<Index<Value>> {
-    execute_with_paths(plan, process, step, observed, progress, &Paths::new())
-        .map(|(values, _)| values)
+    execute_with_paths(
+        plan,
+        process,
+        step,
+        observed,
+        progress,
+        &Paths::new(),
+        (&step.id, None),
+    )
+    .map(|(values, _)| values)
 }
 
 pub(crate) fn execute_with_paths(
@@ -677,7 +708,9 @@ pub(crate) fn execute_with_paths(
     observed: &Index<Value>,
     progress: &mut Progress,
     prior: &Paths,
+    location: (&str, Option<&mut Vec<String>>),
 ) -> Checked<(Index<Value>, Paths)> {
+    let (path, mut trace) = location;
     let error = || bad(&step.id);
     let inputs = step
         .inputs
@@ -785,13 +818,17 @@ pub(crate) fn execute_with_paths(
                     json!(result)
                 } else {
                     let decision = &plan.decisions[&step.reference];
-                    let rule = decision
-                        .evaluate(&args)
-                        .map_err(|_no_unique_rule| bad(&format!("{}[{i}]", step.id)))?;
-                    progress
-                        .rule
-                        .insert(format!("{}[{i}]", step.id), rule.id.clone());
-                    json!({(decision.output.clone()):rule.result})
+                    let site = format!("{path}[{i}]");
+                    let result = decision
+                        .apply(&args, &site, progress, trace.as_deref_mut())
+                        .map_err(|d| {
+                            if plan.composition.is_some() {
+                                d
+                            } else {
+                                bad(&site)
+                            }
+                        })?;
+                    json!(result)
                 };
                 values.push(value);
             }

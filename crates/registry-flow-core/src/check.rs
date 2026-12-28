@@ -929,7 +929,7 @@ impl Plan {
         })
     }
 
-    fn check_decision(&self, step: &Step, fields: &Fields) -> Checked<Fields> {
+    fn check_decision(&self, step: &Step, fields: &Fields, inputs: &mut Fields) -> Checked<Fields> {
         let d = self.decisions.get(&step.reference).ok_or_else(|| {
             problem(
                 "decision.unknown",
@@ -938,7 +938,6 @@ impl Plan {
                 "Check the decision ID in the process and the decisions list in flow.yaml.",
             )
         })?;
-        let mut inputs = Fields::new();
         for (name, ty) in &d.inputs {
             let fail = || invalid(&format!("{}.{name}", step.id));
             let source = step
@@ -947,7 +946,8 @@ impl Plan {
                 .and_then(Mapping::source)
                 .and_then(|k| available(fields, k))
                 .ok_or_else(fail)?;
-            if source.kind != *ty || source.basis == Basis::Proposed {
+            if source.kind != *ty || (self.composition.is_none() && source.basis == Basis::Proposed)
+            {
                 return Err(fail());
             }
             inputs.insert(name.clone(), source.clone());
@@ -955,7 +955,10 @@ impl Plan {
         if inputs.len() != step.inputs.len() {
             return Err(invalid(&step.id));
         }
-        let output = d.prove(&inputs)?;
+        if self.composition.is_some() {
+            return d.prove_outputs(inputs);
+        }
+        let output = d.prove(inputs)?;
         Ok(Index::from([(d.output.clone(), output)]))
     }
 
@@ -1026,6 +1029,7 @@ impl Plan {
             let mut hidden = None;
             let mut evidence = Vec::new();
             let mut roles = Index::new();
+            let mut decision_inputs = Fields::new();
             let outputs = match step.kind {
                 Kind::Callable | Kind::Event | Kind::Request => p.input.clone(),
                 Kind::Call => self.call_outputs(p, step, &state)?,
@@ -1034,8 +1038,8 @@ impl Plan {
                     Fields::new()
                 }
                 Kind::Local if self.capability_version.is_none() => return Err(missing(&id)),
-                Kind::Local => crate::local::check(self, p, step, &state)?,
-                Kind::Decide => self.check_decision(step, &state)?,
+                Kind::Local => crate::local::check(self, p, step, &state, &mut decision_inputs)?,
+                Kind::Decide => self.check_decision(step, &state, &mut decision_inputs)?,
                 Kind::Service | Kind::User => {
                     let checked = self
                         .check_call(p, step, &state)
@@ -1180,6 +1184,9 @@ impl Plan {
             step.roles = roles;
             step.item_identity = item_identity;
             step.local_outputs = local_outputs;
+            if self.composition.is_some() {
+                step.decision_inputs = decision_inputs;
+            }
             step.initiator = hidden;
             step.evidence_sources = evidence;
             step.exit_codes = exits

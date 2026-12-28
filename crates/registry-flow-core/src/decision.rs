@@ -186,6 +186,71 @@ impl Decision {
         ))
     }
 
+    // A table's declaration has no authority of its own. Only a proof at
+    // an individual checked use can describe the basis of its outputs.
+    pub(crate) fn declared_outputs(&self) -> Value {
+        if self.table.scalar() {
+            return json!({(self.output.clone()):self.codes});
+        }
+        json!(self
+            .projection
+            .iter()
+            .map(|(key, f)| (key, f.kind))
+            .collect::<std::collections::BTreeMap<_, _>>())
+    }
+
+    pub(crate) fn explanation(&self) -> Option<String> {
+        if !self.table.v2 {
+            return None;
+        }
+        let columns = self
+            .table
+            .outputs
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(match self.table.policy {
+            Policy::Unique => format!("UNIQUE returns {columns} from the only matching row."),
+            Policy::First => format!("FIRST returns {columns} from the first matching row in table order."),
+            Policy::Any => format!("ANY returns {columns} once. All matching rows must agree on every output."),
+            Policy::RuleOrder => format!("RULE ORDER returns an item with {columns} for each match in table order, including duplicates, and the total count."),
+            Policy::Count => format!("COLLECT COUNT returns the number of matches in {columns}, or zero for no matches."),
+            Policy::Sum => format!("COLLECT SUM adds {columns} from each match, or returns zero for no matches."),
+        })
+    }
+
+    // A decision has a single atomic business projection. Record its rule
+    // selection separately, under the exact call path (including any item).
+    pub(crate) fn apply(
+        &self,
+        inputs: &Index<Value>,
+        path: &str,
+        progress: &mut crate::Progress,
+        trace: Option<&mut Vec<String>>,
+    ) -> Checked<Index<Value>> {
+        if !self.table.v2 {
+            let rule = self.evaluate(inputs)?;
+            progress.rule.insert(path.to_owned(), rule.id.clone());
+            return Ok(Index::from([(self.output.clone(), json!(rule.result))]));
+        }
+        let (values, ids) = self.evaluate_outputs(inputs)?;
+        if let Some(trace) = trace {
+            let selection = match ids.as_slice() {
+                [] => "no rules".to_owned(),
+                [id] => format!("rule {id}"),
+                _ => format!("rules {}", ids.join(", ")),
+            };
+            trace.push(format!("{path} matched {selection} in {}.", self.id));
+        }
+        if self.table.scalar() {
+            progress.rule.insert(path.to_owned(), ids[0].clone());
+        } else {
+            progress.matched_rules.insert(path.to_owned(), ids);
+        }
+        Ok(values)
+    }
+
     // One policy check for both representative proof cells and real execution.
     // No input values enter a runtime diagnostic.
     fn check_matches(&self, rows: &[&Rule]) -> Checked<Option<i64>> {

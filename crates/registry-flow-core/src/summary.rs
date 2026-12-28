@@ -257,6 +257,9 @@ impl Plan {
                         s.reference,
                         s.mapped_fields()
                     ));
+                    if let Some(explanation) = self.decisions[&s.reference].explanation() {
+                        lines.push(explanation);
+                    }
                 } else if let Some(wait) = &s.wait {
                     let when = match wait {
                         Wait::Delay(seconds) => format!("for {}", elapsed(*seconds)),

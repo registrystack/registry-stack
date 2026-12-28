@@ -174,6 +174,7 @@ fn candidate(id: &str, kind: Kind, reference: &str, op: &Operation, old: Option<
         item_identity: None,
         local: None,
         local_outputs: Index::new(),
+        decision_inputs: Index::new(),
         roles: Index::new(),
         default: None,
         outgoing: Vec::new(),

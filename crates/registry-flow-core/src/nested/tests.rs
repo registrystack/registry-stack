@@ -590,6 +590,7 @@ fn nested_prepare_forwards_private_key_paths_even_when_selection_hides_every_key
             &observed,
             &mut progress,
             &paths,
+            (id, None),
         )
         .unwrap();
         paths.extend(keys);
@@ -618,7 +619,8 @@ fn nested_prepare_forwards_private_key_paths_even_when_selection_hides_every_key
         &process.steps["selected"],
         &observed,
         &mut progress,
-        &paths
+        &paths,
+        ("selected", None),
     )
     .is_err());
 }

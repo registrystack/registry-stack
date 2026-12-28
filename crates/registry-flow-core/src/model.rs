@@ -488,6 +488,10 @@ pub struct Step {
     pub local: Option<crate::local::Local>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
     pub local_outputs: Fields,
+    /// The domain proved at this use, for the authoring view only. A shared
+    /// table may have different domains at a procedure and a per-item use.
+    #[serde(skip)]
+    pub(crate) decision_inputs: Fields,
     /// Producer occurrences computed by the checker, never provided as call data.
     #[serde(skip)]
     pub roles: Index<String>,

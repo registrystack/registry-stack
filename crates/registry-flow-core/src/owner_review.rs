@@ -680,27 +680,33 @@ fn tables(plan: &Plan) -> Index<Vec<String>> {
     plan.decisions
         .iter()
         .map(|(id, d)| {
-            let rows = d
-                .rules
-                .iter()
-                .map(|r| {
-                    let tests = list(r.tests.iter().map(|(name, t)| {
-                        let condition = match t.trim() {
-                            "-" => "any",
-                            "null" => "missing",
-                            t => t,
-                        };
-                        format!(
-                            "{name} {}",
-                            condition.split_whitespace().collect::<Vec<_>>().join(" ")
-                        )
-                    }));
+            let rows = d.rules.iter().map(|r| {
+                let tests = list(r.tests.iter().map(|(name, t)| {
+                    let condition = match t.trim() {
+                        "-" => "any",
+                        "null" => "missing",
+                        t => t,
+                    };
+                    format!(
+                        "{name} {}",
+                        condition.split_whitespace().collect::<Vec<_>>().join(" ")
+                    )
+                }));
+                if r.outputs.is_empty() {
                     format!(
                         "Rule {} matches {tests} and sets {} to {}.",
                         r.id, d.output, r.result
                     )
-                })
-                .collect();
+                } else {
+                    // Only the declared literals from this row, never case data.
+                    let cells = list(r.outputs.iter().map(|(name, v)| format!("{name} = {v}")));
+                    format!(
+                        "Rule {} matches {tests}. Its output cells are {cells}.",
+                        r.id
+                    )
+                }
+            });
+            let rows = d.explanation().into_iter().chain(rows).collect();
             (id.clone(), rows)
         })
         .collect()

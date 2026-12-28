@@ -149,6 +149,8 @@ struct Scope {
     values: Index<Value>,
     origins: Index<BTreeSet<String>>,
     private: Index<Index<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    paths: crate::local::Paths,
     control: BTreeSet<String>,
     waiting: Option<Waiting>,
 }
@@ -191,6 +193,7 @@ impl Scope {
             values,
             origins: Index::new(),
             private: Index::new(),
+            paths: Index::new(),
             control: BTreeSet::new(),
             waiting: None,
         })
@@ -524,6 +527,21 @@ impl Execution {
             let mut causes = intent.producers;
             causes.insert(key.into());
             scope.assign(&output, &causes);
+            // An optional absence can select a rule. Track the observation
+            // that established it without synthesising a value or a receipt.
+            for (field, shape) in &op.outputs {
+                if shape.optional
+                    && output.get(field).is_none()
+                    && (shape.on.is_empty()
+                        || shape.on.iter().any(|c| {
+                            output.get("status").and_then(Value::as_str) == Some(c.as_str())
+                        }))
+                {
+                    scope
+                        .origins
+                        .insert(format!("{}.{field}", step.id), causes.clone());
+                }
+            }
             scope.private.insert(
                 step.id.clone(),
                 Index::from([(String::new(), vec![key.into()])]),
@@ -913,24 +931,22 @@ impl Execution {
                 }
             }
             Kind::Local => {
-                output = json!(crate::local::execute(
+                let (values, paths) = crate::local::execute_with_paths(
                     plan,
                     p,
                     step,
                     &scope.values,
-                    &mut self.progress
-                )?);
+                    &mut self.progress,
+                    &scope.paths,
+                    (&path, Some(trace)),
+                )?;
+                scope.paths.extend(paths);
+                output = json!(values);
             }
             Kind::Decide => {
                 let decision = &plan.decisions[&step.reference];
                 let inputs = project(step, &scope.values, None)?;
-                let rule = decision.evaluate(&inputs)?;
-                output[&decision.output] = json!(rule.result);
-                self.progress.rule.insert(path.clone(), rule.id.clone());
-                trace.push(format!(
-                    "{path} matched rule {} in {}.",
-                    rule.id, step.reference
-                ));
+                output = json!(decision.apply(&inputs, &path, &mut self.progress, Some(trace))?);
             }
         }
         if edge.is_none() {

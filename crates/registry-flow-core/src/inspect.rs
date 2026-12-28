@@ -108,7 +108,7 @@ impl Project {
                 format!("decision/{name}"),
                 json!({
                     "type":"decision","file":d.file,"label":d.label,"capabilities":["decide"],
-                    "inputs":d.inputs,"outputs":{(d.output.clone()):d.codes},"rules":d.rules
+                    "inputs":d.inputs,"outputs":d.declared_outputs(),"rules":d.rules
                 }),
             );
         }
@@ -157,7 +157,15 @@ impl Project {
                     let decision = &self.plan.decisions[name];
                     dependencies.insert(format!("decision/{name}"));
                     item["inputTypes"] = json!(decision.inputs);
-                    item["outputs"] = json!({(decision.output.clone()):decision.codes});
+                    if step.decision_inputs.is_empty() {
+                        item["outputs"] = decision.declared_outputs();
+                    } else {
+                        let review = decision
+                            .review(&step.decision_inputs)
+                            .expect("checked decision domain");
+                        item["outputs"] = review["outputs"].clone();
+                        item["decisionReview"] = review;
+                    }
                     item["capabilities"] = json!(["decide"]);
                 }
                 if let Some(local) = &step.local {
