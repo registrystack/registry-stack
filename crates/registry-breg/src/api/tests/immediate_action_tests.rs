@@ -2290,6 +2290,22 @@ async fn delegated_token_is_refused_at_immediate_action_admission() {
 #[tokio::test]
 async fn action_only_discovery_is_profile_filtered_without_entity_read_access() {
     let registry = compiled();
+    let action = &registry.actions().actions[0];
+    let route = registry
+        .actions()
+        .routes
+        .iter()
+        .find(|r| r.kind == ActionRouteKind::Invoke)
+        .unwrap();
+    // Generated project bytes predate live settlement. Upgrading the engine
+    // must not change the pinned registry for the same project.
+    let packaged = crate::artifacts::openapi_action_operation(
+        route,
+        action,
+        registry.entities(),
+        crate::artifacts::OpenApiAccessProfiles::All,
+    );
+    assert!(!packaged.to_string().contains("settleReceipt"));
     let service = Arc::new(service_for(registry, true));
     let registrar = claims(
         "registry_principal",
@@ -2311,6 +2327,10 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["registry-action-settlement"],
+        "by-key-v1"
+    );
     let body = response_json(response).await;
     assert_matches_emitted_registry_metadata_schema(&service, registrar, None, &body).await;
     assert_eq!(body["recordTypes"], json!([]));
@@ -2330,7 +2350,24 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;
-    assert!(body["paths"]["/v1/actions/rename-case"]["post"].is_object());
+    let operation = &body["paths"]["/v1/actions/rename-case"]["post"];
+    assert!(
+        operation["requestBody"]["content"]["application/json"]["schema"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["required"] == json!(["settleReceipt"]))
+    );
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/json"]["schema"]["oneOf"][1]
+            ["properties"]["settlement"]["const"],
+        "prevented"
+    );
+    assert_eq!(
+        body["paths"]["/v1/registry"]["get"]["responses"]["200"]["headers"]
+            ["Registry-Action-Settlement"]["schema"]["const"],
+        "by-key-v1"
+    );
     assert!(body["paths"]["/v1/actions/rename-case/target-conditions"]["post"].is_object());
     assert!(body["paths"]["/v1/registry"]["get"].is_object());
     for gis_path in [

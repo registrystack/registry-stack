@@ -2140,25 +2140,44 @@ pub(crate) fn openapi_action_operation(
         }
     )});
     let request = if action.supports_receipt_lookup(route.kind) {
-        json!({"oneOf": [command, {
-            "type": "object",
-            "description": "Read the held receipt under the original key and authority. A missing receipt never invokes the Action.",
-            "additionalProperties": false,
-            "required": ["lookupReceipt"],
-            "properties": {"lookupReceipt": command}
-        }, {
+        let mut forms = vec![
+            command.clone(),
+            json!({
+                "type": "object",
+                "description": "Read the held receipt under the original key and authority. A missing receipt never invokes the Action.",
+                "additionalProperties": false,
+                "required": ["lookupReceipt"],
+                "properties": {"lookupReceipt": command}
+
+            }),
+        ];
+        // Settlement is a running engine capability. It cannot change
+        // generated project bytes or attest to a future installed engine.
+        if !matches!(access_profiles, OpenApiAccessProfiles::All) {
+            forms.push(json!({
             "type": "object",
             "description": "Settle the original command under the same caller and key. Recover its receipt or permanently prevent that command, without invoking it.",
             "additionalProperties": false,
             "required": ["settleReceipt"],
             "properties": {"settleReceipt": command}
-        }, {
+
+            }));
+            let ok = &mut responses["200"];
+            ok["description"] =
+                json!("Immediate action receipt or confirmed prevention on settleReceipt");
+            let schema = &mut ok["content"]["application/json"]["schema"];
+            let receipt = schema.take();
+            *schema = json!({"oneOf":[receipt,{"type":"object","additionalProperties":false,
+                "properties":{"settlement":{"const":"prevented"}},"required":["settlement"]}]});
+        }
+        forms.push(json!({
             "type": "object",
             "description": "Observe the same keyed receipt. action.receipt-absent means none was held during this check. An in-flight operation may yet commit.",
             "additionalProperties": false,
             "required": ["observeReceipt"],
             "properties": {"observeReceipt": command}
-        }]})
+        }));
+        json!({"oneOf":forms})
     } else {
         command
     };
@@ -3709,23 +3728,11 @@ fn action_operation_responses(
                     openapi_action_availability_response_schema_id(&action.id)
                 )}),
             ),
-            ActionRouteKind::Invoke => {
-                let receipt = json!({"$ref": format!("#/components/schemas/{}", openapi_action_response_schema_id(&action.id))});
-                if action.supports_receipt_lookup(route.kind) {
-                    success_response(
-                        "Immediate action receipt or confirmed prevention on settleReceipt",
-                        StatusResponseHeaders::ActionMutation,
-                        json!({"oneOf":[receipt,{"type":"object","additionalProperties":false,
-                        "properties":{"settlement":{"const":"prevented"}},"required":["settlement"]}]}),
-                    )
-                } else {
-                    success_response(
-                        "Immediate action committed",
-                        StatusResponseHeaders::ActionMutation,
-                        receipt,
-                    )
-                }
-            }
+            ActionRouteKind::Invoke => success_response(
+                "Immediate action committed",
+                StatusResponseHeaders::ActionMutation,
+                json!({"$ref": format!("#/components/schemas/{}", openapi_action_response_schema_id(&action.id))}),
+            ),
             ActionRouteKind::TargetConditions => success_response(
                 "Action target conditions returned",
                 StatusResponseHeaders::NoStore,
@@ -6024,10 +6031,6 @@ pub(crate) fn append_discovery_openapi(
             json!({"$ref": "#/components/schemas/RegistryMetadata"}),
         );
         metadata_ok["headers"]["Registry-Engine-Version"] = registry_engine_version_header();
-        metadata_ok["headers"]["Registry-Action-Settlement"] = json!({
-            "description":"Immediate Actions with receipt lookup support settleReceipt under the original key.",
-            "schema":{"type":"string","const":"by-key-v1"}
-        });
         paths.insert(
             "/v1/registry".to_owned(),
             json!({

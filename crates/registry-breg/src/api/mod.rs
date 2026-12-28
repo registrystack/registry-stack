@@ -931,6 +931,12 @@ async fn openapi(
         has_record_schemas,
         has_registry_metadata,
     );
+    if has_registry_metadata {
+        paths["/v1/registry"]["get"]["responses"]["200"]["headers"]["Registry-Action-Settlement"] = json!({
+            "description":"Immediate Actions with receipt lookup support settleReceipt under the original key.",
+            "schema":{"type":"string","const":"by-key-v1"}
+        });
+    }
     crate::artifacts::append_gis_metadata_openapi(&mut paths, &mut schemas);
     let visible_gis = gis::visible_gis_openapi_targets(
         &service,
