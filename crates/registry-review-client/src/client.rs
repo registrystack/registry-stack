@@ -47,6 +47,14 @@ trait ClientResponse: Sized {
     fn from_wire(wire: Self::Wire) -> Result<Self, serde_json::Error>;
 }
 
+// The answer may hold a protected value, and the cause may quote it.
+fn decode_body<T: ClientResponse>(body: &[u8]) -> Result<T, ()> {
+    let value =
+        registry_platform_canonical_json::parse_json_strict(body).map_err(|_may_quote_input| ())?;
+    let ResponseObject(wire) = serde_json::from_value(value).map_err(|_may_quote_input| ())?;
+    T::from_wire(wire).map_err(|_may_quote_input| ())
+}
+
 fn validate_wire<T: serde::de::DeserializeOwned, W: Serialize>(
     wire: W,
 ) -> Result<T, serde_json::Error> {
@@ -999,21 +1007,7 @@ impl ReviewClient {
             .map_err(|error| ReviewClientError::Transport {
                 kind: read_failure_kind(&error),
             })?;
-        let value = registry_platform_canonical_json::parse_json_strict(&body).map_err(|_| {
-            protocol(
-                status,
-                ReviewProtocolFailure::Body,
-                Some(trace_id.to_owned()),
-            )
-        })?;
-        let ResponseObject(wire) = serde_json::from_value(value).map_err(|_| {
-            protocol(
-                status,
-                ReviewProtocolFailure::Body,
-                Some(trace_id.to_owned()),
-            )
-        })?;
-        T::from_wire(wire).map_err(|_| {
+        decode_body(&body).map_err(|()| {
             protocol(
                 status,
                 ReviewProtocolFailure::Body,
@@ -1376,6 +1370,10 @@ fn protocol(
         trace_id,
     }
 }
+
+#[cfg(test)]
+#[path = "openapi_tests.rs"]
+mod openapi_tests;
 
 #[cfg(test)]
 mod peer_posture_tests {

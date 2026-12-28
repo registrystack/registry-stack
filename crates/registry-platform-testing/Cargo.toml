@@ -18,6 +18,9 @@ mock-http-upstream = ["test-utils", "dep:wiremock"]
 test-authorization-server = ["test-utils", "dep:sha2", "dep:url", "dep:uuid"]
 # The sha256 pins every released migration file is held to; see `assert_migration_pins`.
 migration-pins = ["test-utils", "dep:sha2"]
+# Example answers from an OpenAPI document, for a client's decoder; see
+# `assert_client_decodes_openapi`.
+openapi-examples = ["test-utils", "dep:jsonschema"]
 # Canonical PostgreSQL catalogs for migration replay-equivalence tests.
 postgres-catalog = ["test-utils", "dep:tokio-postgres"]
 # The token fixture corpus under `products/platform/conformance/tokens`, a test-time signer and a
@@ -37,6 +40,7 @@ axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 futures.workspace = true
+jsonschema = { workspace = true, optional = true }
 jsonwebtoken.workspace = true
 registry-platform-crypto = { workspace = true }
 registry-platform-httpsec = { workspace = true, features = ["server"] }
@@ -61,6 +65,7 @@ wiremock = { workspace = true, optional = true }
 
 [dev-dependencies]
 registry-platform-audit = { workspace = true }
+serde.workspace = true
 tempfile.workspace = true
 # Exercise MockHttpUpstream in this crate's default unit tests.
 wiremock.workspace = true

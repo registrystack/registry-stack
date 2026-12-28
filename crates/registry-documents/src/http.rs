@@ -80,7 +80,10 @@ pub use registry_documents_core::{
 /// the default request body limit; `unlimited` routes bound their own body.
 /// The layer naming the failed check in a development body is placed by the
 /// caller, outside whatever records refusals.
-fn finish(limited: Router, unlimited: Router, posture: Posture) -> Router {
+fn finish<S>(limited: Router<S>, unlimited: Router<S>, posture: Posture) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
     limited
         .layer(request_body_limit_default())
         .merge(unlimited)
@@ -214,7 +217,7 @@ async fn ready(State((readiness, posture)): State<(Readiness, PostureReport)>) -
 }
 
 /// The readiness probe, over its own state.
-fn readiness_router(readiness: Readiness, posture: PostureReport) -> Router {
+fn readiness_router<S>(readiness: Readiness, posture: PostureReport) -> Router<S> {
     Router::new()
         .route(READY_PATH, get(ready))
         .with_state((readiness, posture))
@@ -642,13 +645,16 @@ fn authentication_refusal(error: AuthenticationError) -> ServiceError {
 
 /// The served surface: `/health`, `/ready`, and the document routes.
 pub fn router(routes: DocumentRoutes) -> Router {
-    let posture = routes.posture.posture();
+    unbound_router(routes.readiness.clone(), routes.posture.clone()).with_state(routes)
+}
+
+/// The whole served router, waiting for its state, so a test can read its
+/// routes without a store. Add every route here.
+fn unbound_router(readiness: Readiness, report: PostureReport) -> Router<DocumentRoutes> {
+    let posture = report.posture();
     let probes = Router::new()
         .route(HEALTH_PATH, get(health))
-        .merge(readiness_router(
-            routes.readiness.clone(),
-            routes.posture.clone(),
-        ));
+        .merge(readiness_router(readiness, report));
     let limited = Router::new()
         .route(DOCUMENTS_PATH, post(reserve).get(list_documents))
         .route(DOCUMENT_PATH, get(read))
@@ -682,11 +688,8 @@ pub fn router(routes: DocumentRoutes) -> Router {
             OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
             post(discard_hook_delivery),
         )
-        .with_state(routes.clone())
         .merge(probes);
-    let unlimited = Router::new()
-        .route(UPLOAD_CONTENT_PATH, put(upload))
-        .with_state(routes);
+    let unlimited = Router::new().route(UPLOAD_CONTENT_PATH, put(upload));
     finish(limited, unlimited, posture)
 }
 
@@ -1346,6 +1349,26 @@ mod tests {
             Router::new(),
             Posture::Production,
         )
+    }
+
+    #[test]
+    fn the_openapi_document_names_every_served_route_and_problem() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../products/documents/generated/registry-documents.openapi.json"
+        ))
+        .unwrap();
+        let posture = PostureReport::new(crate::config::DEFAULT_POSTURE);
+        registry_platform_testing::assert_routes_match_openapi(
+            &unbound_router(Readiness::Fixed(true), posture),
+            &document,
+        );
+        registry_platform_testing::assert_problems_match_openapi(
+            ProblemCode::ALL
+                .iter()
+                .map(|problem| (problem.code(), problem.http_status())),
+            &["request.not-found"],
+            &document,
+        );
     }
 
     async fn call(method: &str, uri: &str, body: Body) -> Response {

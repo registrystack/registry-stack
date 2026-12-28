@@ -2860,6 +2860,10 @@ fn validate_page_with_max(
 }
 
 #[cfg(test)]
+#[path = "openapi_tests.rs"]
+mod openapi_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

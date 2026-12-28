@@ -216,6 +216,22 @@ fn total_refusals(recorder: &RefusalRecorder) -> u64 {
 }
 
 #[tokio::test]
+async fn the_openapi_document_names_every_served_route() {
+    let idp = MockIdp::start().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    let recorder = Arc::new(RefusalRecorder::new("casework").expect("recorder"));
+    let project = CaseworkProject::from_slice(project_yaml(None).as_bytes()).expect("project");
+    let document: Value = serde_json::from_str(include_str!(
+        "../../../products/casework/generated/registry-casework.openapi.json"
+    ))
+    .expect("OpenAPI document");
+    registry_platform_testing::assert_routes_match_openapi(
+        &build_app(&idp, root.path(), project, recorder),
+        &document,
+    );
+}
+
+#[tokio::test]
 async fn an_ambiguous_route_answers_400_with_the_admitted_profile_ids() {
     let idp = MockIdp::start().await;
     let root = tempfile::tempdir().expect("tempdir");

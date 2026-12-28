@@ -871,49 +871,13 @@ fn assert_valid(component: &str, instance: &Value) {
 
 #[tokio::test]
 async fn every_published_route_is_served_and_every_served_route_is_published() {
-    use registry_evidence_oid4vp::contracts::{openapi_document, ROUTES};
-
+    // The default harness configures both identity documents, so it serves every route.
     let harness = Harness::new(&Options::default()).await;
-    let (server, _) = harness.server().await;
-    let document = openapi_document();
-    assert_eq!(
-        document["paths"].as_object().unwrap().len(),
-        ROUTES.len(),
-        "every published path is a served route"
+    let app = registry_evidence_oid4vp::service::build_app(harness.service().await);
+    registry_platform_testing::assert_routes_match_openapi(
+        &app,
+        &registry_evidence_oid4vp::contracts::openapi_document(),
     );
-    for path in ROUTES {
-        // The contract publishes descriptive parameter names for the same routes.
-        let published = path
-            .replace("{reference}", "{sessionReference}")
-            .replace("{request_id}", "{requestId}");
-        let method = document["paths"][published.as_str()]
-            .as_object()
-            .unwrap()
-            .keys()
-            .next()
-            .unwrap()
-            .clone();
-        let concrete = path
-            .replace("{reference}", "unknown")
-            .replace("{request_id}", "unknown");
-        let response = match method.as_str() {
-            "get" => server.get(&concrete).await,
-            "post" => server.post(&concrete).await,
-            other => panic!("unexpected method {other}"),
-        };
-        // A route the router does not know answers 404 `not-found` or 405.
-        let body = response.text();
-        assert_ne!(response.status_code().as_u16(), 405, "{path}");
-        assert!(
-            !body.contains("problems/registry-evidence-oid4vp/not-found"),
-            "{path}: {body}"
-        );
-    }
-    // A route the contract does not publish is not served.
-    server
-        .get("/v1/unpublished")
-        .await
-        .assert_status_not_found();
 }
 
 #[tokio::test]

@@ -28,6 +28,14 @@ This crate is test-only. It fails to compile unless callers enable the
   released file is never edited: a schema change is the next version.
   `MIGRATION_PIN_RULE` is that rule as text, for a product whose schema is not
   a migration directory to state when it pins its DDL another way.
+- `assert_routes_match_openapi`, which reads every path and method from the
+  router a product serves and requires its OpenAPI document to publish the same
+  operations, and `assert_problems_match_openapi`, which does the same for the
+  product's problem codes and their statuses.
+- `assert_client_decodes_openapi` (feature `openapi-examples`), which builds
+  example answers from the response schemas of a product's OpenAPI document and
+  requires its client to read each one, to keep every member, and to accept a
+  member it does not know.
 - `verify_postgres_schema_equivalence` (feature `postgres-catalog`), which
   compares the schema-owned relations, columns, constraints, indexes, triggers,
   functions, views, sequences, row-security policies, privileges, and other

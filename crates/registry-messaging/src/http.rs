@@ -1468,6 +1468,22 @@ mod tests {
         sink.records()
     }
 
+    #[test]
+    fn the_openapi_document_names_every_served_route_and_problem() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../products/messaging/generated/registry-messaging.openapi.json"
+        ))
+        .unwrap();
+        registry_platform_testing::assert_routes_match_openapi(&app().0, &document);
+        registry_platform_testing::assert_problems_match_openapi(
+            ProblemCode::ALL
+                .iter()
+                .map(|problem| (problem.code(), problem.http_status())),
+            &["request.not-found"],
+            &document,
+        );
+    }
+
     fn app() -> (Router, Arc<Metrics>) {
         let state = state_with(authenticator(), true);
         let metrics = Arc::clone(&state.metrics);

@@ -108,6 +108,12 @@ pub fn metrics_router(metrics: Arc<Metrics>, store: PostgresStore, posture: Post
 pub fn router(state: HttpState) -> Router {
     let posture = state.posture.posture();
     let refusals = Arc::clone(state.authenticator.refusals());
+    unbound_router(posture, refusals).with_state(state)
+}
+
+/// The whole served router, waiting for its state, so a test can read its
+/// routes without a store. Add every route here.
+fn unbound_router(posture: Posture, refusals: Arc<RefusalRecorder>) -> Router<HttpState> {
     http_edge(
         with_refusal_recording(
             Router::new()
@@ -142,7 +148,6 @@ pub fn router(state: HttpState) -> Router {
         .layer(name_failed_check(posture)),
         posture,
     )
-    .with_state(state)
 }
 
 #[derive(Deserialize)]
@@ -1618,6 +1623,33 @@ mod tests {
             with_refusal_recording(Router::new().route("/refuse/{case}", get(refuse)), recorder),
             Posture::Production,
         )
+    }
+
+    #[test]
+    fn the_openapi_document_names_every_served_route_and_problem() {
+        let document: Value = serde_json::from_str(include_str!(
+            "../../../products/scheduling/generated/registry-scheduling.openapi.json"
+        ))
+        .unwrap();
+        let refusals = Arc::new(RefusalRecorder::new("scheduling").unwrap());
+        registry_platform_testing::assert_routes_match_openapi(
+            &unbound_router(Posture::Production, refusals),
+            &document,
+        );
+        // The document itself says which registered codes no operation answers yet.
+        let reserved: Vec<&str> = document["x-registry-scheduling-reserved-problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        registry_platform_testing::assert_problems_match_openapi(
+            ProblemCode::ALL
+                .iter()
+                .map(|problem| (problem.code(), problem.http_status())),
+            &reserved,
+            &document,
+        );
     }
 
     fn refusal_exposition(recorder: &RefusalRecorder) -> String {

@@ -443,6 +443,11 @@ fn init_tracing() {
 }
 
 pub(crate) fn router(service: Arc<Service>) -> Router {
+    let sealing = !service.seals.is_empty();
+    router_with_sealing(service, sealing)
+}
+
+fn router_with_sealing(service: Arc<Service>, sealing: bool) -> Router {
     // API routes authenticate before anything buffers the body. Inside
     // auth: the body ceiling refuses as an audited RFC 9457 problem (with
     // the tower stream limit as the backstop for chunked or under-declared
@@ -469,7 +474,7 @@ pub(crate) fn router(service: Arc<Service>) -> Router {
     // The seal route exists only with seals: without a signing block it
     // falls to the not-found fallback like any other unknown route. Its scope
     // is its own layer, so neither route's scope reaches the other.
-    if !service.seals.is_empty() {
+    if sealing {
         let seal_api = Router::new()
             .route("/v1/seal/{type}", any(seal_route))
             .layer(request_body_limit(service.limits.request_bytes()))
@@ -3811,6 +3816,15 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("admitted")
         );
+    }
+
+    #[test]
+    fn served_openapi_names_every_served_route() {
+        for sealing in [false, true] {
+            let document = serde_json::from_str(crate::openapi::served(sealing)).unwrap();
+            let router = router_with_sealing(service(&AuditLines::new(None), 1), sealing);
+            registry_platform_testing::assert_routes_match_openapi(&router, &document);
+        }
     }
 
     #[test]
