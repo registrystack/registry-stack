@@ -246,8 +246,13 @@ fn recovery(op: &Operation) -> String {
         Protection::AcceptanceDeadline => "acceptance deadline",
         Protection::None => "none declared",
     };
-    let mut text = format!("On a missing reply, {method}. Up to {} attempts, {} apart, within {}. Evidence window {}. Replay protection is {protection}.",
-        r.maximum_attempts.get(), duration(r.retry_delay_seconds.get().into()), duration(r.window_seconds.get().into()), duration(r.evidence_seconds.get().into()));
+    let mut text = format!(
+        "On a missing reply, {method}. Up to {} attempts, {} apart, within {}. Evidence window {}. Replay protection is {protection}.",
+        r.maximum_attempts.get(),
+        duration(r.retry_delay_seconds.get().into()),
+        duration(r.window_seconds.get().into()),
+        duration(r.evidence_seconds.get().into())
+    );
     match r.settlement {
         Some(Settlement::ByKey) => text.push_str(" Settle using the original key."),
         Some(Settlement::AfterCutoff) => text.push_str(" Settle after the cutoff."),
@@ -417,9 +422,16 @@ fn start(plan: &Plan, p: &Process, section: &ProcessSummary) -> String {
     let s = &p.steps[&p.start];
     let source = trigger(plan, s);
     let how = match s.kind {
-        Kind::Callable => "Only another process can call this procedure. The caller supplies its authority".into(),
-        Kind::Event => format!("A signed event from {source} starts the service. Any human filing happens upstream"),
-        _ => format!("An authenticated machine with one of these roles can start {source} — {}. A person needs an authorized service to submit a request", list(&section.roles)),
+        Kind::Callable => {
+            "Only another process can call this procedure. The caller supplies its authority".into()
+        }
+        Kind::Event => format!(
+            "A signed event from {source} starts the service. Any human filing happens upstream"
+        ),
+        _ => format!(
+            "An authenticated machine with one of these roles can start {source} — {}. A person needs an authorized service to submit a request",
+            list(&section.roles)
+        ),
     };
     format!("{how}. Starting fields — {}.", fields(&p.input))
 }
@@ -538,11 +550,46 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
         let s = &p.steps[id];
         match s.kind {
             Kind::Service | Kind::User => delivery(plan, p, s, &mut out),
-            Kind::Call => out.push(format!(
-                "{id} calls {} with {}.",
-                s.reference,
-                mappings(plan, p, s)
+            Kind::Fork => out.push(format!(
+                "{id} starts all {} branches independently. Each must return once at {}.",
+                s.outgoing.len(),
+                s.reference
             )),
+            Kind::Join => out.push(format!(
+                "{id} continues once every branch of {} has returned.",
+                s.reference
+            )),
+            Kind::Call => {
+                let mode = match &s.control {
+                    Some(crate::model::Control::Items {
+                        source,
+                        output,
+                        concurrency,
+                        ..
+                    }) => {
+                        let rows = &s.local_outputs[output];
+                        let maximum_items = rows.maximum_items.expect("checked collection").get();
+                        let maximum_bytes = rows.maximum_bytes.expect("checked collection").get();
+                        format!(
+                            " once per item from {source} in source order. The result holds up to {maximum_items} items and {maximum_bytes} bytes. At most {concurrency} items can be active, including waits"
+                        )
+                    }
+                    Some(crate::model::Control::Repeat {
+                        delay_days,
+                        maximum,
+                        while_outcome,
+                        exhausted,
+                    }) => format!(
+                        " again only after {while_outcome}, with a delay of {delay_days} days between calls. After {maximum} attempts the same result becomes {exhausted}"
+                    ),
+                    None => String::new(),
+                };
+                out.push(format!(
+                    "{id} calls {} with {}{mode}.",
+                    s.reference,
+                    mappings(plan, p, s)
+                ));
+            }
             Kind::Decide => out.push(format!(
                 "{id} uses local table {} with {}. A calculation cannot grant approval.",
                 s.reference,

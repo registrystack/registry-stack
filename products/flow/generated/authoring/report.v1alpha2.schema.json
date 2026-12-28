@@ -53,6 +53,89 @@
       ],
       "type": "object"
     },
+    "AnswerPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "AnswerRole": {
+      "additionalProperties": false,
+      "description": "Public review-policy pins in an approved v2 export. They constrain the\nplan. The office independently validates actual answers and permissions.",
+      "properties": {
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outcomes": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "policy": {
+          "$ref": "#/$defs/AnswerPolicy"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "question": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "relationship": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "result": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "revisit": {
+          "$ref": "#/$defs/Revisit"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "policy",
+        "procedure",
+        "step",
+        "cardinality",
+        "outcomes"
+      ],
+      "type": "object"
+    },
     "Authoring": {
       "additionalProperties": false,
       "properties": {
@@ -298,6 +381,13 @@
       ],
       "type": "object"
     },
+    "Cardinality": {
+      "enum": [
+        "one",
+        "each"
+      ],
+      "type": "string"
+    },
     "CheckScope": {
       "additionalProperties": false,
       "description": "A source file relative to the project and the resource path a check reports.",
@@ -530,6 +620,90 @@
         "code"
       ],
       "type": "object"
+    },
+    "Control": {
+      "description": "A checked decoration on one callable activity. The operator never grants\ncontrol flow an identity or the ability to dispatch work of its own.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "concurrency": {
+              "format": "uint32",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "item": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "items",
+              "type": "string"
+            },
+            "maximumBytes": {
+              "format": "uint32",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maximumItems": {
+              "format": "uint32",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "output": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "source",
+            "item",
+            "output",
+            "concurrency"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "delayDays": {
+              "format": "uint32",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "exhausted": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "repeat",
+              "type": "string"
+            },
+            "maximum": {
+              "format": "uint32",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "whileOutcome": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "whileOutcome",
+            "delayDays",
+            "maximum",
+            "exhausted"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "CopyOrigin": {
       "additionalProperties": false,
@@ -1479,7 +1653,9 @@
         "timer",
         "callable",
         "call",
-        "wait"
+        "wait",
+        "fork",
+        "join"
       ],
       "type": "string"
     },
@@ -1708,6 +1884,17 @@
       "properties": {
         "actionRevision": {
           "$ref": "#/$defs/Digest"
+        },
+        "answerRoles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AnswerRole"
+          },
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "effects": {
           "items": {
@@ -3074,6 +3261,25 @@
       ],
       "type": "object"
     },
+    "Revisit": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumPasses": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "outcome",
+        "maximumPasses"
+      ],
+      "type": "object"
+    },
     "Route": {
       "additionalProperties": false,
       "properties": {
@@ -3293,6 +3499,9 @@
     "Step": {
       "additionalProperties": false,
       "properties": {
+        "control": {
+          "$ref": "#/$defs/Control"
+        },
         "default": {
           "type": "string"
         },

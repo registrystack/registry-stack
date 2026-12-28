@@ -170,6 +170,8 @@ fn candidate(id: &str, kind: Kind, reference: &str, op: &Operation, old: Option<
         sources: Index::new(),
         source_names: Index::new(),
         wait: None,
+        control: None,
+        item_identity: None,
         local: None,
         local_outputs: Index::new(),
         roles: Index::new(),

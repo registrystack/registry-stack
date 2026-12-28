@@ -240,10 +240,19 @@ fn document<T: JsonSchema>(
         v["$defs"]["Plan"]["properties"]["composition"] =
             json!(generator.subschema_for::<crate::Composition>());
         v["$defs"]["Step"]["properties"]["wait"] = json!(generator.subschema_for::<crate::Wait>());
+        v["$defs"]["Step"]["properties"]["control"] =
+            json!(generator.subschema_for::<crate::Control>());
         v["$defs"]["Step"]["properties"]["sourceNames"] =
             json!(generator.subschema_for::<Index<LocalId>>());
         v["$defs"]["Kind"]["enum"].as_array_mut().unwrap().extend(
-            [crate::Kind::Callable, crate::Kind::Call, crate::Kind::Wait].map(|kind| json!(kind)),
+            [
+                crate::Kind::Callable,
+                crate::Kind::Call,
+                crate::Kind::Wait,
+                crate::Kind::Fork,
+                crate::Kind::Join,
+            ]
+            .map(|kind| json!(kind)),
         );
         v["$defs"]["Review"]["properties"]["simulations"] =
             json!(generator.subschema_for::<Index<crate::owner_review::ExampleOutcome>>());

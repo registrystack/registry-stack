@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+mod controls;
+use controls::Returned;
+
 const QUANTUM: usize = 32;
 
 fn duration(seconds: u64) -> String {
@@ -153,6 +156,18 @@ struct Scope {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 enum Waiting {
     Child,
+    Branches(BTreeSet<String>),
+    Items {
+        keys: Vec<String>,
+        next: usize,
+        slots: u32,
+        results: Index<Returned>,
+    },
+    Pass {
+        pass: u32,
+        due: Option<i64>,
+        prior: Option<String>,
+    },
     Due(i64),
     Owner(String),
 }
@@ -343,7 +358,11 @@ impl Plan {
                 .scopes
                 .iter()
                 .filter_map(|s| match s.waiting {
-                    Some(Waiting::Due(t)) if state.holds.is_empty() => Some(t),
+                    Some(Waiting::Due(t) | Waiting::Pass { due: Some(t), .. })
+                        if state.holds.is_empty() =>
+                    {
+                        Some(t)
+                    }
                     _ => None,
                 })
                 .chain([state.deadline])
@@ -393,10 +412,23 @@ impl Execution {
         }
         (0..self.scopes.len())
             .map(|i| (self.cursor + i) % self.scopes.len())
-            .find(|i| match self.scopes[*i].waiting {
+            .find(|i| match &self.scopes[*i].waiting {
                 None => true,
-                Some(Waiting::Due(t)) => self.logical_time >= t,
-                Some(Waiting::Child | Waiting::Owner(_)) => false,
+                Some(Waiting::Due(t) | Waiting::Pass { due: Some(t), .. }) => {
+                    self.logical_time >= *t
+                }
+                Some(Waiting::Items {
+                    keys,
+                    next,
+                    slots,
+                    results,
+                }) => *next < keys.len() && *next - results.len() < *slots as usize,
+                Some(
+                    Waiting::Child
+                    | Waiting::Owner(_)
+                    | Waiting::Branches(_)
+                    | Waiting::Pass { due: None, .. },
+                ) => false,
             })
     }
 
@@ -574,12 +606,17 @@ impl Execution {
         let Some((Frame::Call { site, target, .. }, path)) = scope.path.split_last() else {
             return Err(error());
         };
+        let (decoration, path) = match path.split_last() {
+            Some((
+                frame @ (Frame::Item { site: id, .. } | Frame::Pass { site: id, .. }),
+                prefix,
+            )) if id == site => (Some(frame), prefix),
+            _ => (None, path),
+        };
         let index = self
             .scopes
             .iter()
-            .position(|s| {
-                s.path == path && s.at == *site && matches!(s.waiting, Some(Waiting::Child))
-            })
+            .position(|s| s.path == path && s.at == *site)
             .ok_or_else(error)?;
         let mut parent = self.scopes.remove(index);
         let caller = &plan.processes[&parent.process];
@@ -588,11 +625,29 @@ impl Execution {
             return Err(error());
         }
         output["outcome"] = json!(step.id);
-        parent.assign(&output, &scope.control);
-        for (field, causes) in origins {
-            parent.origins.insert(format!("{site}.{field}"), causes);
+        let result = Returned {
+            output,
+            proofs: private,
+            causes: scope.control.clone(),
+        };
+        let Some(Returned {
+            output,
+            proofs,
+            causes,
+        }) = self.finish_control(&mut parent, call, decoration, result, trace)?
+        else {
+            self.scopes.insert(index, parent);
+            return Ok(());
+        };
+        parent.assign(&output, &causes);
+        if !matches!(decoration, Some(Frame::Item { .. })) {
+            for (field, causes) in origins {
+                if output.get(&field).is_some() {
+                    parent.origins.insert(format!("{site}.{field}"), causes);
+                }
+            }
         }
-        parent.private.insert(site.clone(), private);
+        parent.private.insert(site.clone(), proofs);
         self.complete(
             caller,
             &mut parent,
@@ -695,6 +750,9 @@ impl Execution {
         let step = p.steps.get(&scope.at).ok_or_else(|| invalid(&scope.at))?;
         let error = || invalid(&step.id);
         let path = scope.occurrence(&self.run).example_path();
+        if step.kind == Kind::Join && self.arrive(scope, step)? {
+            return Ok(false);
+        }
         if scope.waiting.is_none() {
             self.steps = self.steps.checked_add(1).ok_or_else(error)?;
             self.progress.route.push(path.clone());
@@ -706,52 +764,18 @@ impl Execution {
         let mut edge = step.outgoing.first().cloned();
         let mut output = json!({});
         match step.kind {
-            Kind::Request | Kind::Event | Kind::Callable | Kind::Timer | Kind::Merge => {}
+            Kind::Request
+            | Kind::Event
+            | Kind::Callable
+            | Kind::Timer
+            | Kind::Merge
+            | Kind::Join => {}
+            Kind::Fork => {
+                self.fork(p, scope, step, trace)?;
+                return Ok(true);
+            }
             Kind::Call => {
-                let child = &plan.processes[&step.reference];
-                trace.push(format!("{path} calls {}.", step.reference));
-                let args = json!(project(step, &scope.values, Some(&child.input))?);
-                let mut frames = scope.path.clone();
-                frames.push(Frame::Call {
-                    site: step.id.clone(),
-                    target: child.id.clone(),
-                    digest: plan.composition.as_ref().unwrap().definitions[&child.id].clone(),
-                });
-                let mut entered = Scope::new(child, frames, &args)?;
-                entered.control = scope.control.clone();
-                for (field, mapping) in &step.inputs {
-                    if let Some(origin) = plan.composition.as_ref().unwrap().start_inputs[&child.id]
-                        .get(field)
-                        .filter(|o| o.operation.is_some())
-                    {
-                        let (producer, port) = mapping
-                            .source()
-                            .and_then(|src| p.direct_source(src))
-                            .and_then(|path| path.split_once('.'))
-                            .ok_or_else(error)?;
-                        let name = if producer == "start" { port } else { "" };
-                        let keys = scope
-                            .private
-                            .get(producer)
-                            .and_then(|proofs| proofs.get(name))
-                            .ok_or_else(error)?;
-                        if port != origin.field || keys.len() != 1 {
-                            return Err(error());
-                        }
-                        entered
-                            .private
-                            .entry("start".into())
-                            .or_default()
-                            .insert(field.clone(), keys.clone());
-                    }
-                    if let Some(keys) = mapping.source().and_then(|k| scope.origins.get(k)) {
-                        entered
-                            .origins
-                            .insert(format!("start.{field}"), keys.clone());
-                    }
-                }
-                scope.waiting = Some(Waiting::Child);
-                self.scopes.push(entered);
+                self.enter_call(plan, p, scope, step, trace)?;
                 return Ok(true);
             }
             Kind::End => {
@@ -923,6 +947,9 @@ impl FlowExample {
                         Some(Waiting::Owner(_)) => {
                             pending.push(format!("a response for {} at {path}", step.reference))
                         }
+                        Some(Waiting::Pass {
+                            pass, due: Some(_), ..
+                        }) => pending.push(format!("the delay before pass {pass} at {path}")),
                         Some(Waiting::Due(_)) => pending.push(match step.wait.as_ref() {
                             Some(Wait::Delay(t)) => format!("the {t}-second wait at {path}"),
                             Some(Wait::Field(f)) => format!("the time in {f} at {path}"),

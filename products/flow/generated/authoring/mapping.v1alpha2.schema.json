@@ -15,6 +15,89 @@
       ],
       "type": "string"
     },
+    "AnswerPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "AnswerRole": {
+      "additionalProperties": false,
+      "description": "Public review-policy pins in an approved v2 export. They constrain the\nplan. The office independently validates actual answers and permissions.",
+      "properties": {
+        "cardinality": {
+          "$ref": "#/$defs/Cardinality"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "outcomes": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "policy": {
+          "$ref": "#/$defs/AnswerPolicy"
+        },
+        "procedure": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "question": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "relationship": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "result": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "revisit": {
+          "$ref": "#/$defs/Revisit"
+        },
+        "step": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "policy",
+        "procedure",
+        "step",
+        "cardinality",
+        "outcomes"
+      ],
+      "type": "object"
+    },
     "Basis": {
       "enum": [
         "unclassified",
@@ -27,6 +110,13 @@
     "Body": {
       "enum": [
         "text"
+      ],
+      "type": "string"
+    },
+    "Cardinality": {
+      "enum": [
+        "one",
+        "each"
       ],
       "type": "string"
     },
@@ -271,6 +361,17 @@
       "properties": {
         "actionRevision": {
           "$ref": "#/$defs/Digest"
+        },
+        "answerRoles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AnswerRole"
+          },
+          "maxProperties": 16,
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "effects": {
           "items": {
@@ -714,6 +815,25 @@
         "source",
         "kind",
         "name"
+      ],
+      "type": "object"
+    },
+    "Revisit": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumPasses": {
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "outcome",
+        "maximumPasses"
       ],
       "type": "object"
     },

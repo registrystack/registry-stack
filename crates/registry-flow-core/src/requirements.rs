@@ -91,7 +91,19 @@ impl Plan {
                 r.field(field, false)
             }
             match s.kind {
+                Kind::Fork | Kind::Join => {
+                    r.features.insert("parallel".into());
+                }
                 Kind::Call => {
+                    if let Some(control) = &s.control {
+                        r.features.insert(
+                            match control {
+                                crate::Control::Items { .. } => "items",
+                                crate::Control::Repeat { .. } => "repeat",
+                            }
+                            .into(),
+                        );
+                    }
                     r.features.insert("call".into());
                     r.add(&self.composition.as_ref().unwrap().requirements[&s.reference]);
                 }

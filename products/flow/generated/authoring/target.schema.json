@@ -28,7 +28,7 @@
           "items": {
             "$ref": "#/$defs/Control"
           },
-          "maxItems": 8,
+          "maxItems": 11,
           "type": "array",
           "uniqueItems": true
         },
@@ -64,6 +64,9 @@
         "owner-expiry",
         "prepare",
         "each-local",
+        "parallel",
+        "items",
+        "repeat",
         "call",
         "wait"
       ],

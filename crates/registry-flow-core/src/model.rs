@@ -462,6 +462,11 @@ pub struct Process {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub control: Option<Control>,
+    #[serde(skip)]
+    pub(crate) item_identity: Option<String>,
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub label: String,
@@ -500,6 +505,34 @@ pub struct Step {
     pub(crate) evidence_sources: Vec<String>,
     #[serde(skip)]
     pub(crate) exit_codes: Index<UniqueList<LocalId>>,
+}
+
+/// A checked decoration on one callable activity. The operator never grants
+/// control flow an identity or the ability to dispatch work of its own.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Control {
+    Items {
+        source: String,
+        item: String,
+        output: String,
+        concurrency: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum_items: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maximum_bytes: Option<u32>,
+    },
+    Repeat {
+        while_outcome: String,
+        delay_days: u32,
+        maximum: u32,
+        exhausted: String,
+    },
 }
 
 impl Step {
@@ -588,6 +621,10 @@ pub enum Kind {
     Local,
     Split,
     Merge,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Fork,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Join,
     End,
     Timer,
     #[cfg_attr(feature = "schema", schemars(skip))]

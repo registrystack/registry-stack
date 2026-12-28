@@ -29,7 +29,12 @@ enum Profile {
 
 pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
     let bad = || {
-        problem("xml.invalid","","Cannot read this bounded XML document.","Use UTF-8 XML without DTDs or processing instructions, with at most 16,384 nodes and depth 32.")
+        problem(
+            "xml.invalid",
+            "",
+            "Cannot read this bounded XML document.",
+            "Use UTF-8 XML without DTDs or processing instructions, with at most 16,384 nodes and depth 32.",
+        )
     };
     if text.len() > 1_048_576 || text.contains("<!DOCTYPE") {
         return Err(bad());
@@ -321,7 +326,7 @@ fn gateway_kind(n: Node<'_, '_>, step: &Step) -> Checked<Kind> {
         problem(
             "gateway.direction",
             &step.id,
-            "The exclusive gateway direction is ambiguous or conflicts with its sequence flows.",
+            "The gateway direction is ambiguous or conflicts with its sequence flows.",
             "Use one input and multiple outputs for a split, or the reverse for a merge. Correct or omit gatewayDirection.",
         )
         .position(n.document().text_pos_at(n.range().start))
@@ -468,18 +473,119 @@ pub(crate) fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     Ok(())
 }
 
+fn call_controls(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
+    use crate::Control;
+    let call_id = step.id.clone();
+    let invalid = || {
+        problem("call.control",&call_id,
+        "A repeated call needs one matching BPMN loop marker and finite positive bounds.",
+        "Select items with sequential mode or an explicit concurrency of at least two. For a repeat set loopMaximum, whileOutcome and delayDays and omit testBefore or use false.")
+        .position(n.document().text_pos_at(n.range().start))
+    };
+    let integer = |s: &str| {
+        s.parse::<u32>()
+            .ok()
+            .filter(|v| *v > 0 && s.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(invalid)
+    };
+    let mut markers = children(n).filter(|c| {
+        matches!(
+            c.tag_name().name(),
+            "standardLoopCharacteristics" | "multiInstanceLoopCharacteristics"
+        )
+    });
+    let marker = markers.next();
+    if markers.next().is_some() {
+        return Err(invalid());
+    }
+    let mut clause = None;
+    if children(n).any(|c| c.tag_name().name() == "extensionElements") {
+        let ext = one(n, "extensionElements")?;
+        shape(ext, &[], &["input", "items", "repeat"])?;
+        for child in children(ext) {
+            if child.tag_name().name() == "input" {
+                mapping(child, step)?;
+            } else if clause.replace(child).is_some() {
+                return Err(invalid());
+            }
+        }
+    }
+    let (marker, rule) = match (marker, clause) {
+        (None, None) => return Ok(()),
+        (Some(m), Some(c)) => (m, c),
+        _ => return Err(invalid()),
+    };
+    step.control = Some(match (marker.tag_name().name(), rule.tag_name().name()) {
+        ("multiInstanceLoopCharacteristics", "items") => {
+            shape(marker, &["id", "isSequential"], &[])?;
+            shape(
+                rule,
+                &[
+                    "from",
+                    "item",
+                    "output",
+                    "concurrency",
+                    "maximumItems",
+                    "maximumBytes",
+                ],
+                &[],
+            )?;
+            let concurrency = rule.attribute("concurrency").map(integer).transpose()?;
+            let concurrency = match (marker.attribute("isSequential"), concurrency) {
+                (Some("true"), None | Some(1)) => 1,
+                (None | Some("false"), Some(c @ 2..)) => c,
+                _ => return Err(invalid()),
+            };
+            let source = attr(rule, "from")?;
+            let item = attr(rule, "item")?;
+            let output = attr(rule, "output")?;
+            if !field_path(source)
+                || !local(item)
+                || !field_name(output)
+                || item == "start"
+                || output == "count"
+            {
+                return Err(invalid());
+            }
+            Control::Items {
+                source: source.into(),
+                item: item.into(),
+                output: output.into(),
+                concurrency,
+                maximum_items: rule.attribute("maximumItems").map(integer).transpose()?,
+                maximum_bytes: rule.attribute("maximumBytes").map(integer).transpose()?,
+            }
+        }
+        ("standardLoopCharacteristics", "repeat") => {
+            shape(marker, &["id", "testBefore", "loopMaximum"], &[])?;
+            shape(rule, &["whileOutcome", "delayDays", "exhausted"], &[])?;
+            let code = attr(rule, "whileOutcome")?;
+            let exhausted = rule.attribute("exhausted").unwrap_or("limit_reached");
+            if !matches!(marker.attribute("testBefore"), None | Some("false"))
+                || !local(code)
+                || !local(exhausted)
+            {
+                return Err(invalid());
+            }
+            Control::Repeat {
+                while_outcome: code.into(),
+                exhausted: exhausted.into(),
+                delay_days: integer(attr(rule, "delayDays")?)?,
+                maximum: integer(attr(marker, "loopMaximum")?)?,
+            }
+        }
+        _ => return Err(invalid()),
+    });
+    Ok(())
+}
+
 fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> {
     let ext = one(n, "extensionElements")?;
     if step.kind == Kind::Local {
         return crate::local::parse(ext, step);
     }
-    if matches!(step.kind, Kind::End | Kind::Call) {
-        let port = if step.kind == Kind::Call {
-            "input"
-        } else {
-            "output"
-        };
-        shape(ext, &[], &[port])?;
+    if step.kind == Kind::End {
+        shape(ext, &[], &["output"])?;
         for child in children(ext) {
             mapping(child, step)?;
         }
@@ -640,6 +746,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     if profile != Profile::Legacy {
         elements.extend([
             "callActivity",
+            "parallelGateway",
             "intermediateCatchEvent",
             "laneSet",
             "textAnnotation",
@@ -699,7 +806,13 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                 profile.shape(
                     n,
                     &["id", "name", "calledElement"],
-                    &["extensionElements", "incoming", "outgoing"],
+                    &[
+                        "extensionElements",
+                        "incoming",
+                        "outgoing",
+                        "standardLoopCharacteristics",
+                        "multiInstanceLoopCharacteristics",
+                    ],
                 )?;
                 Kind::Call
             }
@@ -733,6 +846,15 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                     return Err(reject(n));
                 }
                 Kind::Timer
+            }
+            "parallelGateway" => {
+                profile.shape(
+                    n,
+                    &["id", "name", "gatewayDirection"],
+                    &["incoming", "outgoing"],
+                )?;
+                gateways.push(n);
+                Kind::Split
             }
             "exclusiveGateway" => {
                 profile.shape(
@@ -785,6 +907,8 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             sources: Index::new(),
             source_names: Index::new(),
             wait: None,
+            control: None,
+            item_identity: None,
             roles: Index::new(),
             local: None,
             local_outputs: Index::new(),
@@ -794,6 +918,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             step.wait = Some(wait(n, &step.id, profile)?);
         }
         if kind == Kind::Call {
+            call_controls(n, &mut step)?;
             step.reference = n
                 .attribute("calledElement")
                 .filter(|v| local(v))
@@ -810,8 +935,8 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         }
         if !matches!(
             kind,
-            Kind::Merge | Kind::Split | Kind::Timer | Kind::Callable | Kind::Wait
-        ) && (!matches!(kind, Kind::End | Kind::Call)
+            Kind::Merge | Kind::Split | Kind::Timer | Kind::Callable | Kind::Wait | Kind::Call
+        ) && (!matches!(kind, Kind::End)
             || children(n).any(|c| c.tag_name().name() == "extensionElements"))
         {
             extension(n, &mut step, profile)?
@@ -872,7 +997,11 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             .steps
             .get_mut(attr(gateway, "id")?)
             .ok_or_else(|| reject(gateway))?;
-        step.kind = gateway_kind(gateway, step)?;
+        step.kind = match (gateway.tag_name().name(), gateway_kind(gateway, step)?) {
+            ("parallelGateway", Kind::Split) => Kind::Fork,
+            ("parallelGateway", Kind::Merge) => Kind::Join,
+            (_, k) => k,
+        };
     }
     let metadata = presentation::Metadata::read(body, &p, profile)?;
     for di in children(root).filter(|n| n.has_tag_name((DI, "BPMNDiagram"))) {

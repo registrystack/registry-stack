@@ -265,6 +265,152 @@ impl Plan {
         self.composition.as_ref()?.interfaces.get(id)
     }
 
+    fn controlled_outputs(
+        &self,
+        parent: &Process,
+        step: &Step,
+        state: &Fields,
+        control: &crate::Control,
+    ) -> Checked<Fields> {
+        let fail = || {
+            problem("call.bounds",&step.id,
+            "The call cannot prove a finite, independent result for every item or pass.",
+            "Check the source identity and row fields, item and byte limits, permitted concurrency, end codes and the owner's repeat policy.")
+        };
+        let mut one = step.clone();
+        one.control = None;
+        let ordinal = |minimum: i64, maximum: u32, basis| Field {
+            kind: Type::Integer,
+            minimum: Some(minimum),
+            maximum: Some(i64::from(maximum)),
+            basis,
+            ..Field::default()
+        };
+        match control {
+            crate::Control::Items {
+                source,
+                item,
+                output,
+                maximum_items,
+                maximum_bytes,
+                concurrency,
+            } => {
+                let list = available(state, source)
+                    .filter(|f| f.kind == Type::Collection && !f.optional && f.identity.is_some())
+                    .ok_or_else(fail)?;
+                let rows = list.maximum_items.ok_or_else(fail)?.get();
+                let limit = maximum_items.unwrap_or(rows);
+                if limit == 0
+                    || limit > rows
+                    || *concurrency > limit
+                    || *concurrency == 0
+                    || parent.steps.contains_key(item)
+                    || state
+                        .keys()
+                        .any(|k| k.split_once('.').is_some_and(|(id, _)| id == item))
+                {
+                    return Err(fail());
+                }
+                let mut local = state.clone();
+                for (port, shape) in list.items.as_ref().ok_or_else(fail)? {
+                    let mut member = shape.clone();
+                    if list.basis == Basis::Proposed {
+                        member.basis = Basis::Proposed
+                    }
+                    local.insert(format!("{item}.{port}"), member);
+                }
+                let mut members = self.call_outputs(parent, &one, &local)?;
+                let mut basis = if list.basis == Basis::Proposed {
+                    Basis::Proposed
+                } else {
+                    Basis::Derived
+                };
+                for member in members.values_mut() {
+                    member.publish = false;
+                    if member.basis == Basis::Proposed {
+                        basis = Basis::Proposed
+                    }
+                }
+                // Each element includes its closed outcome discriminator.
+                // Count brackets and all commas in the canonical list.
+                let bytes = crate::work::object_bound(&members)
+                    .checked_add(1)
+                    .and_then(|b| b.checked_mul(u64::from(limit)))
+                    .and_then(|n| n.checked_add(1))
+                    .and_then(|b| u32::try_from(b).ok())
+                    .ok_or_else(fail)?;
+                if maximum_bytes.is_some_and(|max| {
+                    max < bytes || max < list.maximum_bytes.map_or(0, |v| v.get())
+                }) {
+                    return Err(fail());
+                }
+                let result = Field {
+                    kind: Type::Collection,
+                    basis,
+                    items: Some(members),
+                    maximum_items: Some(BoundedU32::new(limit).map_err(|_| fail())?),
+                    maximum_bytes: Some(BoundedU32::new(bytes).map_err(|_| fail())?),
+                    ..Field::default()
+                };
+                Ok(Fields::from([
+                    (output.clone(), result),
+                    ("count".into(), ordinal(0, limit, basis)),
+                ]))
+            }
+            crate::Control::Repeat {
+                while_outcome,
+                maximum,
+                delay_days,
+                exhausted,
+            } => {
+                let mut result = self.call_outputs(parent, &one, state)?;
+                let original = &result["outcome"];
+                let codes = original
+                    .codes
+                    .iter()
+                    .map(|c| c.as_str())
+                    .collect::<BTreeSet<_>>();
+                if *maximum == 0
+                    || *delay_days == 0
+                    || !codes.contains(while_outcome.as_str())
+                    || codes.contains(exhausted.as_str())
+                    || result.contains_key("passes")
+                {
+                    return Err(fail());
+                }
+                let basis = original.basis;
+                let final_codes = original
+                    .codes
+                    .iter()
+                    .filter(|c| c.as_str() != while_outcome)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let mut allowed = final_codes.clone();
+                allowed.push(LocalId::new(exhausted).map_err(|_| fail())?);
+                result.get_mut("outcome").unwrap().codes =
+                    UniqueList::new(allowed).map_err(|_| fail())?;
+                result.retain(|name, field| {
+                    if name == "outcome" {
+                        return true;
+                    }
+                    let released = final_codes
+                        .iter()
+                        .filter(|v| field.on.is_empty() || field.on.contains(*v))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if released.is_empty() {
+                        return false;
+                    }
+                    field.on = UniqueList::new(released).unwrap();
+                    field.on_outcome = true;
+                    true
+                });
+                result.insert("passes".into(), ordinal(1, *maximum, basis));
+                Ok(result)
+            }
+        }
+    }
+
     pub(crate) fn call_outputs(
         &self,
         parent: &Process,
@@ -272,6 +418,9 @@ impl Plan {
         state: &Fields,
     ) -> Checked<Fields> {
         let error = || invalid(&step.id);
+        if let Some(control) = &step.control {
+            return self.controlled_outputs(parent, step, state, control);
+        }
         let c = self.callable(&step.reference).ok_or_else(error)?;
         for (key, field) in &c.inputs {
             let valid = match step.inputs.get(key) {
@@ -566,6 +715,8 @@ impl Plan {
                     | Kind::Decide
                     | Kind::Local
                     | Kind::Merge
+                    | Kind::Fork
+                    | Kind::Join
                     | Kind::Split
                     | Kind::Timer
                     | Kind::Wait

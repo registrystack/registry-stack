@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Static checking over a single-token DAG. At a join retain only fields from
-//! every predecessor, and union their remaining permitted result codes.
+//! Static checking over the acyclic procedure. Exclusive merges retain
+//! common fields. Matched parallel joins collect all guaranteed arm fields.
 use crate::{
     fields::{field_name, local, qualified, selection},
     problem, Activity, Basis, Checked, Diagnostic, Field, Fields, FlowProvider, Index, Kind,
@@ -947,6 +947,10 @@ impl Plan {
                 return Err(graph(id));
             }
         }
+        // Each token carries its open AND regions. Alternatives may merge
+        // inside an arm but cannot jump into a sibling or escape a region.
+        let mut regions = Index::<Vec<(String, String)>>::new();
+        let mut arrivals = Index::<(String, BTreeSet<String>)>::new();
         let mut queue = VecDeque::from([(p.start.clone(), Fields::new())]);
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
@@ -955,6 +959,7 @@ impl Plan {
         let mut peak = crate::Work::default();
         while let Some((id, mut state)) = queue.pop_front() {
             let step = &p.steps[&id];
+            let path = regions.get(&id).cloned().unwrap_or_default();
             if !seen.insert(id.clone()) {
                 return Err(graph(&id));
             }
@@ -965,9 +970,9 @@ impl Plan {
                 Kind::Callable | Kind::Event | Kind::Request | Kind::Timer => {
                     incoming == 0 && outgoing == 1
                 }
-                Kind::Split => incoming == 1 && outgoing >= 2,
-                Kind::Merge => incoming >= 2 && outgoing == 1,
-                Kind::End => incoming == 1 && outgoing == 0,
+                Kind::Fork | Kind::Split => incoming == 1 && outgoing >= 2,
+                Kind::Join | Kind::Merge => incoming >= 2 && outgoing == 1,
+                Kind::End => incoming == 1 && outgoing == 0 && path.is_empty(),
                 _ => incoming == 1 && outgoing == 1,
             };
             if !valid {
@@ -995,6 +1000,7 @@ impl Plan {
                     roles = checked.roles;
                     let fields = checked.fields;
                     if let Some(timer) = p.timers.get(&id) {
+                        regions.insert(timer.id.clone(), path.clone());
                         queue.push_back((timer.id.clone(), state.clone()));
                     }
                     if fields["status"].codes.len() > 1 {
@@ -1024,7 +1030,7 @@ impl Plan {
                     }
                     self.check_end(p, step, &state)?
                 }
-                Kind::Split | Kind::Merge | Kind::Timer => Fields::new(),
+                Kind::Fork | Kind::Join | Kind::Split | Kind::Merge | Kind::Timer => Fields::new(),
             };
             if self.capability_version.is_some() {
                 let mut cost = costs.remove(&id).unwrap_or_default();
@@ -1041,11 +1047,18 @@ impl Plan {
                 }
             }
             query.checked_point(self, p, step, &state);
-            let local_outputs = if matches!(step.kind, Kind::Local | Kind::End) {
-                outputs.clone()
-            } else {
-                Fields::new()
+            let item_identity = match &step.control {
+                Some(crate::Control::Items { source, .. }) => {
+                    available(&state, source).and_then(|f| f.identity.clone())
+                }
+                _ => None,
             };
+            let local_outputs =
+                if step.control.is_some() || matches!(step.kind, Kind::Local | Kind::End) {
+                    outputs.clone()
+                } else {
+                    Fields::new()
+                };
             for (name, f) in outputs {
                 let prefix = if step.kind == Kind::Callable {
                     "start"
@@ -1066,12 +1079,51 @@ impl Plan {
                 }
                 scopes.edge(query, p, route, &next);
                 let target = &p.steps[&route.target];
+                let mut next_path = path.clone();
+                if step.kind == Kind::Fork {
+                    next_path.push((id.clone(), edge.clone()));
+                }
+                if target.kind == Kind::Join {
+                    let fail = || {
+                        problem("parallel.join",&target.id,
+                        "Every branch must reach the same matching parallel join exactly once.",
+                        "Merge alternatives inside each arm, remove crossings and keep a single unconditional exit per branch.")
+                    };
+                    let (fork, branch) = next_path.pop().ok_or_else(fail)?;
+                    let (site, edges) = arrivals
+                        .entry(target.id.clone())
+                        .or_insert_with(|| (fork.clone(), BTreeSet::new()));
+                    if *site != fork
+                        || step.kind == Kind::Fork
+                        || step.kind == Kind::Split
+                        || target.incoming.len() != p.steps[&fork].outgoing.len()
+                        || !edges.insert(branch)
+                    {
+                        return Err(fail());
+                    }
+                }
+                if regions
+                    .insert(target.id.clone(), next_path.clone())
+                    .is_some_and(|prior| prior != next_path)
+                {
+                    return Err(graph(&target.id));
+                }
                 if target.incoming.len() > 1 {
                     let entry = partial
                         .entry(route.target.clone())
                         .or_insert_with(|| (0, next.clone()));
                     entry.0 += 1;
-                    intersect(&mut entry.1, &next);
+                    if target.kind == Kind::Join {
+                        // Only the fields guaranteed on every exclusive path
+                        // through an arm have survived that arm's merges.
+                        for (name, shape) in &next {
+                            if !entry.1.contains_key(name) {
+                                entry.1.insert(name.clone(), shape.clone());
+                            }
+                        }
+                    } else {
+                        intersect(&mut entry.1, &next);
+                    }
                     if entry.0 < target.incoming.len() {
                         continue;
                     }
@@ -1081,6 +1133,7 @@ impl Plan {
             }
             let step = p.steps.get_mut(&id).unwrap();
             step.roles = roles;
+            step.item_identity = item_identity;
             step.local_outputs = local_outputs;
             step.initiator = hidden;
             step.evidence_sources = evidence;
@@ -1088,6 +1141,22 @@ impl Plan {
                 .into_iter()
                 .map(|(edge, (_, codes))| (edge, codes))
                 .collect();
+        }
+        for (join, (fork, branches)) in arrivals {
+            if !p.steps[&fork].reference.is_empty()
+                || branches.len() != p.steps[&fork].outgoing.len()
+            {
+                return Err(graph(&fork));
+            }
+            p.steps.get_mut(&fork).unwrap().reference.clone_from(&join);
+            p.steps.get_mut(&join).unwrap().reference = fork;
+        }
+        if let Some(open) = p
+            .steps
+            .values()
+            .find(|s| matches!(s.kind, Kind::Fork | Kind::Join) && s.reference.is_empty())
+        {
+            return Err(graph(&open.id));
         }
         if peak != crate::Work::default() {
             p.work = Some(peak);

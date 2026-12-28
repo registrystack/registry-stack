@@ -572,6 +572,8 @@ impl Scopes {
             | Kind::Callable
             | Kind::Timer
             | Kind::Merge
+            | Kind::Fork
+            | Kind::Join
             | Kind::Wait
             | Kind::Local => 0,
         };

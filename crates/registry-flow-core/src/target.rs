@@ -107,6 +107,9 @@ enum Control {
     OwnerExpiry,
     Prepare,
     EachLocal,
+    Parallel,
+    Items,
+    Repeat,
     Call,
     Wait,
 }
@@ -119,7 +122,12 @@ impl Control {
             Kind::Split => Some(Self::Split),
             Kind::Merge => Some(Self::Merge),
             Kind::Timer => Some(Self::OwnerExpiry),
-            Kind::Call => Some(Self::Call),
+            Kind::Fork | Kind::Join => Some(Self::Parallel),
+            Kind::Call => Some(match &step.control {
+                Some(crate::Control::Items { .. }) => Self::Items,
+                Some(crate::Control::Repeat { .. }) => Self::Repeat,
+                None => Self::Call,
+            }),
             Kind::Wait => Some(Self::Wait),
             Kind::Local => match step.local.as_ref()? {
                 crate::local::Local::Prepare(_) => Some(Self::Prepare),
@@ -137,7 +145,15 @@ impl Control {
     fn installed(extended: bool) -> Vec<Self> {
         let mut controls = vec![Self::Decide, Self::Split, Self::Merge, Self::OwnerExpiry];
         if extended {
-            controls.extend([Self::Prepare, Self::EachLocal, Self::Call, Self::Wait]);
+            controls.extend([
+                Self::Prepare,
+                Self::EachLocal,
+                Self::Call,
+                Self::Wait,
+                Self::Items,
+                Self::Repeat,
+                Self::Parallel,
+            ]);
         }
         controls
     }
