@@ -1480,6 +1480,10 @@ struct PreparedEvidence {
     state: BRegProposalState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     frozen_effect: Option<String>,
+    // A carried submission retains its original receipt binding, but Revise
+    // creates the next draft under the active Action revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revised_draft_revision: Option<String>,
     link: BRegProposalLink,
     body: String,
     key: String,
@@ -1507,6 +1511,14 @@ impl BRegPreparedProposal {
                 .is_some_and(|availability| availability.observed_revision != data.revision)
             || !canonical_proposal_id(&data.proposal_id)
             || !digest(&data.action_revision)
+            || data
+                .revised_draft_revision
+                .as_ref()
+                .is_some_and(|revision| {
+                    data.link.operation != "revise"
+                        || !digest(revision)
+                        || revision == &data.action_revision
+                })
             || transition_target(&data.link.operation, data.state, data.submission_version)
                 .is_none()
         {
@@ -2245,6 +2257,9 @@ impl BaseRegistryClient {
             submission_version: proposal.submission_version,
             revision: proposal.revision,
             state: proposal.state,
+            revised_draft_revision: (link.operation == "revise"
+                && proposal.submitted_action_revision.is_some())
+            .then(|| proposal.action_revision.clone()),
             frozen_effect: matches!(link.operation.as_str(), "message" | "answer" | "add")
                 .then(|| proposal.effect_digest.clone())
                 .flatten(),
@@ -2456,13 +2471,12 @@ impl BaseRegistryClient {
         let same_version = evidence.submission_version == current.submission_version;
         let advanced_draft =
             matches!(evidence.link.operation.as_str(), "revise" | "rebase") && successor;
-        let rebased_draft = evidence.link.operation == "rebase" && successor;
         if current.source.as_deref() != Some(self.source_binding().as_str())
             || evidence.source != self.source_binding()
             || evidence.proposal_id != current.id
             || evidence.action_id != current.action_id
             || current.revision < evidence.revision
-            || !answers_to_held_revision(&evidence.action_revision, current) && !rebased_draft
+            || !answers_to_held_revision(&evidence.action_revision, current) && !advanced_draft
             || !(same_version || advanced_draft)
             || !current
                 .links
@@ -2515,7 +2529,13 @@ fn transition_successor(evidence: &PreparedEvidence, current: &BRegProposal) -> 
     let operation = evidence.link.operation.as_str();
     current.id == evidence.proposal_id
         && current.action_id == evidence.action_id
-        && (answers_to_held_revision(&evidence.action_revision, current) || operation == "rebase")
+        && match &evidence.revised_draft_revision {
+            Some(active) => current.action_revision == *active,
+            None => {
+                answers_to_held_revision(&evidence.action_revision, current)
+                    || operation == "rebase"
+            }
+        }
         && transition_progress(
             operation,
             evidence.state,
@@ -3992,6 +4012,34 @@ mod tests {
                 "{operation} accepted another submitted revision"
             );
         }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn revise_of_a_carried_submission_requires_the_active_draft_revision() {
+        let (client, response, server) = proposal_response_client(json!({})).await;
+        let mut prior = transition_document("revise", "submitted", 1, 2);
+        let original = prior["actionRevision"].clone();
+        let active = json!(format!("sha256:{}", "b".repeat(64)));
+        prior["submittedActionRevision"] = original.clone();
+        prior["actionRevision"] = active.clone();
+        let attempt = client
+            .prepare_proposal(
+                &proposal(&client, prior),
+                "revise",
+                json!({}),
+                &BRegIdempotencyKey::parse("carried-revise").unwrap(),
+            )
+            .unwrap();
+        let saved = BRegPreparedProposal::from_slice(attempt.as_bytes()).unwrap();
+        assert_eq!(saved.decode().unwrap().action_revision, original);
+        let mut draft = transition_document("revise", "draft", 2, 3);
+        *response.lock().unwrap() = draft.clone();
+        assert!(client.execute_proposal(&attempt).await.is_err());
+        draft["actionRevision"] = active;
+        *response.lock().unwrap() = draft;
+        let result = client.execute_proposal(&attempt).await.unwrap();
+        assert_eq!(result.value.state(), BRegProposalState::Draft);
         server.abort();
     }
 
