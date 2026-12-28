@@ -323,7 +323,8 @@ mod tests {
             "apiVersion": RUNTIME_CONFIG_API_VERSION,
             "kind": RUNTIME_CONFIG_KIND,
             "listener": {
-                "bind": "127.0.0.1:8080"
+                "bind": "127.0.0.1:8080",
+                "tlsTermination": "loopback-plaintext"
             },
             "identity": {
                 "environment": "production",

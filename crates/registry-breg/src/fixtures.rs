@@ -11313,6 +11313,7 @@ kind: BRegRuntimeConfig
 logLevel: info
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: example
   instanceId: local-directory

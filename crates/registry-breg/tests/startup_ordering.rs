@@ -204,6 +204,7 @@ impl StartupFixture {
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: {INSTANCE}

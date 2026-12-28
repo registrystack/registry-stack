@@ -265,7 +265,7 @@ render_runtime_config() {
 	cat >"$output" <<EOF
 apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
-listener: {bind: $bind}
+listener: {bind: $bind, tlsTermination: loopback-plaintext}
 identity:
   environment: acceptance
   instanceId: payment-fee-issuance-$run_suffix

@@ -338,6 +338,7 @@ fn write_runtime_config(booted: &BootedDatabase, field_encryption: Option<String
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9
+  tlsTermination: loopback-plaintext
 identity:
   environment: local
   instanceId: {INSTANCE_ID}

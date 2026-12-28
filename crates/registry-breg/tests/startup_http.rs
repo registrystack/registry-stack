@@ -1807,6 +1807,7 @@ fn runtime_without_telemetry(root: &Path) -> String {
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
 identity:
   environment: production
   instanceId: registry-primary

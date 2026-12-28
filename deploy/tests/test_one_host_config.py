@@ -19,6 +19,8 @@ COMPOSE_IDENTITY = DEPLOY / "examples" / "business-registration" / "identity-dep
 COMPANIONS = ["--breg-runtime", str(COMPOSE_BREG), "--identity-deployment", str(COMPOSE_IDENTITY)]
 CHART_PATHS = [
     ("  bind: 127.0.0.1:8100", "  bind: 0.0.0.0:8080"),
+    ("  tlsTermination: loopback-plaintext", "  tlsTermination: operator-controlled-upstream"),
+    ("  networkExposure: private-address", "  networkExposure: container-private"),
     ("    root: /run/breg/secrets", "    root: /etc/breg-secrets"),
     ("  root: /run/breg/package", "  root: /var/lib/breg/package"),
     ("  path: /var/lib/breg/audit.jsonl", "  path: /var/log/breg/audit.jsonl"),
@@ -796,6 +798,19 @@ class GeneratorTest(unittest.TestCase):
                 result = self.generate("--breg-runtime", str(breg), target=target)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("    root: /etc/breg-secrets\n", (target / "breg-runtime.yaml").read_text())
+
+    def test_a_listener_without_its_placement_is_refused(self):
+        breg = self.scratch / "breg.yaml"
+        for member, line in (("tlsTermination", "  tlsTermination: loopback-plaintext\n"),
+                             ("networkExposure", "  networkExposure: private-address\n")):
+            with self.subTest(member=member):
+                source = COMPOSE_BREG.read_text()
+                self.assertIn(line, source)
+                breg.write_text(source.replace(line, ""))
+                result = self.generate("--breg-runtime", str(breg))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"must set listener.{member}", result.stderr)
+                self.assertFalse((self.scratch / "out").exists())
 
     def test_a_chart_path_member_with_children_is_refused(self):
         breg = self.scratch / "breg.yaml"

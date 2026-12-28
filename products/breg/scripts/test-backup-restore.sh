@@ -410,6 +410,7 @@ apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: $listener
+  tlsTermination: loopback-plaintext
   publicOrigin: https://generic-registry.example.test
 identity:
   environment: production

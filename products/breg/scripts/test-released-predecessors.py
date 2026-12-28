@@ -212,7 +212,11 @@ bindings:
     return binding, token
 
 
-def runtime(root, database, postgres_port, package, listener=0):
+def runtime(root, database, postgres_port, package, listener=0, predecessor=False):
+    placement = {"bind": f"127.0.0.1:{listener}"}
+    # BReg before v0.63.0 refuses the member that later releases require.
+    if not predecessor:
+        placement["tlsTermination"] = "loopback-plaintext"
     for role in ("migration", "runtime"):
         (root / "secrets" / f"{database}-{role}").write_text(
             f"postgresql://fixture_{role}:{ROLE_PASSWORD}@127.0.0.1:{postgres_port}/{database}?sslmode=disable",
@@ -223,7 +227,7 @@ def runtime(root, database, postgres_port, package, listener=0):
         {
             "apiVersion": f"{FORMATS}/runtime/v1",
             "kind": "BRegRuntimeConfig",
-            "listener": {"bind": f"127.0.0.1:{listener}"},
+            "listener": placement,
             "identity": {
                 "environment": "local",
                 "instanceId": "fixture",
@@ -418,7 +422,11 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     pending = root / "pending"
     pending.mkdir()
     baseline, _ = package(
-        legacy[0], project, runtime(root, f"r{release}_test", postgres_port, pending), root, binding
+        legacy[0],
+        project,
+        runtime(root, f"r{release}_test", postgres_port, pending, predecessor=True),
+        root,
+        binding,
     )
     baseline_manifest = json.loads((baseline / "package.json").read_bytes())["manifest"]
     compiler_release = baseline_manifest["compiler"].get("release")
@@ -427,19 +435,21 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     # Held until this function returns: both versions serve on this port.
     reserved = ReservedPort()
     port = reserved.number
-    old_config = runtime(root, f"r{release}_old", postgres_port, baseline, port)
+    old_config = runtime(root, f"r{release}_old", postgres_port, baseline, port, predecessor=True)
     ctl(legacy[0], "apply", "--runtime-config", old_config, "--package", baseline, "--initial")
     with serving(legacy[1], old_config, port):
         written = native_record(port, token, jurisdiction="north", idempotency_key="retained-fixture")
     assert_generated_identifiers(written, "north", "SEQ-0001")
     dump = run("docker", "exec", container, "pg_dump", "-U", "postgres", f"r{release}_old")
     provision(container, f"r{release}_restored", restore=dump)
+    # Verify the original authored layout with the tools that sealed it.
+    restored = runtime(root, f"r{release}_restored", postgres_port, baseline, port, predecessor=True)
+    ctl(legacy[0], "verify", "--runtime-config", restored)
+    # The same package and database, in the file the candidate reads.
     restored = runtime(root, f"r{release}_restored", postgres_port, baseline, port)
     assert ctl(candidate[0], "status", "--runtime-config", restored)[
         "activePackageDigest"
     ] == digest(baseline)
-    # Verify the original authored layout with the tools that sealed it.
-    ctl(legacy[0], "verify", "--runtime-config", restored)
     # The candidate does not serve the authored display layout, but every leg
     # is an eligible predecessor: keep the database and derive a successor.
     refused = ctl(candidate[0], "verify", "--runtime-config", restored,

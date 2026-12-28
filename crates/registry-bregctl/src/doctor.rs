@@ -1072,6 +1072,11 @@ mod tests {
                 "/listener",
             ),
             (
+                RuntimeConfigError::PublicBind,
+                "breg.runtime.public-bind",
+                "/listener/bind",
+            ),
+            (
                 RuntimeConfigError::InvalidMetricsListener(MetricsBindError::PortZero),
                 "breg.runtime.invalid-metrics-listener",
                 "/metricsListener",

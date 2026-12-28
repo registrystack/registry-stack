@@ -634,6 +634,7 @@ fn write_runtime_config(
 kind: BRegRuntimeConfig
 listener:
   bind: 127.0.0.1:9
+  tlsTermination: loopback-plaintext
 identity:
   environment: {PILOT_ENVIRONMENT}
   instanceId: {PILOT_INSTANCE_ID}

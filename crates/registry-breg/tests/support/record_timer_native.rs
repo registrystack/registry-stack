@@ -4154,6 +4154,7 @@ impl NativeTimerHarness {
 kind: BRegRuntimeConfig
 listener:
   bind: {listener}
+  tlsTermination: loopback-plaintext
 {metrics_listener}identity:
   environment: {ENVIRONMENT}
   instanceId: {instance_id}

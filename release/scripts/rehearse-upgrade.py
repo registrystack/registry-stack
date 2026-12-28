@@ -1269,6 +1269,8 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
 
 
 BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
+# BReg from this release requires `listener.tlsTermination`, and an earlier one refuses it.
+BREG_LISTENER_PLACEMENT_FIRST_RELEASE = (0, 63, 0)
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 # The requests each project gets before and after the upgrade.
 BREG_REQUESTS = ROOT / "products/breg/contracts/rebuild-requests.yaml"
@@ -1745,9 +1747,16 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         files.secrets, files.admin_url, files.empty_package, files.origin)
     example_runtime = BREG_EXAMPLE / "runtime.example.yaml"
 
-    def runtime_config(name: str, database: str, package: Path,
+    previous_tool = report["fromVersions"]["bregctl"]
+    candidate_tool = report["toVersions"]["bregctl"]
+    placement_unread = tool_version(previous_tool) < BREG_LISTENER_PLACEMENT_FIRST_RELEASE
+
+    def runtime_config(side: Side, name: str, database: str, package: Path,
                        digest: str | None = None) -> Path:
+        """Write a runtime file that the BReg of `side` reads."""
         def complete(runtime: dict[str, Any]) -> None:
+            if side is old and placement_unread:
+                del runtime["listener"]["tlsTermination"]
             issuer = runtime["authentication"]["oidc"]["issuers"]["primary"]
             issuer.update(accessTokenType="at+jwt", actorKind="service",
                           jwksSource={"type": "static", "documentRef": "secret:file/jwks.json"})
@@ -1773,8 +1782,6 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     editor = model["accessProfiles"]["directory-editor"]
     editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
     prepare_breg_proposal_action(model)
-    previous_tool = report["fromVersions"]["bregctl"]
-    candidate_tool = report["toVersions"]["bregctl"]
     prepare_breg_auto_proposal_action(model)
     dump_yaml(project_path, model)
     journey_path = predecessor_project / "tests/journeys.yaml"
@@ -1819,7 +1826,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         *,
         draft_migration_id: str | None = None,
     ) -> tuple[Path, str]:
-        runtime = runtime_config(name, f"breg_{name}", empty_package)
+        runtime = runtime_config(side, name, f"breg_{name}", empty_package)
         project_args = [str(project)]
         if baseline is not None:
             project_args += ["--baseline-package", str(baseline)]
@@ -1829,7 +1836,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         if draft_migration_id is not None:
             if baseline is None:
                 raise RehearsalError("BReg migration draft requires a baseline package")
-            draft_runtime = runtime_config(f"{name}-draft", f"breg_{name}_draft", empty_package)
+            draft_runtime = runtime_config(side, f"{name}-draft", f"breg_{name}_draft", empty_package)
             side.run("bregctl", "provision", "--runtime-config", str(draft_runtime),
                      *project_args, "--admin-url-file", str(admin_url))
             reviewed_dir = work / f"{name}-reviewed-migrations"
@@ -1859,11 +1866,14 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         return output / "package", built["packageDigest"]
 
     baseline, old_digest = build(old, "baseline", predecessor_project)
-    provision = runtime_config("provision", "breg_rehearsal", empty_package)
+    provision = runtime_config(old, "provision", "breg_rehearsal", empty_package)
     old.run("bregctl", "provision", "--runtime-config", str(provision),
             "--admin-url-file", str(admin_url), "--package", str(baseline))
     old_runtime = ["--runtime-config",
-                   str(runtime_config("runtime-from", "breg_rehearsal", baseline, old_digest))]
+                   str(runtime_config(old, "runtime-from", "breg_rehearsal", baseline, old_digest))]
+    # The same package and database, in the file the candidate reads.
+    active_runtime = ["--runtime-config",
+                      str(runtime_config(new, "runtime-from-candidate", "breg_rehearsal", baseline, old_digest))]
     old.run("bregctl", "apply", *old_runtime, "--package", str(baseline),
             "--expected-digest", old_digest, "--initial")
 
@@ -1906,7 +1916,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
               flush=True)
     else:
         started = time.monotonic()
-        service = Service(new, "breg", old_runtime, work / "breg-to-untouched.log", origin + "/ready")
+        service = Service(new, "breg", active_runtime, work / "breg-to-untouched.log", origin + "/ready")
         try:
             untouched = record("GET", contact, 200,
                                headers={"Authorization": f"Bearer {token(retained_jurisdiction)}"})
@@ -1915,7 +1925,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                     "BReg candidate did not serve the untouched predecessor package accurately")
         finally:
             service.stop()
-        new.run("bregctl", "doctor", *old_runtime)
+        new.run("bregctl", "doctor", *active_runtime)
         untouched_seconds = round(time.monotonic() - started, 1)
 
     successor_project = work / "successor-project"
@@ -1931,18 +1941,18 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     if release_only:
         check_breg_release_only_plan(changes)
     new_runtime = ["--runtime-config",
-                   str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
+                   str(runtime_config(new, "runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
     target = ["--package", str(successor), "--expected-digest", digest]
-    new.run("bregctl", "provision", *old_runtime, "--package", str(successor),
+    new.run("bregctl", "provision", *active_runtime, "--package", str(successor),
             "--admin-url-file", str(admin_url))
-    plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
+    plan = new.run_json("bregctl", "plan", *active_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
             or plan["activation"] != "successor" or plan["pending"] is not True):
         raise RehearsalError("BReg plan did not name the active predecessor and pending successor")
     # The plan prints the command that accepts the open work this upgrade blocks.
     accepted = shlex.split(plan.get("applyCommand", ""))[-2:]
-    new.run("bregctl", "apply", *old_runtime, *target, *accepted)
+    new.run("bregctl", "apply", *active_runtime, *target, *accepted)
     losses = row_count_losses(rows_before, postgres.row_counts("breg_rehearsal"))
     if losses:
         raise RehearsalError("BReg activation dropped rows: " + "; ".join(losses))
@@ -1998,7 +2008,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     new.run("bregctl", "provision", *new_runtime, "--package", str(carried_pkg),
             "--admin-url-file", str(admin_url))
     carried_runtime = ["--runtime-config",
-                       str(runtime_config("runtime-carried", "breg_rehearsal", carried_pkg, carried_digest))]
+                       str(runtime_config(new, "runtime-carried", "breg_rehearsal", carried_pkg, carried_digest))]
     new.run("bregctl", "verify", *carried_runtime)
     carried_target = ["--package", str(carried_pkg), "--expected-digest", carried_digest]
     new.run_json("bregctl", "plan", *new_runtime, *carried_target, "--format", "json")
@@ -2035,7 +2045,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     new.run("bregctl", "provision", *carried_runtime, "--package", str(blocked_pkg),
             "--admin-url-file", str(admin_url))
     blocked_runtime = ["--runtime-config",
-                       str(runtime_config("runtime-blocked", "breg_rehearsal", blocked_pkg, blocked_digest))]
+                       str(runtime_config(new, "runtime-blocked", "breg_rehearsal", blocked_pkg, blocked_digest))]
     new.run("bregctl", "verify", *blocked_runtime)
     blocked_target = ["--package", str(blocked_pkg), "--expected-digest", blocked_digest]
     blocked_plan = new.run_json("bregctl", "plan", *carried_runtime, *blocked_target, "--format", "json")

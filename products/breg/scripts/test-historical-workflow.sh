@@ -274,6 +274,7 @@ apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: $listener
+  tlsTermination: loopback-plaintext
 identity:
   environment: acceptance
   instanceId: household-history-acceptance

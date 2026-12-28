@@ -184,7 +184,7 @@ def breg_runtime(h, name, package, origin, casework):
     return {
         "apiVersion": "id.registrystack.org/formats/breg/runtime/v1",
         "kind": "BRegRuntimeConfig",
-        "listener": {"bind": origin.removeprefix("http://")},
+        "listener": {"bind": origin.removeprefix("http://"), "tlsTermination": "loopback-plaintext"},
         "identity": {
             "environment": "acceptance",
             "instanceId": "reviewed-evidence-" + name,
@@ -478,6 +478,8 @@ def bind_evidence_issuer(target, issuer_url):
         issuer=issuer_url,
         audience="urn:example:audience:local-evidence",
         algorithms=["ES256"],
+        # The ungranted client is admitted here, so the missing grant is what refuses it.
+        allowedClients=["consumer", "ungranted"],
         maximumTokenLifetimeSeconds=3600,
         jwksSource={"type": "uri", "uri": issuer_url + "/.well-known/jwks.json"},
     )
