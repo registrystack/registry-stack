@@ -348,11 +348,25 @@ printf 'Backup: %s seconds, %s.\n' "$backup_seconds" \
 
 step 'send one of the waiting notices after the backup'
 # The other one keeps waiting on this instance until it is stopped.
-sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() + interval '1 hour' WHERE message_id = '$(notice_id held)'" >/dev/null
+held_id=$(notice_id held)
+defer_held_notice() {
+  local result
+  result=$(sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() + interval '1 hour' WHERE message_id = '$held_id' AND state = 'pending'") ||
+    refuse 'Could not defer the notice.'
+  [[ "$result" == 'UPDATE 1' ]]
+}
+await 30 'The second notice did not return to the queue before the relay started.' defer_held_notice
 "${compose[@]}" up --detach --no-deps mail-relay
 # Do not wait for the next attempt, which is up to two minutes away.
-sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = '$(notice_id queued)'" >/dev/null
+queued_id=$(notice_id queued)
+wake_queued_notice() {
+  sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = '$queued_id' AND state = 'pending'"
+}
+wake_queued_notice >/dev/null
 await 180 'The waiting notice did not leave after the backup.' has_mails queued 1
+# Exercise the same order as a fast relay that took the notice before the wake-up.
+wake_result=$(wake_queued_notice) || refuse 'Could not verify the queued notice.'
+[[ "$wake_result" == 'UPDATE 0' ]] || refuse 'The drill rescheduled a notice the relay already took.'
 # What this mail service took is the evidence for the decisions on the copy.
 recipients >"$evidence/provider.json"
 [[ "$(<"$evidence/provider.json")" == *'"queued@example.invalid"'* && "$(<"$evidence/provider.json")" != *'"held@example.invalid"'* ]] ||
