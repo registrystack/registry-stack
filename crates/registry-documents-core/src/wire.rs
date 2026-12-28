@@ -1036,12 +1036,8 @@ mod tests {
 /// still arrive later. The original key must be retained for that reason.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(
-    tag = "status",
-    content = "value",
-    rename_all = "kebab-case",
-    deny_unknown_fields
-)]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+#[serde(tag = "status", content = "value", rename_all = "kebab-case")]
 pub enum Receipt<T> {
     Absent,
     Found(T),
