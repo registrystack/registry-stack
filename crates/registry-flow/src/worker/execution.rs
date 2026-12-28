@@ -866,6 +866,19 @@ impl Flow {
                 if human {
                     cutoff = value.available_until
                 }
+                // A verified original-key acceptance resolves the uncertainty
+                // about dispatch. The owner's separate result is still due.
+                if acceptance.is_none() {
+                    let mut state = load(&tx, run).await?;
+                    if let Some(reasons) = state.holds.get_mut(key) {
+                        if reasons.remove("unknown") {
+                            if reasons.is_empty() {
+                                state.holds.remove(key);
+                            }
+                            save(&tx, run, &state).await?;
+                        }
+                    }
+                }
                 acceptance = Some(value);
                 phase = "accepted";
                 delay = 0;
