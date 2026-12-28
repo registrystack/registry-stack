@@ -73,7 +73,7 @@
           },
           "project": "licensing",
           "recordType": "licence",
-          "revision": "sha256:0572cf0d1495fb64f5db5b7889342436ab5ff6c0ee5c91a1cdef3c4287d4cfb3"
+          "revision": "sha256:edb6759c7cee17dd5795af52d4e17fb70ab482572ad5e65c351503c84b042b2a"
         },
         "origins": {
           "recordId": {
@@ -238,7 +238,7 @@
           },
           "project": "licensing",
           "recordType": "business",
-          "revision": "sha256:0572cf0d1495fb64f5db5b7889342436ab5ff6c0ee5c91a1cdef3c4287d4cfb3"
+          "revision": "sha256:edb6759c7cee17dd5795af52d4e17fb70ab482572ad5e65c351503c84b042b2a"
         },
         "origins": {
           "business": {

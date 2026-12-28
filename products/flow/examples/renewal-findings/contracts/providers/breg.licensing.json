@@ -144,7 +144,7 @@
           },
           "outputs": {},
           "project": "licensing",
-          "revision": "sha256:95eebc8831f74a35dbb5cc9dc842fb6751287779d41a77bf88f350b7fbc4dbd6"
+          "revision": "sha256:2fb4b14f731acf3ee1ff99396205e4c5ba4d89472643ae3c4c3bce148b60dc6c"
         },
         "origins": {
           "approval": {
@@ -663,7 +663,7 @@
           },
           "project": "licensing",
           "recordType": "licence",
-          "revision": "sha256:95eebc8831f74a35dbb5cc9dc842fb6751287779d41a77bf88f350b7fbc4dbd6"
+          "revision": "sha256:2fb4b14f731acf3ee1ff99396205e4c5ba4d89472643ae3c4c3bce148b60dc6c"
         },
         "origins": {
           "recordId": {
