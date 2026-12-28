@@ -306,7 +306,7 @@ test('a receipt lookup keeps its classification when its operation is renamed', 
   }))), /listed receipt lookup post \/v1\/messages\/receipt is missing/u)
 })
 
-test('the committed clients have exactly two routes dedicated to receipt lookup', () => {
+test('the committed clients require original keys on exactly the dedicated receipt routes', () => {
   const found: string[] = []
   for (const name of ['adapter-dhis2-tracker', 'breg-facility', 'breg-minimal', 'casework', 'coordinator', 'documents', 'evidence', 'messaging', 'scheduling']) {
     const output = readFileSync(new URL('../generated/' + name + '.ts', import.meta.url), 'utf8')
@@ -314,7 +314,20 @@ test('the committed clients have exactly two routes dedicated to receipt lookup'
       if (definition.requiresExistingKey) found.push(name + ':' + id)
     }
   }
-  assert.deepEqual(found.sort(), ['messaging:readMessageReceipt', 'scheduling:readAppointmentReceipt'])
+  assert.deepEqual(found.sort(), [
+    'casework:lookupReviewAcceptance',
+    'documents:readDocumentGrantReceipt', 'documents:readDocumentReservationReceipt',
+    'messaging:readMessageReceipt', 'scheduling:readAppointmentReceipt',
+  ])
+})
+
+test('Casework answer sources type both field maps and reject unexpected pattern sites', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/casework/generated/registry-casework.openapi.json', import.meta.url), 'utf8'))
+  const output = generate(JSON.stringify(source))
+  assert.match(output, /type Schema_AnswerSource = .*"question"\?: .*Record<string, Schema_ExternalId>.*"result"\?: .*Record<string, Schema_ExternalId>/u)
+  const fields = source.components.schemas.AnswerSource.properties
+  fields.extra = fields.question
+  assert.throws(() => generate(JSON.stringify(source)), /AnswerSource\/properties\/extra\/patternProperties: unsupported pattern map/u)
 })
 
 test('page helpers are generated only for read operations', () => {
@@ -377,6 +390,11 @@ client.invoke('update-contact-email', { lookupReceipt: command }, { precondition
 client.invoke('update-contact-email', input, { preconditions: { anotherId: { ifMatch: 'condition' } } })
 client.call('actions.update-contact-email.invoke', { body: command })
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command }, idempotencyKey: 'original' })
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command }, idempotencyKey: 'original' })
+// @ts-expect-error an observation also requires the original key
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command } })
+// @ts-expect-error an observation cannot also look up a receipt
+client.call('actions.update-contact-email.invoke', { body: { observeReceipt: command, lookupReceipt: command }, idempotencyKey: 'original' })
 // @ts-expect-error a receipt lookup requires the original key
 client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: command } })
 // @ts-expect-error a lookup must repeat the conditions too
@@ -384,6 +402,15 @@ client.call('actions.update-contact-email.invoke', { body: { lookupReceipt: { in
 // @ts-expect-error a lookup cannot also invoke the Action
 client.call('actions.update-contact-email.invoke', { body: { ...command, lookupReceipt: command }, idempotencyKey: 'original' })
 `)
+})
+
+test('a lookup-only Action does not acquire an observation operation', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8'))
+  const action = source.paths['/v1/actions/update-contact-email'].post
+  action.requestBody.content['application/json'].schema.oneOf.pop()
+  const output = generate(JSON.stringify(source), { breg: true })
+  assert.match(output, /lookupReceipt:/u)
+  assert.doesNotMatch(output, /observeReceipt/u)
 })
 
 test('a BReg receipt lookup must wrap the same command under a required key', () => {
@@ -394,6 +421,10 @@ test('a BReg receipt lookup must wrap the same command under a required key', ()
   lookup.properties.lookupReceipt = { type: 'string' }
   assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup must wrap the Action command/u)
   lookup.properties.lookupReceipt = original
+  const observe = action.requestBody.content['application/json'].schema.oneOf[2]
+  observe.properties.observeReceipt = { type: 'string' }
+  assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup must wrap the Action command/u)
+  observe.properties.observeReceipt = original
   action.parameters = action.parameters.filter((entry: { name: string }) => entry.name.toLowerCase() !== 'idempotency-key')
   assert.throws(() => generate(JSON.stringify(source), { breg: true }), /receipt lookup needs a required Idempotency-Key/u)
 })

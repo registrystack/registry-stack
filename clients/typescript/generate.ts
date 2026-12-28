@@ -39,6 +39,8 @@ const unconstrained: Record<string, readonly string[]> = {
 // carry no machine-readable mark for a keyed read, so they are listed by contract and route.
 // A keyed operation that looks like a read and is not listed stops the generator.
 const receiptLookups: Record<string, readonly string[]> = {
+  'Registry Casework API': ['get /v1/review-submissions/acceptance'],
+  'Registry Stack Document Store API': ['post /v1/document-reservation-receipts', 'post /v1/documents/{documentId}/grant-receipts'],
   'Registry Messaging API': ['post /v1/messages/receipt'],
   'Registry Scheduling API': ['post /v1/appointments/receipt'],
 }
@@ -154,6 +156,8 @@ function queryProfiles(operation: Node, pointer: string): QueryProfile[] | undef
 }
 
 const patternSites = new Set([
+  '/components/schemas/AnswerSource/properties/question',
+  '/components/schemas/AnswerSource/properties/result',
   '/components/schemas/TaskTemplate/properties/subjects',
   '/components/schemas/RoutingCondition/properties/fields',
 ])
@@ -585,7 +589,7 @@ export function generate(source: string, settings: Settings = {}): string {
   const readRoutes: Node = Object.create(null)
   const reviewedActions = new Set<string>()
   const invoke: { id: string; operation: string; body: string; keys: string[]; profile: string; attachments: boolean }[] = []
-  const actionReceiptLookups: string[] = []
+  const actionReceiptLookups: [string, string[]][] = []
   const actionInputs: Record<string, Node> = {}
   const availability: { id: string; operation: string; profile: string; targets: { name: string; input: string }[] }[] = []
   const accessProfiles = new Set<string>()
@@ -687,6 +691,7 @@ export function generate(source: string, settings: Settings = {}): string {
       if (breg) for (const name of profiles ?? []) accessProfiles.add(name)
       const profile = profiles?.length ? profiles.map(value => quote(value)).join(' | ') : 'never'
       const parameterMap = new Map<string, { value: Node; pointer: string }>()
+      const receiptLookup = listedReceipts.has(method + ' ' + path)
       for (const [base, list] of [[pathPointer, item.parameters ?? []], [pointer, operation.parameters ?? []]] as const) {
         list.forEach((entry: Node, index: number) => {
           const at = child(child(base, 'parameters'), String(index))
@@ -695,7 +700,7 @@ export function generate(source: string, settings: Settings = {}): string {
           if (value.in === 'cookie') fail(at, 'cookie parameters are unsupported')
           if (value.in === 'header' && ['authorization', 'cookie'].includes(name)) fail(at, 'transport owns this header')
           if (value.in === 'header' && name === 'idempotency-key' &&
-              (!['post', 'put', 'patch', 'delete'].includes(method) ||
+              ((!receiptLookup && !['post', 'put', 'patch', 'delete'].includes(method)) ||
                 value.schema?.type !== 'string' || value.schema.const !== undefined || value.schema.enum !== undefined)) {
             fail(at, 'unsupported Idempotency-Key declaration')
           }
@@ -769,7 +774,6 @@ export function generate(source: string, settings: Settings = {}): string {
       const mandateCheck = breg && method === 'post' && path === '/v1/mandate-checks'
       const collectionCheckout = title === 'Registry Coordinator' && method === 'post'
         && path === '/v1/runs/{runId}/collection-checkout'
-      const receiptLookup = listedReceipts.has(method + ' ' + path)
       if (receiptLookup) {
         if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
@@ -837,17 +841,23 @@ export function generate(source: string, settings: Settings = {}): string {
             const branches: Node[] = spec.schema.oneOf
             const index = branches.findIndex(branch => branch.$ref)
             const command = branches[index] ?? fail(at, 'receipt lookup needs an Action command reference')
-            const wrapper = branches[1 - index]
-            if (branches.length !== 2 || !wrapper || wrapper.properties?.lookupReceipt?.$ref !== command.$ref
-                || wrapper.additionalProperties !== false || !wrapper.required?.includes('lookupReceipt')
-                || Object.keys(wrapper.properties).length !== 1) {
+            const fields = branches.length === 2 ? ['lookupReceipt'] : ['lookupReceipt', 'observeReceipt']
+            if (branches.length !== fields.length + 1 || !fields.every(field => branches.some(wrapper =>
+              wrapper.properties?.[field]?.$ref === command.$ref && wrapper.additionalProperties === false
+                && wrapper.required?.length === 1 && wrapper.required[0] === field
+                && Object.keys(wrapper.properties).length === 1))) {
               fail(at, 'receipt lookup must wrap the Action command')
             }
             if (headerKey?.value.required !== true) fail(at, 'receipt lookup needs a required Idempotency-Key')
             requestType = describe(command, child(child(at, 'oneOf'), String(index)))
-            variants.push('{ body: ' + requestType + ' & { lookupReceipt?: never } }',
-              '{ body: { lookupReceipt: ' + requestType + '; input?: never }; idempotencyKey: string }')
-            actionReceiptLookups.push(id)
+            const excluded = (except?: string) => fields.filter(field => field !== except).map(field => field + '?: never').join('; ')
+            variants.push('{ body: ' + requestType + ' & { ' + excluded() + ' } }')
+            for (const field of fields) {
+              const other = excluded(field)
+              variants.push('{ body: { ' + field + ': ' + requestType + '; input?: never' +
+                (other ? '; ' + other : '') + ' }; idempotencyKey: string }')
+            }
+            actionReceiptLookups.push([id, fields])
             definition.requestMediaType = media
             continue
           }
@@ -1288,7 +1298,7 @@ export function generate(source: string, settings: Settings = {}): string {
     ...compiledRules.map(([pointer, rule]) => '  [' + quote(pointer) + ', JSON.parse(' + quote(quote(rule)) + ')],'),
     '])',
     'const routes: Record<string, Operation> = Object.create(null)',
-    ...(actionReceiptLookups.length ? ['const actionReceiptLookups = new Set(' + quote(actionReceiptLookups) + ')'] : []),
+    ...(actionReceiptLookups.length ? ['const actionReceiptLookups = new Map<string, string[]>(' + quote(actionReceiptLookups) + ')'] : []),
     ...(discoveryProblems ? [
       'const knownProblems: Record<string, { status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
       'const knownCodes = new Set(Object.values(knownProblems).map(problem => problem.code))',
@@ -1350,12 +1360,21 @@ export function generate(source: string, settings: Settings = {}): string {
     '    const route = routes[operation]',
     '    if (!route) throw new TypeError("Unknown operation")',
     ...(actionReceiptLookups.length ? [
-      '    if (actionReceiptLookups.has(operation)) {',
-      '      const body = options.body',
-      '      if (body && typeof body === "object" && "lookupReceipt" in body) {',
-      '        if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "lookupReceipt")) throw new TypeError("Receipt lookup takes only the original command")',
-      '        return this.#transport.call({ ...route, mutating: false, requiresExistingKey: true }, { ...options, body: { lookupReceipt: body.lookupReceipt } })',
+      '    const body = options.body',
+      '    const fields = actionReceiptLookups.get(operation)',
+      '    if (fields && body && typeof body === "object" && fields.some(name => name in body)) {',
+      '      // Snapshot once. Optional fields set to undefined are absent from JSON.',
+      '      const envelope: Record<string, unknown> = { ...body }',
+      '      const keys = Object.keys(envelope).filter(key => envelope[key] !== undefined)',
+      '      const field = fields.find(name => keys.includes(name))',
+      '      const required = field ?? "input"',
+      '      const value = envelope[required]',
+      '      if (fields.some(name => name in body && !Object.hasOwn(envelope, name)) || (field && keys.length !== 1)',
+      '          || !keys.includes(required) || !value || typeof value !== "object" || Array.isArray(value)) {',
+      '        throw new TypeError("Receipt lookup takes only the original command")',
       '      }',
+      '      const target = field ? { ...route, mutating: false, requiresExistingKey: true } : route',
+      '      return this.#transport.call({ ...target, keptBodyFields: [required] }, { ...options, body: envelope })',
       '    }',
     ] : []),
     '    return this.#transport.call(route, options)',

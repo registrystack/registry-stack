@@ -233,6 +233,33 @@ test('receipt lookup refuses a missing original key before dispatch', async () =
   assert.equal(requests, 0)
 })
 
+test('Document Store receipt reads repeat the original key and body without creating anything', async () => {
+  const requests: unknown[] = []
+  let tokens = 0
+  const documents = make(Documents, {
+    baseUrl: 'https://registry.example', token: () => { tokens++; return 'fixture' },
+    writeIdempotencyKey: () => assert.fail('receipt read requested a write key'),
+    fetch: async (url, init, operation) => {
+      requests.push([new URL(String(url)).pathname, operation?.mutating,
+        new Headers(init?.headers).get('idempotency-key'), JSON.parse(String(init?.body))])
+      return Response.json({ status: 'absent' })
+    },
+  })
+  const reservation = { policyId: 'notice', expectedDigest: 'sha256:' + 'a'.repeat(64), length: 5, mediaType: 'application/pdf' }
+  const grant = { versionId: 'v1', grantee: { kind: 'human', subject: 'reader' } } as const
+  const path = { documentId: 'notice' }
+  const missing = { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' }
+  await assert.rejects(documents.call('readDocumentReservationReceipt', { body: reservation } as never), missing)
+  await assert.rejects(documents.call('readDocumentGrantReceipt', { path, body: grant } as never), missing)
+  assert.equal(tokens, 0)
+  await documents.call('readDocumentReservationReceipt', { body: reservation, idempotencyKey: 'reserve' })
+  await documents.call('readDocumentGrantReceipt', { path, body: grant, idempotencyKey: 'grant' })
+  assert.deepEqual(requests, [
+    ['/v1/document-reservation-receipts', false, 'reserve', reservation],
+    ['/v1/documents/notice/grant-receipts', false, 'grant', grant],
+  ])
+})
+
 test('Scheduling receipt lookup needs the original key and sends exactly it as a read', async () => {
   const keys: Array<string | null> = []
   const scheduling = make(Scheduling, fixture(async (_url, init) => {
