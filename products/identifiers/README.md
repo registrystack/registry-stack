@@ -5,12 +5,14 @@ This product material is the source contract for identifiers under
 is not an identity provider, token issuer, authorization service, runtime
 configuration source, or trust anchor.
 
-The generated active-only catalog closes three maintained surfaces:
+The generated active-only catalog covers these maintained surfaces:
 
 - Product problem types come from each `ProblemCode::ALL` inventory declared
   in `problemSources` and preserve the exact public code, title, status, and
   value-free detail. Each source declares its URI prefix, ownership, and
-  compatibility line.
+  compatibility line. Registry Flow uses its runtime `Error` enum and HTTP
+  response mapping. Its explicit problem records preserve the dotted code
+  at the end of each URI.
 - Public JSON Schemas come from the `$id` values in the source groups declared
   by `contracts/catalog-source.json`; their exact bytes are SHA-256 bound.
 - Published profiles and JSON-LD contexts come from explicit records in the
