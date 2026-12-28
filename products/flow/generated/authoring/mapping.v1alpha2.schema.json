@@ -11,7 +11,8 @@
         "store-document",
         "grant-document-access",
         "send-message",
-        "call-external"
+        "call-external",
+        "http-request"
       ],
       "type": "string"
     },
@@ -120,9 +121,31 @@
       ],
       "type": "string"
     },
+    "DataLiteral": {
+      "description": "A record value: null, a boolean, a number, or text.",
+      "type": [
+        "boolean",
+        "number",
+        "string"
+      ]
+    },
+    "Destination": {
+      "enum": [
+        "fixed",
+        "unrestricted"
+      ],
+      "type": "string"
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "Effect": {
+      "enum": [
+        "read",
+        "write"
+      ],
       "type": "string"
     },
     "ExternalId": {
@@ -276,6 +299,316 @@
       ],
       "type": "object"
     },
+    "HttpBody": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "json": {
+              "additionalProperties": {
+                "$ref": "#/$defs/HttpSource"
+              },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object"
+            }
+          },
+          "required": [
+            "json"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "form": {
+              "items": {
+                "$ref": "#/$defs/HttpParameter"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "form"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/HttpSource"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/HttpSource"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "multipart": {
+              "items": {
+                "$ref": "#/$defs/HttpPart"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "multipart"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HttpField": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/Body"
+        },
+        "codes": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "header": {
+          "type": "string"
+        },
+        "maximum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "maximumLength": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumUtf8Bytes": {
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "minimum": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "minimumLength": {
+          "format": "uint32",
+          "maximum": 65536,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "pointer": {
+          "type": "string"
+        },
+        "scale": {
+          "format": "uint32",
+          "maximum": 18,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "HttpHeader": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HttpSource"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/HttpSource"
+          },
+          "type": "array"
+        }
+      ]
+    },
+    "HttpLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "attemptTimeoutMilliseconds": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "connectTimeoutMilliseconds": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRedirects": {
+          "format": "uint32",
+          "maximum": 5,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maximumRequestBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRequestsPerMinute": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumResponseBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "HttpMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "afterBudget": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "body": {
+          "$ref": "#/$defs/HttpBody"
+        },
+        "destination": {
+          "$ref": "#/$defs/Destination",
+          "default": "fixed"
+        },
+        "effect": {
+          "$ref": "#/$defs/Effect"
+        },
+        "headers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HttpHeader"
+          },
+          "default": {},
+          "propertyNames": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "limits": {
+          "$ref": "#/$defs/HttpLimits"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/HttpMethod"
+        },
+        "path": {
+          "type": "string"
+        },
+        "query": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HttpParameter"
+          },
+          "type": "array"
+        },
+        "responses": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HttpResponse"
+          },
+          "propertyNames": {
+            "pattern": "^([1-5][0-9]{2}|default)$"
+          },
+          "type": "object"
+        },
+        "url": {
+          "$ref": "#/$defs/HttpSource"
+        }
+      },
+      "required": [
+        "effect",
+        "method",
+        "responses"
+      ],
+      "type": "object"
+    },
+    "HttpMethod": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/HttpSource"
+        }
+      ]
+    },
+    "HttpParameter": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/HttpSource"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "type": "object"
+    },
+    "HttpPart": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaType": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/HttpSource"
+        }
+      },
+      "required": [
+        "name",
+        "mediaType",
+        "source"
+      ],
+      "type": "object"
+    },
     "HttpRead": {
       "additionalProperties": false,
       "properties": {
@@ -328,6 +661,75 @@
         "method",
         "path",
         "responses"
+      ],
+      "type": "object"
+    },
+    "HttpResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HttpField"
+          },
+          "default": {},
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "status": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "when": {
+          "$ref": "#/$defs/HttpWhen"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "HttpSource": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/DataLiteral"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HttpWhen": {
+      "additionalProperties": false,
+      "properties": {
+        "equals": {
+          "$ref": "#/$defs/DataLiteral"
+        },
+        "pointer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pointer",
+        "equals"
       ],
       "type": "object"
     },
@@ -452,6 +854,18 @@
               "required": [
                 "function"
               ]
+            },
+            {
+              "properties": {
+                "settings": {
+                  "required": [
+                    "operationName"
+                  ]
+                }
+              },
+              "required": [
+                "settings"
+              ]
             }
           ]
         }
@@ -459,7 +873,10 @@
       "if": {
         "properties": {
           "activity": {
-            "const": "call-external"
+            "enum": [
+              "call-external",
+              "http-request"
+            ]
           }
         }
       },
@@ -493,7 +910,14 @@
           "$ref": "#/$defs/Function"
         },
         "http": {
-          "$ref": "#/$defs/HttpRead"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HttpRead"
+            },
+            {
+              "$ref": "#/$defs/HttpMapping"
+            }
+          ]
         },
         "initiator": {
           "$ref": "#/$defs/Origin"
@@ -527,6 +951,10 @@
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
+        },
+        "perItem": {
+          "const": true,
+          "type": "boolean"
         },
         "permittedDeadlineSeconds": {
           "description": "When a deadline is present, restrict it to these elapsed durations.",
@@ -588,6 +1016,18 @@
           {
             "required": [
               "function"
+            ]
+          },
+          {
+            "properties": {
+              "settings": {
+                "required": [
+                  "operationName"
+                ]
+              }
+            },
+            "required": [
+              "settings"
             ]
           }
         ],

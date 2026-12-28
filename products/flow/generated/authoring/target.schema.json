@@ -417,7 +417,7 @@
             "pattern": "^[a-zA-Z0-9_.-]{1,64}$",
             "type": "string"
           },
-          "maxProperties": 15,
+          "maxProperties": 17,
           "propertyNames": {
             "$ref": "#/$defs/ExternalId",
             "enum": [
@@ -435,6 +435,8 @@
               "recordType",
               "selector",
               "documentType",
+              "request",
+              "operationName",
               "granteeKind"
             ],
             "x-registry-member-names": true

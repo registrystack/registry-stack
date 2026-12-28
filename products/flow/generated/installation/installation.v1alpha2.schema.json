@@ -1,5 +1,38 @@
 {
   "$defs": {
+    "AdapterConfig": {
+      "additionalProperties": false,
+      "description": "Operator approval of the reviewed pack, live machine identity, origin\nand source guarantee. No endpoint, credentials or retry policy in a call.",
+      "properties": {
+        "contractDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "guaranteeSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "nativeBindingDigest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "contractDigest",
+        "nativeBindingDigest",
+        "guaranteeSeconds"
+      ],
+      "type": "object"
+    },
+    "DataLiteral": {
+      "description": "A record value: null, a boolean, a number, or text.",
+      "type": [
+        "null",
+        "boolean",
+        "number",
+        "string"
+      ]
+    },
     "DeliveryAccess": {
       "additionalProperties": false,
       "properties": {
@@ -224,10 +257,182 @@
       ],
       "type": "object"
     },
+    "Destination": {
+      "enum": [
+        "fixed",
+        "unrestricted"
+      ],
+      "type": "string"
+    },
+    "DestinationTransport": {
+      "description": "How an outbound destination is reached.",
+      "oneOf": [
+        {
+          "const": "verified-tls",
+          "description": "https, with verification. Private addresses are admitted only inside\n`allowedPrivateCidrs`.",
+          "type": "string"
+        },
+        {
+          "const": "loopback-plaintext",
+          "description": "http to `localhost` or a loopback address literal.",
+          "type": "string"
+        },
+        {
+          "const": "private-network-plaintext",
+          "description": "http to addresses that all lie inside `allowedPrivateCidrs`. The\nranges must not be empty.",
+          "type": "string"
+        }
+      ]
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
+    },
+    "DirectHttp": {
+      "additionalProperties": false,
+      "description": "Limits are ceilings on a single dispatch, including all permitted hops.\nCloning a variant for multiple steps does not reset its sliding window.",
+      "properties": {
+        "allowedPrivateCidrs": {
+          "default": [],
+          "items": {
+            "description": "A private network address and prefix length, such as 172.16.0.0/12. The address has no host bits set and lies inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7. A single cloud metadata address is not a range.",
+            "pattern": "^[0-9a-fA-F.:]+/(0|[1-9][0-9]{0,2})$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "attemptTimeoutMilliseconds": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "authentication": {
+          "$ref": "#/$defs/HttpAuthentication"
+        },
+        "caBundleRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connectTimeoutMilliseconds": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "destination": {
+          "$ref": "#/$defs/Destination"
+        },
+        "effect": {
+          "$ref": "#/$defs/Effect"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "files": {
+          "additionalProperties": {
+            "$ref": "#/$defs/HttpFileGrant"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "maximumRedirects": {
+          "format": "uint32",
+          "maximum": 5,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maximumRequestBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumRequestsPerMinute": {
+          "format": "uint32",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumResponseBytes": {
+          "format": "uint32",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "methods": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "network": {
+          "$ref": "#/$defs/HttpNetwork"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "purpose": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "recipient": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "transport": {
+          "$ref": "#/$defs/DestinationTransport"
+        },
+        "verifiedFields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "purpose",
+        "recipient",
+        "effect",
+        "destination",
+        "methods",
+        "authentication",
+        "transport",
+        "network",
+        "connectTimeoutMilliseconds",
+        "attemptTimeoutMilliseconds",
+        "maximumRequestBytes",
+        "maximumResponseBytes",
+        "maximumRequestsPerMinute"
+      ],
+      "type": "object"
     },
     "DisplayText": {
       "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
@@ -283,6 +488,13 @@
         "budgetSeconds"
       ],
       "type": "object"
+    },
+    "Effect": {
+      "enum": [
+        "read",
+        "write"
+      ],
+      "type": "string"
     },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
@@ -390,9 +602,72 @@
     "Grant": {
       "additionalProperties": false,
       "else": {
-        "required": [
-          "tokenRef"
-        ]
+        "else": {
+          "required": [
+            "tokenRef"
+          ]
+        },
+        "if": {
+          "properties": {
+            "variants": {
+              "contains": {
+                "required": [
+                  "directHttp"
+                ]
+              }
+            }
+          }
+        },
+        "then": {
+          "else": {
+            "properties": {
+              "variants": {
+                "items": {
+                  "properties": {
+                    "directHttp": {
+                      "properties": {
+                        "authentication": {
+                          "const": "none"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "if": {
+            "required": [
+              "tokenRef"
+            ]
+          },
+          "properties": {
+            "variants": {
+              "items": {
+                "required": [
+                  "directHttp"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "variants": {
+                "items": {
+                  "properties": {
+                    "directHttp": {
+                      "properties": {
+                        "authentication": {
+                          "const": "bearer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       },
       "if": {
         "properties": {
@@ -485,14 +760,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "predecessorField": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalId"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/ExternalId"
         },
         "previousHmacSha256KeyRef": {
           "anyOf": [
@@ -541,6 +809,107 @@
         "objectType",
         "hmacSha256KeyRef",
         "projection"
+      ],
+      "type": "object"
+    },
+    "HttpAuthentication": {
+      "enum": [
+        "none",
+        "bearer"
+      ],
+      "type": "string"
+    },
+    "HttpFileGrant": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaType": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "operation",
+        "mediaType"
+      ],
+      "type": "object"
+    },
+    "HttpNetwork": {
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    },
+    "HttpProtocol": {
+      "additionalProperties": false,
+      "description": "An operator assertion that the owner binds the original request key to\none immutable result, and permanently fences the key on retirement.",
+      "properties": {
+        "acceptanceSeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "committedStatus": {
+          "format": "uint32",
+          "maximum": 299,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "idPointer": {
+          "type": "string"
+        },
+        "lookupPath": {
+          "type": "string"
+        },
+        "nonCommit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpWhen"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retired": {
+          "$ref": "#/$defs/HttpWhen"
+        },
+        "settlementPath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "lookupPath",
+        "settlementPath",
+        "committedStatus",
+        "idPointer",
+        "retired"
+      ],
+      "type": "object"
+    },
+    "HttpWhen": {
+      "additionalProperties": false,
+      "properties": {
+        "equals": {
+          "$ref": "#/$defs/DataLiteral"
+        },
+        "pointer": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pointer",
+        "equals"
       ],
       "type": "object"
     },
@@ -725,6 +1094,13 @@
     },
     "HumanOutcome": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "settlement": {
+            "const": "changes-requested"
+          }
+        }
+      },
       "properties": {
         "code": {
           "$ref": "#/$defs/LocalId"
@@ -737,6 +1113,13 @@
         "settlement",
         "code"
       ],
+      "then": {
+        "properties": {
+          "code": {
+            "const": "changes-requested"
+          }
+        }
+      },
       "type": "object"
     },
     "HumanPolicy": {
@@ -1967,7 +2350,8 @@
       "enum": [
         "approved",
         "rejected",
-        "answered"
+        "answered",
+        "changes-requested"
       ],
       "type": "string"
     },
@@ -2059,9 +2443,22 @@
           "required": [
             "function"
           ]
+        },
+        {
+          "required": [
+            "directHttp"
+          ]
+        },
+        {
+          "required": [
+            "adapter"
+          ]
         }
       ],
       "properties": {
+        "adapter": {
+          "$ref": "#/$defs/AdapterConfig"
+        },
         "delivery": {
           "anyOf": [
             {
@@ -2071,6 +2468,9 @@
               "type": "null"
             }
           ]
+        },
+        "directHttp": {
+          "$ref": "#/$defs/DirectHttp"
         },
         "external": {
           "$ref": "#/$defs/ExternalRead"
