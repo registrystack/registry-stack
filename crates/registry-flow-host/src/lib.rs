@@ -6,6 +6,7 @@ use registry_flow::{Error, Observation};
 use registry_platform_httputil::client::TokenProvider;
 use std::sync::Arc;
 
+mod adapter;
 mod binding;
 mod components;
 mod delivery;

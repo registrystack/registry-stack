@@ -576,7 +576,7 @@ impl Flow {
         let after_budget = operation
             .http
             .as_ref()
-            .and_then(|http| http.after_budget.as_ref())
+            .and_then(|http| http.after_budget())
             .map(|s| s.as_str());
         let reconciliation = if matches!(binding.kind, Kind::Review | Kind::Answer) {
             // An accepted task's next poll is independent of send retries.

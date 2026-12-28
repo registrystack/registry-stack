@@ -43,13 +43,14 @@ pub(super) struct Version {
 pub(super) struct Files(BTreeMap<String, Reader>);
 
 impl Files {
-    pub(super) fn install(config: &Config, ctx: &Context<'_>, limit: usize) -> Result<Self> {
+    pub(super) fn install(
+        config: &Config,
+        package: &registry_flow::Package,
+        ctx: &Context<'_>,
+        limit: usize,
+    ) -> Result<Self> {
         let mut readers = BTreeMap::new();
-        let mapping = ctx
-            .operation
-            .direct_http
-            .as_ref()
-            .ok_or(Error::Incompatible)?;
+        let mapping = ctx.operation.direct_http().ok_or(Error::Incompatible)?;
         for name in mapping.file_inputs(&ctx.operation.inputs) {
             let grant = config.files.get(name).ok_or(Error::Denied)?;
             let Some(Mapping::From(input)) = ctx.step.inputs.get(name) else {
@@ -69,7 +70,7 @@ impl Files {
                     && source.reference == grant.operation
                     && step != ctx.step.id
                     && op.activity == Activity::StoreDocument
-                    && ctx.package.bindings.get(&grant.operation) == Some(&connection.binding)
+                    && package.bindings.get(&grant.operation) == Some(&connection.binding)
                     && op.outputs.get(field).is_some_and(|f| {
                         f.basis == Basis::Confirmed && f.kind == registry_flow_core::Type::Reference
                     })

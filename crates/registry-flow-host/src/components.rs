@@ -26,6 +26,11 @@ pub(crate) struct Variant {
     pub external: Option<crate::external::Config>,
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub function: Option<crate::function::Config>,
+    #[serde(rename = "directHttp")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub direct_http: Option<crate::external::direct::Config>,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub adapter: Option<crate::adapter::Config>,
 }
 
 impl<'de> Deserialize<'de> for Variant {
@@ -69,6 +74,10 @@ impl Variant {
             "delivery"
         } else if self.function.is_some() {
             "function"
+        } else if self.direct_http.is_some() {
+            "directHttp"
+        } else if self.adapter.is_some() {
+            "adapter"
         } else if self.external.is_some() {
             "external"
         } else {
@@ -151,7 +160,8 @@ impl Variant {
         // protocol may create work under the extended contract.
         if let Some(method) = op.recovery.settlement {
             if method != registry_flow_core::Settlement::ByKey
-                || !(op.activity.human() || op.activity == RunRegistryAction)
+                || !(op.activity.human()
+                    || matches!(op.activity, RunRegistryAction | CallExternal | HttpRequest))
             {
                 return false;
             }
@@ -163,6 +173,8 @@ impl Variant {
             self.notification.is_some(),
             self.external.is_some(),
             self.function.is_some(),
+            self.direct_http.is_some(),
+            self.adapter.is_some(),
         ]
         .into_iter()
         .filter(|v| *v)
@@ -174,8 +186,14 @@ impl Variant {
         }
         match op.activity {
             ReadRecord | RunRegistryAction => self.register.is_some(),
+            HttpRequest => self.direct_http.is_some() && op.direct_http().is_some(),
             CallExternal => {
-                self.external.is_some() && op.http.is_some()
+                self.external.is_some() && op.fixed_read().is_some()
+                    || self.direct_http.is_some() && op.direct_http().is_some()
+                    || self
+                        .adapter
+                        .as_ref()
+                        .is_some_and(|pin| crate::adapter::check_contract(pin, op).is_ok())
                     || self
                         .function
                         .as_ref()
@@ -190,6 +208,9 @@ impl Variant {
     }
 
     pub fn install(&self, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+        if let Some(pin) = &self.adapter {
+            return crate::adapter::install(pin, ctx);
+        }
         if let Some(pin) = &self.function {
             return crate::function::install(pin, ctx);
         }
@@ -207,6 +228,32 @@ impl Grant {
         self.variants
             .as_ref()
             .is_some_and(|v| !v.is_empty() && v.iter().all(|s| s.external.is_some()))
+    }
+
+    pub(crate) fn direct(&self) -> bool {
+        self.variants
+            .as_ref()
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|s| s.direct_http.is_some()))
+    }
+
+    pub(crate) fn valid_token(&self) -> bool {
+        let present = self.token_ref.is_some();
+        if self.external() {
+            return !present;
+        }
+        if self.direct() {
+            return self.variants.iter().flatten().all(|v| {
+                v.direct_http
+                    .as_ref()
+                    .is_some_and(|c| c.protected() == present)
+            });
+        }
+        present
+            && self
+                .variants
+                .iter()
+                .flatten()
+                .all(|v| v.direct_http.is_none() && v.external.is_none())
     }
 
     pub(crate) fn selection(&self, op: &Operation) -> Result<&Variant> {

@@ -85,7 +85,7 @@ impl Config {
             package,
             &package.binding_revision()?,
             install,
-            op.http.clone().ok_or(Error::Incompatible)?,
+            op.fixed_read().cloned().ok_or(Error::Incompatible)?,
             op.inputs.clone(),
             op.outputs.clone(),
         )

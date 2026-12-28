@@ -188,7 +188,7 @@ impl Site {
         for provider in loaded.config.providers.values() {
             for grant in provider.operations.values() {
                 let external = grant.external();
-                if grant.token_ref.is_some() == external
+                if !grant.valid_token()
                     || (external || grant.maximum_concurrent.is_some()) && envelope != ENVELOPE_V2
                 {
                     return Err(Error::Incompatible);
@@ -201,7 +201,11 @@ impl Site {
                         .map_err(|_| Error::Invalid)?;
                 }
                 for variant in grant.variants.iter().flatten() {
-                    if variant.function.is_some() && envelope != ENVELOPE_V2 {
+                    if (variant.function.is_some()
+                        || variant.direct_http.is_some()
+                        || variant.adapter.is_some())
+                        && envelope != ENVELOPE_V2
+                    {
                         return Err(Error::Incompatible);
                     }
                     if let Some(config) = &variant.external {
@@ -465,7 +469,7 @@ impl Site {
         let mut connections = BTreeMap::new();
         for (operation, binding) in &runtime.plan.package().bindings {
             let (alias, _) = operation.split_once('.').ok_or(Error::Invalid)?;
-            if self.grant(operation)?.external() {
+            if self.grant(operation)?.external() || self.grant(operation)?.direct() {
                 continue;
             }
             connections.insert(
@@ -514,6 +518,33 @@ impl Site {
                         self.posture.posture,
                     )?;
                     owner.install_component(&process.id, step, Arc::new(reader))?;
+                    continue;
+                }
+                if let Some(config) = &variant.direct_http {
+                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                    let package = runtime.plan.package();
+                    let context = Context {
+                        plan,
+                        process,
+                        step,
+                        operation,
+                        binding: package.bindings.get(&step.reference).ok_or(Error::Denied)?,
+                        profile: grant.profile.to_string(),
+                        endpoint: self.provider(alias)?.endpoint.as_ref().map(|v| v.to_url()),
+                        token: config
+                            .protected()
+                            .then(|| self.token(&step.reference))
+                            .transpose()?,
+                        peer: PeerPolicy::from_posture(self.posture.posture),
+                        database,
+                        resolver: self.resolver.clone(),
+                        connections: &connections,
+                    };
+                    owner.install_component(
+                        &process.id,
+                        step,
+                        crate::external::install(config, package, context)?,
+                    )?;
                     continue;
                 }
                 let conn = connections.get(&step.reference).ok_or(Error::Denied)?;

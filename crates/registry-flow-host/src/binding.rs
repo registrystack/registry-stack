@@ -3,15 +3,15 @@ use registry_flow::{Binding, Database};
 use registry_flow_core::{Operation, Plan, Process, Step};
 use registry_platform_httputil::{client::TokenProvider, PeerPolicy};
 use std::sync::Arc;
-pub(crate) struct Context<'a> {
+pub(crate) struct Context<'a, Endpoint = url::Url, Token = Arc<dyn TokenProvider>> {
     pub plan: &'a Plan,
     pub process: &'a Process,
     pub step: &'a Step,
     pub operation: &'a Operation,
     pub binding: &'a Binding,
     pub profile: String,
-    pub endpoint: url::Url,
-    pub token: Arc<dyn TokenProvider>,
+    pub endpoint: Endpoint,
+    pub token: Token,
     pub peer: PeerPolicy,
     pub database: Option<&'a Database>,
     /// Only the current plan being proposed for activation.

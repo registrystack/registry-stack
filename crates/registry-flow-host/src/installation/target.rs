@@ -331,10 +331,18 @@ fn component(
             Err(Error::Incompatible)
         };
     }
+    if let Some(adapter) = &choice.adapter {
+        return crate::adapter::target(adapter, op);
+    }
+    if let Some(config) = &choice.direct_http {
+        let origin = provider.endpoint.as_ref().map(|url| url.to_url());
+        crate::external::direct::check_contract(config, op, origin.as_ref())?;
+        return Ok(Handler::Independent);
+    }
     if choice.external.is_some() {
         return if op.activity == Activity::CallExternal
             && op.recovery.method == registry_flow_core::Method::Read
-            && op.http.is_some()
+            && op.fixed_read().is_some()
         {
             Ok(Handler::Independent)
         } else {

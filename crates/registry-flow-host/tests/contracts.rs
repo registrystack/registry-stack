@@ -113,15 +113,28 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
         "id.registrystack.org/formats/flow/installation/v1alpha2"
     );
     let choices = doc["$defs"]["Variant"]["oneOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 6);
-    for kind in ["external", "function"] {
+    assert_eq!(choices.len(), 8);
+    for kind in ["external", "function", "directHttp", "adapter"] {
         assert!(v1["$defs"]["Variant"]["properties"].get(kind).is_none());
         assert!(choices.contains(&serde_json::json!({"required":[kind]})));
     }
     assert_eq!(
-        doc["$defs"]["Grant"]["else"]["required"],
+        doc["$defs"]["Grant"]["else"]["else"]["required"],
         serde_json::json!(["tokenRef"])
     );
+    assert_eq!(
+        doc["$defs"]["Hook"]["properties"]["predecessorField"]["$ref"],
+        "#/$defs/ExternalId"
+    );
+    let changes = serde_json::json!("changes-requested");
+    assert!(doc["$defs"]["Settlement"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&changes));
+    assert!(!v1["$defs"]["Settlement"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&changes));
     assert_eq!(doc["$defs"]["ExternalRead"]["additionalProperties"], false);
     assert!(doc["$defs"]["Grant"]["then"].get("not").is_some());
 }

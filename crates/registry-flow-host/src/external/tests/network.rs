@@ -108,7 +108,7 @@ fn fixture(
     }
     let mut op: Operation = serde_json::from_value(
         json!({"activity":if named{"call-external"}else{"http-request"},
-        "directHttp":request.mapping(),"recipient":"district","purpose":"check","inputs":request.inputs,
+        "http":request.mapping(),"recipient":"district","purpose":"check","inputs":request.inputs,
         "outputs":outputs,"origins":{},"recovery":request.recovery}),
     )?;
     // Use a checked project's real process and step shape. The direct variant
@@ -153,7 +153,7 @@ fn fixture(
         let mut provider = plan.contracts.values().next().unwrap().clone();
         let mut operation = op.clone();
         operation.activity = registry_flow_core::Activity::StoreDocument;
-        operation.direct_http = None;
+        operation.http = None;
         operation.outputs = serde_json::from_value(
             json!({"version":{"type":"reference","basis":"confirmed","on":["ready"]}}),
         )?;
@@ -195,17 +195,18 @@ fn fixture(
     };
     let owner = install(
         &config,
+        &package,
         Context {
-            package: &package,
             plan: &plan,
             process: &process,
             step: &step,
             operation: &op,
             binding: &binding,
             profile: "direct".to_owned(),
-            endpoint: url::Url::parse(origin.as_deref().unwrap_or("https://unused.invalid/"))
-                .unwrap(),
-            token: token.clone(),
+            endpoint: origin.as_deref().map(|u| url::Url::parse(u).unwrap()),
+            token: config
+                .protected()
+                .then(|| token.clone() as Arc<dyn TokenProvider>),
             peer: PeerPolicy::RefuseDevelopmentPeer,
             database: None,
             resolver: Arc::new(resolver),

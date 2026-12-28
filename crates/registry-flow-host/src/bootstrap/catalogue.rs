@@ -59,7 +59,10 @@ fn approved_site(
     for (alias, provider) in &site.config.providers {
         if provider.endpoint.is_some()
             && (provider.operations.is_empty()
-                || provider.operations.values().any(|g| !g.external()))
+                || provider
+                    .operations
+                    .values()
+                    .any(|g| !g.external() && !g.direct()))
         {
             site.endpoint(alias.as_str())
                 .map_err(|e| failure(e, &format!("/providers/{alias}/endpoint")))?;

@@ -301,15 +301,18 @@ fn document<T: JsonSchema>(
         v["$defs"]["Activity"]["enum"]
             .as_array_mut()
             .unwrap()
-            .push(json!(crate::Activity::CallExternal));
+            .extend([
+                json!(crate::Activity::CallExternal),
+                json!(crate::Activity::HttpRequest),
+            ]);
         let mut roles = json!(generator.subschema_for::<Index<crate::export::AnswerRole>>());
         roles["minProperties"] = json!(1);
         roles["maxProperties"] = json!(16);
         v["$defs"]["Native"]["properties"]["answerRoles"] = roles;
         v["$defs"]["Operation"]["properties"]["function"] =
             json!(generator.subschema_for::<crate::external::Function>());
-        v["$defs"]["Operation"]["properties"]["http"] =
-            json!(generator.subschema_for::<crate::external::HttpRead>());
+        v["$defs"]["Operation"]["properties"]["http"] = json!({"oneOf":[generator.subschema_for::<crate::external::HttpRead>(),generator.subschema_for::<crate::external::HttpMapping>()]});
+        v["$defs"]["Operation"]["properties"]["perItem"] = json!({"const":true,"type":"boolean"});
     }
     // Authoring embeds the provider types too. Their generated defaults
     // must not replace the version-specific members already added above.
@@ -378,9 +381,13 @@ fn document<T: JsonSchema>(
         http["responses"]["propertyNames"] =
             json!({"$ref":"#/$defs/ExternalId","pattern":"^(2[0-9]{2}|404|410|default)$"});
         http["headers"]["propertyNames"] = json!({"$ref":"#/$defs/ExternalId","enum":["Accept"]});
+        let direct = &mut v["$defs"]["HttpMapping"]["properties"];
+        direct["responses"]["propertyNames"] = json!({"pattern":"^([1-5][0-9]{2}|default)$"});
+        direct["headers"]["propertyNames"] = json!({"type":"string","maxLength":128});
         let operation = &mut v["$defs"]["Operation"];
-        operation["if"] = json!({"properties":{"activity":{"const":"call-external"}}});
-        let bindings = json!([{"required":["http"]},{"required":["function"]}]);
+        operation["if"] =
+            json!({"properties":{"activity":{"enum":["call-external","http-request"]}}});
+        let bindings = json!([{"required":["http"]},{"required":["function"]},{"required":["settings"],"properties":{"settings":{"required":["operationName"]}}}]);
         operation["then"] = json!({"required":["settings"], "properties":{"settings":{"required":["version"]}},
             "oneOf":bindings});
         operation["else"] = json!({"not":{"anyOf":bindings}});

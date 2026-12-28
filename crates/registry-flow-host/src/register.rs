@@ -26,6 +26,7 @@ mod collection;
 mod group_tests;
 mod proposal;
 mod read;
+pub(crate) use read::subject_digest;
 #[cfg(test)]
 mod tests;
 

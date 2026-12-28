@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A direct operation is scoped to one installed variant. Only the worker
 //! decides when to dispatch, look up an uncertain effect, or settle a key.
-use crate::binding::Context;
+type Context<'a> = crate::binding::Context<'a, Option<Url>, Option<Arc<dyn TokenProvider>>>;
 use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Result,
 };
@@ -64,45 +64,18 @@ struct Direct {
     files: Files,
 }
 
-pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
-    let op = ctx.operation;
-    let mapping = op.direct_http.as_ref().ok_or(Error::Incompatible)?;
+pub(crate) fn check_contract(
+    config: &Config,
+    op: &registry_flow_core::Operation,
+    origin: Option<&Url>,
+) -> Result<Limits> {
+    let mapping = op.direct_http().ok_or(Error::Incompatible)?;
     let named = op.activity == Activity::CallExternal;
-    let b = ctx.binding;
-    let r = &op.recovery;
-    let origin = (mapping.destination == Destination::Fixed).then_some(&ctx.endpoint);
-    let limits = config.check(mapping, &op.inputs, r, origin)?;
+    let limits = config.check(mapping, &op.inputs, &op.recovery, origin)?;
     mapping
-        .validate(&op.inputs, &op.outputs, r)
+        .validate(&op.inputs, &op.outputs, &op.recovery)
         .map_err(|_| Error::Incompatible)?;
-    require(
-        matches!(op.activity, Activity::CallExternal | Activity::HttpRequest)
-            && op.http.is_none()
-            && op.native.is_none()
-            && op.exclusive_key.is_none()
-            && !op.enforces_expiry
-            && !op.deadline_required
-            && !b.owner_expiry
-            && op.recipient == config.recipient
-            && op.purpose == config.purpose
-            && ctx.package.bindings.get(&ctx.step.reference) == Some(b)
-            && ctx.step.settings == op.settings
-            && !ctx.profile.is_empty()
-            && b.kind
-                == if mapping.effect == Effect::Read {
-                    Kind::Read
-                } else {
-                    Kind::Other
-                }
-            && b.business_uniqueness == (r.protection == Protection::BusinessKey)
-            && i64::from(b.maximum_attempts) == i64::from(r.maximum_attempts.get())
-            && b.retry_delay_seconds == i64::from(r.retry_delay_seconds.get())
-            && b.recovery_seconds == i64::from(r.window_seconds.get())
-            && b.receipt_seconds == i64::from(r.evidence_seconds.get())
-            && u64::from(config.attempt_timeout_milliseconds.get())
-                <= b.attempt_timeout_milliseconds
-            && b.attempt_timeout_milliseconds <= 60_000,
-    )?;
+    require(op.recipient == config.recipient && op.purpose == config.purpose)?;
     let verified = op
         .outputs
         .iter()
@@ -123,7 +96,48 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
                     .is_none_or(|p| p.acceptance_seconds.is_none()))
             && (!named || !mapping.responses.contains_key("202")),
     )?;
-    let files = Files::install(config, &ctx, limits.request)?;
+    Ok(limits)
+}
+
+pub(crate) fn install(
+    config: &Config,
+    package: &registry_flow::Package,
+    ctx: Context<'_>,
+) -> Result<Arc<dyn Owner>> {
+    let op = ctx.operation;
+    let mapping = op.direct_http().ok_or(Error::Incompatible)?;
+    let named = op.activity == Activity::CallExternal;
+    let b = ctx.binding;
+    let r = &op.recovery;
+    let origin = ctx.endpoint.as_ref();
+    let limits = check_contract(config, op, origin)?;
+    require(
+        matches!(op.activity, Activity::CallExternal | Activity::HttpRequest)
+            && config.protected() == ctx.token.is_some()
+            && op.native.is_none()
+            && op.exclusive_key.is_none()
+            && !op.enforces_expiry
+            && !op.deadline_required
+            && !b.owner_expiry
+            && package.bindings.get(&ctx.step.reference) == Some(b)
+            && ctx.step.settings == op.settings
+            && !ctx.profile.is_empty()
+            && b.kind
+                == if mapping.effect == Effect::Read {
+                    Kind::Read
+                } else {
+                    Kind::Other
+                }
+            && b.business_uniqueness == (r.protection == Protection::BusinessKey)
+            && i64::from(b.maximum_attempts) == i64::from(r.maximum_attempts.get())
+            && b.retry_delay_seconds == i64::from(r.retry_delay_seconds.get())
+            && b.recovery_seconds == i64::from(r.window_seconds.get())
+            && b.receipt_seconds == i64::from(r.evidence_seconds.get())
+            && u64::from(config.attempt_timeout_milliseconds.get())
+                <= b.attempt_timeout_milliseconds
+            && b.attempt_timeout_milliseconds <= 60_000,
+    )?;
+    let files = Files::install(config, package, &ctx, limits.request)?;
     let roots = config.roots(&ctx.resolver)?;
     let policy_digest = digest(&(
         config,
@@ -141,9 +155,9 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         procedure: ctx.process.id.clone(),
         step: ctx.step.id.clone(),
         operation: ctx.step.reference.clone(),
-        institution: ctx.package.institution.clone(),
-        project: ctx.package.project.clone(),
-        revision: ctx.package.binding_revision()?,
+        institution: package.institution.clone(),
+        project: package.project.clone(),
+        revision: package.binding_revision()?,
         binding: b.clone(),
         profile: ctx.profile,
         settings: op.settings.clone(),
@@ -151,7 +165,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         inputs: op.inputs.clone(),
         outputs: op.outputs.clone(),
         origin: origin.cloned(),
-        token: (config.authentication == Authentication::Bearer).then_some(ctx.token),
+        token: ctx.token,
         peer: ctx.peer,
         roots,
         policy_digest,

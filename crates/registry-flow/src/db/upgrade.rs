@@ -296,7 +296,7 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
             let routed = op
                 .http
                 .as_ref()
-                .and_then(|r| r.after_budget.as_ref())
+                .and_then(|r| r.after_budget())
                 .is_some_and(|s| output.as_ref().is_some_and(|v| v["status"] == s.as_str()));
             if exhausted != routed {
                 return Err(fail());

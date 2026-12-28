@@ -110,7 +110,8 @@ pub struct Hook {
     pub replay_seconds: BoundedU32<1, 31536000>,
     pub object_type: LocalId,
     pub action_id: Option<LocalId>,
-    pub predecessor_field: Option<LocalId>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    pub predecessor_field: Option<ExternalId>,
     pub hmac_sha256_key_ref: cfg::SecretReference,
     pub previous_hmac_sha256_key_ref: Option<cfg::SecretReference>,
     pub projection: BTreeMap<ExternalId, ExternalId>,
@@ -238,7 +239,7 @@ impl Provider {
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
         grant.check_variants(variants, export.capability_version.is_some())?;
-        let external = operation.http.is_some();
+        let external = operation.fixed_read().is_some();
         if variants.iter().any(|op| {
             op.function.as_ref().is_some_and(|pin| {
                 pin.handler.as_str() != name
@@ -252,7 +253,7 @@ impl Provider {
             return Err(Error::Incompatible);
         }
         if external != grant.external()
-            || external == grant.token_ref.is_some()
+            || !grant.valid_token()
             || external
                 && (self.endpoint.is_none() || grant.attempt_timeout_milliseconds.get() > 10_000)
         {
@@ -275,7 +276,12 @@ impl Provider {
             return Err(Error::Incompatible);
         }
         let kind = match operation.activity {
-            Activity::ReadRecord | Activity::CallExternal => Kind::Read,
+            Activity::ReadRecord => Kind::Read,
+            Activity::CallExternal | Activity::HttpRequest
+                if recovery.method == registry_flow_core::Method::Read =>
+            {
+                Kind::Read
+            }
             Activity::RequestDecision => Kind::Review,
             Activity::AskAnOffice => Kind::Answer,
             Activity::RunRegistryAction if operation.exclusive_key.is_some() => Kind::Exclusive,
@@ -577,6 +583,20 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         doc["properties"]["schedules"]["maxProperties"] =
             json!(registry_flow_core::target::MAXIMUM_HOOKS);
         doc["properties"]["allowLocalScripts"] = json!({"type":"boolean","default":true});
+        doc["$defs"]["Hook"]["properties"]["predecessorField"] =
+            json!({"$ref":"#/$defs/ExternalId"});
+        doc["$defs"]["Settlement"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("changes-requested"));
+        doc["$defs"]["HumanOutcome"]["if"] =
+            json!({"properties":{"settlement":{"const":"changes-requested"}}});
+        doc["$defs"]["HumanOutcome"]["then"] =
+            json!({"properties":{"code":{"const":"changes-requested"}}});
+        doc["$defs"]["Variant"]["properties"]["directHttp"] =
+            json!(generator.subschema_for::<crate::external::direct::Config>());
+        doc["$defs"]["Variant"]["properties"]["adapter"] =
+            json!(generator.subschema_for::<crate::adapter::Config>());
         doc["$defs"]["Variant"]["properties"]["function"] =
             json!(generator.subschema_for::<crate::function::Config>());
         doc["$defs"]["Variant"]["properties"]["external"] =
@@ -591,6 +611,8 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
             .extend([
                 json!({"required":["external"]}),
                 json!({"required":["function"]}),
+                json!({"required":["directHttp"]}),
+                json!({"required":["adapter"]}),
             ]);
         doc["required"]
             .as_array_mut()
@@ -613,7 +635,14 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         grant["then"] = json!({"not":{"required":["tokenRef"]},
             "properties":{"variants":{"items":{"required":["external"]}},
             "attemptTimeoutMilliseconds":{"maximum":10000}}});
-        grant["else"] = json!({"required":["tokenRef"]});
+        grant["else"] = json!({
+            "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
+            "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},
+                "if":{"required":["tokenRef"]},
+                "then":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"bearer"}}}}}}}},
+                "else":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"none"}}}}}}}}},
+            "else":{"required":["tokenRef"]}
+        });
         component_schemas(&mut doc["$defs"]);
     }
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
