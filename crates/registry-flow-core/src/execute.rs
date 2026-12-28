@@ -377,12 +377,17 @@ impl FlowExample {
             errors.push(difference(
                 "end",
                 Some(&json!(expect.end)),
-                Some(&json!(p.end)),
+                p.end.as_ref().map(|end| json!(end)).as_ref(),
                 true,
             ))
         }
         if expect.route.as_ref().is_some_and(|route| route != &p.route) {
-            errors.push(difference("route", None, None, false))
+            errors.push(problem(
+                "example.mismatch",
+                "route",
+                "The simulated route differs from the expected route.",
+                "Compare the sequence of steps with the example before changing the expectation.",
+            ))
         }
         for (k, v) in &expect.rule {
             if p.rule.get(k) != Some(v) {
@@ -441,18 +446,34 @@ impl FlowExample {
                 continue;
             };
             let at = &b.step;
-            if a.step != b.step
-                || a.operation != b.operation
-                || a.policy != b.policy
-                || a.initiator != b.initiator
-                || a.deadline_seconds != b.deadline_seconds
-            {
+            if a.step != b.step {
                 errors.push(difference(
-                    &format!("{at}.call"),
-                    Some(&Value::Null),
-                    Some(&Value::Null),
-                    false,
-                ))
+                    &format!("calls.{i}.step"),
+                    Some(&json!(a.step)),
+                    Some(&json!(b.step)),
+                    true,
+                ));
+                // Comparing inputs across different steps would report
+                // unrelated fields as missing or unexpected.
+                continue;
+            }
+            for (name, differs) in [
+                ("operation", a.operation != b.operation),
+                ("policy", a.policy != b.policy),
+                ("initiator", a.initiator != b.initiator),
+                ("deadlineSeconds", a.deadline_seconds != b.deadline_seconds),
+            ] {
+                if differs {
+                    errors.push(problem(
+                        "example.mismatch",
+                        &format!("{at}.{name}"),
+                        "The simulated call differs from the expected call.",
+                        "Check this field against the provider and the process mapping.",
+                    ));
+                }
+            }
+            if a.operation != b.operation {
+                continue;
             }
             let codes = process.steps[at]
                 .inputs

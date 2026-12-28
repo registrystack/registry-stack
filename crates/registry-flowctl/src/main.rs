@@ -21,6 +21,7 @@ const ID: Identity = Identity {
 };
 
 fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    let require_examples = matches!(action, Action::Test { .. });
     match action {
         Action::Init {
             directory,
@@ -51,13 +52,24 @@ fn run(action: Action, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnost
             Ok(errors)
         }
         Action::Check { project } | Action::Inspect { project } | Action::Test { project } => {
+            body["simulated"] = json!(false);
             let p = load(project)?;
-            let r = p.test();
             body["digest"] = json!(p.digest()?);
             body["plan"] = json!(p.plan);
             body["objects"] = json!(p.objects());
+            let r = p.test();
             body["examples"] = json!(r.examples);
-            body["simulated"] = json!(true);
+            // Every loaded example is attempted, even if it fails before returning a trace.
+            body["simulated"] = json!(!p.examples.is_empty());
+            if require_examples && p.examples.is_empty() {
+                return Err(vec![Finding::error(
+                    "flow.test.no-examples",
+                    "",
+                    "This project has no examples to simulate.",
+                    "Save a FlowExample with invented input and an expected ending in examples/request.json. Run flow test again.",
+                )
+                .into()]);
+            }
             Ok(r.diagnostics)
         }
         Action::Export {
@@ -132,13 +144,7 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
         display::review(&mut out, review)?;
     }
     if let Some(examples) = body["examples"].as_object() {
-        for (file, p) in examples {
-            writeln!(
-                out,
-                "{file} (simulated) → {}",
-                p["end"].as_str().unwrap_or("waiting")
-            )?;
-        }
+        display::examples(&mut out, examples, diagnostics)?;
     }
     if let Some(changed) = body["export"]["changed"].as_bool() {
         writeln!(out, "Provider export changed {changed}")?;
@@ -150,6 +156,12 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
     }
     if let Some(digest) = body["digest"].as_str() {
         writeln!(out, "{digest}")?;
+    }
+    if command == "init" && diagnostics.is_empty() {
+        writeln!(
+            out,
+            "Run flow test in the new project directory to simulate its examples."
+        )?;
     }
     for d in diagnostics {
         display::diagnostic(&mut io::stderr().lock(), d)?;
