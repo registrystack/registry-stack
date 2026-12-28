@@ -2,12 +2,12 @@
 """Exercise the two owners directly before exercising the combined Flow."""
 
 import argparse
-import hashlib
 import json
 import os
 import secrets
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -18,7 +18,9 @@ import hosted
 import human_runs as office
 import licensing
 import register_runs as register
+import rich_reviews as reviews
 import signed_runs
+from delivery import digest as bytes_digest, reject_leaks
 from projects import read, write
 from services import launch
 
@@ -91,17 +93,30 @@ def canonical(obj):
     return json.dumps(obj, separators=(",", ":"), sort_keys=True)
 
 
+def digest_of(value):
+    return bytes_digest(canonical(value).encode())
+
+
+def work_time(value):
+    """Casework hashes a UTC instant with whole, milli or microsecond precision."""
+    stamp = datetime.fromisoformat(value)
+    assert stamp.tzinfo is not None
+    digits = "milliseconds" if stamp.microsecond and stamp.microsecond % 1000 == 0 else "auto"
+    return stamp.astimezone(timezone.utc).isoformat(timespec=digits).replace("+00:00", "Z")
+
+
 def filing_identity(service, filing):
     route = f"/v1/records/licences/{filing.record}?accessProfile=licensing_read"
     row = service.request("breg", route, "read-worker")[1]["data"]
+    assert (row["recordId"], row["revisionId"]) == (filing.record, "2")
     facts = row["domainData"]
     values = {k: facts[k] for k in register.FILED}
     values.update(recordId=filing.record, revision=2)
-    digest = "sha256:" + hashlib.sha256(canonical(values).encode()).hexdigest()
+    digest = digest_of(values)
     subject = dict(source="licensing", type="licence", id=filing.record, version="2", digest=digest)
     initiator = dict(issuer=facts["submitterIssuer"], principalClaim=facts["submitterClaim"],
                      subject=facts["submitterSubject"])
-    return dict(subject=subject, initiator=initiator, firstSubmittedAt=facts["firstSubmittedAt"])
+    return dict(subject=subject, initiator=initiator, firstSubmittedAt=work_time(facts["firstSubmittedAt"]))
 
 
 def identity(site):
@@ -121,20 +136,43 @@ def approvals(service, pins, filing, number, proposed):
                        work=dict(procedure="renewal" if decision else policy["id"],
                                  step="decide" if decision else "ask", round=1))
         body = dict(request=request, workId=str(uuid4()))
+        digest = digest_of(dict(producer="flow", sourceNamespace=request["subject"]["source"], request=body))
+        headers = {"Registry-Review-Submission-Digest": digest}
+        key = str(uuid4())
 
         def post(expected):
             return service.request("casework", "/v1/review-submissions/work", office.WORKER,
-                                   method="POST", key=request["requesterReference"],
+                                   method="POST", key=key, headers=headers,
                                    body=body, expected=expected)[1]
 
         if not result:
-            post((400, 409, 422))
-            assert not service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
+            assert post((400,))["code"] == "request.invalid"
+            assert not reviews.pending(service, "staff")
             return None
-        receipt = post((201,))["accepted"]
-        assert post((200,))["accepted"] == receipt
-        answer = office.decide(service, policy, display, result, people=("relief" if decision else "staff",))
-        assert answer["requestId"] == receipt["requestId"]
+        receipt = post((201,))
+        accepted = receipt["accepted"]
+        assert accepted["submissionDigest"] == digest and accepted["subject"] == filed["subject"]
+        assert post((200,)) == receipt
+        recovered = service.request("casework", "/v1/review-submissions/acceptance", office.WORKER,
+                                    key=key, headers=headers)[1]
+        assert recovered == receipt
+
+        person = "relief" if decision else "staff"
+        [task] = reviews.pending(service, person)
+        assert task["requestId"] == accepted["requestId"]
+        held = reviews.Held(service, person, task, policy)
+        assert held.snapshot == display and held.accepted == accepted
+        reject_leaks(held.context, "workId", "resultId", "submissionDigest")
+        if decision:
+            assert held.context["findings"] == dict(
+                file=[dict(outcome="clear")],
+                sites=[dict(item=identity(site), outcome="clear") for site in filing.sites])
+        else:
+            assert "findings" not in held.context
+        answer = held.settle(result)
+        assert answer["status"] == ("approved" if decision else "answered")
+        assert datetime.fromisoformat(answer["completedAt"]) >= datetime.fromisoformat(receipt["createdAt"])
+        print("Casework", policy["id"], answer["outcome"], "recovered", digest, flush=True)
         proof = {key: answer[key] for key in ["requestId", "resultId", "submissionDigest"]}
         return dict(workId=body["workId"], round=1, **proof), body
 
@@ -156,6 +194,9 @@ def approvals(service, pins, filing, number, proposed):
     answer(first, outcome=None)
     answer(second, previous=final_b, outcome=None)
     final_a = answer(first, previous=previous)
+    answer(first, previous=previous, outcome=None)
+    for field in ("workId", "requestId", "resultId", "submissionDigest"):
+        assert len({proof[field] for proof in (file, final_b, previous, final_a)}) == 4
     entries = [dict(item=identity(first), proof=final_a), dict(item=identity(second), proof=final_b)]
     display = dict(registrationNumber=number, currentExpiry=register.CURRENT, newExpiry=proposed)
 
@@ -172,8 +213,10 @@ def approvals(service, pins, filing, number, proposed):
     swapped[0]["proof"], swapped[1]["proof"] = final_b, final_a
     decide(swapped)
     decide([dict(item=identity(first), proof=previous), entries[1]])
-    print("Refused two unauthorized revisits and four invalid decision sets", flush=True)
-    return decide(entries, approve=True)
+    print("Refused three unauthorized revisits and four invalid decision sets", flush=True)
+    approval = decide(entries, approve=True)
+    assert not reviews.pending(service, "staff")
+    return approval
 
 
 def exercise_write(service, index, proof, filing, proposed, *, stale=False):
@@ -190,28 +233,43 @@ def exercise_write(service, index, proof, filing, proposed, *, stale=False):
     command = dict(input=args, preconditions=conditions["preconditions"])
     key = "guarded-"+str(index)
     if stale:
+        before = register.inspect_licence(service, filing.record)
         group_register.add_site(service, filing)
-        post("", command, key=key, expected=(412,))
+        # Membership alone changed. The original licence condition remains current.
+        assert post("/target-conditions", dict(input=target)) == conditions
+        assert post("", command, key=key, expected=(412,))["code"] == "precondition.failed"
         row = register.inspect_licence(service, filing.record)
+        assert row == before
         assert row["revisionId"] == "2" and row["domainData"]["currentExpiry"] == register.CURRENT
-        assert post("", dict(settleReceipt=command), key=key) == dict(settlement="prevented")
-        post("", command, key=key, expected=(409,))
+        absent = post("", dict(observeReceipt=command), key=key, expected=(409,))
+        assert absent["code"] == "action.receipt-absent"
+        for _ in range(2):
+            assert post("", dict(settleReceipt=command), key=key) == dict(settlement="prevented")
+        assert post("", command, key=key, expected=(409,))["code"] == "idempotency.key-reused"
         assert register.inspect_licence(service, filing.record) == row
-        print("Stale set rejected. Stop spent the original key, no licence write.", flush=True)
+        print("Stale set rejected. Original key settled twice as prevented, no licence write.", flush=True)
     else:
         committed = post("", command, key=key)
+        assert committed["results"]["licence"]["recordId"] == filing.record
+        assert committed["results"]["licence"]["revision"] == 3
         for action in (dict(settleReceipt=command), dict(lookupReceipt=command), command):
             assert post("", action, key=key) == committed
         row = register.inspect_licence(service, filing.record)
         assert row["revisionId"] == "3" and row["domainData"]["currentExpiry"] == proposed
         assert row["domainData"]["approvalRequestId"] == result["requestId"]
         assert row["domainData"]["approvalResultId"] == result["resultId"]
-        print("One receipt after commit, settlement, lookup and duplicate submission.", flush=True)
+        print("One receipt after commit, settlement, lookup and duplicate submission.",
+              digest_of(committed), flush=True)
 
 
 def exercise(args):
     with launch("grouped", args.bin_dir, args.postgres_bin_dir) as service:
         pins = licensing.policies(service.source, args.bin_dir)
+        for name, pin in pins.items():
+            _, policy, headers = service.request("casework", "/v1/review-policies/" + name, office.WORKER)
+            assert policy["identity"] == pin
+            assert headers.get_all("registry-review-work") == ["registry.review.work.v1"]
+            assert headers.get_all("registry-review-group") == ["registry.review.group.v1"]
         office.staff_office(service)
         for index, (number, category, proposed) in enumerate(register.CASES):
             filing = group_register.file_renewal(service, number, category, proposed)
