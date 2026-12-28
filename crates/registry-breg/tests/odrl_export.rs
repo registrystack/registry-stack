@@ -493,6 +493,53 @@ fn task_grant_mutant_is_not_broadened_and_profile_selection_is_exact() {
     );
 }
 
+/// A mandate check answers about memberships, so it is read authority the
+/// export has to say it leaves out.
+#[test]
+fn mandate_checks_are_listed_as_excluded_and_change_no_exported_grant() {
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/examples/guardian-for-child/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let reads = json!([{
+        "recordType": "guardianship", "operations": ["get"],
+        "readableFields": ["active"], "rowBoundaries": "unrestricted"
+    }]);
+    let mut export = |permissions: Value| {
+        source["accessProfiles"]["mandate-service"] = json!({
+            "actorKind": "service", "principalClaim": "sub",
+            "requesterClients": ["mandate-client"], "requiredScopes": ["mandates:check"],
+            "permissions": permissions
+        });
+        export_odrl(&compile_source(&source), Some("mandate-service")).unwrap()
+    };
+    let checks_only = export(json!({"mandateChecks": ["guardianship"]}));
+    assert_eq!(
+        checks_only.coverage["totals"],
+        json!({"considered":0,"exported":0,"omitted":0})
+    );
+    assert!(checks_only.coverage["excludedSurfaces"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("mandate-checks")));
+
+    let reads_only = export(json!({"records": reads.clone()}));
+    let both = export(json!({"records": reads, "mandateChecks": ["guardianship"]}));
+    assert_eq!(both.coverage["totals"]["exported"], 1);
+    assert_eq!(both.coverage["grants"], reads_only.coverage["grants"]);
+    // Only the revision in the identifiers tells the two policies apart.
+    let policies = |export: &registry_breg::odrl_export::OdrlExport| {
+        let revision = export.coverage["revision"].as_str().unwrap();
+        document(export, "generated/odrl/policies.jsonld")
+            .to_string()
+            .replace(revision.trim_start_matches("sha256:"), "REVISION")
+    };
+    assert_eq!(policies(&both), policies(&reads_only));
+}
+
 #[test]
 fn exact_selection_of_known_action_only_profile_is_empty_and_valid() {
     let mut source = minimal_source();
