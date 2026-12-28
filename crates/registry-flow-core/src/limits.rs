@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! All dimensions refer to one admitted run. Time is elapsed seconds.
 //! Merge alternatives component-wise, add a checked callee at each use.
-use crate::{problem, work::object_bound, Checked, Index, Kind, Plan, Process, Wait};
+use crate::{
+    problem, work::object_bound, Checked, Control, Index, Kind, Plan, Process, Step, Type, Wait,
+};
 use serde::Serialize;
 use std::collections::VecDeque;
 
@@ -67,6 +69,76 @@ impl Bounds {
             recovery_seconds: self.recovery_seconds.max(other.recovery_seconds),
         })
     }
+
+    fn parallel(self, other: Self) -> Option<Self> {
+        Some(Self {
+            waits: self.waits.checked_add(other.waits)?,
+            duration_seconds: self.duration_seconds.max(other.duration_seconds),
+            ..self.sequence(other)?
+        })
+    }
+
+    // Work accumulates for every occurrence. Only live children contribute
+    // to the peak, and each batch takes at most one body duration.
+    fn occurrences(self, count: u64, concurrency: u64) -> Option<Self> {
+        let slots = concurrency.min(count);
+        if slots == 0 {
+            return None;
+        }
+        Some(Self {
+            steps: self.steps.checked_mul(count)?,
+            items: self.items.checked_mul(count)?,
+            bytes: self.bytes.checked_mul(count)?,
+            proof_bytes: self.proof_bytes.checked_mul(count)?,
+            requests: self.requests.checked_mul(count)?,
+            attempts: self.attempts.checked_mul(count)?,
+            waits: self.waits.checked_mul(slots)?,
+            duration_seconds: self.duration_seconds.checked_mul(count.div_ceil(slots))?,
+            ..self
+        })
+    }
+
+    fn call(mut self, step: &Step) -> Option<Self> {
+        self.depth = self.depth.checked_add(1)?;
+        match &step.control {
+            None => Some(self),
+            Some(Control::Items {
+                output,
+                concurrency,
+                ..
+            }) => {
+                // Use the checker's effective collection cap, including any
+                // stricter limit on this call. Store the collected return once.
+                let field = step.local_outputs.get(output)?;
+                if field.kind != Type::Collection || field.maximum_bytes.is_none() {
+                    return None;
+                }
+                let count = u64::from(field.maximum_items?.get());
+                self.items = self.items.checked_add(1)?;
+                let mut cost = self.occurrences(count, u64::from(*concurrency))?;
+                cost.bytes = cost.bytes.checked_add(object_bound(&step.local_outputs))?;
+                Some(cost)
+            }
+            Some(Control::Repeat {
+                maximum,
+                delay_days,
+                ..
+            }) => {
+                let passes = u64::from(*maximum);
+                let mut cost = self.occurrences(passes, 1)?;
+                if *delay_days > 0 && passes > 1 {
+                    let delays = passes - 1;
+                    let elapsed = delays
+                        .checked_mul(u64::from(*delay_days))?
+                        .checked_mul(86400)?;
+                    cost.duration_seconds = cost.duration_seconds.checked_add(elapsed)?;
+                    cost.steps = cost.steps.checked_add(delays)?;
+                    cost.waits = cost.waits.max(1);
+                }
+                Some(cost)
+            }
+        }
+    }
 }
 
 impl Plan {
@@ -75,6 +147,7 @@ impl Plan {
         let mut todo = VecDeque::from([p.start.as_str()]);
         let mut seen: Index<usize> = Index::new();
         let mut costs: Index<Bounds> = Index::new();
+        let mut prefixes: Index<Bounds> = Index::new();
         let mut peak = Bounds::default();
         while let Some(id) = todo.pop_front() {
             let fail = || {
@@ -93,9 +166,12 @@ impl Plan {
             };
             match step.kind {
                 Kind::Call => {
-                    let mut body = c.bounds[&step.reference];
-                    body.depth = body.depth.checked_add(1).ok_or_else(fail)?;
+                    let body = c.bounds[&step.reference].call(step).ok_or_else(fail)?;
                     add = add.sequence(body).ok_or_else(fail)?;
+                }
+                Kind::Join => {
+                    let prefix = prefixes.remove(&step.reference).ok_or_else(fail)?;
+                    add = prefix.sequence(add).ok_or_else(fail)?;
                 }
                 Kind::Wait => {
                     add.waits = 1;
@@ -122,9 +198,9 @@ impl Plan {
                 }
                 Kind::Callable | Kind::Event | Kind::Request => add.bytes = object_bound(&p.input),
                 Kind::End | Kind::Local => add.bytes = object_bound(&step.local_outputs),
-                Kind::Decide | Kind::Merge | Kind::Split | Kind::Timer => {}
+                Kind::Fork | Kind::Decide | Kind::Merge | Kind::Split | Kind::Timer => {}
             }
-            let cost = costs
+            let mut cost = costs
                 .remove(id)
                 .unwrap_or_default()
                 .sequence(add)
@@ -133,6 +209,12 @@ impl Plan {
                 return Err(fail());
             }
             peak = peak.maximum(cost);
+            // Measure each arm from zero. The matching join restores the
+            // common prefix exactly once, including for nested regions.
+            if step.kind == Kind::Fork {
+                prefixes.insert(id.to_owned(), cost);
+                cost = Bounds::default();
+            }
             for dest in step
                 .outgoing
                 .iter()
@@ -140,7 +222,11 @@ impl Plan {
                 .chain(p.timers.get(id).map(|t| &t.id))
             {
                 let v = costs.entry(dest.clone()).or_default();
-                *v = v.maximum(cost);
+                *v = if p.steps[dest].kind == Kind::Join {
+                    v.parallel(cost).ok_or_else(fail)?
+                } else {
+                    v.maximum(cost)
+                };
                 let n = seen.entry(dest.clone()).or_default();
                 *n += 1;
                 if *n == p.steps[dest].incoming.len().max(1) {
@@ -151,3 +237,6 @@ impl Plan {
         Ok(peak)
     }
 }
+
+#[cfg(test)]
+mod tests;
