@@ -692,7 +692,27 @@ impl Owner for Dispatch {
         accepted: Option<&Acceptance>,
     ) -> Observation {
         match self.owner(request) {
-            Ok((owner, selected)) => owner.observe(&selected, mode, accepted).await,
+            Ok((owner, selected)) => {
+                if mode == Mode::Dispatch {
+                    let Some(bound) = self
+                        .by_revision
+                        .get()
+                        .and_then(|b| b.get(&request.binding_revision))
+                    else {
+                        return Observation::Denied;
+                    };
+                    if crate::evidence::require_dependencies(
+                        bound.plan.checked(),
+                        &selected,
+                        chrono::Utc::now(),
+                    )
+                    .is_err()
+                    {
+                        return Observation::Invalid;
+                    }
+                }
+                owner.observe(&selected, mode, accepted).await
+            }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,
         }

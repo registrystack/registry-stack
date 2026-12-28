@@ -31,7 +31,14 @@ pub(crate) fn require_dependencies(
     selected: &Invocation,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    if plan.composition.is_none() {
+    if plan.composition.is_none()
+        || !plan.contracts.values().any(|p| {
+            p.operations
+                .values()
+                .flatten()
+                .any(|op| op.evidence.is_some())
+        })
+    {
         return Ok(());
     }
     let protected = &selected.protected;
