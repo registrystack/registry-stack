@@ -9,11 +9,79 @@
 - On Linux, `rstack dev` keeps each loopback port it chose reserved until the
   product or application on it has stopped. Before, another program could take
   the port just before the start, which then failed with `EADDRINUSE`.
-- `registry-platform-audit`: `AuditDestinationError` states each refusal once for every
-  product. Its text names `retentionDays`, as runtime files do, and never a
-  configured value. `member`, `pointer` and `suggested_action` give the member and the
-  fix. `basename_diagnostic` is removed, and so is the `stream` field of
-  `PathNamesReservedCompanion`.
+- BREAKING: `registry-session gateway envoy --verify-assembled` reads a member of
+  the Envoy file as data by its place, not by its name alone. A filter or a map
+  entry named `metadata`, `filter_metadata`, `typed_filter_metadata`,
+  `json_format` or `static_layer` is configuration, and gets the same rules as one
+  with any other name. So does the content of `typed_filter_metadata`. The
+  verifier therefore refuses a `TypedStruct` in `typed_filter_metadata`, and a
+  capital letter in a key outside the members that the
+  [Session guide](https://docs.registrystack.org/configure/session/) lists, for
+  example in a value of the `set_metadata` filter or in the `filter_metadata` of a
+  per-route `fault` configuration. It now accepts capital letters in the
+  `typed_json_format` of a file access log and, with a functions or review door,
+  any `@type` in all the listed members.
+  - Migration: write the typed message itself in place of a `TypedStruct`. Write
+    Envoy's fields in snake_case. Write a key of your own in lower case, also
+    where it is read. For any other finding, change the member that it names.
+  - Confirm: `registry-session --runtime-config <runtime.yaml> gateway envoy
+    --verify-assembled <envoy.yaml>` passes.
+  - Before:
+    ```yaml
+    metadata:
+      typed_filter_metadata:
+        example.side:
+          "@type": type.googleapis.com/xds.type.v3.TypedStruct
+          type_url: type.googleapis.com/google.protobuf.StringValue
+          value: { value: blue }
+    ```
+    After:
+    ```yaml
+    metadata:
+      typed_filter_metadata:
+        example.side:
+          "@type": type.googleapis.com/google.protobuf.StringValue
+          value: blue
+    ```
+- BREAKING: `registry-session gateway envoy --verify-assembled` requires a list
+  in the lists that the check reads by place: `listeners`, `clusters`, `layers`,
+  `filter_chains`, `filters`, `http_filters`, `access_log`, `upgrade_configs`,
+  `mappers` and `request_mirror_policies`. It refuses a single object there, and a
+  list inside the list, and names the member and its place. An empty (null) list
+  is accepted. It reads a number and a boolean written as text, and a cluster
+  `type` by its number, as Envoy does. It refuses a port or a status in another
+  form, such as a quoted hexadecimal number. In a file whose name does not end in
+  `.yaml` or `.yml`, which Envoy reads as JSON, it refuses a backslash in single
+  quotes.
+  - Migration: write a list, also for one entry. Write a text that has a backslash
+    in double quotes, with each backslash doubled. Write a port and a status in
+    decimal digits. Verify the file under the name that Envoy reads.
+  - Confirm: `registry-session --runtime-config <runtime.yaml> gateway envoy
+    --verify-assembled <envoy.yaml>` passes.
+  - Before:
+    ```yaml
+    access_log:
+      name: envoy.access_loggers.stdout
+    ```
+    After:
+    ```yaml
+    access_log:
+      - name: envoy.access_loggers.stdout
+    ```
+- BREAKING: `registry-platform-audit`: `AuditDestinationError` states each refusal
+  once for every product. Its text names `retentionDays`, as runtime files do, and
+  never a configured value. `member`, `pointer` and `suggested_action` give the
+  member and the fix. `basename_diagnostic` is removed, and so is the `stream` field
+  of `PathNamesReservedCompanion`. `FileOnlyField.field` holds `retentionDays`, before
+  `retainDays`. This concerns Rust code that uses the crate; runtime files do not
+  change.
+  - Migration: replace `error.basename_diagnostic()` with `error.to_string()`,
+    `error.pointer()` and `error.suggested_action()`. Remove `stream` from patterns
+    on `PathNamesReservedCompanion`. Compare `FileOnlyField.field` with
+    `retentionDays`.
+  - Confirm: `cargo check` of your crate passes.
+  - Before: `if let Some((text, action)) = error.basename_diagnostic() { … }`
+    After: `let (text, action) = (error.to_string(), error.suggested_action());`
 - Refusals of the `audit` block of `registry-session` and `registry-mcp` state the
   rule and what to write instead. `registry-mcp` names the member to correct instead
   of `/audit` alone. For `registry-session`, a missing `retentionDays` is reported at
