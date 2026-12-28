@@ -18,7 +18,7 @@ PROJECTS = (*SUPPORTED, "renewal-files", "renewal", "renewal-class", "enquiry", 
 
 
 def report(binary, *args):
-    result = subprocess.run([binary, *args, "--format", "json"], capture_output=True, timeout=60)
+    result = subprocess.run([binary, *args, "--format", "json"], capture_output=True, timeout=60, check=False)
     if result.returncode:
         raise RuntimeError(f"{Path(binary).name} failed its native checks")
     value = json.loads(result.stdout)
@@ -431,7 +431,7 @@ def invalid_installations(root, command, env, original):
         path = root / "invalid.yaml"
         write(path, config)
         result = subprocess.run(command[:-1] + [path, "plan"], capture_output=True, timeout=60,
-                                env=env if test_env is None else test_env)
+                                env=env if test_env is None else test_env, check=False)
         assert result.returncode == 1, label
         error = json.loads(result.stderr)
         assert list(error) == ["code"]

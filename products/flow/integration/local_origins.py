@@ -10,6 +10,7 @@ import os
 import shutil
 import socket
 import tempfile
+from itertools import pairwise
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -96,7 +97,7 @@ def project(root, *, each=True):
     if each:
         sequence.append("classes")
     sequence += ["total", "decide", "dispatch"]
-    for i, (start, end) in enumerate(zip(sequence, sequence[1:]), 5):
+    for i, (start, end) in enumerate(pairwise(sequence), 5):
         process += f'    <sequenceFlow id="s{i}" sourceRef="{start}" targetRef="{end}"/>\n'
     path.write_text(process + """    <sequenceFlow id="finish" sourceRef="search" targetRef="counted"/>
   </process>

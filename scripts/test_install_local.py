@@ -58,6 +58,8 @@ if bins != ["flow"]:
         cargo.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}"}
         self.env.pop("CARGO_TARGET_DIR", None)
+        # This fixture exercises the default location as well as an overridden target.
+        self.default_target = self.root / "target"
         self.uname = self.root / "uname"
         self.uname.write_text("#!/bin/sh\necho Linux\n")
         self.uname.chmod(0o755)
@@ -108,7 +110,7 @@ if bins != ["flow"]:
             for path, content in originals.items():
                 self.assertEqual(path.read_bytes(), content)
             self.assertTrue((self.bin / "flow").samefile(self.root / "flow"))
-            for tool in (self.bin / "flow-runtime", self.bin / "flow-host", self.root / "target/debug/rstack"):
+            for tool in (self.bin / "flow-runtime", self.bin / "flow-host", self.default_target / "debug" / "rstack"):
                 result = subprocess.run([tool], env={}, capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -118,7 +120,10 @@ if bins != ["flow"]:
         self.assertEqual(len(self.calls()), 1)
         self.assertIn("--locked", self.calls()[0])
         self.assertIn("registry-flowctl", self.calls()[0])
-        self.assertEqual((self.bin / "flow").resolve(), self.root / "target/debug/flow")
+        args = self.calls()[0]
+        target = Path(args[args.index("--target-dir") + 1])
+        self.assertEqual(target, self.default_target)
+        self.assertEqual((self.bin / "flow").resolve(), target / "debug" / "flow")
         self.assertFalse((self.bin / "flow-runtime").exists())
         self.assertFalse((self.bin / "flow-host").exists())
 

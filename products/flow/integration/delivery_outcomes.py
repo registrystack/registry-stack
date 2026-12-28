@@ -31,14 +31,17 @@ class Gateway(BaseHTTPRequestHandler):
     def do_POST(self):
         token = self.headers.get("Authorization", "")
         if self.path != "/v1/messages" or not hmac.compare_digest(token, "Bearer " + self.server.token):
-            return self.send_error(403)
+            self.send_error(403)
+            return
         length = self.headers.get("Content-Length", "")
         if not length.isdecimal() or not 1 <= int(length) <= 8192:
-            return self.send_error(400)
+            self.send_error(400)
+            return
         request_id = str(uuid.UUID(self.headers["X-Request-Id"]))
         data = json.loads(self.rfile.read(int(length)))
         if data.get("channel") != "sms" or not self.headers.get("Idempotency-Key"):
-            return self.send_error(422)
+            self.send_error(422)
+            return
         self.server.requests.append((request_id, data["text"]))
         if self.server.scenario in ("cancelled", "delivery-expired"):
             # Rejected before acceptance. The owner queues a future attempt.

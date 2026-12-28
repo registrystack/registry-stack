@@ -43,7 +43,8 @@ def author(root, binaries, expected):
     wrong = shutil.copytree(project, root / "wrong-source")
     bpmn = wrong / "processes/compare.bpmn"
     bpmn.write_text(bpmn.read_text().replace("start.counterId", "start.branchId"))
-    result = subprocess.run([flow, "check", wrong, "--format", "json"], capture_output=True, timeout=60)
+    result = subprocess.run([flow, "check", wrong, "--format", "json"], capture_output=True,
+                            timeout=60, check=False)
     assert result.returncode == 1
     assert any(d["code"] == "flow.mapping.origin" and d["field"] == "counter.recordId"
                for d in json.loads(result.stdout)["diagnostics"])

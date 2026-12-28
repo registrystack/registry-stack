@@ -153,7 +153,7 @@ def decide(service, host, admission, body, accepted):
 
 def compare_store(rows, verdicts):
     assert len(rows) == len(verdicts)
-    for item, (content_digest, verdict) in zip(rows, verdicts):
+    for item, (content_digest, verdict) in zip(rows, verdicts, strict=True):
         assert item["policy"] == DOCUMENT_PIN
         assert item["version"]["expectedDigest"] == content_digest
         assert item["version"]["status"] == {"approved": "ready", "rejected": "rejected"}[verdict]
@@ -165,7 +165,7 @@ def check_receipts(keys, receipts, lookups, results, saved):
     assert len(keys) == len(set(keys)) == len(receipts) == len(results) == 3
     assert {row[2] for row in lookups} == set(keys) == set(saved)
     assert len({receipt["requestId"] for receipt in receipts}) == len(keys)
-    for key, receipt, (reference, result) in zip(keys, receipts, results):
+    for key, receipt, (reference, result) in zip(keys, receipts, results, strict=True):
         assert reference == key
         check_lookup([key], [row for row in lookups if row[2] == key], receipt)
         check_review_recovery([receipt], result)

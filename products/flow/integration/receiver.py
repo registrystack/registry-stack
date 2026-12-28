@@ -74,9 +74,11 @@ def serve(root, token, ttl, ready):
 
         def do_GET(self):
             if not self.authorized():
-                return self.respond(401)
+                self.respond(401)
+                return
             if not self.path.startswith(PATH + "/"):
-                return self.respond(404)
+                self.respond(404)
+                return
             operation = self.path[len(PATH) + 1:]
             with closing(sqlite3.connect(store)) as db, db:
                 db.execute("INSERT INTO attempts VALUES ('GET', ?)", (operation,))
@@ -85,30 +87,37 @@ def serve(root, token, ttl, ready):
                     "WHERE operation = ? AND expiry > ?", (operation, time.time())
                 ).fetchone()
             if not row:
-                return self.respond(404)
+                self.respond(404)
+                return
             self.respond(200, dict(eventRef=row[0], record=row[1], acknowledgement=row[2]))
 
         def do_POST(self):
             if not self.authorized():
-                return self.respond(401)
+                self.respond(401)
+                return
             if self.path != PATH:
-                return self.respond(404)
+                self.respond(404)
+                return
             keys = self.headers.get_all("Idempotency-Key", [])
             lengths = self.headers.get_all("Content-Length", [])
             if (len(keys) != 1 or not KEY.fullmatch(keys[0]) or len(lengths) != 1
                     or "Transfer-Encoding" in self.headers
                     or self.headers.get_content_type() != "application/json"):
-                return self.respond(400)
+                self.respond(400)
+                return
             try:
                 size = int(lengths[0])
                 if not 0 < size <= 4096:
-                    return self.respond(413)
+                    self.respond(413)
+                    return
                 payload = json.loads(self.rfile.read(size), object_pairs_hook=unique_fields)
             except (ValueError, RecursionError):
-                return self.respond(400)
+                self.respond(400)
+                return
             if (not isinstance(payload, dict) or set(payload) != {"eventRef", "record"}
                     or not all(isinstance(v, str) and KEY.fullmatch(v) for v in payload.values())):
-                return self.respond(422)
+                self.respond(422)
+                return
 
             if take(root / "hold-next"):
                 (root / "held").touch()
@@ -128,7 +137,8 @@ def serve(root, token, ttl, ready):
                     (keys[0], event, record)
                 ).fetchone()
             if not match:
-                return self.respond(409)
+                self.respond(409)
+                return
             if take(root / "lose-next-response"):
                 self.close_connection = True
                 return

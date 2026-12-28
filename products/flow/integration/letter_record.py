@@ -250,7 +250,8 @@ def project(root, owner, binaries, *, historical=True):
     for label, good, other, field in changes:
         assert model.count(good) == 1
         bpmn.write_text(model.replace(good, other))
-        negative = subprocess.run([flow, "check", path, "--format", "json"], capture_output=True, timeout=60)
+        negative = subprocess.run([flow, "check", path, "--format", "json"], capture_output=True,
+                                  timeout=60, check=False)
         bpmn.write_text(model)
         assert negative.returncode == 1
         assert any(d["code"] == "flow.mapping.origin" and d["field"] == field
@@ -322,7 +323,7 @@ def activate(root, host, config, package):
     fields["residence"], fields["agent"] = fields["agent"], fields["residence"]
     write(root / "swapped.yaml", wrong)
     refused = subprocess.run([*host.command[:-1], root / "swapped.yaml", "plan"], env=host.env,
-                             capture_output=True, timeout=90)
+                             capture_output=True, timeout=90, check=False)
     assert refused.returncode > 0 and not refused.stdout
     assert json.loads(refused.stderr) == {"code": "flow.deployment.incompatible"}
     print("Rejected exchanged-address-fields flow.deployment.incompatible", flush=True)

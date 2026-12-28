@@ -57,7 +57,7 @@ def negative_installations(root, host, config, shown):
         path = root / "invalid.yaml"
         write(path, bad)
         result = subprocess.run(host.command[:-1] + [path, "plan"], capture_output=True,
-                                timeout=60, env=host.env)
+                                timeout=60, env=host.env, check=False)
         assert result.returncode == 1, label
         print("Refused before activation", label, flush=True)
 

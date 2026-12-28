@@ -45,7 +45,7 @@ def sources(root, origin, bins):
     write(report, licensing.report(bins / "caseworkctl", "explain", owners / "casework"))
     exported = subprocess.run([bins / "flow", "export", mappings / "casework.json",
                                "--owner-report", report, "--output", root / "decision-provider.json",
-                               "--format", "json"], capture_output=True, timeout=60)
+                               "--format", "json"], capture_output=True, timeout=60, check=False)
     result = json.loads(exported.stdout)
     if exported.returncode:
         for problem in result["diagnostics"]:

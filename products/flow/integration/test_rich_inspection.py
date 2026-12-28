@@ -139,7 +139,7 @@ class InspectionTests(unittest.TestCase):
             write(mapping, changed)
             invalid = subprocess.run([BINARIES / "flow", "export", mapping, "--owner-report", native,
                                       "--output", root / "unbound.json", "--format", "json"],
-                                     capture_output=True, timeout=60)
+                                     capture_output=True, timeout=60, check=False)
             self.assertEqual(invalid.returncode, 1)
             self.assertEqual(json.loads(invalid.stdout)["diagnostics"][0]["code"], "flow.export.incompatible")
 
@@ -172,7 +172,7 @@ class InspectionTests(unittest.TestCase):
                     # Another confirmed reference must never stand in for the selected PDF.
                     process.write_text(source.replace('from="inspect.reportVersion"', 'from="read.subject"'))
                     result = subprocess.run([BINARIES / "flow", "check", authored, "--format", "json"],
-                                            capture_output=True, timeout=60)
+                                            capture_output=True, timeout=60, check=False)
                     self.assertEqual(result.returncode, 1)
                     self.assertFalse(json.loads(result.stdout)["ok"])
 

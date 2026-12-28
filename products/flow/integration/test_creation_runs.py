@@ -78,7 +78,7 @@ class CreationTests(unittest.TestCase):
                     step["effects"] = []
                 write(mapping, changed)
                 wrong = self.root / "invalid.json"
-                result = subprocess.run([*command, wrong], capture_output=True, timeout=60)
+                result = subprocess.run([*command, wrong], capture_output=True, timeout=60, check=False)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("flow.export.incompatible",
                               [item["code"] for item in json.loads(result.stdout)["diagnostics"]])

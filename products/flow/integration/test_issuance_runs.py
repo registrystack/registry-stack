@@ -34,9 +34,10 @@ class IssuanceTests(unittest.TestCase):
                 address, origin, _ = issuance_runs.host_environment(args, root, stack)
             self.assertEqual(origin, "http://" + address)
             ip, port = address.split(":")
+            self.assertEqual(ip, "127.0.0.1")
             with socket.socket() as other:
                 with self.assertRaises(OSError) as caught:
-                    other.bind((ip, int(port)))
+                    other.bind(("127.0.0.1", int(port)))
                 self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
 
     def test_issuance_observer_preserves_delivery_checks(self):
@@ -101,7 +102,7 @@ class IssuanceTests(unittest.TestCase):
             def check(text):
                 (copy / "processes/service.bpmn").write_text(text)
                 result = subprocess.run([BINARY, "check", copy, "--format", "json"],
-                                        capture_output=True, timeout=30)
+                                        capture_output=True, timeout=30, check=False)
                 self.assertEqual(result.returncode, int(text != original))
                 return json.loads(result.stdout)
 
@@ -178,12 +179,13 @@ class IssuanceTests(unittest.TestCase):
                 write(root / "mapping.json", mapping)
                 result = subprocess.run([BINARY, "export", root / "mapping.json",
                                          "--owner-report", report, "--output", path, "--format", "json"],
-                                        capture_output=True, timeout=30)
+                                        capture_output=True, timeout=30, check=False)
                 self.assertEqual(result.returncode, int(not success))
                 self.assertEqual(json.loads(result.stdout)["ok"], success)
                 if success:
                     return read(path)["operations"]["issued"][0]["outputs"]["issuedAt"]
                 self.assertFalse(path.exists())
+                return None
 
             field = export(1, True)
             self.assertEqual((field["type"], field["basis"], field["optional"]), ("instant", "confirmed", False))
@@ -207,7 +209,7 @@ class IssuanceTests(unittest.TestCase):
                     del scenario["responses"]["confirmed"]["issuedAt"]
                     write(path, scenario)
                 command = subprocess.run([BINARY, "test", project, "--format", "json"],
-                                         capture_output=True, timeout=30)
+                                         capture_output=True, timeout=30, check=False)
                 self.assertEqual(command.returncode, result)
                 if result:
                     self.assertIn("flow.value.invalid",

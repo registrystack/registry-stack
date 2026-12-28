@@ -496,7 +496,8 @@ def _invalid_installations(root, command, env, original):
     def reject(config, label, test_env=env):
         path = root / "refused.yaml"
         write(path, config)
-        result = subprocess.run(command[:-1] + [path, "plan"], capture_output=True, timeout=60, env=test_env)
+        result = subprocess.run(command[:-1] + [path, "plan"], capture_output=True, timeout=60,
+                                env=test_env, check=False)
         assert result.returncode == 1, label
         error = json.loads(result.stderr)
         assert list(error) == ["code"]

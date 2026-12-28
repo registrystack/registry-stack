@@ -104,7 +104,8 @@ class GrantSelection(unittest.TestCase):
             label += "-variant-" + "-".join(selected)
         self.assertEqual(grant_selection.catalogue(host, command[-1]), reduced)
         for phase in ("capabilities", "plan"):
-            result = subprocess.run([*command, phase], env=host.env, capture_output=True, timeout=60)
+            result = subprocess.run([*command, phase], env=host.env, capture_output=True,
+                                    timeout=60, check=False)
             self.assertEqual(result.returncode, 1, (operation, phase))
             self.assertFalse(result.stdout)
             error = json.loads(result.stderr)
