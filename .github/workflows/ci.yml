@@ -3093,7 +3093,7 @@ jobs:
               # for each command builds it once.
               registry_tools=(
                 -p registry-bregctl -p registry-caseworkctl -p registry-evidencectl
-                --features registry-bregctl/postgres-test,registry-caseworkctl/postgres-test,registry-evidencectl/postgres-test
+                --features "registry-bregctl/postgres-test,registry-caseworkctl/postgres-test,registry-evidencectl/postgres-test"
               )
               cargo test --locked "${registry_tools[@]}" --test provision_postgres \
                 | tee "${RUNNER_TEMP}/provision-journey-registry-bregctl.log"
