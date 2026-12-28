@@ -35,6 +35,8 @@ from reviews import staff_queue
 from services import launch
 
 POLICY = "licence_renewal"
+# Signed event values use the registry field ID. The record API exposes replacesRevision.
+PREDECESSOR = "replaces-revision"
 RETURN = "changes-requested"
 REASON = "Please correct your filing."
 NOTICE = dict(sender="counter", template="corrections", version="1", locale="en",
@@ -72,7 +74,7 @@ def office_policy(root):
 def registry(pin):
     model = register.licensing_project(pin)
     licence = model["recordTypes"]["licence"]
-    pointer = "replaces-revision"
+    pointer = PREDECESSOR
     licence["fields"].append(register._field(pointer, "int64", api="replacesRevision", required=False))
     licence["hooks"][0]["projection"] = [pointer]
     actions = model["actions"]
@@ -301,7 +303,7 @@ def check_private(view, decision):
 def configure(owners, sms, project, env, pin, record):
     config, roles, hook = hosted.installation("renewal-files", owners, project, env, None)
     config["apiVersion"] = config["apiVersion"].replace("/v1alpha1", "/v1alpha2")
-    hook["predecessorField"] = "replacesRevision"
+    hook["predecessorField"] = PREDECESSOR
     assert "actionId" not in hook
     config["hooks"] = dict(renewal=hook)
     breg = config["providers"]["register"]["operations"]
@@ -327,7 +329,7 @@ def configure(owners, sms, project, env, pin, record):
     contact = dict(process="renewal", source=hook["source"], objectType="licence", application=record,
                    selector="initiator", recipient="licensing-clerk", address=dict(phone=delivery.PHONE))
     directory = delivery_runs.prepare_directory(env, "ENTRY_SMS", [contact])
-    binding = dict(kind="message", data=dict(instructions="reason"), directory=directory, transport="sms-reports")
+    binding = dict(type="message", data=dict(instructions="reason"), directory=directory, transport="sms-reports")
     raw = (project / "contracts/providers/messaging.licensing.json").read_bytes()
     env["OUTBOX_EXPORT"] = raw.decode()
     env["OUTBOX_TOKEN"] = sms.token("messaging-case-system")["Authorization"].split(" ", 1)[1]
