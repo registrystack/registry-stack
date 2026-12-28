@@ -50,7 +50,7 @@ fn installed(state: State, time: &str) -> Arc<InstalledPlan> {
     let path = root.path().join("package");
     let digest = source.build(&path).unwrap();
     let deployment: Deployment = serde_json::from_value(json!({
-        "institution":"office","policy_revision":"fixture","event_sources":{},
+        "institution":"office","policyRevision":"fixture","eventSources":{},
         "schedules":{(ID):state},
         "roles":{
             "clerk":{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
@@ -59,9 +59,9 @@ fn installed(state: State, time: &str) -> Arc<InstalledPlan> {
         "providers":{"breg.licences":source.plan.provider_digests["register"]},
         "bindings":{"register.read":{
             "destination":"read","audience":"fixture","role":"licence-reader","kind":"read",
-            "owner_expiry":false,"maximum_attempts":2,"retry_delay_seconds":1,
-            "attempt_timeout_milliseconds":1000,"recovery_seconds":60,"receipt_seconds":3600,
-            "business_uniqueness":false
+            "ownerExpiry":false,"maximumAttempts":2,"retryDelaySeconds":1,
+            "attemptTimeoutMilliseconds":1000,"recoverySeconds":60,"receiptSeconds":3600,
+            "businessUniqueness":false
         }}
     }))
     .unwrap();
@@ -188,6 +188,46 @@ async fn calendar_ledger() {
     assert_eq!(saved.get::<_, Value>(2), input);
     assert_eq!(saved.get::<_, Uuid>(3), d);
     assert!(saved.get::<_, bool>(4));
+    // Replay the exact claim and an inconsistent claim on the same local
+    // date. Do not rewind the persisted cursor, even for this regression.
+    let mut client = db.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.query_one(
+        "SELECT 1 FROM flow_packages WHERE activation_id=$1 AND NOT closed FOR SHARE",
+        &[&d],
+    )
+    .await
+    .unwrap();
+    let row = tx
+        .query_one(
+            "SELECT * FROM flow_schedules WHERE activation_id=$1 FOR UPDATE",
+            &[&d],
+        )
+        .await
+        .unwrap();
+    let cursor = Cursor::read(&row).unwrap();
+    let mut slot = cursor
+        .schedule
+        .resolve("2027-03-21".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    let now = slot.instant;
+    let replay = cursor
+        .record(&tx, flow.package(), now, &slot, "admitted", Some(&flow))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((replay.run, replay.receipt), (run, receipt));
+    slot.instant += Duration::minutes(1);
+    assert_eq!(
+        cursor
+            .record(&tx, flow.package(), now, &slot, "admitted", Some(&flow))
+            .await
+            .unwrap_err(),
+        Error::Conflict
+    );
+    tx.rollback().await.unwrap();
+    drop(client);
     clock(&db, &stamp, "2027-03-14T07:00:00Z").await;
     sweep(&flow).await.unwrap();
     clock(&db, &stamp, "2027-03-21T06:30:00Z").await;
