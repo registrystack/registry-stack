@@ -7,6 +7,7 @@ use std::{
 
 const OFFICE: &str = "../../products/flow/examples/waiting-room";
 const SUPPLIER: &str = "../../products/flow/examples/classification";
+const CALENDAR: &str = "../registry-flow-core/tests/fixtures/calendar-start";
 
 fn run(args: &[&str], code: i32) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_flow"))
@@ -28,6 +29,112 @@ fn report(args: &[&str], code: i32) -> Value {
     );
     assert_eq!(body["ok"], code == 0);
     body
+}
+
+#[test]
+fn inspect_previews_each_calendar_from_the_given_instant_without_changing_the_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let project = root.join("project");
+    registry_flow_core::load(CALENDAR)
+        .unwrap()
+        .save_sources(&project)
+        .unwrap();
+    let manifest = project.join("flow.yaml");
+    let mut yaml = std::fs::read_to_string(&manifest).unwrap();
+    yaml.push_str("  visits:\n    file: processes/visits.bpmn\n    schedule: {id: site_visits, weekdays: [sunday], at: '02:30', timezone: America/New_York, lateStartMinutes: 0}\n    asService: {role: licence-reader, products: [register]}\n");
+    std::fs::write(manifest, yaml).unwrap();
+    let batch = std::fs::read_to_string(project.join("processes/weekly_check.bpmn")).unwrap();
+    std::fs::write(
+        project.join("processes/visits.bpmn"),
+        batch.replace("weekly_check", "visits"),
+    )
+    .unwrap();
+    let checked = registry_flow_core::load(&project).unwrap();
+    let path = project.to_str().unwrap();
+    let before = report(&["inspect", path], 0);
+    assert!(before.get("schedulePreviews").is_none());
+    let start = "2027-03-14T03:00:00-04:00";
+    let args = [
+        "inspect",
+        path,
+        "--from",
+        start,
+        "--at",
+        "weekly_check",
+        "due",
+    ];
+    let preview = report(&args, 0);
+    assert!(preview["authoring"]["at"].is_object());
+    assert_eq!(preview["plan"], before["plan"]);
+    assert_eq!(preview["digest"], checked.digest().unwrap());
+    let schedules = &preview["schedulePreviews"];
+    assert_eq!(schedules.as_object().unwrap().len(), 2);
+    for process in ["weekly_check", "visits"] {
+        let expected = checked
+            .plan
+            .schedule(process)
+            .unwrap()
+            .preview(start.parse().unwrap())
+            .unwrap();
+        assert_eq!(schedules[process], serde_json::json!(expected));
+        assert_eq!(expected.slots.len(), 10);
+    }
+    let local = &schedules["visits"];
+    assert_eq!(local["slots"][0]["instant"], "2027-03-14T07:00:00Z");
+    assert_eq!(local["transitions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        schedules["weekly_check"]["transitions"],
+        serde_json::json!([])
+    );
+    let text = String::from_utf8(run(&args, 0).stdout).unwrap();
+    for term in [
+        "due_licences",
+        "site_visits",
+        "America/New_York",
+        "Asia/Manila",
+        "Next 10",
+        "366 days",
+        "2027-03-14T07:00:00Z",
+        "2027-11-07T06:00:00Z",
+        "cutoff",
+        "offline",
+    ] {
+        assert!(text.contains(term), "{term} in {text}");
+    }
+    assert_eq!(
+        registry_flow_core::load(&project).unwrap().sources(),
+        checked.sources()
+    );
+    let pkg = root.join("package");
+    assert_eq!(
+        report(&["build", path, "--output", pkg.to_str().unwrap()], 0)["digest"],
+        preview["digest"]
+    );
+}
+
+#[test]
+fn inspect_explains_the_preview_flag_and_rejects_an_ambiguous_clock() {
+    let help = String::from_utf8(run(&["inspect", "--help"], 0).stdout).unwrap();
+    assert!(help.contains("--from <INSTANT>") && help.contains("RFC3339"));
+    let normal = String::from_utf8(run(&["inspect", CALENDAR], 0).stdout).unwrap();
+    assert!(normal.contains("due_licences") && normal.contains("--from"));
+    for bad in [
+        "CANARY",
+        "2027-01-04",
+        "2027-01-04T08:00:00",
+        "2027-02-29T08:00:00Z",
+    ] {
+        let body = report(&["inspect", CALENDAR, "--from", bad], 1);
+        assert!(body.get("schedulePreviews").is_none());
+        assert!(!body.to_string().contains("CANARY"));
+        let diagnostic = &body["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "flow.schedule.from");
+        assert!(diagnostic["message"].as_str().unwrap().contains("--from"));
+    }
+    let plain = report(&["inspect", OFFICE, "--from", "2027-01-04T00:00:00Z"], 1);
+    assert_eq!(plain["diagnostics"][0]["code"], "flow.schedule.none");
+    assert!(plain.get("schedulePreviews").is_none());
 }
 
 #[test]
