@@ -421,7 +421,7 @@ entries:
       - {path: crates/registry-documents-core/src/project.rs, name: a_recovery_profile_outside_the_operator_profiles_is_refused}
       - {path: crates/registry-documents-core/src/project.rs, name: an_operator_profile_naming_an_institution_is_refused}
       - {path: crates/registry-documents-core/src/access.rs, name: an_operator_resolves_to_its_profile_and_has_no_standing_on_any_document}
-      - {path: crates/registry-documents-core/src/wire.rs, name: operator_views_are_closed}
+      - {path: crates/registry-documents-core/src/wire.rs, name: operator_views_carry_no_other_member}
   - id: DOCUMENTS-SEC-58
     tests:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing}

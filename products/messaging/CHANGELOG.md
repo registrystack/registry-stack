@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Rust, Node.js and Python clients ignore a member of an answer that they do
+  not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
+  states. Before, a service of a later release that adds one made each such call
+  fail. The service still refuses an unknown member of a request.
 - BREAKING: `messagingctl apply` with the package that is already active no longer
   reports `restartRequired: false`. The command cannot know which package the
   running service loaded, so that value could leave the earlier one serving.

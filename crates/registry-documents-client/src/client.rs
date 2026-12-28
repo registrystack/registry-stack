@@ -1472,3 +1472,7 @@ mod peer_posture_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "openapi_tests.rs"]
+mod openapi_tests;
