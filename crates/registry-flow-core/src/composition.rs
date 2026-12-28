@@ -695,6 +695,89 @@ impl Plan {
         Ok(inputs)
     }
 
+    /// Only read-only bodies can repeat without a fresh owner permission.
+    /// The human handler can carry one preceding answer in this scope;
+    /// never lend its permission to another question or another root.
+    fn repeat_authority(&self) -> Checked<()> {
+        let c = self.composition.as_ref().unwrap();
+        for process in self.processes.values() {
+            for call in process.steps.values() {
+                let Some(crate::Control::Repeat {
+                    maximum,
+                    while_outcome,
+                    ..
+                }) = &call.control
+                else {
+                    continue;
+                };
+                let fail = || {
+                    problem("repeat.authority",&call.id,
+                    "The repeated call can spend a one-time claim or exceed the owner's revisit permission.",
+                    "Move writes and notices after the loop. For one repeated question use the owner's exact revisit outcome and maximum passes.").at(&process.definition.file)
+                };
+                let mut question = None;
+                for child in &c.requirements[&call.reference].processes {
+                    for step in self.processes[child].steps.values() {
+                        let Some(op) = self.operation(step) else {
+                            continue;
+                        };
+                        if op.recovery.method == crate::Method::Read {
+                            continue;
+                        }
+                        if op.activity != crate::Activity::AskAnOffice
+                            || child != &call.reference
+                            || question.replace(step).is_some()
+                        {
+                            return Err(fail());
+                        }
+                    }
+                }
+                let Some(ask) = question else { continue };
+                for root in self
+                    .processes
+                    .values()
+                    .filter(|p| self.callable(&p.id).is_none())
+                {
+                    let reachable = &c.requirements[&root.id].processes;
+                    if !reachable.contains(&process.id) {
+                        continue;
+                    }
+                    let mut allowed = false;
+                    for target in reachable {
+                        for step in self.processes[target]
+                            .steps
+                            .values()
+                            .filter(|s| !s.source_names.is_empty())
+                        {
+                            let Some(roles) = self
+                                .operation(step)
+                                .and_then(|op| op.native.as_ref())
+                                .and_then(|pin| pin.answer_roles.as_ref())
+                            else {
+                                continue;
+                            };
+                            for rule in roles.values().filter(|r| {
+                                r.procedure.as_str() == call.reference && r.step.as_str() == ask.id
+                            }) {
+                                if !rule.revisit.as_ref().is_some_and(|r| {
+                                    r.outcome.as_str() == while_outcome
+                                        && *maximum <= r.maximum_passes.get()
+                                }) {
+                                    return Err(fail());
+                                }
+                                allowed = true;
+                            }
+                        }
+                    }
+                    if !allowed {
+                        return Err(fail());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Check children before callers. Each checked body is charged every time
     /// it is called. No expansion of the process graph into copied activities.
     pub(crate) fn prepare_composition(
@@ -832,6 +915,6 @@ impl Plan {
             c.returns.insert(key.clone(), outputs);
             self.processes.insert(key, p);
         }
-        Ok(())
+        self.repeat_authority()
     }
 }

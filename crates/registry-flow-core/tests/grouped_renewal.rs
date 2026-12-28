@@ -146,12 +146,20 @@ fn blocked_or_empty_never_requests_approval() {
 #[test]
 fn repeated_work_requires_an_owner_authorized_outcome_and_pass_limit() {
     let source = load(SERVICE).unwrap();
-    for (from, to) in [
-        ("loopMaximum=\"3\"", "loopMaximum=\"4\""),
-        ("whileOutcome=\"revisit\"", "whileOutcome=\"clear\""),
+    for (file, from, to) in [
+        (
+            "processes/inspect_site.bpmn",
+            "loopMaximum=\"3\"",
+            "loopMaximum=\"4\"",
+        ),
+        (
+            "contracts/providers/casework.licensing.json",
+            r#""outcome": "revisit""#,
+            r#""outcome": "inspect_again""#,
+        ),
     ] {
         let mut files = source.sources().clone();
-        let process = files.get_mut("processes/inspect_site.bpmn").unwrap();
+        let process = files.get_mut(file).unwrap();
         *process = std::str::from_utf8(process)
             .unwrap()
             .replace(from, to)
