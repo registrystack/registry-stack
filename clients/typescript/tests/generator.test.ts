@@ -331,6 +331,20 @@ test('Casework answer sources type both field maps and reject unexpected pattern
   assert.throws(() => generate(JSON.stringify(source)), /AnswerSource\/properties\/extra\/patternProperties: unsupported pattern map/u)
 })
 
+test('Casework grouped answers type both field maps and reject unexpected pattern sites', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/casework/generated/registry-casework.openapi.json', import.meta.url), 'utf8'))
+  const output = generate(JSON.stringify(source))
+  assert.match(output, /type Schema_ReviewAnswerRole = .*"question"\?: .*Record<string, Schema_ExternalId>.*"result"\?: .*Record<string, Schema_ExternalId>/u)
+  assert.match(output, /type Schema_ReviewGroupSnapshot = .*"display": JsonValue/u)
+  const group = source.components.schemas.ReviewGroupSnapshot.properties
+  group.unlisted = group.display
+  assert.throws(() => generate(JSON.stringify(source)), /ReviewGroupSnapshot\/properties\/unlisted: unconstrained schema/u)
+  delete group.unlisted
+  const fields = source.components.schemas.ReviewAnswerRole.properties
+  fields.extra = fields.question
+  assert.throws(() => generate(JSON.stringify(source)), /ReviewAnswerRole\/properties\/extra\/patternProperties: unsupported pattern map/u)
+})
+
 test('page helpers are generated only for read operations', () => {
   const page = {
     parameters: [{ name: 'cursor', in: 'query', schema: { type: 'string' } }],

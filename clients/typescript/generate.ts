@@ -16,6 +16,7 @@ const fail = (pointer: string, reason: string): never => { throw new Error(point
 const unconstrained: Record<string, readonly string[]> = {
   'Registry Scheduling API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
   'Registry Casework API': [
+    'ReviewGroupSnapshot/properties/display',
     'ReviewHistoryEntry/properties/detail', 'ReviewPolicy/properties/displaySchema',
     'ReviewPolicy/properties/resultSchema', 'ReviewPolicyClosure/properties/displaySchema',
     'ReviewPolicyClosure/properties/resultSchema', 'ReviewTaskContext/properties/resultConstraints',
@@ -160,6 +161,8 @@ function queryProfiles(operation: Node, pointer: string): QueryProfile[] | undef
 const patternSites = new Set([
   '/components/schemas/AnswerSource/properties/question',
   '/components/schemas/AnswerSource/properties/result',
+  '/components/schemas/ReviewAnswerRole/properties/question',
+  '/components/schemas/ReviewAnswerRole/properties/result',
   '/components/schemas/TaskTemplate/properties/subjects',
   '/components/schemas/RoutingCondition/properties/fields',
 ])
