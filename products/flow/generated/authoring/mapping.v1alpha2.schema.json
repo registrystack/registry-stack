@@ -946,6 +946,40 @@
       "allOf": [
         {
           "else": {
+            "properties": {
+              "settings": {
+                "not": {
+                  "required": [
+                    "request"
+                  ]
+                }
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "activity": {
+                "const": "http-request"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "settings": {
+                "maxProperties": 2,
+                "required": [
+                  "request",
+                  "version"
+                ]
+              }
+            },
+            "required": [
+              "settings"
+            ]
+          }
+        },
+        {
+          "else": {
             "not": {
               "required": [
                 "proposal"
@@ -1044,10 +1078,7 @@
       "if": {
         "properties": {
           "activity": {
-            "enum": [
-              "call-external",
-              "http-request"
-            ]
+            "const": "call-external"
           }
         }
       },
