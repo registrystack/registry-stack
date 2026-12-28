@@ -35,6 +35,7 @@ pub mod scaffold;
 pub mod schedule;
 #[cfg(feature = "schema")]
 pub mod schema;
+pub mod script;
 pub mod simulation;
 mod summary;
 pub mod target;
