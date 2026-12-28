@@ -336,7 +336,12 @@ impl Plan {
                 concurrency,
             } => {
                 let list = available(state, source)
-                    .filter(|f| f.kind == Type::Collection && !f.optional && f.identity.is_some())
+                    .filter(|f| {
+                        f.kind == Type::Collection
+                            && !f.optional
+                            && (f.identity.is_some()
+                                || crate::local::has_private_paths(parent, source))
+                    })
                     .ok_or_else(fail)?;
                 let rows = list.maximum_items.ok_or_else(fail)?.get();
                 let limit = maximum_items.unwrap_or(rows);

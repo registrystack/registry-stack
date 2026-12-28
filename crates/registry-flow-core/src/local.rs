@@ -541,6 +541,44 @@ pub(crate) fn check(
 pub(crate) type Paths = Index<Vec<nested::KeyPath>>;
 type IndexRef<'a> = std::collections::BTreeMap<&'a str, &'a Value>;
 
+/// Only an explicit flatten creates a collection addressed by private paths
+/// instead of a declared scalar key. Follow operations that retain exactly
+/// one path per output row. An unkeyed procedure input is never sufficient.
+pub(crate) fn has_private_paths<'a>(process: &'a Process, mut source: &'a str) -> bool {
+    for _ in 0..process.steps.len() {
+        let Some((id, field)) = source.split_once('.') else {
+            return false;
+        };
+        let Some(step) = process.source_step(id) else {
+            return false;
+        };
+        let input = match &step.local {
+            Some(Local::Prepare(ops)) => match ops.get(field) {
+                Some(Transform::Flatten(_)) => return true,
+                Some(Transform::Filter(name, ..) | Transform::Project(name)) => name.as_str(),
+                _ => return false,
+            },
+            Some(Local::Each { output, .. }) if output == field => "",
+            _ => match &step.control {
+                Some(crate::Control::Items {
+                    source: rows,
+                    output,
+                    ..
+                }) if output == field => {
+                    source = rows;
+                    continue;
+                }
+                _ => return false,
+            },
+        };
+        let Some(prior) = step.inputs.get(input).and_then(Mapping::source) else {
+            return false;
+        };
+        source = prior;
+    }
+    false
+}
+
 pub(crate) fn source_field<'a>(
     plan: &'a Plan,
     process: &'a Process,
