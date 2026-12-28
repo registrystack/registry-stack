@@ -149,18 +149,24 @@ The manifest, safety scan, and summaries are written by the product-neutral
 Casework harnesses. Each run gets an owner-only directory under
 `.run/results/` with:
 
-- `manifest.json`: Git revision and dirty state, non-secret host and tool
-  versions, build profile, subject-pool counts, the load-client count and the
-  three stock rate-limit values read from the run's compiled Evidence bundle, exact profile
-  parameters, and timestamps;
+- `manifest.json` records the Git revision, committed tree, dirty state,
+  non-secret host and tool versions, build profile, subject-pool counts,
+  load-client count, the three stock rate limits from the compiled Evidence
+  bundle, exact profile parameters, and timestamps.
 - `k6-summary.json` and `k6-samples.json`: threshold data and raw metric
   samples, with the system tag set restricted to status, method, operation
   name, scenario, and expected-response status;
-- `result.json`: throughput, errors, drops, p50/p95/p99 by operation and
-  phase, HTTP status counts (including 429 and 503), and the SLO verdict;
+- `result.json` records throughput, errors, drops, HTTP latency by operation
+  and phase, whole-iteration latency by phase, HTTP status counts (including
+  429 and 503), and the run verdict.
 - `safety.json`: evidence scan proving that no current authorization header,
   subject-identifier or private-source canary, compact JWT, unsafe k6 tag, or
   request or response body was persisted.
+
+Whole-run throughput uses the full k6 duration. Phase rates measure the
+N − 1 intervals between N completions over their elapsed time. A null
+`thresholdVerdict` means there is no SLO verdict. The runner keeps the
+measurements and exits nonzero whenever `pass` is false.
 
 The harness never saves bearer tokens, nonces, signed assertions, source
 records, raw principals, or request or response bodies. The only

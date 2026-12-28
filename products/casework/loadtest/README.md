@@ -138,9 +138,9 @@ The manifest, safety scan, and summaries are written by the product-neutral
 Evidence harnesses. Each measured run gets an owner-only directory under
 `.run/results/` with:
 
-- `manifest.json`: Git revision and dirty state, non-secret host/tool versions,
-  build profile, the runtime's fixed pool size, seed counts, exact profile
-  parameters, and timestamps;
+- `manifest.json` records the Git revision, committed tree, dirty state,
+  non-secret host and tool versions, build profile, the runtime's fixed pool
+  size, seed counts, exact profile parameters, and timestamps.
 - `k6-summary.json` and `k6-samples.json`: threshold data and raw metric
   samples with the system tag set restricted to status, method, operation name,
   scenario, and expected-response status;
@@ -148,11 +148,17 @@ Evidence harnesses. Each measured run gets an owner-only directory under
   counts, review table sizes, task states, and review history length from the
   development database. A run whose wait sampler exits early fails its
   verdict; a run too short for one sample reports its wait peaks as null;
-- `result.json`: throughput, errors, drops, 504s, p50/p95/p99 by operation and
-  phase, DB wait peaks, and the SLO verdict;
+- `result.json` records throughput, errors, drops, 504s, HTTP latency by
+  operation and phase, whole-iteration latency by phase, DB wait peaks,
+  and the run verdict.
 - `safety.json`: evidence scan proving both current authorization headers,
   seeded task and request id canaries, compact JWTs, unsafe k6 tags, SQL text,
   and response bodies were not persisted.
+
+Whole-run throughput uses the full k6 duration. Phase rates measure the
+N − 1 intervals between N completions over their elapsed time. A null
+`thresholdVerdict` means there is no SLO verdict. The runner keeps the
+measurements and exits nonzero whenever `pass` is false.
 
 The development database does not enable `pg_stat_statements`, so this harness
 does not claim per-statement timings.

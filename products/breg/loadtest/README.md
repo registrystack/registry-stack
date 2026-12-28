@@ -126,9 +126,9 @@ The manifest, safety scan, and summaries are written by the product-neutral
 `scripts/loadtest/evidence.py`, shared with the Evidence and Casework harnesses.
 Each measured run gets an owner-only directory under `.run/results/` with:
 
-- `manifest.json`: Git revision and dirty state, non-secret host/tool versions,
-  build profile, fixed development pool size, seed counts, exact profile
-  parameters, and timestamps;
+- `manifest.json` records the Git revision, committed tree, dirty state,
+  non-secret host and tool versions, build profile, fixed development pool
+  size, seed counts, exact profile parameters, and timestamps.
 - `k6-summary.json` and `k6-samples.json`: threshold data and raw metric
   samples with the system tag set restricted to status, method, operation name,
   scenario, and expected-response status;
@@ -136,16 +136,27 @@ Each measured run gets an owner-only directory under `.run/results/` with:
   counts and table sizes from the development database. A run whose wait
   sampler exits early fails its verdict; a run too short for one sample reports
   its wait peaks as null;
-- `result.json`: throughput, errors, drops, 504s, p50/p95/p99 by operation,
-  per-phase counts, achieved rate, and latency, DB wait peaks, and the SLO
-  verdict;
+- `result.json` records throughput, errors, drops, 504s, HTTP latency by
+  operation, per-phase counts, completion rates and latency, DB wait peaks,
+  and the run verdict.
 - `safety.json`: evidence scan proving the current authorization header,
   seeded record-id canaries, compact JWTs, unsafe k6 tags, SQL text, and
   response bodies were not persisted.
 
-The sweep also creates `sweep-result.json`, including the first held rate that
-failed its thresholds and an overall `pass`. A held rate that left no
-`result.json` is recorded as failed with `missing: true`. The warmup is excluded from measurement. The stock dev
+Whole-run throughput uses the full k6 duration. In each phase,
+`iterationLatency` measures complete k6 iterations, including follow-up
+requests. Phase `operationsPerSecond` measures completion cadence. It divides
+the N − 1 intervals between N completions by the time from first to last,
+and is null for incomplete timestamps or a zero-length window.
+
+`thresholdVerdict` is `passed` or `failed` for evaluated k6 thresholds.
+Missing or malformed evaluations yield null, so there is no SLO verdict.
+The runner keeps the measurements and exits nonzero whenever `pass` is
+false, including drops, failed safety checks, and missing verdicts.
+
+The sweep also creates `sweep-result.json` with the first failing held rate
+and an overall `pass`. A hold without a `result.json` is recorded as failed
+with `missing: true`. The warmup is excluded from measurement. The stock dev
 database does not enable `pg_stat_statements`, so this harness does not claim
 per-statement timings.
 
