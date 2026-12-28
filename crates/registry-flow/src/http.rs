@@ -324,6 +324,7 @@ impl Api {
             .route(LOOKUP, post(lookup))
             .route(STATUS, get(status))
             .route(COMMAND, post(command))
+            .route(WAKE, post(wake))
             .route(METRICS, get(metrics))
             .route(CAPABILITIES, get(capabilities))
             .layer(DefaultBodyLimit::max(1_048_576))
@@ -378,6 +379,7 @@ pub const HOOK: &str = "/v1/triggers/{trigger}/hooks";
 pub const LOOKUP: &str = "/v1/runs/lookup";
 pub const STATUS: &str = "/v1/runs/{run}";
 pub const COMMAND: &str = "/v1/runs/{run}/commands";
+pub const WAKE: &str = "/v1/runs/{run}/wake";
 pub const METRICS: &str = "/metrics";
 pub const CAPABILITIES: &str = "/v1/capabilities";
 
@@ -470,6 +472,35 @@ async fn lookup(
     let caller = api.caller(&headers).await?;
     let reference: Reference = serde_json::from_value(decode(&body)?)?;
     Ok(Json(api.flow.lookup(&caller, &reference).await?))
+}
+
+/// A hint identifies a delivery, never its result. The authenticated
+/// permission and deduplication live at the existing service boundary.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Wake {
+    event_id: uuid::Uuid,
+}
+
+async fn wake(
+    State(api): State<Arc<Api>>,
+    Path(run): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode> {
+    let caller = api.caller(&headers).await?;
+    let event: Wake = serde_json::from_value(decode(&body)?)?;
+    if event.event_id.is_nil() {
+        return Err(Error::Invalid);
+    }
+    api.flow
+        .wake(
+            &caller,
+            run.parse().map_err(|_| Error::Missing)?,
+            &event.event_id.to_string(),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn command(

@@ -92,6 +92,8 @@ fn openapi() -> serde_json::Result<Value> {
     details["maxProperties"] = json!(registry_flow_core::Bounds::LIMITS.requests);
     details["propertyNames"] = json!({"pattern":"^(hmac-)?sha256:[0-9a-f]{64}$"});
     items["StartInput"] = json!({"type":"object","description":"The exact typed input of this installed process. The principal is established by its signed token."});
+    items["Wake"] = json!({"type":"object","additionalProperties":false,"required":["eventId"],
+        "properties":{"eventId":{"type":"string","format":"uuid","description":"Delivery identity for an authorized hint. The host checks pending work at its owner."}}});
     items["LookupResult"] = json!({"type":"array","items":{"$ref":"#/components/schemas/Status"}});
     items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],
        "properties":{"project":{"type":"string"},"version":{"type":"string"},"packageDigest":{"type":"string"},"bindingRevision":{"type":"string"},"engineVersion":{"type":"string"},"interpreterVersion":{"type":"string"},"operations":{"type":"array","items":{"type":"string"}},"eventTriggers":{"type":"array","items":{"type":"string"}}}});
@@ -116,6 +118,7 @@ fn openapi() -> serde_json::Result<Value> {
         ),
         (STATUS, "getRun", None, "Status", "200"),
         (COMMAND, "commandRun", Some("Command"), "Status", "200"),
+        (WAKE, "wakeRun", Some("Wake"), "", "204"),
         (CAPABILITIES, "getCapabilities", None, "Capabilities", "200"),
         (METRICS, "getMetrics", None, "Metrics", "200"),
     ] {
@@ -124,7 +127,7 @@ fn openapi() -> serde_json::Result<Value> {
         if matches!(path, START | EVENT | HOOK) {
             params.push(json!({"name":if path==START{"flow"}else{"trigger"},"in":"path","required":true,"schema":{"$ref":"#/components/schemas/LocalId"}}));
         }
-        if path == COMMAND || path == STATUS {
+        if matches!(path, COMMAND | STATUS | WAKE) {
             params.push(json!({"name":"run","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
         }
         if path == START {
@@ -143,7 +146,9 @@ fn openapi() -> serde_json::Result<Value> {
         if let Some(schema) = body {
             op["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{schema}")}}}});
         }
-        op["responses"][status] = if path == HOOK {
+        op["responses"][status] = if path == WAKE {
+            json!({"description":"Hint accepted. Duplicate deliveries do not create new work."})
+        } else if path == HOOK {
             json!({"description":"Durable admission with an empty handler answer"})
         } else if path == METRICS {
             json!({"description":"Current counts","content":{"text/plain":{"schema":{"type":"string"}}}})

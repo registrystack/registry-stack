@@ -4,7 +4,7 @@
 
 use crate::{
     decode,
-    http::{COMMAND, LOOKUP, START, STATUS},
+    http::{COMMAND, LOOKUP, START, STATUS, WAKE},
     Admission, Command, Error, Reference, Result, Status,
 };
 use registry_platform_httpsec::{
@@ -89,6 +89,15 @@ impl FlowClient {
         validate_response_headers(response.headers(), self.peer)
             .map_err(|_untrusted_response_headers| Error::Unavailable)?;
         let status = response.status();
+        if status == expected && expected == StatusCode::NO_CONTENT {
+            let bytes = read_bounded(response, 1)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            if !bytes.is_empty() {
+                return Err(Error::Unavailable);
+            }
+            return serde_json::from_value(Value::Null).map_err(|_| Error::Unavailable);
+        }
         let mime = single_header(response.headers(), "content-type")
             .map_err(|_ambiguous_content_type| Error::Unavailable)?
             .and_then(|v| v.split(';').next())
@@ -184,6 +193,18 @@ impl FlowClient {
         )
         .await
     }
+    /// Hint that an accepted request may now have an owner result.
+    pub async fn wake(&self, token: &BearerToken, id: Uuid, event_id: Uuid) -> Result<()> {
+        self.request(
+            token,
+            &WAKE.replace("{run}", &id.to_string()),
+            Some(&serde_json::json!({"eventId":event_id})),
+            None,
+            StatusCode::NO_CONTENT,
+        )
+        .await
+    }
+
     pub async fn command(
         &self,
         token: &BearerToken,

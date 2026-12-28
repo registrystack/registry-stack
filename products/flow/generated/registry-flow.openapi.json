@@ -281,6 +281,7 @@
           "prevented",
           "closed",
           "committed",
+          "not-checked",
           "unverified"
         ],
         "type": "string"
@@ -366,6 +367,11 @@
                 "type": "integer"
               },
               "committed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "not-checked": {
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -617,6 +623,20 @@
           "admittedAt"
         ],
         "title": "Status",
+        "type": "object"
+      },
+      "Wake": {
+        "additionalProperties": false,
+        "properties": {
+          "eventId": {
+            "description": "Delivery identity for an authorized hint. The host checks pending work at its owner.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "eventId"
+        ],
         "type": "object"
       }
     },
@@ -1160,6 +1180,107 @@
               }
             },
             "description": "Current permitted result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}/wake": {
+      "post": {
+        "operationId": "wakeRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Wake"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Hint accepted. Duplicate deliveries do not create new work."
           },
           "400": {
             "content": {

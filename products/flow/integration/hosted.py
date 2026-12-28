@@ -98,7 +98,7 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator(*, documents=False, recovery=False, reconcile=False, cancel=False):
+def operator(*, documents=False, recovery=False, reconcile=False, cancel=False, wake=False):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
@@ -114,6 +114,10 @@ def operator(*, documents=False, recovery=False, reconcile=False, cancel=False):
         claims.update(scope="flow:inspect flow:cancel", jti=str(uuid.uuid4()))
         tokens["CANCELLER"] = jwt.encode(claims, key, algorithm="ES256",
                                         headers={"typ": "at+jwt", "kid": "operator-key"})
+    if wake:
+        claims.update(scope="flow:wake", jti=str(uuid.uuid4()))
+        tokens["WAKER"] = jwt.encode(claims, key, algorithm="ES256",
+                                    headers={"typ": "at+jwt", "kid": "operator-key"})
     if reconcile:
         claims.update(scope="flow:inspect flow:reconcile", jti=str(uuid.uuid4()))
         tokens["RECONCILER"] = jwt.encode(claims, key, algorithm="ES256",
