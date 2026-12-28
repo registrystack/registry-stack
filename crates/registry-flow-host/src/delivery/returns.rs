@@ -124,12 +124,10 @@ impl Correction {
                 && target.document.is_none(),
         )?;
         match event.predecessor {
-            Predecessor::FirstSubmission if prior["returnReview"].get("previous").is_none() => (),
+            Predecessor::FirstSubmission if prior["returnReview"].get("previous").is_none() => {}
             Predecessor::Revision(n)
-                if prior["returnReview"]["previous"]["subject"]["version"] == n.to_string() =>
-            {
-                ()
-            }
+                if prior["returnReview"]["previous"]["subject"]["version"].as_str()
+                    == Some(n.to_string().as_str()) => {}
             _ => return Err(Error::Denied),
         }
         let reason = result.public_reason.as_deref().ok_or(Error::Invalid)?;
@@ -150,14 +148,14 @@ impl Correction {
 /// Delivery may expose only the office's released correction or the
 /// revision of the exact applied submission. Neither is a project assertion.
 pub(super) enum Notice {
-    Correction(Correction),
+    Correction(Box<Correction>),
     Applied(Source),
 }
 
 impl Notice {
     pub(super) fn new(ctx: &Context<'_>) -> Result<Self> {
         if ctx.operation.purpose.as_str() == "correction" {
-            return Ok(Self::Correction(Correction::new(ctx)?));
+            return Ok(Self::Correction(Box::new(Correction::new(ctx)?)));
         }
         let source = Source::new(
             ctx,

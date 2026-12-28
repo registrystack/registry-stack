@@ -133,7 +133,7 @@ fn filing_matches(protected: &Value, group: &str, subject: &Value, event: &Verif
     event.action_id.is_none()
         && subject["id"].is_string()
         && subject["type"] == event.object_type
-        && subject["version"] == event.revision.to_string()
+        && subject["version"].as_str() == Some(event.revision.to_string().as_str())
         && read["submission"]["subject"] == *subject
         && read["recordId"] == subject["id"]
         && read["source"] == subject["source"]
@@ -239,7 +239,7 @@ fn carry(next: &mut Value, prior: Value, revision: i64) -> Result<()> {
         || !prior["acceptance"].is_object()
         || prior["procedure"] != next["procedure"]
         || result["status"] != "changes-requested"
-        || result["subject"]["version"] != revision.to_string()
+        || result["subject"]["version"].as_str() != Some(revision.to_string().as_str())
     {
         return Err(Error::Invalid);
     }
@@ -312,6 +312,8 @@ mod tests {
             ("/round", json!(u32::MAX)),
             ("/evidence/result/status", json!("rejected")),
             ("/evidence/result/subject/version", json!("5")),
+            ("/evidence/result/subject/version", json!(7)),
+            ("/evidence/result/subject/version", json!("07")),
             ("/acceptance", Value::Null),
             ("/requesterReference", Value::Null),
         ] {

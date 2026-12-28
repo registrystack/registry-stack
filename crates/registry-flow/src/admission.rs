@@ -88,7 +88,7 @@ fn opaque<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String,
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Producer {
     Machine { caller: VerifiedCaller },
-    Hook { event: VerifiedEvent },
+    Hook { event: Box<VerifiedEvent> },
 }
 
 impl Producer {

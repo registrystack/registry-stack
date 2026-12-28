@@ -463,7 +463,9 @@ async fn event(
             &e.id,
             e.input,
             Some(&e.reference),
-            Some(admission::Producer::Hook { event: e.producer }),
+            Some(admission::Producer::Hook {
+                event: Box::new(e.producer),
+            }),
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
