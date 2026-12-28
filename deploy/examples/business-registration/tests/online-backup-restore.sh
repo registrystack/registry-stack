@@ -296,11 +296,16 @@ printf 'Backup: %s seconds, %s.\n' "$backup_seconds" \
   "$(sudo du -sh "$backup/data/postgres" "$backup/data/audit" "$backup/data/images.tar" "$backup/keys" | awk '{ sub(".*/", "", $2); printf "%s%s %s", separator, $2, $1; separator = ", " }')" >&2
 
 step 'send one of the waiting notices after the backup'
-# The other one keeps waiting on this instance until it is stopped.
-sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() + interval '1 hour' WHERE message_id = '$(notice_id held)'" >/dev/null
+# The other one keeps waiting on this instance until it is stopped. Only a
+# pending job has a next attempt to move, and an attempt can be running.
+postpone() {
+  [[ "$(sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() + interval '1 hour' WHERE message_id = '$(notice_id "$1")' AND state = 'pending'")" == 'UPDATE 1' ]]
+}
+await 60 'The second waiting notice could not be postponed.' postpone held
 "${compose[@]}" up --detach --no-deps mail-relay
-# Do not wait for the next attempt, which is up to two minutes away.
-sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = '$(notice_id queued)'" >/dev/null
+# Do not wait for the next attempt, which is up to two minutes away. It can
+# also have come by itself since the mail service started.
+sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = '$(notice_id queued)' AND state = 'pending'" >/dev/null
 await 180 'The waiting notice did not leave after the backup.' has_mails queued 1
 # What this mail service took is the evidence for the decisions on the copy.
 recipients >"$evidence/provider.json"
