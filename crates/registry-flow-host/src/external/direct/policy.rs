@@ -117,7 +117,10 @@ impl Config {
     }
 
     pub(super) fn take_slot(&self, limit: usize) -> Result<()> {
-        let mut recent = self.recent.lock().map_err(|_| Error::Denied)?;
+        let mut recent = self
+            .recent
+            .lock()
+            .map_err(|_poisoned_rate_limit| Error::Denied)?;
         let now = Instant::now();
         while recent
             .front()
@@ -141,10 +144,10 @@ impl Config {
         };
         let pem = resolver
             .resolve_public_document_reference(reference)
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_unresolved_trust_bundle| Error::Denied)?;
         require(pem.expose_secret().len() <= http::MAXIMUM_TRUSTED_ROOT_CERTIFICATE_BUNDLE_BYTES)?;
         let roots = reqwest::Certificate::from_pem_bundle(pem.expose_secret())
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_trust_bundle| Error::Denied)?;
         require(!roots.is_empty() && roots.len() <= http::MAXIMUM_TRUSTED_ROOT_CERTIFICATES)?;
         Ok(roots)
     }
@@ -156,13 +159,15 @@ impl Config {
         r: &Recovery,
         origin: Option<&Url>,
     ) -> Result<Limits> {
-        let outputs = m.outputs().map_err(|_| Error::Incompatible)?;
+        let outputs = m
+            .outputs()
+            .map_err(|_invalid_response_mapping| Error::Incompatible)?;
         m.validate(inputs, &outputs, r)
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(|_invalid_http_mapping| Error::Incompatible)?;
         let private = self.network == Network::Private;
         self.allowed_private_cidrs
             .ranges()
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_private_ranges| Error::Denied)?;
         let tls = self.transport == DestinationTransport::VerifiedTls;
         require(
             self.enabled

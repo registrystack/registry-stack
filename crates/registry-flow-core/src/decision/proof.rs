@@ -39,9 +39,12 @@ impl Table {
         let items = Field {
             kind: Type::Collection,
             items: Some(fields),
-            maximum_items: Some(BoundedU32::new(count).map_err(|_| limit())?),
+            maximum_items: Some(
+                BoundedU32::new(count).map_err(|_rule_count_out_of_range| limit())?,
+            ),
             maximum_bytes: Some(
-                BoundedU32::new(u32::try_from(bytes).map_err(|_| limit())?).map_err(|_| limit())?,
+                BoundedU32::new(u32::try_from(bytes).map_err(|_byte_count_overflow| limit())?)
+                    .map_err(|_byte_limit_out_of_range| limit())?,
             ),
             basis: Basis::Derived,
             ..Default::default()

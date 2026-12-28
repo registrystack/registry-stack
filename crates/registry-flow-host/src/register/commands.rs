@@ -42,7 +42,7 @@ pub(crate) struct Config {
 }
 
 pub(crate) fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result<()> {
-    proposal::validate(op, provider).map_err(|_| Error::Incompatible)?;
+    proposal::validate(op, provider).map_err(|_invalid_proposal_contract| Error::Incompatible)?;
     require(
         op.settings["action"] == config.action.as_str()
             && op.settings["version"] == config.version.as_str()
@@ -179,7 +179,7 @@ impl Producer {
             None | Some(Value::Null) => None,
             Some(v) => Some(
                 ContentDigest::parse(v.as_str().ok_or(Error::Invalid)?)
-                    .map_err(|_| Error::Invalid)?,
+                    .map_err(crate::invalid_review)?,
             ),
         };
         Ok(Handle {
@@ -228,7 +228,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
             .with_token_provider(ctx.token.clone())
             .with_maximum_mutation_retries(0),
     )
-    .map_err(|_| Error::Incompatible)?;
+    .map_err(|_invalid_register_connection| Error::Incompatible)?;
     Ok(Arc::new(Commands {
         config: config.clone(),
         process: ctx.process.id.clone(),
@@ -321,7 +321,7 @@ impl Commands {
             if matches!(verb, Verb::Start | Verb::Rebase) {
                 let start = meta
                     .select_action(config.action.as_str(), &self.profile)
-                    .map_err(|_| Error::Denied)?;
+                    .map_err(crate::no_register_grant)?;
                 if verb == Verb::Start {
                     require(start.required_condition_keys().is_empty())?;
                 }
@@ -360,7 +360,7 @@ impl Commands {
             }
         }
         meta.select_proposal_get(&self.profile)
-            .map_err(|_| Error::Denied)
+            .map_err(crate::no_register_grant)
     }
 
     fn check_owner(&self, item: &BRegProposal) -> Result<()> {
@@ -416,7 +416,7 @@ impl Commands {
             .token
             .bearer_token()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_no_resolved_credential| Error::Unavailable)?;
         let actor = token
             .caller_digest()
             .map(|id| ContentDigest::for_bytes(&id));
@@ -546,9 +546,7 @@ impl Owner for Commands {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
+            Err(error) => crate::failed_attempt(error),
         }
     }
 }

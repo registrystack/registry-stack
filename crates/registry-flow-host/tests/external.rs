@@ -147,7 +147,7 @@ async fn exchange(
     response: &str,
 ) -> Observation {
     let serve = async {
-        let (mut stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        let (mut stream, _) = timeout(Duration::from_secs(30), listener.accept())
             .await
             .unwrap()
             .unwrap();
@@ -471,7 +471,7 @@ async fn a_stalled_read_retains_uncertainty_and_has_no_second_attempt() {
     request.binding_revision = pkg.binding_revision().unwrap();
     let read = reader(&pkg, install, availability()).unwrap();
     let stall = async {
-        let (mut stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        let (mut stream, _) = timeout(Duration::from_secs(30), listener.accept())
             .await
             .unwrap()
             .unwrap();

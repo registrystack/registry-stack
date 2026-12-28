@@ -246,7 +246,7 @@ impl Schedule {
                     "Write two digits each for the hour and minute, from 00:00 through 23:59.",
                 )
             })?;
-        let zone = self.timezone.parse().map_err(|_| {
+        let zone = self.timezone.parse().map_err(|_unknown_iana_zone| {
             problem(
                 "schedule.unknown-timezone",
                 "timezone",
@@ -277,8 +277,10 @@ impl Schedule {
         while !self.includes(next) {
             next = next.succ_opt().ok_or_else(out_of_range)?;
         }
-        let resolve =
-            |day| resolve_local_instant(day, time, &self.timezone).map_err(|_| out_of_range());
+        let resolve = |day| {
+            resolve_local_instant(day, time, &self.timezone)
+                .map_err(|_unresolvable_local_instant| out_of_range())
+        };
         let instant = resolve(date)?;
         let window = Duration::minutes(i64::from(self.late_start_minutes.get()) + 1);
         let cutoff = instant

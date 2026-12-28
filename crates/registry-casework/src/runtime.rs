@@ -863,7 +863,9 @@ async fn serve_inputs(
             .map(|(policy, binding)| {
                 let reader = binding
                     .reader(Arc::clone(&secrets), declared.posture)
-                    .map_err(|_| RuntimeError::ContextProviderConfiguration(policy.clone()))?;
+                    .map_err(|_invalid_group_source_binding| {
+                        RuntimeError::ContextProviderConfiguration(policy.clone())
+                    })?;
                 Ok((policy.clone(), reader))
             })
             .collect::<Result<_, RuntimeError>>()?,

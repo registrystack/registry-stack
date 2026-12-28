@@ -60,7 +60,7 @@ use registry_flow_core::{
 };
 use registry_flow_host::installation::target::{snapshot, write_new, ExportError};
 use registry_platform_config::service_roles::ServiceRoles;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fs};
 
 fn service(name: &str, profiles: Value) -> ServiceRoles {
     let service = json!({"apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1","kind":"RStackService",
@@ -91,11 +91,6 @@ struct Fixture {
     roles: ServiceRoles,
     exports: BTreeMap<&'static str, &'static [u8]>,
 }
-fn temp() -> PathBuf {
-    let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir(&path).unwrap();
-    path
-}
 
 impl Fixture {
     fn config(&self) -> Installation {
@@ -118,8 +113,8 @@ impl Fixture {
     }
     // Exercise the runtime's real package validation and binding checks.
     fn install(&self) -> Result<(), Error> {
-        let dir = temp();
-        let root = dir.join("reviewed");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("reviewed");
         let digest = self.project.build(&root).unwrap();
         let site = self.config();
         let mut deployment = Deployment {
@@ -149,7 +144,7 @@ impl Fixture {
         }
         let result = InstalledPlan::verify(&root, &digest, deployment)
             .and_then(|verified| site.validate_plan(verified.checked(), &self.roles));
-        fs::remove_dir_all(dir).unwrap();
+        dir.close().unwrap();
         result
     }
 }
@@ -392,8 +387,8 @@ fn export_refusals_identify_the_operator_setting_without_disclosing_its_value() 
 
 #[test]
 fn output_is_new_complete_private_and_never_replaced() {
-    let dir = temp();
-    let path = dir.join("target.json");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("target.json");
     let target = renewal().export().unwrap();
     write_new(&path, &target).unwrap();
     let initial = fs::read(&path).unwrap();
@@ -404,18 +399,18 @@ fn output_is_new_complete_private_and_never_replaced() {
     let other = permit().export().unwrap();
     assert_eq!(write_new(&path, &other).unwrap_err().error, Error::Conflict);
     assert_eq!(fs::read(&path).unwrap(), initial);
-    assert!(write_new(&dir.join("absent/new.json"), &target).is_err());
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    assert!(write_new(&dir.path().join("absent/new.json"), &target).is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{symlink, PermissionsExt};
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
-        let link = dir.join("existing-link");
+        let link = dir.path().join("existing-link");
         symlink(&path, &link).unwrap();
         assert_eq!(write_new(&link, &other).unwrap_err().error, Error::Conflict);
         assert_eq!(fs::read(&path).unwrap(), initial);
     }
-    fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }
 
 // The package is valid for offline simulation, but this reviewed handler
@@ -479,10 +474,10 @@ fn a_denied_grant_cannot_probe_a_document_provider() {
 fn catalogue_option_exports_new_service_target_without_runtime_or_secrets() {
     use std::process::Command;
     let f = renewal();
-    let dir = temp();
-    let site = dir.join("installation.yaml");
-    let service = dir.join("service.yaml");
-    let output = dir.join("office.json");
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("installation.yaml");
+    let service = dir.path().join("service.yaml");
+    let output = dir.path().join("office.json");
     let mut config = f.site.clone();
     config["apiVersion"] = json!("id.registrystack.org/formats/flow/installation/v1alpha1");
     config["kind"] = json!("FlowInstallation");
@@ -593,7 +588,7 @@ fn catalogue_option_exports_new_service_target_without_runtime_or_secrets() {
         assert!(!err.to_string().contains("not_allowed"));
         assert_eq!(fs::read(&output).unwrap(), bytes);
     }
-    fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
 }
 
 #[test]
@@ -708,8 +703,8 @@ fn unsupported_hook_modes_fail_before_publication() {
 
 #[test]
 fn the_approved_fixed_read_matches_without_disclosing_the_route() {
-    let dir = temp();
-    let path = dir.join("target.json");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("target.json");
     let installation = fs::canonicalize("../../products/flow/examples/installation-v2").unwrap();
     let response = std::process::Command::new(env!("CARGO_BIN_EXE_flow-host"))
         .env_clear()
@@ -726,7 +721,7 @@ fn the_approved_fixed_read_matches_without_disclosing_the_route() {
         String::from_utf8_lossy(&response.stderr)
     );
     let bytes = fs::read(&path).unwrap();
-    fs::remove_dir_all(dir).unwrap();
+    dir.close().unwrap();
     let target = read(&bytes).unwrap();
     for field in ["172.29.183.3", "HOURS_EXPORT", "allowedPrivateCidrs"] {
         assert!(!std::str::from_utf8(&bytes).unwrap().contains(field));

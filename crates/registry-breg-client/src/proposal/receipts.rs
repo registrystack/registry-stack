@@ -104,8 +104,8 @@ impl BaseRegistryClient {
         {
             return Err(refusal());
         }
-        let command =
-            crate::strict_json::from_slice(held.body.as_bytes()).map_err(|_| refusal())?;
+        let command = crate::strict_json::from_slice(held.body.as_bytes())
+            .map_err(|_may_quote_private_command| refusal())?;
         let request = json!({"actionId":held.action_id,"actionRevision":held.action_revision,
             "revision":held.revision,"submissionVersion":held.submission_version,"command":command});
         self.read_command_receipt(&held.link, key, settle, request, |result| {
@@ -127,12 +127,14 @@ impl BaseRegistryClient {
         } else {
             "observeReceipt"
         };
-        let body = serde_json::to_vec(&json!({(intent):request})).map_err(|_| refusal())?;
+        let body = serde_json::to_vec(&json!({(intent):request}))
+            .map_err(|_may_quote_private_command| refusal())?;
         let raw = self
             .proposal_observation_exchange(link, Some((body, key)))
             .await?;
         let invalid = || invalid_response(&raw.metadata);
-        let value = crate::strict_json::from_slice(raw.value.as_bytes()).map_err(|_| invalid())?;
+        let value = crate::strict_json::from_slice(raw.value.as_bytes())
+            .map_err(|_may_quote_private_reply| invalid())?;
         let value = if value == json!({"settlement":"prevented"}) {
             BRegProposalSettlement::Prevented
         } else if !settle && value == json!({"settlement":"absent"}) {
@@ -141,15 +143,15 @@ impl BaseRegistryClient {
             if value.get("settlement").is_some() {
                 return Err(invalid());
             }
-            let proposal =
-                BRegProposal::from_response(raw.value.as_bytes()).map_err(|_| invalid())?;
+            let proposal = BRegProposal::from_response(raw.value.as_bytes())
+                .map_err(|_invalid_owner_proposal| invalid())?;
             if !matches(&proposal) || proposal.discloses_application_actor() {
                 return Err(invalid());
             }
             BRegProposalSettlement::Committed(Box::new(
                 proposal
                     .bind_profile(self.source_binding(), &link.access_profile)
-                    .map_err(|_| invalid())?,
+                    .map_err(|_untrusted_profile| invalid())?,
             ))
         };
         Ok(BRegComplete {
@@ -231,7 +233,7 @@ impl BaseRegistryClient {
         self.prepare_proposal_link(
             proposal,
             link,
-            serde_json::to_value(body).map_err(|_| refusal())?,
+            serde_json::to_value(body).map_err(|_may_quote_action_inputs| refusal())?,
             key,
         )
     }

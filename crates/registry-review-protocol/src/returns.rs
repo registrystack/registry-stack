@@ -47,7 +47,7 @@ fn revision(subject: &SubjectBinding) -> Result<u64, ProtocolError> {
     let n = subject
         .version
         .parse::<u64>()
-        .map_err(|_| ProtocolError::Work)?;
+        .map_err(|_invalid_subject_revision| ProtocolError::Work)?;
     if !(1..=MAXIMUM_PORTABLE_JSON_INTEGER).contains(&n) || n.to_string() != subject.version {
         return Err(ProtocolError::Work);
     }
@@ -61,9 +61,11 @@ impl ReviewReturnSnapshot {
         };
         request.context.check()?;
         let work = request.work.as_ref().ok_or(ProtocolError::Work)?;
-        let value: Self =
-            serde_json::from_value(snapshot.clone()).map_err(|_| ProtocolError::Work)?;
-        if serde_json::to_value(&value).map_err(|_| ProtocolError::Work)? != *snapshot
+        let value: Self = serde_json::from_value(snapshot.clone())
+            .map_err(|_may_quote_protected_snapshot| ProtocolError::Work)?;
+        if serde_json::to_value(&value)
+            .map_err(|_unserializable_return_snapshot| ProtocolError::Work)?
+            != *snapshot
             || !value.display.is_object()
             || value.return_review.version != 1
             || request.first_submitted_at.is_none()
@@ -128,16 +130,18 @@ impl ReviewCorrections {
             return Err(ProtocolError::ResultTooLarge);
         }
         let invalid = ProtocolError::ResultShape;
-        let value: Self = serde_json::from_value(result.clone()).map_err(|_| invalid)?;
+        let value: Self =
+            serde_json::from_value(result.clone()).map_err(|_may_quote_correction_text| invalid)?;
         if value.version != 1
             || !(1..=MAXIMUM_REVIEW_CORRECTIONS).contains(&value.corrections.len())
-            || serde_json::to_value(&value).map_err(|_| invalid)? != *result
+            || serde_json::to_value(&value).map_err(|_unserializable_corrections| invalid)?
+                != *result
         {
             return Err(invalid);
         }
         let mut codes = std::collections::BTreeSet::new();
         for entry in &value.corrections {
-            ReviewProgressCode::parse(&entry.code).map_err(|_| invalid)?;
+            ReviewProgressCode::parse(&entry.code).map_err(|_invalid_correction_code| invalid)?;
             if !codes.insert(&entry.code) {
                 return Err(invalid);
             }

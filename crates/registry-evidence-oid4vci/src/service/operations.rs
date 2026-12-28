@@ -184,7 +184,7 @@ impl Grant {
             self.limits.freshness_seconds,
             self.limits.maximum_age_seconds,
         ))
-        .map_err(|_| InvalidGrant)?;
+        .map_err(|_may_quote_private_scope| InvalidGrant)?;
         Ok(store.operation_tag("evidence.operation.scope", &identity))
     }
 }
@@ -329,7 +329,7 @@ async fn execute(
         request,
         mode,
         nonce,
-    } = serde_json::from_slice(bytes).map_err(|_| Fault::Invalid)?;
+    } = serde_json::from_slice(bytes).map_err(|_may_quote_private_command| Fault::Invalid)?;
     if !request.valid() || RequestNonce::parse(&nonce).is_err() {
         return Err(Fault::Invalid);
     }
@@ -372,17 +372,19 @@ async fn execute(
                         .with_trace_context(Some(trace))
                         .check_boolean(question, grant.limits)
                         .await
-                        .map_err(|_| Fault::Denied)?;
+                        .map_err(|_question_not_authorized| Fault::Denied)?;
                 }
                 Capability::Status(credential) => {
                     finding = credential
                         .observe(Utc::now(), grant.limits)
-                        .map_err(|_| Fault::Denied)?;
+                        .map_err(|_unusable_credential| Fault::Denied)?;
                 }
                 Capability::Presentation { .. } => {
                     store.reserve_presentation(&tx, now).await?;
-                    let challenge =
-                        Zeroizing::new(presentation_nonce().map_err(|_| Fault::Unavailable)?);
+                    let challenge = Zeroizing::new(
+                        presentation_nonce()
+                            .map_err(|_nonce_generation_failed| Fault::Unavailable)?,
+                    );
                     instruction =
                         Some(PreparedRequest::new(&handle, "presentation", &challenge, 1));
                     finding.outcome = Outcome::Pending;
@@ -395,7 +397,7 @@ async fn execute(
                         .issuer
                         .catalog_with_trace(Some(trace))
                         .await
-                        .map_err(|_| Fault::Unavailable)?;
+                        .map_err(|_catalog_unavailable| Fault::Unavailable)?;
                     let config = catalog.get(configuration).ok_or(Fault::Denied)?;
                     if catalog.provided_by != request.issuer
                         || config.purpose != request.purpose
@@ -411,9 +413,10 @@ async fn execute(
                         catalog.assurance_profile,
                         subjects.clone(),
                     )
-                    .map_err(|_| Fault::Denied)?;
+                    .map_err(|_invalid_offer_inputs| Fault::Denied)?;
                     let body = Zeroizing::new(
-                        serde_json::to_string(&offered).map_err(|_| Fault::Invalid)?,
+                        serde_json::to_string(&offered)
+                            .map_err(|_may_quote_offer| Fault::Invalid)?,
                     );
                     let exchange = format!("{PREFIX}{handle}");
                     let prepared = PreparedRequest::new(&exchange, configuration, &body, 1);
@@ -421,13 +424,16 @@ async fn execute(
                         .audit
                         .begin_offer_creation(&exchange, actor, Some(&trace.trace_id))
                         .await
-                        .map_err(|_| Fault::Unavailable)?;
+                        .map_err(|_audit_unavailable| Fault::Unavailable)?;
                     let code = generate_secret();
                     if let Err(reason) = store
                         .remember_in(&tx, &code, None, &service.generation, &prepared, now)
                         .await
                     {
-                        audit.refused().await.map_err(|_| Fault::Unavailable)?;
+                        audit
+                            .refused()
+                            .await
+                            .map_err(|_refusal_not_recorded| Fault::Unavailable)?;
                         return Err(reason.into());
                     }
                     offer_audit = Some(audit);
@@ -456,11 +462,17 @@ async fn execute(
             .await;
         if let Some(audit) = offer_audit {
             if inserted.is_err() || service.now() >= expires_at {
-                audit.refused().await.map_err(|_| Fault::Unavailable)?;
+                audit
+                    .refused()
+                    .await
+                    .map_err(|_refusal_not_recorded| Fault::Unavailable)?;
                 return Err(Fault::Unavailable);
             }
             // No code may be disclosed without an acknowledged audit write.
-            audit.created().await.map_err(|_| Fault::Unavailable)?;
+            audit
+                .created()
+                .await
+                .map_err(|_creation_not_recorded| Fault::Unavailable)?;
         }
         inserted?;
         Some(receipt)
@@ -509,8 +521,8 @@ async fn interact(
     bytes: &[u8],
 ) -> Result<Value, Fault> {
     let Interaction { handle, action } =
-        serde_json::from_slice(bytes).map_err(|_| Fault::Invalid)?;
-    RequestNonce::parse(&handle).map_err(|_| Fault::Invalid)?;
+        serde_json::from_slice(bytes).map_err(|_may_quote_wallet_reply| Fault::Invalid)?;
+    RequestNonce::parse(&handle).map_err(|_invalid_handle| Fault::Invalid)?;
     let ops = service.operations.as_ref().ok_or(Fault::Denied)?;
     let store = &ops.store;
     let mut db = store.client().await?;
@@ -584,7 +596,7 @@ async fn interact(
                                 .verified_at
                                 .zip(finding.usable_until.map(|t| t.min(grant.valid_until))),
                         ),
-                        Err(_) => (Outcome::NotEstablished, None),
+                        Err(_presentation_not_verified) => (Outcome::NotEstablished, None),
                     }
                 }
                 Action::Resume {} => return Err(Fault::Invalid),
@@ -613,7 +625,9 @@ impl Operations {
             .operation_by_handle(&tx, handle, now)
             .await?
             .ok_or(StoreError::Unknown)?;
-        tx.commit().await.map_err(|_| StoreError::Unavailable)?;
+        tx.commit()
+            .await
+            .map_err(|_commit_not_confirmed| StoreError::Unavailable)?;
         Ok(record.receipt.outcome == Outcome::Received
             && record.expires_at > now
             && self.grants.iter().any(|(scope, g)| {
@@ -642,6 +656,8 @@ impl Operations {
         self.store
             .complete_operation(&tx, &mut record.receipt, outcome, None)
             .await?;
-        tx.commit().await.map_err(|_| StoreError::Unavailable)
+        tx.commit()
+            .await
+            .map_err(|_commit_not_confirmed| StoreError::Unavailable)
     }
 }

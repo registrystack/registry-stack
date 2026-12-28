@@ -24,7 +24,7 @@ impl CaseworkService {
             &submission.request.subject.source,
             &submission,
         )
-        .map_err(|_| ReviewRuntimeError::Invalid)?;
+        .map_err(invalid_review_input)?;
         if &digest != expected_digest {
             return Err(ReviewRuntimeError::SubmissionConflict);
         }
@@ -35,7 +35,7 @@ impl CaseworkService {
             .is_some_and(|w| w.round > 1)
         {
             let proof = ReviewReturnSnapshot::read(&submission.request)
-                .map_err(|_| ReviewRuntimeError::Invalid)?
+                .map_err(invalid_review_input)?
                 .return_review
                 .previous
                 .ok_or(ReviewRuntimeError::Invalid)?;

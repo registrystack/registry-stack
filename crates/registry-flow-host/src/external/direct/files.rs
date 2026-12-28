@@ -92,7 +92,7 @@ impl Files {
                 DocumentsClientConfig::new(connection.endpoint.clone(), ctx.peer)
                     .with_maximum_download_bytes(limit as u64),
             )
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(|_invalid_documents_connection| Error::Incompatible)?;
             readers.insert(
                 name.to_owned(),
                 Reader {
@@ -134,7 +134,7 @@ impl Files {
                     &reader.destination,
                     "business",
                 )
-                .map_err(|_| Error::Invalid)?;
+                .map_err(|_invalid_file_release_key| Error::Invalid)?;
             let principal = match (r.protected.get("caller"), r.protected.get("producer")) {
                 (Some(v), None) => {
                     let _: registry_flow::VerifiedCaller = serde_json::from_value(v.clone())?;
@@ -208,7 +208,7 @@ impl Files {
             .token
             .bearer_token()
             .await
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_no_file_credential| Error::Denied)?;
         let content = reader
             .client
             .download_content(&token, &file.document, &file.version, &file.digest)

@@ -77,7 +77,7 @@ pub(super) fn matches_projection(
             }),
     )?;
     let approved = project(full, Some(raw), recipient, key)
-        .map_err(|_| Error::Invalid)?
+        .map_err(|_invalid_display_projection| Error::Invalid)?
         .ok_or(Error::Invalid)?;
     require(shown == Some(&approved.value))
 }

@@ -129,7 +129,9 @@ fn lookup<'a>(
         scope,
         step: step.id.clone(),
     };
-    let key = origin.key().map_err(|_| Error::Invalid)?;
+    let key = origin
+        .key()
+        .map_err(|_invalid_origin_occurrence| Error::Invalid)?;
     let prior = history.get(&key).ok_or(Error::Invalid)?;
     if prior["occurrence"] != json!(origin)
         || prior["procedure"] != p.id
@@ -174,7 +176,7 @@ fn membership<'a>(
         || relationship.is_some_and(|path| evidence["relationship"] != path)
         || evidence["projectionDigest"]
             != json!(ContentDigest::for_bytes(
-                &canonical_bytes(rows).map_err(|_| Error::Invalid)?
+                &canonical_bytes(rows).map_err(crate::invalid_review)?
             ))
     {
         return Err(Error::Invalid);
@@ -197,7 +199,10 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
     let frozen = &request.protected;
     let current: Occurrence = serde_json::from_value(frozen["occurrence"].clone())?;
     if current.run != request.run.to_string()
-        || current.key().map_err(|_| Error::Invalid)? != request.step
+        || current
+            .key()
+            .map_err(|_invalid_current_occurrence| Error::Invalid)?
+            != request.step
         || frozen["step"] != current.step
         || request.call["step"] != current.step
     {
@@ -343,7 +348,9 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                         return Err(Error::Invalid);
                     };
                     *pass -= 1;
-                    let key = previous.key().map_err(|_| Error::Invalid)?;
+                    let key = previous
+                        .key()
+                        .map_err(|_invalid_previous_occurrence| Error::Invalid)?;
                     let prior = proofs.get(&key).ok_or(Error::Invalid)?;
                     if prior["occurrence"] != json!(previous)
                         || prior["procedure"] != process.id
@@ -405,7 +412,10 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                 let producer = child.steps.get(&actual.step).ok_or(Error::Invalid)?;
                 let suffix = ancestors.get(chain.len()..).ok_or(Error::Invalid)?;
                 if actual.run != current.run
-                    || actual.key().map_err(|_| Error::Invalid)? != *key
+                    || actual
+                        .key()
+                        .map_err(|_invalid_evidence_occurrence| Error::Invalid)?
+                        != *key
                     || !actual.scope.starts_with(&current.scope[..base])
                     || suffix.first().is_none_or(|first| first.base != base)
                     || prior["procedure"] != child.id

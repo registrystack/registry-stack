@@ -745,11 +745,14 @@ impl BaseRegistryClient {
                 Some(raw.metadata.trace_id().clone()),
             )
         };
-        let parsed = crate::strict_json::from_slice(raw.value.as_bytes()).map_err(|_| invalid())?;
+        let parsed = crate::strict_json::from_slice(raw.value.as_bytes())
+            .map_err(|_may_quote_action_receipt| invalid())?;
         let value = if parsed == serde_json::json!({"settlement":"prevented"}) {
             BRegActionSettlement::Prevented
         } else {
-            BRegActionSettlement::Committed(receipt_value(&parsed, action).map_err(|_| invalid())?)
+            BRegActionSettlement::Committed(
+                receipt_value(&parsed, action).map_err(|_invalid_owner_receipt| invalid())?,
+            )
         };
         Ok(BRegComplete {
             value,

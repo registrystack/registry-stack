@@ -52,19 +52,20 @@ impl Commands {
             (Mode::Close | Mode::Lookup, None) | (Mode::Dispatch, Some(_))
         ))?;
         let original = self.reservation(request, held, auth)?;
-        let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
+        let key = BRegIdempotencyKey::parse(&request.operation_key)
+            .map_err(|_invalid_idempotency_key| Error::Invalid)?;
         let command = self.export.proposal.as_ref().ok_or(Error::Incompatible)?;
         let client = auth
             .client
             .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_receipt_byte_limit| Error::Invalid)?;
         let response = if command.command == Verb::Start {
             let action = auth
                 .meta
                 .select_action(self.config.action.as_str(), &self.profile)
-                .map_err(|_| Error::Denied)?;
+                .map_err(crate::no_register_grant)?;
             let prepared = BRegPreparedAction::from_slice(original.command.as_bytes())
-                .map_err(|_| Error::Invalid)?;
+                .map_err(|_invalid_reserved_action| Error::Invalid)?;
             let inputs = write::inputs(command, &request.call["values"]);
             if mode == Mode::Lookup {
                 client
@@ -77,7 +78,7 @@ impl Commands {
             }
         } else {
             let prepared = BRegPreparedProposal::from_slice(original.command.as_bytes())
-                .map_err(|_| Error::Invalid)?;
+                .map_err(|_invalid_reserved_proposal| Error::Invalid)?;
             if mode == Mode::Lookup {
                 client
                     .observe_proposal_receipt(&auth.get, &prepared, &key)

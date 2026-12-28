@@ -31,7 +31,7 @@ impl ReviewRequestRecord {
                     result.public_reason.as_deref(),
                     result.result.as_ref(),
                 )
-                .map_err(|_| ReviewRuntimeError::Corrupt)?;
+                .map_err(|_invalid_stored_return| ReviewRuntimeError::Corrupt)?;
         }
         let form = if result.status == TimedReviewResultStatus::Review(ReviewResultStatus::Approved)
             && (result.result.is_some()

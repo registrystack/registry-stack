@@ -35,7 +35,7 @@ fn page(
     };
     schedule
         .enumerate(start, end, cursor, PAGE)
-        .map_err(|_| Error::Incompatible)
+        .map_err(crate::installed::incompatible_projection)
 }
 
 fn outcome(

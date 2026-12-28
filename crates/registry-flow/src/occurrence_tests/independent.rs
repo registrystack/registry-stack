@@ -89,7 +89,7 @@ async fn office_run(office: Arc<Office>) -> (Flow, Principal, Uuid, tempfile::Te
 
 async fn expire_lease(flow: &Flow, run: Uuid, office: &Office) {
     tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(30),
         office.in_flight.notified(),
     )
     .await

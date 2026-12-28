@@ -56,7 +56,7 @@ pub struct Occurrence {
 fn digest(value: Value) -> Checked<String> {
     canonicalize_json(&value)
         .map(|v| sha256_uri(&v))
-        .map_err(|_| invalid("occurrence"))
+        .map_err(|_may_quote_occurrence_keys| invalid("occurrence"))
 }
 fn segment(text: &str) -> String {
     use std::fmt::Write;
@@ -884,7 +884,8 @@ impl Execution {
                     let (alias, _) = command.reference.split_once('.').ok_or_else(error)?;
                     let owner = &plan.contracts[alias].provider;
                     let action = command.settings.get("action").ok_or_else(error)?;
-                    let value = canonicalize_json(key).map_err(|_| error())?;
+                    let value =
+                        canonicalize_json(key).map_err(|_may_quote_business_key| error())?;
                     if !seen.insert((owner, action, value)) {
                         return Err(problem(
                             "exclusive.conflict",

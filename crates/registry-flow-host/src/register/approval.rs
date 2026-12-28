@@ -34,7 +34,7 @@ impl Group {
         };
         // The protocol checks canonical member order, unique proofs, positive
         // revisions and singleton cardinality. BReg checks live membership.
-        let group = ReviewGroupSnapshot::read(snapshot).map_err(|_| Error::Invalid)?;
+        let group = ReviewGroupSnapshot::read(snapshot).map_err(crate::invalid_review)?;
         let ReviewGroupWork::Decision { answers } = group.work else {
             return Err(Error::Invalid);
         };

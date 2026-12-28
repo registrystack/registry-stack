@@ -230,7 +230,11 @@ impl Execution {
             }) => {
                 let rows = scope.values.get(source).ok_or_else(error)?;
                 if let Some(max) = maximum_bytes {
-                    if canonicalize_json(rows).map_err(|_| error())?.len() > *max as usize {
+                    if canonicalize_json(rows)
+                        .map_err(|_may_quote_item_inputs| error())?
+                        .len()
+                        > *max as usize
+                    {
                         return Err(error());
                     }
                 }
@@ -481,7 +485,7 @@ impl Execution {
                     .ok_or_else(error)?
                     .get();
                 if canonicalize_json(&values[output])
-                    .map_err(|_| error())?
+                    .map_err(|_may_quote_item_outputs| error())?
                     .len()
                     > ceiling as usize
                 {

@@ -129,14 +129,18 @@ impl ReviewGroupSnapshot {
         if canonical_bytes(snapshot)?.len() > MAXIMUM_CONTEXT_BYTES {
             return Err(ProtocolError::ContextTooLarge);
         }
-        let group: Self = serde_json::from_value(snapshot.clone()).map_err(|_| invalid)?;
-        if serde_json::to_value(&group).map_err(|_| invalid)? != *snapshot
+        let group: Self = serde_json::from_value(snapshot.clone())
+            .map_err(|_may_quote_protected_snapshot| invalid)?;
+        if serde_json::to_value(&group).map_err(|_unserializable_group_snapshot| invalid)?
+            != *snapshot
             || !group.display.is_object()
         {
             return Err(invalid);
         }
         group.decision_policy.check()?;
-        let local = |name: &str| ReviewProgressCode::parse(name).map_err(|_| invalid);
+        let local = |name: &str| {
+            ReviewProgressCode::parse(name).map_err(|_invalid_role_or_relationship| invalid)
+        };
         match &group.work {
             ReviewGroupWork::Answer {
                 role,

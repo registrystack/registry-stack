@@ -1168,8 +1168,8 @@ impl PostgresRecordMutationService {
         if let Some(receipt) = &input.receipt {
             let client = tokio::time::timeout_at(deadline, self.pool.get())
                 .await
-                .map_err(|_| MutationError::Unavailable)?
-                .map_err(|_| MutationError::Unavailable)?;
+                .map_err(|_pool_deadline| MutationError::Unavailable)?
+                .map_err(|_pool_unavailable| MutationError::Unavailable)?;
             let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
             return match tokio::time::timeout_at(
                 deadline,
@@ -1585,7 +1585,7 @@ impl PostgresRecordMutationService {
                             deadline.saturating_duration_since(tokio::time::Instant::now()),
                         )
                         .await
-                        .map_err(|_| MutationError::Unavailable)?;
+                        .map_err(|_statement_budget_unavailable| MutationError::Unavailable)?;
                     let document = proposal_store::load_document(
                         guarded.transaction(),
                         id,
@@ -1628,7 +1628,7 @@ impl PostgresRecordMutationService {
                             guarded
                                 .commit()
                                 .await
-                                .map_err(|_| MutationError::Unavailable)?;
+                                .map_err(|_commit_not_confirmed| MutationError::Unavailable)?;
                             return Ok(Err(check));
                         }
                         Some(observed)
@@ -1645,7 +1645,7 @@ impl PostgresRecordMutationService {
                     guarded
                         .commit()
                         .await
-                        .map_err(|_| MutationError::Unavailable)?;
+                        .map_err(|_commit_not_confirmed| MutationError::Unavailable)?;
                     // A lapsed submission (410) returns nothing, so it audits an
                     // empty read, not a one-record read.
                     let mut disclosure = value
@@ -1671,7 +1671,7 @@ impl PostgresRecordMutationService {
                         guard.disarm();
                         result
                     }
-                    Err(_) => {
+                    Err(_proposal_read_deadline) => {
                         guard.cancel_and_discard().await;
                         Err(MutationError::Unavailable)
                     }
@@ -1693,7 +1693,7 @@ impl PostgresRecordMutationService {
                 let evidence =
                     tokio::time::timeout_at(deadline, source.approved_evidence(&review, &accepted))
                         .await
-                        .map_err(|_| MutationError::Unavailable)??;
+                        .map_err(|_review_read_deadline| MutationError::Unavailable)??;
                 if evidence.result_id() != result_id {
                     return Err(MutationError::ProposalReviewResultMismatch);
                 }

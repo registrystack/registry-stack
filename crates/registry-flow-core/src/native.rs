@@ -484,7 +484,7 @@ pub(crate) fn decode_profiles<T: DeserializeOwned>(
 }
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
     let data = files.get(name).ok_or_else(|| unavailable(name))?;
-    std::str::from_utf8(data).map_err(|_| vec![file_error(name)])
+    std::str::from_utf8(data).map_err(|_source_not_utf8| vec![file_error(name)])
 }
 
 fn project_manifest(
@@ -799,7 +799,8 @@ pub(crate) fn load_analyzed(
                     "The project request does not match the approved connection, inputs or recovery limits.",
                     "Choose the request by name and use the exact exported connection alias, typed inputs and recovery policy.").at(ROOT)]
                 };
-                let id = registry_platform_yaml::LocalId::new(key).map_err(|_| mismatch())?;
+                let id = registry_platform_yaml::LocalId::new(key)
+                    .map_err(|_invalid_request_id| mismatch())?;
                 let req = c.http_requests.remove(&id).ok_or_else(mismatch)?;
                 if req.connection != alias
                     || serde_json::json!(&req.inputs) != serde_json::json!(&op.inputs)

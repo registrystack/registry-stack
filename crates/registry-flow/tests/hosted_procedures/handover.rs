@@ -215,12 +215,9 @@ async fn waiting_child_keeps_its_reviewed_definition_across_activation() {
         );
     }
     let root = tempfile::tempdir().unwrap();
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let base = format!("http://{address}");
-    let [old, new] = releases(root.path(), &address.to_string());
+    let port = ReservedPort::new();
+    let base = port.origin();
+    let [old, new] = releases(root.path(), &port.address().to_string());
     assert_ne!(old.package, new.package);
     let counter = Counter {
         client: FlowClient::new(base.parse().unwrap(), PeerPolicy::AcceptDevelopmentPeer).unwrap(),

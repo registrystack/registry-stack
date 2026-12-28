@@ -54,9 +54,10 @@ impl TokenProvider for Credential {
         let value = self
             .resolver
             .resolve_reference(&self.reference)
-            .map_err(|_| TokenError::Unavailable)?;
+            .map_err(|_private_credential_reference| TokenError::Unavailable)?;
         BearerToken::new(
-            std::str::from_utf8(value.expose_secret()).map_err(|_| TokenError::Unavailable)?,
+            std::str::from_utf8(value.expose_secret())
+                .map_err(|_non_utf8_credential| TokenError::Unavailable)?,
         )
     }
 }
@@ -80,15 +81,23 @@ fn require(condition: bool) -> Result<(), Error> {
     condition.then_some(()).ok_or(Error::Invalid)
 }
 
+// An invalid field selection, access profile or page size is a local binding
+// error. Only failures from an actual source call go through map_error.
+fn invalid_record_options(_rejected_options: registry_breg_client::BRegRequestError) -> Error {
+    Error::Invalid
+}
+
 fn digest(value: &Value) -> Result<ContentDigest, Error> {
     Ok(ContentDigest::for_bytes(
-        &canonical_bytes(value).map_err(|_| Error::Invalid)?,
+        &canonical_bytes(value).map_err(|_noncanonical_filing_facts| Error::Invalid)?,
     ))
 }
 
 fn member(key: &str, version: &str) -> Result<ReviewMember, Error> {
-    let id = Uuid::parse_str(key).map_err(|_| Error::Invalid)?;
-    let revision: u64 = version.parse().map_err(|_| Error::Invalid)?;
+    let id = Uuid::parse_str(key).map_err(|_invalid_member_uuid| Error::Invalid)?;
+    let revision: u64 = version
+        .parse()
+        .map_err(|_invalid_member_revision| Error::Invalid)?;
     require(
         !id.is_nil()
             && id.to_string() == key
@@ -141,8 +150,13 @@ impl BregGroupBinding {
     }
 
     pub fn check(&self) -> Result<(), Error> {
-        ServiceBaseUrl::new(self.base_url.as_str().parse().map_err(|_| Error::Invalid)?)
-            .map_err(|_| Error::Invalid)?;
+        ServiceBaseUrl::new(
+            self.base_url
+                .as_str()
+                .parse()
+                .map_err(|_malformed_source_url| Error::Invalid)?,
+        )
+        .map_err(|_unsupported_service_base_url| Error::Invalid)?;
         let selected = self.selection();
         require(
             !self.subject_fields.is_empty()
@@ -152,14 +166,14 @@ impl BregGroupBinding {
         )?;
         self.options()?
             .select(selected)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(invalid_record_options)?;
         Ok(())
     }
 
     fn options(&self) -> Result<BRegRecordOptions, Error> {
         BRegRecordOptions::default()
             .access_profile(self.profile.as_str())
-            .map_err(|_| Error::Invalid)
+            .map_err(invalid_record_options)
     }
 
     pub fn reader(
@@ -175,7 +189,8 @@ impl BregGroupBinding {
             }));
         Ok(GroupReader {
             binding: self.clone(),
-            client: BaseRegistryClient::new(config).map_err(|_| Error::Invalid)?,
+            client: BaseRegistryClient::new(config)
+                .map_err(|_invalid_source_client_configuration| Error::Invalid)?,
         })
     }
 
@@ -263,7 +278,7 @@ impl GroupReader {
         let options = cfg
             .options()?
             .select(selected.iter().copied())
-            .map_err(|_| Error::Invalid)?;
+            .map_err(invalid_record_options)?;
         let row = self
             .client
             .get_record(route, &subject.id, &options)
@@ -290,7 +305,9 @@ impl GroupReader {
             principal_claim: field(&cfg.claim_field)?,
             subject: field(&cfg.subject_field)?,
         };
-        initiator.check().map_err(|_| Error::Invalid)?;
+        initiator
+            .check()
+            .map_err(|_invalid_filing_identity| Error::Invalid)?;
         let first_submitted_at = field(&cfg.first_submitted_at)?;
         let mut facts = json!({"recordId":subject.id,"revision":identity.version});
         for name in cfg.subject_fields.iter() {
@@ -341,7 +358,7 @@ impl GroupReader {
             let request = BRegRelationshipListRequest::default()
                 .options(cfg.options()?)
                 .limit(maximum)
-                .map_err(|_| Error::Invalid)?;
+                .map_err(invalid_record_options)?;
             let page = self
                 .client
                 .list_relationship_records(route, &subject.id, path, &request)

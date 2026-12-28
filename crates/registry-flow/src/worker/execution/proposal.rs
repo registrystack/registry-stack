@@ -60,7 +60,8 @@ fn text(v: &Value) -> Result<&str> {
 fn ownership(request: &Invocation, proof: &Value) -> Result<String> {
     // Includes the original owner-approved actor, command, scope and key.
     // The host checks these on prepare, dispatch and by-key reconciliation.
-    let revision = Digest::new(text(&proof["actionRevision"])?).map_err(|_| Error::Invalid)?;
+    let revision = Digest::new(text(&proof["actionRevision"])?)
+        .map_err(|_invalid_action_revision| Error::Invalid)?;
     digest(&json!([request, text(&proof["source"])?, revision]))
 }
 

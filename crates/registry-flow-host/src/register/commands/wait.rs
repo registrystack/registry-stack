@@ -223,7 +223,7 @@ impl Commands {
         let client = auth
             .client
             .with_maximum_response_bytes(limit)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_retained_byte_limit| Error::Invalid)?;
         let retained = client
             .read_proposal_submission_by_id(
                 &auth.get,
@@ -236,7 +236,7 @@ impl Commands {
         let after_retained = remaining(limit, retained.metadata.response_bytes())?;
         let current = client
             .with_maximum_response_bytes(after_retained)
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_invalid_current_byte_limit| Error::Invalid)?
             .get_proposal(&auth.get, &held.id)
             .await
             .map_err(breg_error)?;
@@ -247,7 +247,7 @@ impl Commands {
         let candidate = classify(wait, held, &item, &submission)?;
         let observed = client
             .with_maximum_response_bytes(after_current)
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_invalid_observation_byte_limit| Error::Invalid)?
             .observe_proposal_submission(
                 &auth.get,
                 self.config.action.as_str(),

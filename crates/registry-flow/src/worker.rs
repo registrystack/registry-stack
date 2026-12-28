@@ -187,7 +187,9 @@ async fn reserve_business(
         for (step, _) in &mut identities {
             let mut neighbour = at.clone();
             neighbour.step.clone_from(step);
-            *step = neighbour.key().map_err(|_| Error::Invalid)?;
+            *step = neighbour
+                .key()
+                .map_err(crate::installed::invalid_projection)?;
         }
     }
     identities.push((request.step.clone(), key.to_owned()));

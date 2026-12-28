@@ -58,7 +58,8 @@ impl Flow {
             &self.pseudonym("principal", &caller.subject)?,
         )
         .await?;
-        let schedule_id = LocalId::new(schedule_id).map_err(|_| Error::Invalid)?;
+        let schedule_id =
+            LocalId::new(schedule_id).map_err(|_invalid_schedule_id| Error::Invalid)?;
         let package = self.package();
         // A known schedule with no decisions in range yields an empty page.
         // Never limit old slots to the current activation's calendar settings.

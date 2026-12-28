@@ -31,8 +31,17 @@ fn invalid(file: &str) -> Diagnostic {
     problem("import.package","imports","The local package, target, alias or provider selection is invalid.",
         "Export a reviewed callable, use an unused local alias and bind its exact provider contracts.").at(file)
 }
+fn package_io(action: &str, error: std::io::Error) -> Errors {
+    vec![problem(
+        "import.package",
+        "imports",
+        &format!("Cannot {action} the procedure package ({}).", error.kind()),
+        "Check the source file and choose a new destination in a writable directory.",
+    )
+    .at(ROOT)]
+}
 fn encode(v: &Value) -> Result<Vec<u8>, Errors> {
-    canonicalize_json(v).map_err(|_| vec![invalid(ROOT)])
+    canonicalize_json(v).map_err(|_may_quote_supplier_sources| vec![invalid(ROOT)])
 }
 
 impl Project {
@@ -56,7 +65,12 @@ impl Project {
         let sources = self
             .sources
             .iter()
-            .map(|(name, data)| Ok((name.clone(), std::str::from_utf8(data).map_err(|_| fail())?)))
+            .map(|(name, data)| {
+                Ok((
+                    name.clone(),
+                    std::str::from_utf8(data).map_err(|_source_not_utf8| fail())?,
+                ))
+            })
             .collect::<Result<Index<_>, Errors>>()?;
         let bytes =
             encode(&json!({"format":FORMAT,"projectDigest":self.digest()?,"sources":sources}))?;
@@ -65,7 +79,7 @@ impl Project {
         }
         fs::File::create_new(output)
             .and_then(|mut file| file.write_all(&bytes))
-            .map_err(|_| fail())?;
+            .map_err(|error| package_io("write", error))?;
         Ok(sha256_uri(&bytes))
     }
 
@@ -80,7 +94,7 @@ impl Project {
         let fail = || vec![invalid(ROOT)];
         LocalId::new(process)
             .and_then(|_| LocalId::new(alias))
-            .map_err(|_| fail())?;
+            .map_err(|_invalid_process_or_alias| fail())?;
         if !fs::symlink_metadata(source).is_ok_and(|s| s.is_file()) {
             return Err(fail());
         }
@@ -90,7 +104,7 @@ impl Project {
                 f.take(MAXIMUM_DOCUMENT_BYTES as u64 + 1)
                     .read_to_end(&mut bytes)
             })
-            .map_err(|_| fail())?;
+            .map_err(|error| package_io("read", error))?;
         if bytes.len() > MAXIMUM_DOCUMENT_BYTES {
             return Err(fail());
         }
@@ -111,7 +125,7 @@ impl Project {
         files.insert(file, bytes);
         files.insert(
             ROOT.into(),
-            serde_json::to_vec_pretty(&manifest).map_err(|_| fail())?,
+            serde_json::to_vec_pretty(&manifest).map_err(|_may_quote_manifest| fail())?,
         );
         crate::load_sources(files)
     }
@@ -165,11 +179,12 @@ pub(crate) fn resolve(
                 depth: 8,
             },
         )
-        .map_err(|_| fail())?;
+        .map_err(|_may_quote_supplier_json| fail())?;
         if encode(&value)? != *data {
             return Err(fail());
         }
-        let supplier: Supplier = serde_json::from_value(value).map_err(|_| fail())?;
+        let supplier: Supplier =
+            serde_json::from_value(value).map_err(|_may_quote_supplier_fields| fail())?;
         if supplier.format != FORMAT {
             return Err(fail());
         }
@@ -242,7 +257,7 @@ pub(crate) fn resolve(
                 {
                     let mut d = from.decisions[&s.reference].clone();
                     let name = format!("{alias}__{}", d.id);
-                    LocalId::new(&name).map_err(|_| fail())?;
+                    LocalId::new(&name).map_err(|_invalid_qualified_decision_id| fail())?;
                     d.id = name.clone();
                     d.file = format!("{}#{}", file, d.file);
                     if let Some(prior) = plan.decisions.insert(name.clone(), d.clone()) {

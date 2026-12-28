@@ -39,7 +39,7 @@ impl MutationTransaction {
         guarded
             .set_statement_budget(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await
-            .map_err(|_| MutationError::Unavailable)?;
+            .map_err(|_statement_budget_unavailable| MutationError::Unavailable)?;
         // Use the writer's lock order. Erasure and a concurrent transition cannot
         // change disclosure or the admission revision underneath this read.
         let mut document = if let Some(id) = input.proposal_id {
@@ -100,7 +100,7 @@ impl MutationTransaction {
             let link = link.ok_or(MutationError::Unavailable)?;
             let id = link.get::<_, Uuid>(1);
             let held: Value = serde_json::from_slice(row.response.body())
-                .map_err(|_| MutationError::Unavailable)?;
+                .map_err(|_may_quote_stored_receipt| MutationError::Unavailable)?;
             let start = input.operation == ProposalAuthorityOperation::Start;
             if link.get::<_, String>(0) != action.id
                 || link.get::<_, i64>(2) != submission_version
@@ -234,7 +234,7 @@ impl MutationTransaction {
                                 None,
                             )
                             .await
-                            .map_err(|_| MutationError::PreconditionFailed)?;
+                            .map_err(|_concealed_target| MutationError::PreconditionFailed)?;
                         load_admitted_proposal_row(&mut guarded, input.authority, entity, id, true)
                             .await?;
                     }
@@ -251,7 +251,7 @@ impl MutationTransaction {
         guarded
             .commit()
             .await
-            .map_err(|_| MutationError::Unavailable)?;
+            .map_err(|_commit_not_confirmed| MutationError::Unavailable)?;
         self.finish_proposal_read_audit_detail(
             input.authority,
             HttpMethod::Post,

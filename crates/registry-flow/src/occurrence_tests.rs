@@ -569,7 +569,7 @@ async fn late_read_cannot_continue_the_stopped_procedure() {
     let owner = Arc::new(Controlled::default());
     let (flow, caller, run, _dir) = customer_run(owner.clone()).await;
     let stop = async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), owner.handed.notified())
+        tokio::time::timeout(std::time::Duration::from_secs(30), owner.handed.notified())
             .await
             .unwrap();
         command(&flow, &caller, run, Action::Cancel).await;

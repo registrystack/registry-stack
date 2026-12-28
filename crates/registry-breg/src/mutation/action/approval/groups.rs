@@ -24,8 +24,8 @@ pub(super) fn members(
     };
     // This also checks the cross-role proof identities, nonempty sets,
     // positive versions, strict UUID order and singleton cardinality.
-    let group =
-        ReviewGroupSnapshot::read(snapshot).map_err(|_| MutationError::PreconditionFailed)?;
+    let group = ReviewGroupSnapshot::read(snapshot)
+        .map_err(|_invalid_group_proof| MutationError::PreconditionFailed)?;
     let ReviewGroupWork::Decision { answers } = group.work else {
         return Err(MutationError::PreconditionFailed);
     };
@@ -149,7 +149,7 @@ impl Decision {
         transaction
             .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile)
             .await
-            .map_err(|_| MutationError::Unavailable)?;
+            .map_err(|_role_switch_failed| MutationError::Unavailable)?;
         let tx = transaction.transaction();
         let outcome = async {
             for set in &self.expected.membership {

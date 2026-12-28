@@ -34,7 +34,7 @@ pub(super) fn comparison(
     body["projectStatus"] = json!(match &checked {
         Ok(_) => "valid",
         Err(errors) if errors.iter().any(operational) => "unknown",
-        Err(_) => "invalid",
+        Err(_validation_findings) => "invalid",
     });
     let baseline = against.map(registry_flow_core::load).transpose();
     match (checked, baseline) {

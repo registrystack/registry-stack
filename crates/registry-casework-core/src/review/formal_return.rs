@@ -128,9 +128,10 @@ impl FormalReturnPolicy {
     ) -> Result<ReviewCorrections, ReviewValidationError> {
         let invalid =
             || ReviewValidationError::new(RESULT_PATH, ReviewValidationReason::SchemaMismatch);
-        let list = ReviewCorrections::read(result).map_err(|_| invalid())?;
+        let list =
+            ReviewCorrections::read(result).map_err(|_malformed_correction_list| invalid())?;
         for entry in &list.corrections {
-            let name = LocalId::new(&entry.code).map_err(|_| invalid())?;
+            let name = LocalId::new(&entry.code).map_err(|_invalid_correction_code| invalid())?;
             let rule = self.codes.get(&name).ok_or_else(invalid)?;
             if rule.instruction.as_str() != entry.instruction
                 || entry.example.as_deref().is_some_and(|value| {

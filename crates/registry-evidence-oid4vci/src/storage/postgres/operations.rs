@@ -102,7 +102,7 @@ impl PostgresStore {
         let mut receipt = Receipt {
             handle: row.get(1),
             outcome: serde_json::from_value(serde_json::Value::String(state))
-                .map_err(|_| StoreError::Unavailable)?,
+                .map_err(|_invalid_stored_outcome| StoreError::Unavailable)?,
             verified_at: row.get(3),
             usable_until: row.get(4),
         };

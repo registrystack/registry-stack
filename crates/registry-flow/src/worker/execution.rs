@@ -56,7 +56,7 @@ pub(crate) async fn admit(
             input,
             admitted.timestamp_millis(),
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(crate::installed::invalid_projection)?;
     let value = serde_json::to_value(&state)?;
     tx.execute(
         "INSERT INTO flow_execution (run_id,state,state_digest,deadline) VALUES ($1,$2,$3,$4)",
@@ -131,12 +131,15 @@ async fn freeze(
         .bindings
         .get(&intent.call.operation)
         .ok_or(Error::Incompatible)?;
-    let key = intent.occurrence.key().map_err(|_| Error::Invalid)?;
+    let key = intent
+        .occurrence
+        .key()
+        .map_err(crate::installed::invalid_projection)?;
     let step = &compiled.processes[&intent.process].steps[&intent.call.step];
     let op = compiled.operation(step).ok_or(Error::Invalid)?;
     let call = compiled
         .invocation(&intent.process, &intent.call)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(crate::installed::invalid_projection)?;
     let operation_key = intent
         .occurrence
         .effect(
@@ -146,7 +149,7 @@ async fn freeze(
             &binding.destination,
             "business",
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(crate::installed::invalid_projection)?;
     let mut proofs = json!({});
     for producer in &intent.producers {
         let effect = tx
@@ -207,12 +210,12 @@ async fn freeze(
             .deadline_seconds
             .map(i64::try_from)
             .transpose()
-            .map_err(|_| Error::Invalid)?,
+            .map_err(|_deadline_overflow| Error::Invalid)?,
     };
     if op.exclusive_key.is_some() {
         let local = state
             .scope_input(&compiled.processes[&intent.process], &intent.occurrence)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(crate::installed::invalid_projection)?;
         if !reserve_business(
             tx,
             plan,
@@ -488,7 +491,9 @@ impl Flow {
             Err(d) if d.code == "flow.exclusive.conflict" => {
                 return block(tx, ticket, "duplicate-business-key").await
             }
-            Err(_) => return block(tx, ticket, "unverified-result").await,
+            Err(_private_transition_diagnostic) => {
+                return block(tx, ticket, "unverified-result").await
+            }
         };
         let state = change.state;
         if state.stopping {
@@ -510,7 +515,7 @@ impl Flow {
                 action: op.settings.get("action").ok_or(Error::Invalid)?,
                 destination: &binding.destination,
                 key: digest(&value)?,
-                step: at.key().map_err(|_| Error::Invalid)?,
+                step: at.key().map_err(crate::installed::invalid_projection)?,
             });
         }
         if !reserve_claims(&tx, run, claims).await? {
@@ -693,7 +698,9 @@ impl Flow {
             .transpose()?;
         let key = request.step.clone();
         let lease_until = now
-            + chrono::Duration::from_std(policy.attempt_timeout).map_err(|_| Error::Invalid)? * 4;
+            + chrono::Duration::from_std(policy.attempt_timeout)
+                .map_err(|_attempt_timeout_overflow| Error::Invalid)?
+                * 4;
         tx.execute("UPDATE flow_effects SET lease_epoch=lease_epoch+1,leased_until=$3 WHERE run_id=$1 AND step=$2",
             &[&run,&key,&lease_until]).await?;
         tx.commit().await?;

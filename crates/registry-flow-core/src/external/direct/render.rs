@@ -59,7 +59,7 @@ impl Values<'_> {
             Source::From(name) if name == "operationKey" => Some(Value::from(self.key)),
             Source::From(name) => self.input.get(name).cloned(),
             Source::Value(v) if valid_literal(v) => {
-                Some(serde_json::to_value(v).map_err(|_| invalid())?)
+                Some(serde_json::to_value(v).map_err(|_may_quote_request_literal| invalid())?)
             }
             _ => return Err(invalid()),
         };

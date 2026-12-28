@@ -9,7 +9,7 @@ type Resume = (usize, String, (Uuid, i32));
 
 fn digest(value: Value) -> Result<ContentDigest, Error> {
     Ok(ContentDigest::for_bytes(
-        &canonical_bytes(&value).map_err(|_| Error::Invalid)?,
+        &canonical_bytes(&value).map_err(invalid_review_input)?,
     ))
 }
 
@@ -90,13 +90,13 @@ impl Filing<'_> {
             .ok_or(Error::SourceUnavailable)?;
         let source = tokio::time::timeout(service.page_deadline(), reader.read(subject, policy))
             .await
-            .map_err(|_| Error::SourceUnavailable)?
+            .map_err(|_filing_read_timeout| Error::SourceUnavailable)?
             .map_err(|error| match error {
                 ReviewContextError::Unavailable => Error::SourceUnavailable,
                 _ => Error::Invalid,
             })?;
         let filed = DateTime::parse_from_rfc3339(&source.first_submitted_at)
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_invalid_filing_timestamp| Error::Invalid)?
             .to_utc();
         if source.initiator != *initiator
             || first != filed
@@ -141,9 +141,9 @@ pub(super) async fn prepare(
     let policy = service
         .project
         .compile_policy(&request.policy.id)
-        .map_err(|_| Error::PolicyMismatch)?;
+        .map_err(|_unavailable_return_policy| Error::PolicyMismatch)?;
     let controls = policy.formal_return().ok_or(Error::Invalid)?;
-    let snapshot = ReviewReturnSnapshot::read(request).map_err(|_| Error::Invalid)?;
+    let snapshot = ReviewReturnSnapshot::read(request).map_err(invalid_review_input)?;
     if request.policy != policy.binding().into() {
         return Err(Error::PolicyMismatch);
     }
@@ -165,7 +165,7 @@ pub(super) async fn prepare(
         .as_ref()
         .map(|p| p.subject.version.parse::<i64>())
         .transpose()
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_invalid_replaced_revision| Error::Invalid)?;
     if fields.remove(controls.replacement_field.as_str()) != Some(json!(replaces))
         || display.iter().any(|(name, v)| {
             matches!(name.as_str(), "recordId" | "revision") || fields.get(name) != Some(v)
@@ -314,7 +314,7 @@ impl Admission {
                 result.public_reason.as_deref(),
                 result.result.as_ref(),
             )
-            .map_err(|_| Error::Corrupt)?;
+            .map_err(|_invalid_stored_return| Error::Corrupt)?;
         let targets: BTreeSet<_> = controls
             .codes
             .iter()
@@ -343,13 +343,13 @@ impl Admission {
                 .subject
                 .version
                 .parse::<u64>()
-                .map_err(|_| Error::Invalid)?
+                .map_err(|_invalid_prior_revision| Error::Invalid)?
                 + 1
                 != request
                     .subject
                     .version
                     .parse::<u64>()
-                    .map_err(|_| Error::Invalid)?
+                    .map_err(|_invalid_replacement_revision| Error::Invalid)?
             || old.keys().chain(new.keys()).any(|name| {
                 changed(name)
                     && (!policy.correctable.contains(name) || !targets.contains(name.as_str()))
@@ -466,7 +466,7 @@ pub(super) async fn recheck(
     if service
         .project
         .compile_policy(&policy.identity.id)
-        .map_err(|_| Error::PolicyMismatch)?
+        .map_err(|_unavailable_return_policy| Error::PolicyMismatch)?
         .binding()
         != policy.binding()
     {

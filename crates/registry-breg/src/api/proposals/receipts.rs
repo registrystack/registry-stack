@@ -18,7 +18,7 @@ pub(super) async fn command_body(
 ) -> Result<(Vec<u8>, Option<ProposalReceipt>), ()> {
     let bytes = bounded_body_to(body, maximum.saturating_add(512))
         .await
-        .map_err(|_| ())?;
+        .map_err(|_invalid_or_oversized_body| ())?;
     let parsed = parse_json_strict(&bytes);
     let Some(envelope) = parsed
         .as_ref()
@@ -64,7 +64,7 @@ pub(super) async fn command_body(
         Some((revision, version))
     };
     let command = request.get("command").filter(|c| c.is_object()).ok_or(())?;
-    let bytes = serde_json::to_vec(command).map_err(|_| ())?;
+    let bytes = serde_json::to_vec(command).map_err(|_may_quote_command| ())?;
     if bytes.len() > maximum {
         return Err(());
     }
@@ -94,7 +94,7 @@ pub(in crate::api) async fn addition_receipt(
     let (bytes, Some(mut receipt)) = command_body(body, 1024, action, false).await? else {
         return Err(());
     };
-    let values = parse_json_strict(&bytes).map_err(|_| ())?;
+    let values = parse_json_strict(&bytes).map_err(|_may_quote_upload_details| ())?;
     if values.as_object().is_none_or(|o| o.len() != 3) {
         return Err(());
     }

@@ -68,6 +68,7 @@ pub enum Outcome {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+// new-code: allow(closed-client-response): An issuer accepts this request only for the exact configured subject and filing scope.
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub key: String,
@@ -133,7 +134,7 @@ impl Request {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Receipt {
     pub handle: String,
     pub outcome: Outcome,
@@ -194,6 +195,7 @@ impl Receipt {
 }
 
 #[derive(Serialize, Deserialize)]
+// new-code: allow(closed-client-response): This is the inbound owner command. Reject extra caller-supplied instructions.
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Command {
     pub mode: Mode,
@@ -202,7 +204,7 @@ pub struct Command {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct Reply {
     pub nonce: String,
     // Only explicit null can establish absence. A missing member is invalid.
@@ -225,8 +227,9 @@ impl EvidenceClient {
             request: request.clone(),
             nonce: nonce.as_str().to_owned(),
         };
-        let body = serde_json::to_vec(&command)
-            .map_err(|_| Error::configuration("the operation cannot be encoded"))?;
+        let body = serde_json::to_vec(&command).map_err(|_may_quote_private_reference| {
+            Error::configuration("the operation cannot be encoded")
+        })?;
         let outbound = self
             .http
             .post(self.endpoint(&PATH[1..])?)
@@ -324,7 +327,7 @@ impl Limits {
         let second = |s: &str| {
             s.parse::<DateTime<Utc>>()
                 .map(|t| t.timestamp())
-                .map_err(|_| invalid())
+                .map_err(|_invalid_evidence_time| invalid())
         };
         let observed = second(&evidence.observed_at)?;
         let issued = second(&evidence.issued_at)?;
@@ -456,7 +459,7 @@ impl PrivateCredential {
             .policy
             .clone()
             .try_into_policy(now)
-            .map_err(|_| invalid())?;
+            .map_err(|_invalid_credential_policy| invalid())?;
         let report = verify_sd_jwt_vc_report(&self.bytes, &self.keys, &policy)
             .map_err(Error::Verification)?;
         if !report.currently_valid {
@@ -502,5 +505,23 @@ impl PrivateCredential {
             verified_at: Some(now.timestamp()),
             usable_until: Some(until),
         })
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn additive_metadata_cannot_replace_an_explicit_receipt_or_outcome() {
+        let bytes =
+            br#"{"nonce":"n","added":1,"receipt":{"handle":"h","outcome":"pending","added":2}}"#;
+        let reply: Reply = decode_response_object(bytes).unwrap();
+        assert_eq!(reply.receipt.unwrap().outcome, Outcome::Pending);
+        assert!(decode_response_object::<Reply>(br#"{"nonce":"n","added":1}"#).is_err());
+        assert!(decode_response_object::<Reply>(
+            br#"{"nonce":"n","receipt":{"handle":"h","outcome":"unknown"}}"#
+        )
+        .is_err());
     }
 }

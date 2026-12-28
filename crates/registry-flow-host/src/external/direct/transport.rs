@@ -46,14 +46,14 @@ impl Config {
         let ranges = self
             .allowed_private_cidrs
             .ranges()
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_private_ranges| Error::Denied)?;
         let select = if self.authentication == Authentication::Bearer {
             select_credential_destination
         } else {
             select_destination
         };
-        let selected =
-            select(url, Some(self.transport.into()), &ranges).map_err(|_| Error::Denied)?;
+        let selected = select(url, Some(self.transport.into()), &ranges)
+            .map_err(|_disallowed_destination| Error::Denied)?;
         checked(selected.admits_url(url))?;
         match url.host().ok_or(Error::Denied)? {
             Host::Ipv4(ip) => self.admit(&selected, ip.into())?,
@@ -76,8 +76,10 @@ impl Config {
             )?;
         }
         let policy = destination::ProductionAddressPolicy::new(selected.allowed_private_cidrs())
-            .map_err(|_| Error::Denied)?;
-        policy.classify(ip).map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_address_policy| Error::Denied)?;
+        policy
+            .classify(ip)
+            .map_err(|_disallowed_address| Error::Denied)?;
         checked((self.network == Network::Private) == http::loopback::private_address_eligible(ip))
     }
 
@@ -92,11 +94,14 @@ impl Config {
                 static RESOLVING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
                     destination::MAX_CONCURRENT_DESTINATION_RESOLUTIONS,
                 );
-                let _permit = RESOLVING.acquire().await.map_err(|_| Error::Unavailable)?;
+                let _permit = RESOLVING
+                    .acquire()
+                    .await
+                    .map_err(|_resolver_closed| Error::Unavailable)?;
                 let absolute = format!("{}.", name.trim_end_matches('.'));
                 tokio::net::lookup_host((absolute, port))
                     .await
-                    .map_err(|_| Error::Unavailable)?
+                    .map_err(|_dns_lookup_failed| Error::Unavailable)?
                     .take(destination::MAX_DESTINATION_RESOLVER_ANSWERS + 1)
                     .collect::<Vec<_>>()
             }
@@ -143,7 +148,10 @@ pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'
         return Err(Error::Invalid);
     }
     first
-        .map(|v| v.to_str().map_err(|_| Error::Invalid))
+        .map(|v| {
+            v.to_str()
+                .map_err(|_non_text_response_header| Error::Invalid)
+        })
         .transpose()
 }
 
@@ -158,7 +166,7 @@ fn append(origin: &Url, segments: &[String]) -> Result<Url> {
         origin,
         &segments.iter().map(String::as_str).collect::<Vec<_>>(),
     )
-    .map_err(|_| Error::Invalid)
+    .map_err(|_invalid_request_path| Error::Invalid)
 }
 
 fn parameters(items: Vec<(String, String)>) -> String {
@@ -181,7 +189,7 @@ impl Direct {
         let mut target = match (&self.origin, &rendered.url) {
             (Some(origin), None) => append(origin, &rendered.path)?,
             (None, Some(text)) => registry_platform_yaml::Url::new(text)
-                .map_err(|_| Error::Denied)?
+                .map_err(|_invalid_destination_url| Error::Denied)?
                 .to_url(),
             _ => return Err(Error::Denied),
         };
@@ -209,7 +217,9 @@ impl Direct {
     ) -> Result<(String, Vec<u8>)> {
         let mut media = self.mapping.media_type.clone().ok_or(Error::Invalid)?;
         let bytes = match payload {
-            Payload::Json(data) => canonicalize_json(&data).map_err(|_| Error::Invalid)?,
+            Payload::Json(data) => {
+                canonicalize_json(&data).map_err(|_noncanonical_json_payload| Error::Invalid)?
+            }
             Payload::Form(items) => parameters(items).into_bytes(),
             Payload::Text(s) => s.into_bytes(),
             Payload::File(name) => self.files.download(versions, &name, &media).await?.to_vec(),
@@ -246,7 +256,7 @@ impl Direct {
         let pin = Arc::new(
             tokio::time::timeout(self.limits.connect, self.config.resolve(url))
                 .await
-                .map_err(|_| Error::Unavailable)??,
+                .map_err(|_resolution_timeout| Error::Unavailable)??,
         );
         let connect = self
             .limits
@@ -255,7 +265,7 @@ impl Direct {
             .filter(|t| !t.is_zero())
             .ok_or(Error::Unavailable)?;
         let mut builder = http::try_reqwest_client_builder()
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_unavailable_http_builder| Error::Invalid)?
             .use_rustls_tls()
             .http1_only()
             .pool_max_idle_per_host(0)
@@ -277,7 +287,12 @@ impl Direct {
                 builder = builder.add_root_certificate(root.clone());
             }
         }
-        Ok((builder.build().map_err(|_| Error::Invalid)?, pin))
+        Ok((
+            builder
+                .build()
+                .map_err(|_invalid_transport_configuration| Error::Invalid)?,
+            pin,
+        ))
     }
 
     pub(super) async fn exchange(
@@ -302,17 +317,20 @@ impl Direct {
                     ..
                 } = command.rendered;
                 for (name, value) in values {
-                    let mut value = HeaderValue::from_str(&value).map_err(|_| Error::Invalid)?;
+                    let mut value = HeaderValue::from_str(&value)
+                        .map_err(|_invalid_header_value| Error::Invalid)?;
                     value.set_sensitive(true);
                     headers.append(
-                        HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Invalid)?,
+                        HeaderName::from_bytes(name.as_bytes())
+                            .map_err(|_invalid_header_name| Error::Invalid)?,
                         value,
                     );
                 }
                 if self.config.protocol.is_some() {
                     headers.insert(
                         "x-flow-request-digest",
-                        HeaderValue::from_str(&command.digest).map_err(|_| Error::Invalid)?,
+                        HeaderValue::from_str(&command.digest)
+                            .map_err(|_invalid_digest_header| Error::Invalid)?,
                     );
                 }
                 let body = match body {
@@ -333,7 +351,7 @@ impl Direct {
                     let body = canonicalize_json(
                         &json!({"requestKey":key,"requestDigest":command.digest}),
                     )
-                    .map_err(|_| Error::Invalid)?;
+                    .map_err(|_noncanonical_settlement_request| Error::Invalid)?;
                     (
                         "POST".to_owned(),
                         self.recovery_url(&protocol.settlement_path, key)?,
@@ -346,10 +364,11 @@ impl Direct {
         if let Some((media, _)) = &body {
             headers.insert(
                 header::CONTENT_TYPE,
-                HeaderValue::from_str(media).map_err(|_| Error::Invalid)?,
+                HeaderValue::from_str(media).map_err(|_invalid_content_type| Error::Invalid)?,
             );
         }
-        let verb = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| Error::Invalid)?;
+        let verb = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_invalid_http_method| Error::Invalid)?;
         for hop in 0..=self.limits.redirects {
             if hop > 0 {
                 self.config.take_slot(self.limits.per_minute)?;
@@ -418,7 +437,9 @@ impl Direct {
                     checked(
                         !location.contains('\\') && !location.chars().any(char::is_whitespace),
                     )?;
-                    let next = url.join(location).map_err(|_| Error::Invalid)?;
+                    let next = url
+                        .join(location)
+                        .map_err(|_invalid_redirect_location| Error::Invalid)?;
                     checked(
                         next.origin() == url.origin()
                             && self.token.is_none()

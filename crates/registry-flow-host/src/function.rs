@@ -29,7 +29,7 @@ pub(crate) fn accepts(pin: &Config, op: &Operation) -> bool {
 }
 
 fn gateway(origin: Url, pin: &Config) -> Result<Url> {
-    let base = ServiceBaseUrl::new(origin).map_err(|_| Error::Denied)?;
+    let base = ServiceBaseUrl::new(origin).map_err(|_invalid_gateway_origin| Error::Denied)?;
     // Use the host's supported local product listener. No resolution, route
     // suffix, query, credential or port may come from the process.
     let local = match base.host() {
@@ -41,7 +41,7 @@ fn gateway(origin: Url, pin: &Config) -> Result<Url> {
         return Err(Error::Denied);
     }
     base.join(&format!("api/machine/functions/{}", pin.handler))
-        .map_err(|_| Error::Denied)
+        .map_err(|_invalid_handler_path| Error::Denied)
 }
 
 pub(crate) fn install(pin: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
@@ -99,7 +99,7 @@ fn answer(fields: &Fields, bytes: &[u8]) -> Result<Value> {
             depth: 4,
         },
     )
-    .map_err(|_| Error::Invalid)?;
+    .map_err(|_invalid_function_reply| Error::Invalid)?;
     closed(fields, &result)
         .then_some(result)
         .ok_or(Error::Invalid)
@@ -128,7 +128,8 @@ impl Function {
         {
             return Err(Error::Denied);
         }
-        let bytes = canonicalize_json(values).map_err(|_| Error::Invalid)?;
+        let bytes =
+            canonicalize_json(values).map_err(|_noncanonical_function_input| Error::Invalid)?;
         (bytes.len() <= LIMIT)
             .then_some(bytes)
             .ok_or(Error::Invalid)
@@ -145,8 +146,12 @@ impl Function {
             user_agent: None,
             trusted_root_certificates: None,
         })
-        .map_err(|_| Error::Denied)?;
-        let token = self.token.bearer_token().await.map_err(|_| Error::Denied)?;
+        .map_err(|_invalid_gateway_connection| Error::Denied)?;
+        let token = self
+            .token
+            .bearer_token()
+            .await
+            .map_err(|_no_resolved_credential| Error::Denied)?;
         let reply = client
             .post(self.target.clone())
             .header("authorization", token.authorization_header_value())
@@ -157,8 +162,9 @@ impl Function {
             .body(body)
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
-        http::validate_response_headers(reply.headers(), self.peer).map_err(|_| Error::Denied)?;
+            .map_err(|_gateway_exchange_failed| Error::Unavailable)?;
+        http::validate_response_headers(reply.headers(), self.peer)
+            .map_err(|_untrusted_gateway_headers| Error::Denied)?;
         match reply.status().as_u16() {
             200 => (),
             401 | 403 | 404 | 412 => return Err(Error::Denied),
@@ -172,7 +178,7 @@ impl Function {
                 return Err(Error::Invalid);
             }
             first
-                .map(|v| v.to_str().map_err(|_| Error::Invalid))
+                .map(|v| v.to_str().map_err(|_non_text_reply_header| Error::Invalid))
                 .transpose()
         };
         if header("registry-function-outcome")?.is_some() {
@@ -227,7 +233,7 @@ impl Owner for Function {
             Ok(answer) => answer,
             Err(Error::Unavailable) => Observation::Unknown,
             Err(Error::Denied) => Observation::Denied,
-            Err(_) => Observation::Invalid,
+            Err(_invalid_function_exchange) => Observation::Invalid,
         }
     }
 }

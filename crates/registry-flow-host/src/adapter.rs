@@ -182,7 +182,8 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         config: config.clone(),
         binding: b.clone(),
         profile: ctx.profile,
-        endpoint: ServiceBaseUrl::new(ctx.endpoint).map_err(|_| Error::Incompatible)?,
+        endpoint: ServiceBaseUrl::new(ctx.endpoint)
+            .map_err(|_invalid_adapter_endpoint| Error::Incompatible)?,
         peer: ctx.peer,
         token: ctx.token,
         process: ctx.process.id.clone(),
@@ -199,7 +200,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
 
 fn digest(value: &Value) -> Result<String> {
     Ok(sha256_uri(
-        &canonicalize_json(value).map_err(|_| Error::Invalid)?,
+        &canonicalize_json(value).map_err(|_noncanonical_adapter_payload| Error::Invalid)?,
     ))
 }
 
@@ -338,7 +339,7 @@ impl Owner for Adapter {
             ),
             Err(Error::Denied) => Observation::Denied,
             Err(Error::Unavailable) => Observation::Unknown,
-            Err(_) => Observation::Invalid,
+            Err(_invalid_adapter_exchange) => Observation::Invalid,
         }
     }
 }

@@ -34,7 +34,8 @@ impl Adapter {
         mode: Mode,
         digest: &str,
     ) -> Result<(u16, Value)> {
-        let key = Digest::new(&req.operation_key).map_err(|_| Error::Invalid)?;
+        let key =
+            Digest::new(&req.operation_key).map_err(|_invalid_operation_key| Error::Invalid)?;
         // A path segment may not contain a colon. Only this fixed-position
         // representation omits the algorithm. The key on the wire is intact.
         let path = format!("{CREATE}/by-request/{}", key.hex());
@@ -67,7 +68,10 @@ impl Adapter {
         path: &str,
         write: Option<(Mode, &Digest, Value)>,
     ) -> Result<(u16, Value)> {
-        let url = self.endpoint.join(path).map_err(|_| Error::Incompatible)?;
+        let url = self
+            .endpoint
+            .join(path)
+            .map_err(|_invalid_adapter_path| Error::Incompatible)?;
         let timeout = Duration::from_millis(self.binding.attempt_timeout_milliseconds);
         let client = build_client(OutboundOptions {
             request_timeout: timeout,
@@ -75,7 +79,7 @@ impl Adapter {
             user_agent: None,
             trusted_root_certificates: None,
         })
-        .map_err(|_| Error::Incompatible)?;
+        .map_err(|_invalid_adapter_connection| Error::Incompatible)?;
         let request = match write {
             None => client.get(url),
             Some((mode, key, value)) => {
@@ -87,10 +91,17 @@ impl Adapter {
                 request
                     .header("idempotency-key", key.as_str())
                     .header("content-type", "application/json")
-                    .body(canonicalize_json(&value).map_err(|_| Error::Invalid)?)
+                    .body(
+                        canonicalize_json(&value)
+                            .map_err(|_noncanonical_adapter_request| Error::Invalid)?,
+                    )
             }
         };
-        let auth = self.token.bearer_token().await.map_err(|_| Error::Denied)?;
+        let auth = self
+            .token
+            .bearer_token()
+            .await
+            .map_err(|_no_resolved_credential| Error::Denied)?;
         let response = request
             .header("accept", "application/json")
             .header("authorization", auth.authorization_header_value())
@@ -99,9 +110,10 @@ impl Adapter {
             .header(PIN, self.config.native_binding_digest.as_str())
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_adapter_exchange_failed| Error::Unavailable)?;
         let headers = response.headers();
-        validate_response_headers(headers, self.peer).map_err(|_| Error::Invalid)?;
+        validate_response_headers(headers, self.peer)
+            .map_err(|_invalid_adapter_headers| Error::Invalid)?;
         let status = response.status().as_u16();
         match status {
             401 | 403 | 412 => return Err(Error::Denied),
@@ -137,7 +149,7 @@ impl Adapter {
         };
         let bytes = read_bounded(response, limit)
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_unreadable_bounded_reply| Error::Unavailable)?;
         let body = parse_json_strict_within(
             &bytes,
             ParseLimits {
@@ -145,7 +157,7 @@ impl Adapter {
                 depth: 32,
             },
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_invalid_adapter_json| Error::Invalid)?;
         Ok((status, body))
     }
 }

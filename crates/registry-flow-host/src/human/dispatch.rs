@@ -421,7 +421,7 @@ pub(super) fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
                 result.public_reason.as_deref(),
                 result.result.as_ref(),
             )
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_return_outside_policy| Error::Invalid)?;
     }
     Ok(())
 }

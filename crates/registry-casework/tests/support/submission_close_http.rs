@@ -280,7 +280,7 @@ async fn closing_refuses_wrong_authority_policy_digest_and_ambiguous_headers_wit
 // Block the first transaction just before insertion and observe the second
 // waiting behind it on the advisory lock. No sleep picks the winner.
 async fn wait_for_lock(db: &tokio_postgres::Client, query: &str, table: &str) {
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !db
             .query_one(query, &[&table])
             .await

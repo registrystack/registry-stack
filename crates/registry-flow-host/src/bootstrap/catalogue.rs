@@ -11,7 +11,7 @@ impl Site {
         self.resolver
             .resolve_public_document_reference(&provider.contract_ref)
             .map(|v| v.expose_secret().to_vec())
-            .map_err(|_| Error::Unavailable)
+            .map_err(crate::unavailable_reference)
     }
 }
 
@@ -49,11 +49,12 @@ fn approved_site(
     installation: &Path,
     service: &Path,
 ) -> std::result::Result<(Site, ServiceRoles), ExportError> {
-    let posture = declared(posture).map_err(|_| failure(Error::Invalid, "/posture"))?;
+    let posture =
+        declared(posture).map_err(|_invalid_posture| failure(Error::Invalid, "/posture"))?;
     cfg::require_trusted_runtime_path(service, posture.posture)
-        .map_err(|_| failure(Error::Invalid, "/service"))?;
-    let roles =
-        read_service_roles(service).map_err(|_| failure(Error::Invalid, "/service/roles"))?;
+        .map_err(|_untrusted_service_path| failure(Error::Invalid, "/service"))?;
+    let roles = read_service_roles(service)
+        .map_err(|_private_role_diagnostics| failure(Error::Invalid, "/service/roles"))?;
     let site = Site::read(installation, posture)?;
     let providers = &site.config.secret_providers;
     for (alias, provider) in &site.config.providers {
@@ -80,7 +81,9 @@ fn approved_site(
             if let Some(reference) = reference {
                 providers
                     .check_reference("hmacSha256KeyRef", reference.as_str())
-                    .map_err(|_| failure(Error::Invalid, &format!("/hooks/{process}/{field}")))?;
+                    .map_err(|_invalid_key_reference| {
+                        failure(Error::Invalid, &format!("/hooks/{process}/{field}"))
+                    })?;
             }
         }
     }

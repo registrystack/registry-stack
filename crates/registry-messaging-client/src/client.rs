@@ -191,7 +191,7 @@ impl MessagingClient {
         request: &SubmitMessageRequest,
     ) -> Result<MessagingComplete<MessageSettlement>, MessagingClientError> {
         validate_submission(idempotency_key, request)?;
-        let body = serde_json::to_vec(request).map_err(|_| {
+        let body = serde_json::to_vec(request).map_err(|_may_quote_message| {
             MessagingClientError::invalid_request("the submission could not be encoded")
         })?;
         let expected = settlement_binding(idempotency_key, &body);

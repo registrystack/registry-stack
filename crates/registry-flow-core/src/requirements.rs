@@ -132,7 +132,7 @@ impl Plan {
                     r.activity(op.activity);
                     r.operations.insert(s.reference.clone());
                     let bytes = canonicalize_json(&json!(op))
-                        .map_err(|_| crate::execute::invalid(&s.id))?;
+                        .map_err(|_may_quote_provider_contract| crate::execute::invalid(&s.id))?;
                     r.selections
                         .entry(s.reference.clone())
                         .or_default()

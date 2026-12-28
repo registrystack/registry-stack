@@ -60,7 +60,7 @@ impl Group {
                             .ok_or(Error::Incompatible)?
                             .clone(),
                         digest: ContentDigest::parse(native.revision.as_str())
-                            .map_err(|_| Error::Incompatible)?,
+                            .map_err(|_invalid_policy_digest| Error::Incompatible)?,
                     };
                     if let Some(Self::Question {
                         decision_policy: ref old,
@@ -174,7 +174,7 @@ impl Group {
             work: action,
         };
         *snapshot = serde_json::to_value(context)?;
-        ReviewGroupSnapshot::read(snapshot).map_err(|_| Error::Invalid)?;
+        ReviewGroupSnapshot::read(snapshot).map_err(crate::invalid_review)?;
         body.digest(cfg)?;
         Ok(body)
     }
@@ -204,7 +204,7 @@ fn answer_proof(
     let ReviewContext::Submitted { snapshot } = &request.context else {
         return Err(Error::Invalid);
     };
-    let context = ReviewGroupSnapshot::read(snapshot).map_err(|_| Error::Invalid)?;
+    let context = ReviewGroupSnapshot::read(snapshot).map_err(crate::invalid_review)?;
     let ReviewGroupWork::Answer {
         role: name, item, ..
     } = context.work

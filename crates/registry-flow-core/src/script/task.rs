@@ -110,7 +110,8 @@ impl Plan {
         let limits = composition.script_pins.get(name).ok_or_else(fail)?.limits;
         let input = json!(project(step, observed, None)?);
         let canonical = script.checked_input(&input, limits)?;
-        let input_digest = Digest::new(sha256_uri(&canonical)).map_err(|_| fail())?;
+        let input_digest =
+            Digest::new(sha256_uri(&canonical)).map_err(|_invalid_input_digest| fail())?;
         match run {
             Run::New => {
                 let compiled = composition.compiled_scripts.get(name).ok_or_else(fail)?;

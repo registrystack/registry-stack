@@ -7,6 +7,10 @@ use registry_review_protocol::{
     REVIEW_WORK_SUBMISSION_PATH,
 };
 
+fn invalid_work(_rejected_submission: crate::ProtocolError) -> ReviewClientError {
+    ReviewClientError::invalid_request("the review work is invalid")
+}
+
 impl ReviewClient {
     pub async fn create_or_recover_work(
         &self,
@@ -15,8 +19,7 @@ impl ReviewClient {
         work: &ReviewWorkSubmission,
         digest: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
-        work.check()
-            .map_err(|_| ReviewClientError::invalid_request("the review work is invalid"))?;
+        work.check().map_err(invalid_work)?;
         let outgoing = self
             .authorized(
                 self.http
@@ -42,8 +45,7 @@ impl ReviewClient {
         work: &ReviewWorkSubmission,
         digest: &SubmissionDigest,
     ) -> Result<ReviewComplete<ReviewAcceptance>, ReviewClientError> {
-        work.check()
-            .map_err(|_| ReviewClientError::invalid_request("the review work is invalid"))?;
+        work.check().map_err(invalid_work)?;
         let (value, status, trace_id, producer) = self.read_submission(auth, key, digest).await?;
         verify_work(work, digest, value, status, trace_id, producer)
     }

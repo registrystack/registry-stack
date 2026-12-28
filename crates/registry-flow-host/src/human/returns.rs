@@ -12,7 +12,7 @@ pub(super) fn identity(
 ) -> Result<ReviewReturnSnapshot> {
     let request = &work.request;
     let name = request.work.as_ref().ok_or(Error::Invalid)?;
-    let snapshot = ReviewReturnSnapshot::read(request).map_err(|_| Error::Invalid)?;
+    let snapshot = ReviewReturnSnapshot::read(request).map_err(crate::invalid_review)?;
     require(
         !key.is_empty()
             && !work.work_id.is_nil()
@@ -135,10 +135,10 @@ pub(super) fn validate(policy: &ReviewPolicyClosure, body: &Body, protected: &Va
     let name = request.work.as_ref().ok_or(Error::Invalid)?;
     let office = policy.office_controls().ok_or(Error::Invalid)?;
     let rules = office.formal_return.ok_or(Error::Invalid)?;
-    let snapshot = ReviewReturnSnapshot::read(request).map_err(|_| Error::Invalid)?;
+    let snapshot = ReviewReturnSnapshot::read(request).map_err(crate::invalid_review)?;
     policy
         .validate_display(&snapshot.display)
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_display_outside_policy| Error::Invalid)?;
     require(
         office.procedure.as_str() == name.procedure
             && (name.round > 1 || office.step.as_str() == name.step)

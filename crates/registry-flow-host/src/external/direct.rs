@@ -33,7 +33,7 @@ use policy::{Authentication, Limits, Network};
 fn digest(value: &impl Serialize) -> Result<String> {
     canonicalize_json(&serde_json::to_value(value)?)
         .map(|b| sha256_uri(&b))
-        .map_err(|_| Error::Invalid)
+        .map_err(|_noncanonical_request_evidence| Error::Invalid)
 }
 
 fn require(condition: bool) -> Result<()> {
@@ -74,7 +74,7 @@ pub(crate) fn check_contract(
     let limits = config.check(mapping, &op.inputs, &op.recovery, origin)?;
     mapping
         .validate(&op.inputs, &op.outputs, &op.recovery)
-        .map_err(|_| Error::Incompatible)?;
+        .map_err(|_invalid_http_mapping| Error::Incompatible)?;
     require(op.recipient == config.recipient && op.purpose == config.purpose)?;
     let verified = op
         .outputs
@@ -188,8 +188,8 @@ impl Command {
 
 impl Direct {
     fn command(&self, r: &Invocation) -> Result<Command> {
-        let occurrence: Occurrence =
-            serde_json::from_value(r.protected["occurrence"].clone()).map_err(|_| Error::Denied)?;
+        let occurrence: Occurrence = serde_json::from_value(r.protected["occurrence"].clone())
+            .map_err(|_invalid_protected_occurrence| Error::Denied)?;
         let key = occurrence
             .effect(
                 &self.institution,
@@ -198,7 +198,7 @@ impl Direct {
                 &self.binding.destination,
                 "business",
             )
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_http_key| Error::Denied)?;
         let mut call = json!(&self.settings);
         call["operation"] = json!(self.operation);
         call["step"] = json!(self.step);
@@ -224,7 +224,7 @@ impl Direct {
         let rendered = self
             .mapping
             .render(&self.inputs, &r.call["values"], &key)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_request_projection| Error::Invalid)?;
         let target = self.target(&rendered)?;
         let versions = self.files.versions(self, r, &occurrence)?;
         // Includes the approved mapping, original inputs, endpoint, purpose

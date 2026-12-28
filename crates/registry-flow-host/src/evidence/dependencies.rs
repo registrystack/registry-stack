@@ -95,7 +95,9 @@ pub(crate) fn require_dependencies(
             continue;
         }
         let occurrence: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
-        let key = occurrence.key().map_err(|_| Error::Invalid)?;
+        let key = occurrence
+            .key()
+            .map_err(|_invalid_evidence_occurrence| Error::Invalid)?;
         if protected["roles"][role] != *address
             || protected["occurrenceRoles"][role] != json!([key])
             || occurrence.run != selected.run.to_string()

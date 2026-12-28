@@ -15,7 +15,7 @@ fn require(condition: bool) -> Result<(), Error> {
 
 fn digest(value: &Value) -> Result<ContentDigest, Error> {
     Ok(ContentDigest::for_bytes(
-        &canonical_bytes(value).map_err(|_| Error::Invalid)?,
+        &canonical_bytes(value).map_err(invalid_review_input)?,
     ))
 }
 
@@ -68,8 +68,10 @@ pub(super) struct Stored {
 impl Stored {
     pub fn read(value: &Value, binding: &str) -> Result<Self, Error> {
         Ok(Self {
-            snapshot: ReviewGroupSnapshot::read(value).map_err(|_| Error::Corrupt)?,
-            binding: ContentDigest::parse(binding).map_err(|_| Error::Corrupt)?,
+            snapshot: ReviewGroupSnapshot::read(value)
+                .map_err(|_invalid_stored_group_snapshot| Error::Corrupt)?,
+            binding: ContentDigest::parse(binding)
+                .map_err(|_invalid_stored_group_digest| Error::Corrupt)?,
         })
     }
 }
@@ -140,13 +142,13 @@ async fn observe(
         .ok_or(Error::SourceUnavailable)?;
     let source = tokio::time::timeout(service.page_deadline(), reader.read(subject, policy))
         .await
-        .map_err(|_| Error::SourceUnavailable)?
+        .map_err(|_membership_read_timeout| Error::SourceUnavailable)?
         .map_err(|error| match error {
             ReviewContextError::Unavailable => Error::SourceUnavailable,
             _ => Error::Invalid,
         })?;
     let filed = DateTime::parse_from_rfc3339(&source.first_submitted_at)
-        .map_err(|_| Error::Invalid)?
+        .map_err(|_invalid_filing_timestamp| Error::Invalid)?
         .to_utc();
     require(
         source.initiator == *initiator && first.timestamp_micros() == filed.timestamp_micros(),
@@ -200,13 +202,13 @@ pub(super) async fn prepare(
     let ReviewContext::Submitted { snapshot } = &request.context else {
         return Err(Error::Invalid);
     };
-    let snapshot = ReviewGroupSnapshot::read(snapshot).map_err(|_| Error::Invalid)?;
+    let snapshot = ReviewGroupSnapshot::read(snapshot).map_err(invalid_review_input)?;
     let id = &snapshot.decision_policy.id;
     require(producer.review_policies.contains(id))?;
     let decision = service
         .project
         .compile_policy(id)
-        .map_err(|_| Error::PolicyMismatch)?;
+        .map_err(|_unavailable_decision_policy| Error::PolicyMismatch)?;
     require(!decision.answer_roles.is_empty() && snapshot.decision_policy == decision.binding())?;
     match &snapshot.work {
         ReviewGroupWork::Answer { role, .. } => {
@@ -323,7 +325,8 @@ impl<'a> Evidence<'a> {
             .iter()
             .find(|p| p.id == record.producer_id)
             .ok_or(Error::Invalid)?;
-        ensure_review_producer_access(record, producer).map_err(|_| Error::Invalid)?;
+        ensure_review_producer_access(record, producer)
+            .map_err(|_concealed_group_producer| Error::Invalid)?;
         Ok(Self {
             sealed: record.group.as_ref().ok_or(Error::Corrupt)?,
             producer,
@@ -380,7 +383,8 @@ impl<'a> Evidence<'a> {
                 && row.get::<_, i64>("work_round") == i64::from(proof.round),
         )?;
         let request = request_from_row(&row)?;
-        ensure_review_producer_access(&request, self.producer).map_err(|_| Error::Invalid)?;
+        ensure_review_producer_access(&request, self.producer)
+            .map_err(|_concealed_answer_producer| Error::Invalid)?;
         let policy = request.policy.closure()?;
         let answer = request.group.as_ref().ok_or(Error::Invalid)?;
         require(
@@ -441,7 +445,7 @@ impl<'a> Evidence<'a> {
         }
         require(
             canonical_bytes(&findings)
-                .map_err(|_| Error::Invalid)?
+                .map_err(invalid_review_input)?
                 .len()
                 <= MAXIMUM_REVIEW_DISPLAY_BYTES,
         )?;
@@ -582,7 +586,7 @@ pub(super) async fn recheck(
         ReviewGroupWork::Answer { .. } => service
             .project
             .compile_policy(&stored.snapshot.decision_policy.id)
-            .map_err(|_| Error::Invalid)?,
+            .map_err(|_unavailable_decision_policy| Error::Invalid)?,
         ReviewGroupWork::Decision { .. } => record.policy.closure()?.clone(),
     };
     let initiator = HumanIdentity {

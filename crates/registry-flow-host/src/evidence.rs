@@ -75,14 +75,15 @@ pub(crate) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 }
 
 fn digest(value: &impl Serialize) -> Result<String> {
-    let bytes = canonicalize_json(&serde_json::to_value(value)?).map_err(|_| Error::Invalid)?;
+    let bytes = canonicalize_json(&serde_json::to_value(value)?)
+        .map_err(|_noncanonical_evidence| Error::Invalid)?;
     Ok(sha256_uri(&bytes))
 }
 
 /// Catalogue and activation must agree. An unknown credential status cannot
 /// satisfy a requirement to check status. A source JWS has no status list.
 pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result<()> {
-    evidence::check(op, true).map_err(|_| Error::Incompatible)?;
+    evidence::check(op, true).map_err(|_invalid_evidence_contract| Error::Incompatible)?;
     if config.provider.as_str() != provider
         || op.evidence.as_ref() != Some(&config.selection)
         || !config.read.valid(&config.selection)
@@ -148,7 +149,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     let document = ctx
         .resolver
         .resolve_public_document_reference(&config.jwks_ref)
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(crate::unavailable_reference)?;
     let bytes = document.expose_secret();
     if sha256_uri(bytes) != config.jwks_digest.as_str() {
         return Err(Error::Incompatible);
@@ -161,9 +162,9 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
                 depth: 16,
             },
         )
-        .map_err(|_| Error::Incompatible)?,
+        .map_err(|_invalid_jwks_json| Error::Incompatible)?,
     )
-    .map_err(|_| Error::Incompatible)?;
+    .map_err(|_invalid_key_set| Error::Incompatible)?;
     let timeout = Duration::from_millis(ctx.binding.attempt_timeout_milliseconds);
     let client = EvidenceClient::new(
         EvidenceClientConfig::new(
@@ -180,7 +181,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         .with_attempt_timeout(timeout)
         .with_connect_timeout(timeout),
     )
-    .map_err(|_| Error::Incompatible)?;
+    .map_err(|_invalid_evidence_connection| Error::Incompatible)?;
     Ok(Arc::new(RelyingParty {
         config: config.clone(),
         pin: pin(config)?,
@@ -297,7 +298,7 @@ impl Owner for RelyingParty {
                 return match self.context(r) {
                     Ok(_) => Observation::Unknown,
                     Err(Error::Denied) => Observation::Denied,
-                    Err(_) => Observation::Invalid,
+                    Err(_invalid_protected_context) => Observation::Invalid,
                 }
             }
             Mode::Close | Mode::ResumeUpload => return Observation::Invalid,
@@ -309,9 +310,7 @@ impl Owner for RelyingParty {
 fn observation(result: Result<Observation>) -> Observation {
     match result {
         Ok(observed) => observed,
-        Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-        Err(Error::Unavailable) => Observation::Unknown,
-        Err(_) => Observation::Invalid,
+        Err(error) => crate::failed_attempt(error),
     }
 }
 

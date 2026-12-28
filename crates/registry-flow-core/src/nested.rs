@@ -357,7 +357,8 @@ pub fn flatten_shape(
         .filter(|c| c.kind == Type::Collection)
         .ok_or_else(|| bad_column(&format!("{at}.{child}")))?;
     let children = relationship.items.as_ref().unwrap();
-    let ceiling = BoundedU32::<1, 10000>::new(max_items).map_err(|_| invalid(at))?;
+    let ceiling =
+        BoundedU32::<1, 10000>::new(max_items).map_err(|_item_limit_out_of_range| invalid(at))?;
     let count = source
         .maximum_items
         .unwrap()
@@ -386,8 +387,10 @@ pub fn flatten_shape(
     }
     Ok(Field {
         kind: Type::Collection,
-        maximum_items: Some(BoundedU32::new(count).map_err(|_| invalid(at))?),
-        maximum_bytes: Some(BoundedU32::new(max_bytes).map_err(|_| invalid(at))?),
+        maximum_items: Some(BoundedU32::new(count).map_err(|_row_count_out_of_range| invalid(at))?),
+        maximum_bytes: Some(
+            BoundedU32::new(max_bytes).map_err(|_byte_limit_out_of_range| invalid(at))?,
+        ),
         items: Some(items),
         basis,
         ..Field::default()
@@ -428,7 +431,8 @@ pub fn flatten(
                 let Some(v) = input.get(k) else { continue };
                 // Names are checked ASCII identifiers. Reserve quotes, colon
                 // and any comma before copying even a repeated source field.
-                let bytes = canonicalize_json(v).map_err(|_| bad_column(at))?;
+                let bytes =
+                    canonicalize_json(v).map_err(|_may_quote_column_value| bad_column(at))?;
                 let cost = name.len() + 3 + usize::from(!row.is_empty()) + bytes.len();
                 remaining = remaining.checked_sub(cost).ok_or_else(too_large)?;
                 row.insert(name.clone(), v.clone());

@@ -139,6 +139,7 @@ struct Record {
     body: Arc<Mutex<Value>>,
     trusted_replacement: Arc<AtomicBool>,
     server: tokio::task::JoinHandle<()>,
+    _root: tempfile::TempDir,
 }
 
 impl Drop for Record {
@@ -201,7 +202,8 @@ impl Record {
         let secret_name =
             format!("CASEWORK_FILING_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
         env::set_var(&secret_name, Uuid::new_v4().simple().to_string());
-        let resolver = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let resolver = SecretResolver::new([SecretProvider::Environment], root.path()).unwrap();
         let binding: registry_casework_breg::BregGroupBinding = serde_json::from_value(json!({
             "baseUrl":format!("http://{address}"),"tokenRef":format!("secret:env/{secret_name}"),
             "source":"events","registryRevision":registry_revision(),"profile":"reader","recordType":"application",
@@ -213,6 +215,7 @@ impl Record {
                 body,
                 trusted_replacement,
                 server,
+                _root: root,
             },
             binding
                 .reader(Arc::new(resolver), Posture::Development)

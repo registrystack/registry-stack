@@ -67,9 +67,12 @@ impl Correction {
                 .get("version")
                 .ok_or(Error::Incompatible)?
                 .clone(),
-            digest: ContentDigest::parse(pin.revision.as_str()).map_err(|_| Error::Incompatible)?,
+            digest: ContentDigest::parse(pin.revision.as_str())
+                .map_err(|_invalid_policy_digest| Error::Incompatible)?,
         };
-        policy.check().map_err(|_| Error::Incompatible)?;
+        policy
+            .check()
+            .map_err(|_invalid_policy_pin| Error::Incompatible)?;
         Ok(Self {
             filing,
             decision,
@@ -133,7 +136,7 @@ impl Correction {
         let reason = result.public_reason.as_deref().ok_or(Error::Invalid)?;
         require(r.call["values"]["reason"] == reason)?;
         let corrections = ReviewCorrections::read(result.result.as_ref().ok_or(Error::Invalid)?)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(crate::invalid_review)?;
         let mut words = vec![reason];
         for item in &corrections.corrections {
             words.push(item.instruction.as_str());

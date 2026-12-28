@@ -50,7 +50,7 @@ impl CaseworkService {
         digest: &SubmissionDigest,
         selector: ReviewCloseRequest,
     ) -> Result<(String, ReviewSubmissionClosure), ReviewRuntimeError> {
-        selector.check().map_err(|_| ReviewRuntimeError::Invalid)?;
+        selector.check().map_err(invalid_review_input)?;
         let producer = self.producer_for_actor(actor)?.producer;
         if producer.id != selector.producer
             || !producer.review_policies.contains(&selector.policy.id)

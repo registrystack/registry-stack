@@ -11,13 +11,26 @@ use registry_review_protocol::{
 #[serde(
     tag = "disposition",
     rename_all = "kebab-case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
+    rename_all_fields = "camelCase"
 )]
 pub(super) enum ClosureWire {
     Prevented {
         key_digest: SubmissionDigest,
         submission_digest: SubmissionDigest,
+        #[serde(
+            rename = "acceptance",
+            default,
+            skip_serializing,
+            deserialize_with = "reject_admission"
+        )]
+        _acceptance: (),
+        #[serde(
+            rename = "result",
+            default,
+            skip_serializing,
+            deserialize_with = "reject_admission"
+        )]
+        _result: (),
     },
     Cancelled {
         key_digest: SubmissionDigest,
@@ -31,6 +44,14 @@ pub(super) enum ClosureWire {
         acceptance: Box<ResponseObject<ReviewAcceptanceWire>>,
         result: Box<ResponseObject<ReviewResultWire>>,
     },
+}
+
+// New response metadata is additive. An acceptance or result contradicts
+// prevention, even when the server supplies an explicit null.
+fn reject_admission<'de, D: Deserializer<'de>>(_value: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "prevented submission has admission evidence",
+    ))
 }
 
 impl ClientResponse for ReviewSubmissionClosure {
@@ -98,7 +119,7 @@ impl ReviewClient {
             source: request.subject.source.clone(),
             policy: request.policy.clone(),
         };
-        selector.check().map_err(|_| {
+        selector.check().map_err(|_invalid_close_selector| {
             ReviewClientError::invalid_request("the review close selector is invalid")
         })?;
         let url = self.url_from_constant(REVIEW_SUBMISSION_CLOSE_PATH)?;
@@ -136,5 +157,32 @@ impl ReviewClient {
             ));
         }
         Ok(ReviewComplete { value, trace_id })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prevention_accepts_new_metadata_but_never_admission_fields() {
+        let receipt = serde_json::json!({
+            "disposition": "prevented",
+            "keyDigest": SubmissionDigest::for_bytes(b"key"),
+            "submissionDigest": SubmissionDigest::for_bytes(b"submission"),
+            "extraMetadata": 1
+        });
+        let read = |body: &Value| {
+            decode_body::<ReviewSubmissionClosure>(&serde_json::to_vec(body).unwrap())
+        };
+        assert!(matches!(
+            read(&receipt),
+            Ok(ReviewSubmissionClosure::Prevented { .. })
+        ));
+        for name in ["acceptance", "result"] {
+            let mut conflicting = receipt.clone();
+            conflicting[name] = Value::Null;
+            assert!(read(&conflicting).is_err());
+        }
     }
 }

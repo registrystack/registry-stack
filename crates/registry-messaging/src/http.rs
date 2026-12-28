@@ -770,9 +770,9 @@ async fn settle_message(
     let unavailable = HttpError::problem(ProblemCode::ServiceUnavailable);
     let mut audit = state
         .audit
-        .begin(serde_json::to_value(&record).map_err(|_| unavailable)?)
+        .begin(serde_json::to_value(&record).map_err(|_may_quote_record| unavailable)?)
         .await
-        .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?;
+        .map_err(|_audit_unavailable| HttpError::problem(ProblemCode::ServiceUnavailable))?;
     let result: Result<MessageSettlement, SubmissionRefusal> = async {
         let key = admit_submission(&state, &caller, request.headers()).await?;
         let body = read_request_body(request)
@@ -799,10 +799,10 @@ async fn settle_message(
     audit
         .respond(
             serde_json::to_value(record)
-                .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?,
+                .map_err(|_may_quote_record| HttpError::problem(ProblemCode::ServiceUnavailable))?,
         )
         .await
-        .map_err(|_| HttpError::problem(ProblemCode::ServiceUnavailable))?;
+        .map_err(|_audit_not_confirmed| HttpError::problem(ProblemCode::ServiceUnavailable))?;
     Ok(match result {
         Ok(answer) => Json(answer).into_response(),
         Err(refusal) => refusal_response(refusal),

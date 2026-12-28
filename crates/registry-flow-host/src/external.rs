@@ -48,7 +48,7 @@ impl Config {
         let ranges = self
             .allowed_private_cidrs
             .ranges()
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_private_ranges| Error::Denied)?;
         destination(origin, posture, &ranges).map(|_| ())
     }
 
@@ -78,7 +78,7 @@ impl Config {
             allowed_private_cidrs: self
                 .allowed_private_cidrs
                 .ranges()
-                .map_err(|_| Error::Denied)?,
+                .map_err(|_invalid_private_ranges| Error::Denied)?,
             maximum_response_bytes: self.maximum_response_bytes.get() as usize,
         };
         FixedRead::new(
@@ -128,7 +128,7 @@ fn destination(
     posture: Posture,
     ranges: &[PrivateRange],
 ) -> Result<(Url, SelectedDestination)> {
-    let origin = Url::parse(config.as_str()).map_err(|_| Error::Incompatible)?;
+    let origin = Url::parse(config.as_str()).map_err(|_invalid_read_origin| Error::Incompatible)?;
     let host = origin
         .host_str()
         .ok_or(Error::Incompatible)?
@@ -148,7 +148,7 @@ fn destination(
             let ip = host
                 .trim_matches(['[', ']'])
                 .parse::<IpAddr>()
-                .map_err(|_| Error::Denied)?;
+                .map_err(|_invalid_private_address| Error::Denied)?;
             if !ranges.iter().any(|c| c.contains(ip)) {
                 return Err(Error::Denied);
             }
@@ -159,10 +159,10 @@ fn destination(
             }
         }
     };
-    let selection =
-        select_destination(&origin, Some(transport), ranges).map_err(|_| Error::Denied)?;
+    let selection = select_destination(&origin, Some(transport), ranges)
+        .map_err(|_disallowed_destination| Error::Denied)?;
     if !matches!(origin.host(), Some(url::Host::Domain(_))) {
-        validate_selected_fetch(&selection).map_err(|_| Error::Denied)?;
+        validate_selected_fetch(&selection).map_err(|_disallowed_fetch| Error::Denied)?;
     }
     Ok((origin, selection))
 }
@@ -212,10 +212,10 @@ impl FixedRead {
         }
         mapping
             .validate(&inputs, &outputs)
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(|_invalid_read_mapping| Error::Incompatible)?;
         mapping
             .validate_settings(&install.settings)
-            .map_err(|_| Error::Incompatible)?;
+            .map_err(|_invalid_mapping_settings| Error::Incompatible)?;
         if mapping
             .responses
             .values()
@@ -250,7 +250,7 @@ impl FixedRead {
         let installed = &self.install;
         let occurrence: Occurrence =
             serde_json::from_value(request.protected["occurrence"].clone())
-                .map_err(|_| Error::Denied)?;
+                .map_err(|_invalid_protected_occurrence| Error::Denied)?;
         if occurrence.run != request.run.to_string()
             || occurrence.step != installed.step
             || request.protected["procedure"] != installed.process
@@ -265,7 +265,7 @@ impl FixedRead {
                 &self.binding.destination,
                 "business",
             )
-            .map_err(|_| Error::Denied)?;
+            .map_err(|_invalid_read_key| Error::Denied)?;
         let call = &request.call;
         if request.run.is_nil()
             || request.operation_key != key
@@ -291,7 +291,7 @@ impl FixedRead {
         }
         self.mapping
             .validate_values(&self.inputs, &call["values"])
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_inputs_outside_mapping| Error::Invalid)?;
         Ok(&call["values"])
     }
 
@@ -316,7 +316,7 @@ impl FixedRead {
             &self.origin,
             &segments.iter().map(String::as_str).collect::<Vec<_>>(),
         )
-        .map_err(|_| Error::Invalid)?;
+        .map_err(|_invalid_read_path| Error::Invalid)?;
         for q in &self.mapping.query {
             let Some(value) = parameter(&q.value, values)? else {
                 continue;
@@ -343,7 +343,7 @@ impl FixedRead {
             Some(self.selection.transport()),
             &self.install.allowed_private_cidrs,
         )
-        .map_err(|_| Error::Denied)?;
+        .map_err(|_disallowed_request_target| Error::Denied)?;
         Ok((selected, accept))
     }
 
@@ -364,15 +364,20 @@ impl FixedRead {
         // cannot go on to dispatch a request after this future is dropped.
         let fetch = tokio::task::spawn_blocking(move || validate_selected_fetch(&selection))
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_resolver_task_failed| Error::Unavailable)?
             .map_err(|err| match err {
                 FetchUrlError::Dns { .. } | FetchUrlError::NoAddresses => Error::Unavailable,
                 _ => Error::Denied,
             })?;
         let response = fetch
-            .get(&accept.parse().map_err(|_| Error::Invalid)?, self.timeout)
+            .get(
+                &accept
+                    .parse()
+                    .map_err(|_invalid_accept_header| Error::Invalid)?,
+                self.timeout,
+            )
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_read_transport_failed| Error::Unavailable)?;
         http::validate_response_headers(
             response.headers(),
             PeerPolicy::from_posture(self.install.posture),
@@ -398,7 +403,11 @@ impl FixedRead {
                 return Err(Error::Invalid);
             }
             first
-                .map(|v| v.to_str().map(str::to_owned).map_err(|_| Error::Invalid))
+                .map(|v| {
+                    v.to_str()
+                        .map(str::to_owned)
+                        .map_err(|_non_text_response_header| Error::Invalid)
+                })
                 .transpose()
         };
         if header("content-encoding")?.is_some_and(|s| !s.eq_ignore_ascii_case("identity")) {
@@ -422,11 +431,11 @@ impl FixedRead {
         project(rule, mime.as_deref(), &bytes, &mut output)?;
         self.mapping
             .validate_values(&self.outputs, &output)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_outputs_outside_mapping| Error::Invalid)?;
         // Bind the status, wire bytes and selected header values. Retain only
         // the digest and routing evidence, never an owner receipt or raw body.
         let record = canonicalize_json(&json!([status, sha256_uri(&bytes), output]))
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_noncanonical_read_evidence| Error::Invalid)?;
         let evidence = json!({"key":request.operation_key,"recipient":self.install.recipient,
             "responseDigest":sha256_uri(&record)});
         Ok(Observation::Confirmed {
@@ -493,7 +502,7 @@ fn project(rule: &ReadResponse, mime: Option<&str>, body: &[u8], output: &mut Va
         data = if text {
             Value::String(
                 std::str::from_utf8(body)
-                    .map_err(|_| Error::Invalid)?
+                    .map_err(|_non_utf8_response| Error::Invalid)?
                     .to_owned(),
             )
         } else {
@@ -504,7 +513,7 @@ fn project(rule: &ReadResponse, mime: Option<&str>, body: &[u8], output: &mut Va
                     depth: 64,
                 },
             )
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_invalid_response_json| Error::Invalid)?
         };
     }
     for (key, field) in &rule.fields {

@@ -174,7 +174,11 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
         .collect::<std::collections::BTreeSet<_>>();
     for (key, completion) in &state.completed {
         if completion.occurrence.run != state.run
-            || completion.occurrence.key().map_err(|_| fail())? != *key
+            || completion
+                .occurrence
+                .key()
+                .map_err(crate::installed::incompatible_projection)?
+                != *key
             || remaining.contains(key)
         {
             return Err(fail());
@@ -213,7 +217,10 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
             || request.operation_key != e.get::<_, &str>("operation_key")
             || e.get::<_, Option<&str>>("bound_kind") != Some(e.get::<_, &str>("kind"))
             || occurrence.run != state.run
-            || occurrence.key().map_err(|_| fail())? != key
+            || occurrence
+                .key()
+                .map_err(crate::installed::incompatible_projection)?
+                != key
             || request.protected["process"] != trigger
             || request.protected["step"] != occurrence.step
             || request.call["step"] != occurrence.step
@@ -236,7 +243,7 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
                         &binding.destination,
                         "business",
                     )
-                    .map_err(|_| fail())?
+                    .map_err(crate::installed::incompatible_projection)?
                     != request.operation_key
             {
                 return Err(fail());
@@ -252,7 +259,7 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
                     .deadline_seconds
                     .map(i64::try_from)
                     .transpose()
-                    .map_err(|_| fail())?
+                    .map_err(|_deadline_overflow| fail())?
                     != request.deadline_seconds
             {
                 return Err(fail());
@@ -262,7 +269,7 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
                     .execution()
                     .ok_or_else(fail)?
                     .invocation(&intent.process, &intent.call)
-                    .map_err(|_| fail())?;
+                    .map_err(crate::installed::incompatible_projection)?;
                 if expected != request.call {
                     return Err(fail());
                 }

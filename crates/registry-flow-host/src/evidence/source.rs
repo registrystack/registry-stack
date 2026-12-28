@@ -225,8 +225,8 @@ impl Source {
         let submitted = &e["submission"];
         let actor: HumanIdentity = serde_json::from_value(submitted["initiator"].clone())?;
         let subject: SubjectBinding = serde_json::from_value(submitted["subject"].clone())?;
-        actor.check().map_err(|_| Error::Invalid)?;
-        subject.check().map_err(|_| Error::Invalid)?;
+        actor.check().map_err(crate::invalid_review)?;
+        subject.check().map_err(crate::invalid_review)?;
         let _: DateTime<Utc> = serde_json::from_value(submitted["firstSubmittedAt"].clone())?;
         let revision = e["revision"]
             .as_u64()

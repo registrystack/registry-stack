@@ -781,7 +781,8 @@ pub(crate) fn execute_with_paths(
     match local {
         Local::Script(_) => {
             let result = plan.script_result(step, observed, crate::script::Run::New)?;
-            outputs = serde_json::from_value(result.output).map_err(|_| error())?;
+            outputs = serde_json::from_value(result.output)
+                .map_err(|_may_quote_script_output| error())?;
         }
         Local::Prepare(ops) => {
             for (key, op) in ops {

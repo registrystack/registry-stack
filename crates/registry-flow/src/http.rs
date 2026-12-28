@@ -542,7 +542,7 @@ async fn wake(
     api.flow
         .wake(
             &caller,
-            run.parse().map_err(|_| Error::Missing)?,
+            run.parse().map_err(|_invalid_run_id| Error::Missing)?,
             &event.event_id.to_string(),
         )
         .await?;

@@ -63,7 +63,11 @@ fn incompatible_project(_private_diagnostics: Vec<core::Diagnostic>) -> Error {
     Error::Incompatible
 }
 
-fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
+pub(crate) fn incompatible_projection(_private_diagnostic: core::Diagnostic) -> Error {
+    Error::Incompatible
+}
+
+pub(crate) fn invalid_projection(_private_diagnostic: core::Diagnostic) -> Error {
     Error::Invalid
 }
 
@@ -425,7 +429,7 @@ impl Plan for InstalledPlan {
             return plan
                 .begin("admission", trigger, input, 0)
                 .map(|_| ())
-                .map_err(|_| Error::Invalid);
+                .map_err(invalid_projection);
         }
         self.checked
             .advance(trigger, input, &BTreeMap::new())

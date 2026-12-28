@@ -140,8 +140,14 @@ impl RelyingParty {
                 let now = Utc::now();
                 let until = usable_until(
                     now,
-                    assertion.observed_at.parse().map_err(|_| Error::Invalid)?,
-                    assertion.valid_until.parse().map_err(|_| Error::Invalid)?,
+                    assertion
+                        .observed_at
+                        .parse()
+                        .map_err(|_invalid_observation_time| Error::Invalid)?,
+                    assertion
+                        .valid_until
+                        .parse()
+                        .map_err(|_invalid_expiry_time| Error::Invalid)?,
                     c.selection.maximum_age_seconds.get(),
                     c.freshness_seconds.get(),
                 )?;

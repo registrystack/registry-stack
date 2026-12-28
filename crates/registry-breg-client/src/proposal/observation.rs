@@ -20,7 +20,7 @@ pub enum BRegProposalDisposition {
 /// The Action and effect digests belong to the requested submission. Revision
 /// is the Proposal revision observed under the owner's read lock.
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct BRegProposalObservation {
     pub id: String,
     pub action_id: String,
@@ -112,8 +112,8 @@ impl BaseRegistryClient {
         };
         let raw = self.proposal_observation_exchange(&link, None).await?;
         let invalid = || invalid_response(&raw.metadata);
-        let value: BRegProposalObservation =
-            serde_json::from_slice(raw.value.as_bytes()).map_err(|_| invalid())?;
+        let value: BRegProposalObservation = serde_json::from_slice(raw.value.as_bytes())
+            .map_err(|_may_quote_proposal| invalid())?;
         if value.id != id
             || value.action_id != action
             || value.submission_version != version
@@ -125,5 +125,26 @@ impl BaseRegistryClient {
             value,
             metadata: raw.metadata,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observation_ignores_new_metadata_but_requires_a_known_disposition() {
+        let mut reply = serde_json::json!({
+            "id": "6b087f95-6853-47cd-b6e7-239b72a68169",
+            "actionId": "address",
+            "actionRevision": format!("sha256:{}", "1".repeat(64)),
+            "submissionVersion": 1, "revision": 2,
+            "effectDigest": format!("sha256:{}", "2".repeat(64)),
+            "disposition": "pending", "futureField": 1
+        });
+        let observation: BRegProposalObservation = serde_json::from_value(reply.clone()).unwrap();
+        assert!(observation.valid());
+        reply["disposition"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<BRegProposalObservation>(reply).is_err());
     }
 }

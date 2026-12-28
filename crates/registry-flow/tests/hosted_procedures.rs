@@ -9,6 +9,7 @@ use registry_flow::{Admission, Status};
 use registry_flow_core::{load, load_sources, Project};
 use registry_platform_config::sha256_uri;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_testing::ReservedPort;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
@@ -104,17 +105,14 @@ async fn exercise(root: &Path, project: Project, db: &str, digest: &str, name: &
     let service = root.join("service.yaml");
     fs::write(&service, "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  counter-intake:\n    actorKind: service\n    accessProfiles: {flow: [intake]}\n").unwrap();
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let port = ReservedPort::new();
     let path = root.join("runtime.yaml");
     let cfg = json!({
         "apiVersion":"id.registrystack.org/formats/flow/runtime/v1alpha1","kind":"FlowRuntimeConfig",
         "secretProviders":{"environment":{}},
         "database":{"runtimeUrlRef":"secret:env/DATABASE","migrationUrlRef":"secret:env/DATABASE","transport":"loopback-plaintext"},
         "databaseId":name,"institution":"town","package":{"root":pkg,"expectedDigest":approved},
-        "service":service,"listener":{"bind":address.to_string(),"tlsTermination":"development-loopback"},
+        "service":service,"listener":{"bind":port.address().to_string(),"tlsTermination":"development-loopback"},
         "authentication":{"issuer":"https://issuer.example/flow","audience":"registry-flow","jwksSource":{"type":"static","documentRef":"secret:env/JWKS"}},
         "clients":{"counter":{"role":"counter-intake","scopes":{"start":"start","read":"read-own","result":"read-result","operator":"read-all"}}},
         "audit":{"hashKeyRef":"secret:env/AUDIT_KEY"},"auditFile":root.join("audit.jsonl"),
@@ -162,7 +160,7 @@ async fn exercise(root: &Path, project: Project, db: &str, digest: &str, name: &
         .timeout(Duration::from_secs(8))
         .build()
         .unwrap();
-    let base = format!("http://{address}");
+    let base = port.origin();
     let capability = format!("{base}/v1/capabilities");
     let server = start(command(), &capability, &client).await;
     let input = &project.examples["examples/regular.json"].input;

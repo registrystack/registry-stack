@@ -1243,7 +1243,7 @@ impl MessageService {
             .store
             .client()
             .await
-            .map_err(|_| ProblemCode::ServiceUnavailable)?;
+            .map_err(|_store_unavailable| ProblemCode::ServiceUnavailable)?;
         let unavailable = |_| ProblemCode::ServiceUnavailable;
         let tx = client.transaction().await.map_err(unavailable)?;
         tx.execute(
@@ -1255,7 +1255,7 @@ impl MessageService {
         ).await.map_err(unavailable)?;
         let stored = lookup_key(&tx, &reference)
             .await
-            .map_err(|_| ProblemCode::ServiceUnavailable)?
+            .map_err(|_receipt_lookup_failed| ProblemCode::ServiceUnavailable)?
             .ok_or(ProblemCode::ReceiptUnresolved)?;
         let binding = settlement_binding(key, body);
         let message_id = message_id_for(&reference);

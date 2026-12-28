@@ -92,11 +92,12 @@ impl FlowClient {
         if status == expected && expected == StatusCode::NO_CONTENT {
             let bytes = read_bounded(response, 1)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(unreadable_response)?;
             if !bytes.is_empty() {
                 return Err(Error::Unavailable);
             }
-            return serde_json::from_value(Value::Null).map_err(|_| Error::Unavailable);
+            return serde_json::from_value(Value::Null)
+                .map_err(|_unexpected_empty_reply_type| Error::Unavailable);
         }
         let mime = single_header(response.headers(), "content-type")
             .map_err(|_ambiguous_content_type| Error::Unavailable)?
@@ -190,7 +191,7 @@ impl FlowClient {
         before: Option<chrono::NaiveDate>,
     ) -> Result<crate::schedule::History> {
         let query = crate::http::ScheduleQuery {
-            schedule_id: LocalId::new(schedule).map_err(|_| Error::Invalid)?,
+            schedule_id: LocalId::new(schedule).map_err(|_invalid_schedule_id| Error::Invalid)?,
             before,
         };
         let page: crate::schedule::History = self

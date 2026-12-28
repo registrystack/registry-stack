@@ -116,7 +116,7 @@ pub(super) fn successor(
     match state {
         State::Draft => require(effect.is_none() && receipt.application().is_none()),
         State::Submitted if verb == Verb::Submit => {
-            ContentDigest::parse(effect.ok_or(Error::Invalid)?).map_err(|_| Error::Invalid)?;
+            ContentDigest::parse(effect.ok_or(Error::Invalid)?).map_err(crate::invalid_review)?;
             require(receipt.application().is_none())
         }
         State::Applied => {
@@ -172,21 +172,23 @@ impl Commands {
         held: Option<&Handle>,
     ) -> Result<Reviewed> {
         let cmd = self.export.proposal.as_ref().ok_or(Error::Incompatible)?;
-        let key = BRegIdempotencyKey::parse(&request.operation_key).map_err(|_| Error::Invalid)?;
+        let key = BRegIdempotencyKey::parse(&request.operation_key)
+            .map_err(|_invalid_idempotency_key| Error::Invalid)?;
         let values = &request.call["values"];
         let inputs = inputs(cmd, values);
         if cmd.command == Verb::Start {
             require(held.is_none())?;
             let action = meta
                 .select_action(self.config.action.as_str(), &self.profile)
-                .map_err(|_| Error::Denied)?;
+                .map_err(crate::no_register_grant)?;
             let call = BRegActionInvocationRequest::new(&action, inputs, None)
-                .map_err(|_| Error::Invalid)?;
+                .map_err(crate::invalid_action)?;
             let raw = client
                 .prepare_action(&action, &call, &key)
                 .map_err(breg_error)?;
             return Ok(Reviewed {
-                bytes: String::from_utf8(raw.as_bytes().to_vec()).map_err(|_| Error::Invalid)?,
+                bytes: String::from_utf8(raw.as_bytes().to_vec())
+                    .map_err(|_non_utf8_reserved_action| Error::Invalid)?,
                 key,
                 operation: Authorized::Start(Box::new(action), Box::new(call)),
                 prior: None,
@@ -196,7 +198,7 @@ impl Commands {
         let limit = u64::from(self.config.maximum_bytes.get());
         let current = client
             .with_maximum_response_bytes(limit)
-            .map_err(|_| Error::Invalid)?
+            .map_err(|_invalid_proposal_byte_limit| Error::Invalid)?
             .get_proposal(get, &held.id)
             .await
             .map_err(breg_error)?;
@@ -208,7 +210,7 @@ impl Commands {
             let remaining = wait::remaining(limit, current.metadata.response_bytes())?;
             let proof = client
                 .with_maximum_response_bytes(remaining)
-                .map_err(|_| Error::Invalid)?
+                .map_err(|_invalid_observation_byte_limit| Error::Invalid)?
                 .observe_proposal_submission(get, item.action_id(), &held.id, held.version)
                 .await
                 .map_err(breg_error)?
@@ -275,7 +277,8 @@ impl Commands {
             }
         }
         .map_err(breg_error)?;
-        let bytes = String::from_utf8(frozen.as_bytes().to_vec()).map_err(|_| Error::Invalid)?;
+        let bytes = String::from_utf8(frozen.as_bytes().to_vec())
+            .map_err(|_non_utf8_reserved_proposal| Error::Invalid)?;
         let operation = addition.unwrap_or(Authorized::Transition(frozen));
         Ok(Reviewed {
             bytes,
@@ -409,7 +412,7 @@ impl Commands {
         // and for prevention. Never admit a dispatchable link by itself.
         if held.is_some() {
             BRegPreparedProposal::from_slice(checked.bytes.as_bytes())
-                .map_err(|_| Error::Incompatible)?;
+                .map_err(|_invalid_reserved_proposal| Error::Incompatible)?;
         }
         let scope = self.scope(request, held, actor, checked.prior, &checked.bytes)?;
         Ok(serde_json::to_value(Reservation {
@@ -451,7 +454,7 @@ impl Commands {
         let client = auth
             .client
             .with_maximum_response_bytes(u64::from(self.config.maximum_bytes.get()))
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_invalid_receipt_byte_limit| Error::Invalid)?;
         let prior = checked.prior;
         match checked.send(&client).await {
             Ok(receipt) => Ok(self

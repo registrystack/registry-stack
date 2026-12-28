@@ -204,7 +204,7 @@ impl HttpMapping {
             .statuses()
             .map(LocalId::new)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid())?;
+            .map_err(|_invalid_response_status| invalid())?;
         if self.responses.is_empty() || self.responses.len() > 128 || codes.len() > 128 {
             return Err(invalid());
         }
@@ -274,7 +274,8 @@ impl HttpMapping {
                 return Err(invalid());
             }
             if statuses.len() != codes.len() {
-                f.on = UniqueList::new(statuses.into_iter().collect()).map_err(|_| invalid())?;
+                f.on = UniqueList::new(statuses.into_iter().collect())
+                    .map_err(|_duplicate_field_status| invalid())?;
             }
         }
         result.insert(
@@ -282,7 +283,7 @@ impl HttpMapping {
             Field {
                 kind: Type::Code,
                 basis: Basis::Proposed,
-                codes: UniqueList::new(codes).map_err(|_| invalid())?,
+                codes: UniqueList::new(codes).map_err(|_duplicate_output_status| invalid())?,
                 ..Field::default()
             },
         );

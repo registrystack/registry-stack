@@ -248,7 +248,8 @@ impl Script {
                 position,
             )
         };
-        let source = std::str::from_utf8(source).map_err(|_| syntax(Position::NONE))?;
+        let source =
+            std::str::from_utf8(source).map_err(|_script_not_utf8| syntax(Position::NONE))?;
         let engine = pins.limits.engine(None);
         // Compile on this engine so strict variables and the unoptimized
         // call inventory apply to the entire source, including private helpers.
@@ -412,8 +413,8 @@ impl Compiled {
 
     fn evaluate_checked(&self, input: &Value) -> Checked<Value> {
         let script = &self.script;
-        let argument =
-            rhai::serde::to_dynamic(input).map_err(|_| script.bad_input(&script.entry))?;
+        let argument = rhai::serde::to_dynamic(input)
+            .map_err(|_may_quote_script_input| script.bad_input(&script.entry))?;
         let deadline = Instant::now()
             + Duration::from_millis(self.limits.maximum_evaluation_milliseconds.get().into());
         let engine = self.limits.engine(Some(deadline));
@@ -426,8 +427,8 @@ impl Compiled {
         engine
             .ensure_data_size_within_limits(&result)
             .map_err(|e| script.evaluation_error(&e))?;
-        let output =
-            rhai::serde::from_dynamic(&result).map_err(|_| script.bad_output(&script.entry))?;
+        let output = rhai::serde::from_dynamic(&result)
+            .map_err(|_may_quote_script_result| script.bad_output(&script.entry))?;
         script.check_result(&output, self.limits)?;
         if Instant::now() >= deadline {
             return Err(script.exhausted(Position::NONE));

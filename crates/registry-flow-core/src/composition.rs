@@ -412,8 +412,12 @@ impl Plan {
                     kind: Type::Collection,
                     basis,
                     items: Some(members),
-                    maximum_items: Some(BoundedU32::new(limit).map_err(|_| fail())?),
-                    maximum_bytes: Some(BoundedU32::new(bytes).map_err(|_| fail())?),
+                    maximum_items: Some(
+                        BoundedU32::new(limit).map_err(|_item_limit_out_of_range| fail())?,
+                    ),
+                    maximum_bytes: Some(
+                        BoundedU32::new(bytes).map_err(|_byte_limit_out_of_range| fail())?,
+                    ),
                     ..Field::default()
                 };
                 Ok(Fields::from([
@@ -450,9 +454,9 @@ impl Plan {
                     .cloned()
                     .collect::<Vec<_>>();
                 let mut allowed = final_codes.clone();
-                allowed.push(LocalId::new(exhausted).map_err(|_| fail())?);
+                allowed.push(LocalId::new(exhausted).map_err(|_invalid_exhausted_code| fail())?);
                 result.get_mut("outcome").unwrap().codes =
-                    UniqueList::new(allowed).map_err(|_| fail())?;
+                    UniqueList::new(allowed).map_err(|_duplicate_repeat_outcome| fail())?;
                 result.retain(|name, field| {
                     if name == "outcome" {
                         return true;
@@ -931,9 +935,9 @@ impl Plan {
                         }) {
                             return Err(invalid(&end.id).at(&file));
                         }
-                        on.entry(field.clone())
-                            .or_default()
-                            .push(LocalId::new(&end.id).map_err(|_| invalid(&end.id))?);
+                        on.entry(field.clone()).or_default().push(
+                            LocalId::new(&end.id).map_err(|_invalid_end_id| invalid(&end.id))?,
+                        );
                     }
                 }
                 for (field, codes) in on {

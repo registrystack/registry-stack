@@ -216,8 +216,9 @@ fn project(
                         continue;
                     }
                     let selected = grant.selection(op).map_err(|e| failure(e, &field))?;
-                    component(site, p, op, selected)
-                        .map_err(|_| failure(Error::Incompatible, &format!("{field}/variants")))?
+                    component(site, p, op, selected).map_err(|_incompatible_handler| {
+                        failure(Error::Incompatible, &format!("{field}/variants"))
+                    })?
                 } else {
                     legacy(site, &format!("{alias}.{name}"), grant, op)
                 };
@@ -285,8 +286,8 @@ fn project(
         "schedules":site.schedules.iter().map(|(id,g)|(id.as_str(),g.state)).collect::<BTreeMap<_,_>>(),
         "providers":providers,"hooks":hooks,"callerRoles":callers,"unresolved":unresolved
     });
-    let bytes =
-        serde_json::to_vec(&projected).map_err(|_| failure(Error::Invalid, "/providers"))?;
+    let bytes = serde_json::to_vec(&projected)
+        .map_err(|_invalid_provider_projection| failure(Error::Invalid, "/providers"))?;
     target::read(&bytes)
         .map_err(|e| failure(Error::Invalid, e.first().map_or("", |d| d.path.as_str())))
 }
@@ -500,8 +501,9 @@ pub fn write_new(destination: &Path, target: &Target) -> Export<()> {
         }
     }
     let io_error = |_: std::io::Error| failure(Error::Unavailable, "/output");
-    let bytes = serde_json::to_vec(target).map_err(|_| failure(Error::Invalid, "/output"))?;
-    target::read(&bytes).map_err(|_| failure(Error::Invalid, "/output"))?;
+    let bytes = serde_json::to_vec(target)
+        .map_err(|_invalid_target_encoding| failure(Error::Invalid, "/output"))?;
+    target::read(&bytes).map_err(|_invalid_target_snapshot| failure(Error::Invalid, "/output"))?;
     let directory = destination
         .parent()
         .ok_or_else(|| failure(Error::Invalid, "/output"))?;

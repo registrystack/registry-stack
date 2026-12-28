@@ -43,7 +43,7 @@ impl Response {
         if text {
             valid(kind.eq_ignore_ascii_case("text/plain"))?;
             Ok(Value::from(
-                std::str::from_utf8(&self.body).map_err(|_| Error::Invalid)?,
+                std::str::from_utf8(&self.body).map_err(|_non_utf8_response| Error::Invalid)?,
             ))
         } else {
             valid(
@@ -57,7 +57,7 @@ impl Response {
                     depth: 64,
                 },
             )
-            .map_err(|_| Error::Invalid)
+            .map_err(|_invalid_response_json| Error::Invalid)
         }
     }
 
@@ -230,7 +230,7 @@ impl Proof<'_> {
         owner
             .mapping
             .validate_values(&owner.outputs, &output)
-            .map_err(|_| Error::Invalid)?;
+            .map_err(|_outputs_outside_mapping| Error::Invalid)?;
         let response_digest = digest(&(status, sha256_uri(&response.body), &output))?;
         Ok(Observation::Confirmed {
             output,

@@ -167,7 +167,7 @@ fn column(n: Node<'_, '_>, input: bool, v2: bool) -> Checked<Column> {
             if codes.len() == 128 || !seen.insert(code.clone()) {
                 return Err(invalid());
             }
-            codes.push(LocalId::new(code).map_err(|_| invalid())?);
+            codes.push(LocalId::new(code).map_err(|_invalid_decision_code| invalid())?);
         }
     } else if !input && children(n).next().is_some() {
         return Err(reject(n));

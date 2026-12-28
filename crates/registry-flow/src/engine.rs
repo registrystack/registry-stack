@@ -239,13 +239,13 @@ impl Engine {
                 self.client
                     .get_orchestration_status(&instance)
                     .await
-                    .map_err(|_| Error::Unavailable)?,
+                    .map_err(provider_unavailable)?,
                 OrchestrationStatus::Running { .. }
             ) {
                 self.client
                     .enqueue_event(&instance, WAKE, "")
                     .await
-                    .map_err(|_| Error::Unavailable)?;
+                    .map_err(provider_unavailable)?;
             }
         } else if !obsolete {
             let version = version.ok_or(Error::Incompatible)?;
