@@ -31,6 +31,7 @@ jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_r
 rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
 tokio-postgres-rustls = { version = "=0.14.0", default-features = false, features = ["aws-lc-rs", "native-certs"] }
 tempfile = "3"
+registry-cli-report = { path = "../registry-cli-report" }
 registry-flow-core = { path = "../registry-flow-core" }
 async-trait = { version = "0.1" }
 axum = { version = "0.8" }
@@ -69,6 +70,14 @@ tower = { version = "0.5" }
 [[test]]
 name = "postgres_recovery"
 required-features = ["postgres-test"]
+
+[[test]]
+name = "notification"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "contracts"
+required-features = ["schema"]
 
 # azure_core_macros (pulled by duroxide-pg) formats syn expressions
 # for its build-time diagnostics.

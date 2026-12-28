@@ -1,15 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use registry_flow::{
-    cli::{run_with_provider, Cli},
-    runtime::Providers,
+    cli::{run_with_provider, Check, Cli, Operation},
+    runtime::{Providers, RuntimeConfig, ENVELOPE},
 };
 use serde_json::json;
 use std::process::ExitCode;
 
+#[derive(Subcommand)]
+enum Command {
+    /// Check the runtime file's shape offline without loading secrets or a package.
+    Check(Check),
+    #[command(flatten)]
+    Worker(Operation),
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run_with_provider(Cli::parse(), Providers::standalone(), Vec::new()).await {
+    let Cli {
+        posture,
+        runtime,
+        command,
+    } = Cli::<Command>::parse();
+    let command = match command {
+        Command::Check(check) => {
+            return check.run::<RuntimeConfig>(
+                env!("CARGO_BIN_NAME"),
+                ENVELOPE,
+                &runtime,
+                posture.as_deref(),
+                |_| false,
+            )
+        }
+        Command::Worker(command) => command,
+    };
+    let cli = Cli {
+        posture,
+        runtime,
+        command,
+    };
+    match run_with_provider(cli, Providers::standalone(), Vec::new()).await {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS

@@ -62,7 +62,14 @@ def violations(metadata: dict) -> list[str]:
         name = names[key]
         if not is_flow(name):
             # Keep products and shared libraries independent of Flow.
-            for target in closure(key, every, linked):
+            roots = every
+            if name == "registry-cli-docs":
+                # The catalogue reads the offline clap tree. Exclude only
+                # that direct edge. Other paths through the catalogue and
+                # the offline command's own closure are still checked.
+                roots = {key: {dep for dep in every[key]
+                               if dep not in members or names[dep] != "registry-flowctl"}}
+            for target in closure(key, roots, linked):
                 if is_flow(names[target]):
                     failures.append(f"{name} reaches {names[target]}")
             continue

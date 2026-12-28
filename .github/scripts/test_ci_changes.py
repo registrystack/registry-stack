@@ -902,6 +902,12 @@ class CiChangesTest(unittest.TestCase):
         # deliberately broken copy of the same dependency graph.
         cls.metadata = json.loads(metadata.stdout)
         cls.workspace = Workspace(cls.metadata)
+        # The corpus also runs the binaries from Flow's separately locked workspace.
+        cls.flow_manifest = "crates/registry-flow/Cargo.toml"
+        cls.flow_packages = json.loads(subprocess.check_output(
+            ("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+             "--manifest-path", cls.flow_manifest),
+        ))["packages"]
         workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
         cls.workflow_jobs = workflow["jobs"]
         cls.workflow_shell = workflow.get("defaults", {}).get("run", {}).get("shell", "bash")
@@ -1777,7 +1783,9 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertIn("registry-bregctl", crates)
         self.assertEqual(config_format_inputs(root), (frozenset(paths), frozenset(crates)))
-        self.assertLessEqual(crates, set(self.workspace.package_names))
+        self.assertLessEqual(
+            crates, self.workspace.package_names | {pkg["name"] for pkg in self.flow_packages}
+        )
         for path in sorted(paths):
             with self.subTest(path=path):
                 self.assertTrue((root / path).is_file())
@@ -1863,19 +1871,28 @@ class CiChangesTest(unittest.TestCase):
         programs = {shlex.split(command)[0] for command in commands}
         binaries = {
             target["name"]: package["name"]
-            for package in self.metadata["packages"]
+            for package in self.metadata["packages"] + self.flow_packages
             for target in package["targets"]
             if "bin" in target["kind"]
         }
         self.assertIn("messagingctl", programs)
         self.assertIn("registry-render", programs)
         self.assertLessEqual(programs, set(binaries))
-        self.assertEqual({binaries[program] for program in programs}, CONFIG_CHECK_PACKAGES)
+        flow_checks = {pkg["name"] for pkg in self.flow_packages}
+        self.assertEqual(
+            {binaries[program] for program in programs}, CONFIG_CHECK_PACKAGES | flow_checks
+        )
         steps = {
             step.get("name"): step
             for step in self.workflow_jobs["config-conformance"]["steps"]
         }
         build = steps["Build configuration check commands"]["run"].split()
+        flow_build = steps["Build Flow configuration check commands"]["run"].split()
+        self.assertEqual(
+            flow_build,
+            ["cargo", "build", "--locked", "--manifest-path", self.flow_manifest,
+             "--workspace", "--bins", "--target-dir", "target"],
+        )
         launcher = steps["Build the launcher check command"]["run"].split()
         self.assertEqual(launcher, "cargo build --locked -p registry-rstack".split())
         self.assertEqual(
@@ -1883,8 +1900,23 @@ class CiChangesTest(unittest.TestCase):
             | {"registry-rstack"},
             CONFIG_CHECK_PACKAGES,
         )
-        for package in sorted(CONFIG_CHECK_PACKAGES):
-            path = f"{self.workspace.roots[package]}/src/main.rs"
+        # Cargo's root metadata cannot propagate changes across the workspace
+        # boundary. Check the worker and host and their local dependencies too.
+        flow_inputs = {
+            dep["name"]
+            for pkg in self.flow_packages
+            for dep in pkg["dependencies"]
+            if dep.get("path") and dep["kind"] != "dev"
+        }
+        roots = self.workspace.roots | {
+            pkg["name"]: Path(pkg["manifest_path"]).parent.relative_to(
+                self.metadata["workspace_root"]
+            ).as_posix()
+            for pkg in self.flow_packages
+        }
+        for package in sorted(CONFIG_CHECK_PACKAGES | flow_checks | flow_inputs):
+            source = "main.rs" if package in CONFIG_CHECK_PACKAGES | flow_checks else "lib.rs"
+            path = f"{roots[package]}/src/{source}"
             with self.subTest(path=path):
                 self.assertTrue(
                     classify(self.workspace, (path,))["config_conformance"]
@@ -2078,19 +2110,21 @@ class CiChangesTest(unittest.TestCase):
                     owners.add(lane)
         self.assertEqual({True, False}, owners)
 
-    def test_flow_worker_and_templates_select_the_flow_tests(self) -> None:
+    def test_flow_worker_templates_and_installer_select_flow_and_cli_catalog(self) -> None:
         for path in (
             "crates/registry-flow/src/worker.rs",
             "crates/registry-flow/Cargo.lock",
             "crates/registry-flow-host/src/owner.rs",
             "products/flow/examples/permit/flow.yaml",
             "scripts/install-local.sh",
+            "scripts/build_flow_local.py",
             "scripts/test_install_local.py",
         ):
             with self.subTest(path=path):
                 matrix = classify(self.workspace, (path,))["rust_matrix"]["include"]
-                self.assertEqual(["flow"], [row["name"] for row in matrix])
-                self.assertCountEqual(SHARDS["flow"], matrix[0]["packages"])
+                self.assertEqual(["developer-tools", "flow"], [row["name"] for row in matrix])
+                self.assertEqual(["registry-cli-docs"], matrix[0]["packages"])
+                self.assertCountEqual(SHARDS["flow"], matrix[1]["packages"])
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
@@ -2765,9 +2799,8 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["release_tool"])
 
-    def test_coordinator_selects_its_runtime_cli_reference_and_postgres_proof(self) -> None:
+    def test_coordinator_selects_its_runtime_consumers_and_postgres_proof(self) -> None:
         consumers = [
-            "registry-cli-docs",
             "registry-compact",
             "registry-coordinator",
             "registry-rstack",

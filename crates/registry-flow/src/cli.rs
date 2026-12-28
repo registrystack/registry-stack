@@ -7,15 +7,18 @@ use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 
+mod check;
+pub use check::Check;
+
 #[derive(Parser)]
 #[command(version, about)]
-pub struct Cli {
+pub struct Cli<C: Subcommand = Operation> {
     #[arg(long)]
     pub posture: Option<String>,
     #[arg(long)]
     pub runtime: PathBuf,
     #[command(subcommand)]
-    pub command: Operation,
+    pub command: C,
 }
 
 #[derive(Subcommand)]
