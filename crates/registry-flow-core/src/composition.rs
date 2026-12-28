@@ -277,8 +277,6 @@ impl Plan {
             "The call cannot prove a finite, independent result for every item or pass.",
             "Check the source identity and row fields, item and byte limits, permitted concurrency, end codes and the owner's repeat policy.")
         };
-        let mut one = step.clone();
-        one.control = None;
         let ordinal = |minimum: i64, maximum: u32, basis| Field {
             kind: Type::Integer,
             minimum: Some(minimum),
@@ -319,7 +317,8 @@ impl Plan {
                     }
                     local.insert(format!("{item}.{port}"), member);
                 }
-                let mut members = self.call_outputs(parent, &one, &local)?;
+                let mut members =
+                    self.single_outputs(parent, step, &local, Some((source, item)))?;
                 let mut basis = if list.basis == Basis::Proposed {
                     Basis::Proposed
                 } else {
@@ -363,7 +362,7 @@ impl Plan {
                 delay_days,
                 exhausted,
             } => {
-                let mut result = self.call_outputs(parent, &one, state)?;
+                let mut result = self.single_outputs(parent, step, state, None)?;
                 let original = &result["outcome"];
                 let codes = original
                     .codes
@@ -417,10 +416,20 @@ impl Plan {
         step: &Step,
         state: &Fields,
     ) -> Checked<Fields> {
-        let error = || invalid(&step.id);
-        if let Some(control) = &step.control {
-            return self.controlled_outputs(parent, step, state, control);
+        match &step.control {
+            Some(control) => self.controlled_outputs(parent, step, state, control),
+            None => self.single_outputs(parent, step, state, None),
         }
+    }
+
+    fn single_outputs(
+        &self,
+        parent: &Process,
+        step: &Step,
+        state: &Fields,
+        item: Option<(&str, &str)>,
+    ) -> Checked<Fields> {
+        let error = || invalid(&step.id);
         let c = self.callable(&step.reference).ok_or_else(error)?;
         for (key, field) in &c.inputs {
             let valid = match step.inputs.get(key) {
@@ -446,6 +455,34 @@ impl Plan {
                 .get(field)
                 .and_then(Mapping::source)
                 .ok_or_else(|| invalid(&at))?;
+            // An item is not a step or an owner. Check the original collection
+            // operation and the named confirmed member separately. No derived
+            // projection, sibling or position can stand in for the producer.
+            let mut list_origin;
+            let (origin, source) = if let Some((collection, _)) =
+                item.filter(|(_, row)| source.split_once('.').is_some_and(|(id, _)| id == *row))
+            {
+                let (_, member) = source.split_once('.').ok_or_else(error)?;
+                if origin.field != member
+                    || origin.code.is_some()
+                    || origin.operation.is_none()
+                    || origin.basis == Some(Basis::Proposed)
+                    || available(state, source)
+                        .is_none_or(|f| f.basis != Basis::Confirmed || f.optional)
+                {
+                    return Err(invalid(&at));
+                }
+                list_origin = origin.clone();
+                list_origin.field = parent
+                    .direct_source(collection)
+                    .and_then(|v| v.split_once('.'))
+                    .ok_or_else(error)?
+                    .1
+                    .to_owned();
+                (&list_origin, collection)
+            } else {
+                (origin, source)
+            };
             self.origin(parent, state, &mut producers, origin, source, &at)
                 .map_err(|mut d| {
                     if let (Some(provider),Some(operation))=(&origin.provider,&origin.operation){

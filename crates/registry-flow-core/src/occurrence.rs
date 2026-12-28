@@ -625,6 +625,28 @@ impl Execution {
             return Err(error());
         }
         output["outcome"] = json!(step.id);
+        // A revisit is a private permission for this repeat only. It is
+        // never an ordinary return or a candidate final answer.
+        if let Some(crate::Control::Repeat { while_outcome, .. }) = &call.control {
+            if step.id == *while_outcome {
+                let mut answers = p.steps.values().filter(|s| {
+                    plan.operation(s)
+                        .is_some_and(|op| op.activity == crate::Activity::AskAnOffice)
+                });
+                if let Some(ask) = answers.next() {
+                    let keys = scope
+                        .private
+                        .get(&ask.id)
+                        .and_then(|r| r.get(""))
+                        .ok_or_else(error)?;
+                    if answers.next().is_some() || keys.len() != 1 {
+                        return Err(error());
+                    }
+                    private.clear();
+                    private.insert("@previous".into(), keys.clone());
+                }
+            }
+        }
         let result = Returned {
             output,
             proofs: private,
@@ -709,6 +731,50 @@ impl Execution {
             };
             producers.extend(references.iter().cloned());
             roles.insert(role.clone(), references.clone());
+        }
+        if let Some(previous) = scope.private.get("@previous").and_then(|m| m.get("")) {
+            if op.activity == crate::Activity::AskAnOffice {
+                producers.extend(previous.iter().cloned());
+                roles.insert("@previous".into(), previous.clone());
+            }
+        }
+        if let Some(rules) = op
+            .native
+            .as_ref()
+            .and_then(|native| native.answer_roles.as_ref())
+        {
+            // A successful route is not permission. Only the exact ordered,
+            // nonempty set of completed calls can supply a decision.
+            for (role, rule) in rules {
+                let producer = step.sources.get(role).ok_or_else(error)?;
+                let refs = roles.get(role).ok_or_else(error)?;
+                let eligible = |code: &Value| {
+                    code.as_str()
+                        .is_some_and(|v| rule.outcomes.iter().any(|o| o.as_str() == v))
+                };
+                let exact = match &p.steps[producer].control {
+                    Some(crate::Control::Items { output, .. }) => {
+                        let rows = scope
+                            .values
+                            .get(&format!("{producer}.{output}"))
+                            .and_then(Value::as_array)
+                            .ok_or_else(error)?;
+                        !rows.is_empty()
+                            && rows.len() == refs.len()
+                            && rows.iter().all(|row| eligible(&row["outcome"]))
+                    }
+                    _ => {
+                        refs.len() == 1
+                            && scope
+                                .values
+                                .get(&format!("{producer}.outcome"))
+                                .is_some_and(eligible)
+                    }
+                };
+                if !exact || refs.iter().collect::<BTreeSet<_>>().len() != refs.len() {
+                    return Err(error());
+                }
+            }
         }
         let path = occurrence.example_path();
         self.progress.disclosures.insert(path.clone(),json!({

@@ -241,7 +241,7 @@ impl Execution {
         }
         if let Some(prior) = preceding {
             entered.private.insert(
-                "previous".into(),
+                "@previous".into(),
                 Index::from([(String::new(), vec![prior])]),
             );
         }
@@ -250,11 +250,15 @@ impl Execution {
                 .get(field)
                 .filter(|o| o.operation.is_some())
             {
-                let (producer, port) = mapping
-                    .source()
-                    .and_then(|src| p.direct_source(src))
-                    .and_then(|path| path.split_once('.'))
+                let input = mapping.source().ok_or_else(error)?;
+                let (alias, member) = input.split_once('.').ok_or_else(error)?;
+                let row = membership.filter(|(_, item)| alias == *item);
+                let path = row.map_or(input, |(source, _)| source);
+                let (producer, original) = p
+                    .direct_source(path)
+                    .and_then(|s| s.split_once('.'))
                     .ok_or_else(error)?;
+                let port = if row.is_some() { member } else { original };
                 let name = if producer == "start" { port } else { "" };
                 let keys = scope
                     .private

@@ -652,23 +652,56 @@ impl Plan {
             let producer = step.sources.get(role).ok_or_else(fail)?;
             let name = step.source_names.get(role).ok_or_else(fail)?;
             let call = process.steps.get(producer).ok_or_else(fail)?;
-            if !producers.insert((producer, name))
-                || call.kind != Kind::Call
-                || rule.cardinality != crate::export::Cardinality::One
-            {
+            if !producers.insert((producer, name)) || call.kind != Kind::Call {
                 return Err(fail());
             }
-            let outcomes = available(state, &format!("{producer}.outcome")).ok_or_else(fail)?;
+            use crate::{export::Cardinality, Control};
+            let outcomes = match (&call.control, rule.cardinality) {
+                (Some(Control::Items { source, output, .. }), Cardinality::Each) => {
+                    let collection = available(state, source).ok_or_else(fail)?;
+                    let (reader, port) = process
+                        .direct_source(source)
+                        .and_then(|s| s.split_once('.'))
+                        .ok_or_else(fail)?;
+                    let owner = process
+                        .steps
+                        .get(reader)
+                        .and_then(|s| self.operation(s))
+                        .ok_or_else(fail)?;
+                    let rows =
+                        available(state, &format!("{producer}.{output}")).ok_or_else(fail)?;
+                    if owner.activity != Activity::ReadRecord
+                        || !owner.outputs.contains_key(port)
+                        || collection.basis != Basis::Confirmed
+                        || collection.identity.is_none()
+                        || rows.optional
+                        || rows.maximum_items.ok_or_else(fail)?.get()
+                            > rule.maximum_items.ok_or_else(fail)?.get()
+                    {
+                        return Err(fail());
+                    }
+                    rows.items
+                        .as_ref()
+                        .and_then(|fields| fields.get("outcome"))
+                        .ok_or_else(fail)?
+                }
+                (None | Some(Control::Repeat { .. }), Cardinality::One) => {
+                    available(state, &format!("{producer}.outcome")).ok_or_else(fail)?
+                }
+                _ => return Err(fail()),
+            };
+            // A table after a join can narrow the valid outcomes at runtime.
+            // Every allowed outcome must resolve to an exact pinned question.
+            // The actual role is checked again for every member before dispatch.
             if outcomes.optional
-                || outcomes.codes.is_empty()
-                || outcomes
-                    .codes
+                || !rule
+                    .outcomes
                     .iter()
-                    .any(|code| !rule.outcomes.contains(code))
+                    .any(|code| outcomes.codes.contains(code))
             {
                 return Err(fail());
             }
-            for code in &outcomes.codes {
+            for code in &rule.outcomes {
                 let (_, child, producer) = self.finding_path(call, name, code).ok_or_else(fail)?;
                 let op = self.operation(producer).ok_or_else(fail)?;
                 if op.activity != Activity::AskAnOffice
