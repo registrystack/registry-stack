@@ -194,7 +194,8 @@ impl DocumentOwner {
         let id = receipt.accepted;
         let target = Target::new(&input.start.recipient, contact).map_err(failure)?;
         let application = Application::new(
-            self.effect(&r.run.to_string(), &prior.trace.key, REVIEW)?,
+            self.delivery
+                .effect(&r.run.to_string(), &prior.trace.key, REVIEW)?,
             origin(
                 &id.subject.id,
                 &id.policy.id,
@@ -244,7 +245,7 @@ impl DocumentOwner {
         trace: &Trace,
         submission: &ReviewCreateRequest,
     ) -> Result<Observation> {
-        let db = self.database.protected_session().await?;
+        let db = self.delivery.database.protected_session().await?;
         let journal = Handoff::new(&db);
         let key = &trace.key;
         let binding = digest(trace)?;
@@ -258,7 +259,7 @@ impl DocumentOwner {
                 let bearer = token(&self.office_token).await?;
                 journal.attach(key, &[key]).await.map_err(failure)?;
                 journal
-                    .attempt(key, &binding, Exchange::First, self.budget)
+                    .attempt(key, &binding, Exchange::First, self.delivery.budget)
                     .await
                     .map_err(failure)?;
                 let id = self
@@ -322,6 +323,7 @@ impl DocumentOwner {
             },
             Mode::Close => {
                 let key = self
+                    .delivery
                     .effect(&r.run.to_string(), &trace.key, REVIEW)?
                     .key("withdraw")
                     .map_err(failure)?;

@@ -39,41 +39,47 @@ def counter_action(service, action, inputs, key):
     return receipt["results"]["application"]
 
 
-def read_application(service, record):
-    path = f"/v1/records/applications/{record}?accessProfile=permit_review"
+def read_application(service, record, *, profile="permit_review"):
+    path = f"/v1/records/applications/{record}?accessProfile={profile}"
     return service.request("breg", path, "read-worker")[1]["data"]["domainData"]
 
 
-def exercise(service):
+def exercise(service, *, cross_office=False):
+    profile = "permit_review_attendance" if cross_office else "permit_review"
+    trigger = "request" if cross_office else "permit_issue"
     form = dict(venue=VENUE, day=DAY)
     draft = counter_action(service, "save_draft", form, "draft")
     record = draft["recordId"]
     assert draft["revision"] == 1
-    assert read_application(service, record)["status"] == "draft"
+    assert read_application(service, record, profile=profile)["status"] == "draft"
     assert not service.events
     form.update(applicationId=record)
+    if cross_office:
+        form["attendance"] = 120
     initial = counter_action(service, "submit_application", dict(form, socialLevel=3), "submit")
     assert initial["revision"] == 2
-    original = read_application(service, record)
+    original = read_application(service, record, profile=profile)
     assert original["socialLevel"] == 3 and original["status"] == "submitted"
+    if cross_office:
+        assert original["attendance"] == form["attendance"]
     assert original["submitterSubject"] == "counter" and original["submitterClaim"] == "sub"
     assert original["submitterIssuer"] == "https://identity.municipal.example.test"
     wait_for(lambda: len(service.events) >= 2, 45)
     replacement = counter_action(service, "resubmit_application", form, "resubmit")
     assert replacement["revision"] == 3
-    changed = read_application(service, record)
+    changed = read_application(service, record, profile=profile)
     assert changed["replacesRevision"] == 2 and changed.get("socialLevel") is None
     assert changed["firstSubmittedAt"] == original["firstSubmittedAt"]
     wait_for(lambda: len(service.events) >= 3, 45)
     withdrawn = counter_action(service, "withdraw_application", dict(applicationId=record), "withdraw")
     assert withdrawn["revision"] == 4
-    assert read_application(service, record)["status"] == "withdrawn"
+    assert read_application(service, record, profile=profile)["status"] == "withdrawn"
     time.sleep(3)
     deliveries = defaultdict(set)
     for item in service.events:
         route, raw, headers = item
-        assert route == "/v1/triggers/permit_issue/events"
-        reject_leaks(raw, VENUE, DAY, "socialLevel", "submitterIssuer", "submitterSubject")
+        assert route == f"/v1/triggers/{trigger}/events"
+        reject_leaks(raw, VENUE, DAY, "socialLevel", "attendance", "submitterIssuer", "submitterSubject")
         event = json.loads(raw, object_pairs_hook=unique_fields)
         assert event["type"] == "application_submitted"
         assert event["source"] == "urn:registrystack:registry:events:instance:dev-" + service.run + "-breg"

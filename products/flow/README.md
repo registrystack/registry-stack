@@ -1,0 +1,88 @@
+# Registry Flow from source
+
+Registry Flow checks process files and decision tables, packages the reviewed
+sources, and runs a checked package against installed products. This preview
+uses a local development host. It does not include production deployment or
+release artifacts.
+
+## Check a project offline
+
+From the repository root, use the pinned Rust toolchain and Cargo lockfiles.
+Choose an installation directory that you own. The installer links the commands
+to this checkout's build output.
+
+```sh
+export FLOW_BIN="$HOME/.local/registry-flow/bin"
+scripts/install-local.sh --only flow-checker --profile dev --install-dir "$FLOW_BIN"
+export PATH="$FLOW_BIN:$PATH"
+flow check products/flow/examples/quote --deny-warnings
+flow test products/flow/examples/permit --format json
+```
+
+After installation you can copy the `flow` executable and a project directory
+to a separate machine with a compatible system runtime. The checker uses the
+provider exports in that directory. The permit examples simulate issuance,
+refusal, a missing input and an unlisted value. They create no permit.
+
+See the [checker guide](../../crates/registry-flow-core/README.md) for a
+blank project, package verification and comparing changes.
+
+## Run a local permit decision
+
+Install the [integration prerequisites](integration/README.md), including
+PostgreSQL 17 with PostGIS. Run as a regular user. Set `FLOW_PG_BIN` to the
+directory containing the PostgreSQL 17 server tools. With that toolchain's
+`pg_config` on your path, run these commands from the repository root.
+
+```sh
+export FLOW_PG_BIN="$(pg_config --bindir)"
+export FLOW_BIN="$HOME/.local/registry-flow/bin"
+scripts/install-local.sh --only flow --profile dev --install-dir "$FLOW_BIN"
+products/flow/integration/build.sh
+python3 -u products/flow/integration/hosted.py permits --flow-bin-dir "$FLOW_BIN"
+```
+
+The launcher creates disposable databases and local identities. A clerk
+submits each application to Base Registry. A service reads the submitted
+revision. A separate Casework officer claims and decides the task. A worker
+uses that decision to request conditional issuance. The launcher checks the
+original decision identifiers and reads back the two permits through an
+inspector profile. The other four submissions must produce no permits.
+The services stop when the command finishes.
+
+Use the [hosted journeys](integration/README.md#hosted-journeys) to try
+signed redelivery, address notifications, certificates and timed permits.
+The certificate exercise starts Casework, Render, Document Store and
+Messaging without a register. Its local HTTP verifier and SMS gateway are
+test endpoints. The timed exercise checks the deadline returned by Casework.
+An elapsed local timer alone cannot establish expiry.
+
+## Operate a development host
+
+`flow-runtime` serves standalone decisions. Use `flow-host` when a checked
+project needs product operations or a signed event source. Keep credentials
+and service endpoints in a trusted installation outside the project.
+Start with the [runtime guide](../../crates/registry-flow/README.md),
+the [installation schema](generated/installation/installation.v1alpha1.schema.json)
+and the [disposable host example](integration/hosted.py).
+
+Use absolute configuration paths. Run `migrate`, inspect `plan`, then provide
+the independently approved plan digest and the operator identifier to
+`apply`. Start `serve` with the same configuration and identity. Check the
+binding revision, package digest, database identity, retention periods and
+active predecessor after every configuration change. Keep the previous
+package and its bindings available while its requests are open.
+
+The runtime has its own Cargo workspace and lockfile. To check both dependency
+graphs and the installed host, run
+
+```sh
+python3 products/flow/scripts/check_dependency_direction.py
+cargo test --locked -p registry-flow-core -p registry-flowctl --all-features
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --workspace \
+  --features registry-flow/schema,registry-flow-host/schema
+```
+
+Some database tests need a separate disposable PostgreSQL instance. See
+the runtime guide for the test variables and the integration guide for
+checks that launch their own services.

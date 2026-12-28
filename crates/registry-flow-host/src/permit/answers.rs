@@ -50,6 +50,17 @@ impl AnswerPin {
 }
 
 impl PermitOwner {
+    pub(super) fn correlation(&self, r: &Invocation) -> Result<Option<String>> {
+        if r.operation == ASK && self.with_attendance() {
+            return Ok(Some(
+                r.call["values"]["subject"]
+                    .as_str()
+                    .ok_or(Error::Invalid)?
+                    .to_owned(),
+            ));
+        }
+        Ok(None)
+    }
     pub(crate) fn accepts_questions(&self) -> bool {
         !self.answers.is_empty()
     }
@@ -110,15 +121,25 @@ impl PermitOwner {
                 && original.venue == q.venue
                 && original.day == q.day,
         )?;
+        let request = self.question_body(&original, &pin.policy, &r.operation_key)?;
+        Ok((original, request))
+    }
+
+    pub(super) fn question_body(
+        &self,
+        original: &Submission,
+        policy: &PolicyBinding,
+        key: &str,
+    ) -> Result<ReviewCreateRequest> {
         let request = ReviewCreateRequest {
-            policy: pin.policy.clone().into(),
+            policy: policy.clone().into(),
             subject: original.subject.clone(),
-            requester_reference: r.operation_key.clone(),
+            requester_reference: key.to_owned(),
             title: None,
             first_submitted_at: Some(original.first_submitted_at),
             initiator: Some(original.initiator.clone()),
             context: ReviewContext::Submitted {
-                snapshot: json!({"venue":q.venue,"day":q.day}),
+                snapshot: json!({"venue":original.venue,"day":original.day}),
             },
             changed_inputs: None,
             compared_submission_digest: None,
@@ -126,6 +147,6 @@ impl PermitOwner {
             result_constraints: None,
         };
         request.check().map_err(|_| Error::Invalid)?;
-        Ok((original, request))
+        Ok(request)
     }
 }

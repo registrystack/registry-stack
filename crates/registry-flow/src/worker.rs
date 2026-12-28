@@ -100,8 +100,8 @@ async fn finalize(
     stopping: Option<String>,
     outcome: String,
     output: Value,
+    mut terminal_reason: Option<&str>,
 ) -> Result<Turn> {
-    let mut unresolved = None;
     for effect in tx
         .query(
             "SELECT e.kind,e.phase,r.reason,e.recovery_until<=clock_timestamp()
@@ -112,7 +112,7 @@ async fn finalize(
         .await?
     {
         if stopping.as_deref() != Some("cancel")
-            || unresolved.is_some()
+            || terminal_reason.is_some()
             || effect.get::<_, String>(0) != "notification"
             || effect.get::<_, String>(1) != "unknown"
             || effect.get::<_, Option<String>>(2).as_deref() != Some("delivery-unknown")
@@ -120,7 +120,7 @@ async fn finalize(
         {
             return block(tx, ticket, "unresolved-effect").await;
         }
-        unresolved = Some("delivery-unknown");
+        terminal_reason = Some("delivery-unknown");
     }
     let receipt = Uuid::new_v4();
     let state = if stopping.is_some() {
@@ -130,11 +130,11 @@ async fn finalize(
     };
     tx.execute("UPDATE flow_runs SET revision=revision+1,state=$2,outcome=$3,output=$4,reason=$6,
         terminal_receipt=$5,ended_at=clock_timestamp(),check_expected_at=NULL,wait_revision=NULL,due_at=NULL
-        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&outcome,&output,&receipt,&unresolved]).await?;
+        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&outcome,&output,&receipt,&terminal_reason]).await?;
     if let Some(reason) = stopping {
         tx.execute(
             "INSERT INTO flow_notices (run_id,reason) VALUES ($1,$2)",
-            &[&ticket.run, &unresolved.unwrap_or(&reason)],
+            &[&ticket.run, &terminal_reason.unwrap_or(&reason)],
         )
         .await?;
     }
@@ -186,8 +186,20 @@ impl Flow {
         let mut replies = BTreeMap::new();
         let mut proofs = json!({});
         let mut pending = None;
+        let mut terminal_reason = None;
         for effect in &effects {
             let phase: String = effect.get("phase");
+            // A closed notification can only proceed to cancellation. A
+            // recovered generation must never re-enter the original send.
+            if phase == "closed" && effect.get::<_, String>("kind") == "notification" {
+                if effect.get::<_, Value>("evidence")["condition"] != INACTIVE_DELIVERY {
+                    return block(tx, ticket, "invalid-evidence").await;
+                }
+                if stopping.is_none() {
+                    return block(tx, ticket, INACTIVE_DELIVERY).await;
+                }
+                terminal_reason = Some(INACTIVE_DELIVERY);
+            }
             if phase == "confirmed" {
                 let prior: Invocation = serde_json::from_value(effect.get("request"))?;
                 if prior.run != run
@@ -224,7 +236,15 @@ impl Flow {
             } else {
                 "cancelled"
             };
-            return finalize(tx, ticket, stopping, end.to_owned(), json!({})).await;
+            return finalize(
+                tx,
+                ticket,
+                stopping,
+                end.to_owned(),
+                json!({}),
+                terminal_reason,
+            )
+            .await;
         }
         let trigger: String = row.get("trigger_id");
         let call = match plan.advance(&trigger, &input, &replies) {
@@ -233,7 +253,7 @@ impl Flow {
                 if !finalizing {
                     return commit(tx, ticket, Turn::Finalize).await;
                 }
-                return finalize(tx, ticket, None, outcome, output).await;
+                return finalize(tx, ticket, None, outcome, output, None).await;
             }
             _ => return block(tx, ticket, "unverified-result").await,
         };
@@ -531,6 +551,39 @@ impl Flow {
                     return block(tx, ticket, "evidence-mismatch").await;
                 }
                 confirmed = Some((evidence, output));
+            }
+            Observation::DeliveredAccessInactive { evidence }
+                if a.binding.kind == Kind::Notification =>
+            {
+                let Some(proof) = inactive_receipt(evidence) else {
+                    return block(tx, ticket, "invalid-evidence").await;
+                };
+                if tx
+                    .execute(
+                        "UPDATE flow_effects SET phase='closed',evidence=$4
+                    WHERE run_id=$1 AND step=$2 AND operation_key=$3 AND kind='notification'
+                    AND phase IN ('reserved','unknown','accepted')",
+                        &[&run, &step, &a.request.operation_key, &proof],
+                    )
+                    .await?
+                    != 1
+                {
+                    return block(tx, ticket, "evidence-mismatch").await;
+                }
+                audit(
+                    &tx,
+                    run,
+                    INACTIVE_DELIVERY,
+                    "worker",
+                    json!({
+                        "step":step,"evidence":self.pseudonym("receipt",&digest(&proof)?)?
+                    }),
+                )
+                .await?;
+                if stopping {
+                    return commit(tx, ticket, Turn::Finalize).await;
+                }
+                return block(tx, ticket, INACTIVE_DELIVERY).await;
             }
             Observation::Expired {
                 evidence,

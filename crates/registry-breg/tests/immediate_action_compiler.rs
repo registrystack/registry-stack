@@ -1264,3 +1264,83 @@ fn approval_uses_local_references_for_members_including_the_issuer_field() {
         );
     }
 }
+
+#[test]
+fn required_answers_are_explicit_distinct_policy_ids() {
+    use registry_breg::contract::ApprovalGuardSource;
+    use serde_json::json;
+
+    let mut source = submitted_record_source();
+    let guard = &mut source["actions"]["issue_permit"]["commitGuards"]["approval"];
+    let plain: ApprovalGuardSource = serde_json::from_value(guard.clone()).unwrap();
+    assert!(plain.required_answers.is_empty());
+    assert!(serde_json::to_value(plain)
+        .unwrap()
+        .get("requiredAnswers")
+        .is_none());
+    for invalid in [
+        json!(null),
+        json!([]),
+        json!(["same", "same"]),
+        json!(["https://other.example.test"]),
+    ] {
+        guard["requiredAnswers"] = invalid;
+        assert!(serde_json::from_value::<ApprovalGuardSource>(guard.clone()).is_err());
+    }
+    guard["requiredAnswers"] = json!(["first", "second"]);
+    let compiled = compile_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let action = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "issue_permit")
+        .unwrap();
+    let names = &action.approval.as_ref().unwrap().required_answers;
+    assert!(names.contains("first") && names.contains("second"));
+    assert_eq!(names.len(), 2);
+}
+
+#[test]
+fn a_separate_permit_version_binds_attendance_and_both_answers() {
+    use registry_breg::contract::{ComparisonOperator, ConstraintSource};
+    let source =
+        include_bytes!("../../../products/breg/examples/event-permits-cross-office/registry.yaml");
+    let project = registry_breg::parse_project_yaml(source).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let actions = &registry.actions().actions;
+    let issue = actions
+        .iter()
+        .find(|action| action.id == "issue_permit")
+        .unwrap();
+    assert!(issue.condition_route.is_some());
+    let guard = issue.approval.as_ref().unwrap();
+    assert_eq!(guard.policy.id, "street_event");
+    assert_eq!(guard.policy.version.as_deref(), Some("2"));
+    assert_eq!(
+        guard
+            .required_answers
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["fire_safety", "public_places"]
+    );
+    assert!(guard.subject_fields.contains("attendance"));
+    assert_eq!(guard.subject_fields, guard.context_fields);
+    for field in ["site", "access", "capacity", "conditions", "band"] {
+        assert!(guard.context_inputs.contains(field));
+        assert!(issue
+            .inputs
+            .iter()
+            .any(|item| item.id == field && item.required));
+    }
+    assert!(!issue.inputs.iter().any(|item| item.id == "attendance"));
+    let application = &registry.entities()["application"];
+    assert!(matches!(
+        &application.constraints["safe-attendance"],
+        ConstraintSource::Compare { left, operator: ComparisonOperator::LessThanOrEqual, right, .. }
+            if left == "attendance" && right == "approved-capacity"
+    ));
+    let delivery = &registry.event_deliveries().deliveries[0];
+    assert_eq!(delivery.event_id, "application_submitted");
+    assert_eq!(delivery.projection_fields, ["replaces-revision"]);
+}

@@ -72,6 +72,46 @@ pub struct Event {
     pub producer: VerifiedEvent,
 }
 
+// Called only after the exact source, event type, schema, subject and
+// delivery have been verified. Other record events may reuse the field name.
+fn submission_predecessor(e: &registry_platform_hooks::HookEnvelope) -> Result<Predecessor> {
+    // The schema fingerprint fixes the field type, nullability, trigger
+    // and exact projection. A different contract needs its own validation.
+    const SCHEMA: &str = concat!(
+        "urn:breg:event-schema:events:application:application_submitted:sha256:",
+        "7fe44e0714de1ae5bab6c3752aac45a67dc92c6fa14222baa7f8940092e62041"
+    );
+    if !matches!(e.subject, EventSubject::Record { .. })
+        || e.event_type != "application_submitted"
+        || e.dataschema != SCHEMA
+    {
+        return Ok(Predecessor::Absent);
+    }
+    let revision = e.subject.revision();
+    if e.data["recordType"] != "application"
+        || e.data["trigger"] != "patched"
+        || e.data["revision"].as_i64() != Some(revision)
+    {
+        return Err(Error::Invalid);
+    }
+    let Some(values) = e.data.get("values") else {
+        return Ok(Predecessor::Absent);
+    };
+    match values
+        .as_object()
+        .ok_or(Error::Invalid)?
+        .get("replaces-revision")
+    {
+        None => Ok(Predecessor::Absent),
+        Some(Value::Null) => Ok(Predecessor::FirstSubmission),
+        Some(value) => value
+            .as_i64()
+            .filter(|prior| (1..revision).contains(prior))
+            .map(Predecessor::Revision)
+            .ok_or(Error::Invalid),
+    }
+}
+
 /// Verify the supplied bytes, then project only installed fields. An alias
 /// in the event cannot choose a recipient, credential, service role or schema.
 pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Result<Event> {
@@ -121,6 +161,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
     {
         return Err(Error::Denied);
     }
+    let predecessor = submission_predecessor(&e)?;
     let mut input = json!({});
     for (name, selection) in &source.projection {
         input[name] = match selection {
@@ -144,6 +185,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         id: e.id.clone(),
         input,
         producer: VerifiedEvent {
+            predecessor,
             source: reference.source.clone(),
             event_id: e.id.clone(),
             event_type: e.event_type,

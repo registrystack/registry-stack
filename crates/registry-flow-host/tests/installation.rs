@@ -147,3 +147,89 @@ fn explicit_empty_operation_ceiling_is_refused() {
     doc["providers"]["receiver"]["operations"] = json!({});
     assert!(serde_json::from_value::<Installation>(doc).is_err());
 }
+
+#[test]
+fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let mut doc = install();
+    doc["providers"]["register"] = json!({"provider":"breg.events","contractRef":"secret:env/REGISTER","expectedDigest":sha256_uri(READ)});
+    doc["hooks"]["permit_issue"] = json!({
+        "provider":"register", "source":"events", "eventType":"application_submitted",
+        "schema":"urn:example:event", "replaySeconds":3600,
+        "objectType":"application","hmacSha256KeyRef":"secret:env/EVENT_KEY",
+        "projection":{"recordId":"data.recordId","revision":"revision"}
+    });
+    let roles=decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {partner: [notify]}\n").unwrap();
+    let report = |v: Value| {
+        serde_json::from_value::<Installation>(v)
+            .unwrap()
+            .catalogue(&roles, |provider| {
+                Ok(if provider.provider.as_str() == "breg.events" {
+                    READ.to_vec()
+                } else {
+                    PARTNER.to_vec()
+                })
+            })
+    };
+    assert_eq!(
+        report(doc.clone()).unwrap(),
+        json!({
+            "providers":{"receiver":{"provider":"partner.local_office","expectedDigest":sha256_uri(PARTNER),
+                "operations":{"notify":{"role":"address-notifier"}}},
+                "register":{"provider":"breg.events","expectedDigest":sha256_uri(READ),"operations":{}}},
+            "hooks":{"permit_issue":{"provider":"register","eventType":"application_submitted","version":"1"}}
+        })
+    );
+    for (field, value) in [
+        (
+            "/providers/register/expectedDigest",
+            json!(sha256_uri(PARTNER)),
+        ),
+        (
+            "/providers/receiver/operations/notify/profile",
+            json!("elevated"),
+        ),
+        (
+            "/providers/receiver/operations/notify/role",
+            json!("someone-else"),
+        ),
+        (
+            "/hooks/permit_issue/eventType",
+            json!("application_deleted"),
+        ),
+        ("/hooks/permit_issue/provider", json!("receiver")),
+    ] {
+        let mut wrong = doc.clone();
+        *wrong.pointer_mut(field).unwrap() = value;
+        assert!(report(wrong).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn permit_publication_has_only_operator_bound_selectors_and_requires_revision_readback() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let mut config = install();
+    config["publication"] = json!({
+        "renderPackageDigest":sha256_uri(b"render"),"documentPolicy":{
+            "id":"issued_certificates","version":"1","digest":sha256_uri(b"policy")},
+        "custodian":"counter","contactsRef":"secret:env/CONTACTS","contactsDigest":sha256_uri(b"contacts"),
+        "budgetSeconds":3600,"readers":{"counter":{"recipient":"first","contact":"ref-1"},
+           "relief":{"recipient":"cover","contact":"ref-2"}}
+    });
+    let mut invalid = config.clone();
+    invalid["publication"]["readers"]["counter"]["phone"] = json!("unauthorised");
+    assert!(serde_json::from_value::<Installation>(invalid).is_err());
+    config["providers"] = json!({"register":{"provider":"breg.events","contractRef":"secret:env/REGISTER",
+        "endpoint":"http://127.0.0.1:44001","audience":"urn:breg",
+        "expectedDigest":sha256_uri(READ),"operations":{"read":{"profile":"permit_review_attendance",
+        "role":"permit-worker","tokenRef":"secret:env/READ_TOKEN","attemptTimeoutMilliseconds":2000}}}});
+    let site = serde_json::from_value::<Installation>(config).unwrap();
+    let report = |profiles: &str| {
+        let role=format!("apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  permit-worker:\n    actorKind: service\n    accessProfiles: {{breg: [{profiles}]}}\n");
+        let roles = decode_service_roles("service.yaml", role.as_bytes()).unwrap();
+        site.catalogue(&roles, |_| Ok(READ.to_vec()))
+    };
+    assert!(report("permit_review_attendance").is_err());
+    let valid = report("permit_review_attendance, permit_readback").unwrap();
+    assert!(valid.get("publication").is_none());
+}

@@ -153,3 +153,111 @@ fn document_projection_requires_opaque_contact_and_verified_identity() {
     spoof["caller"] = json!({"issuer":"fake","subject":"fake"});
     assert!(serde_json::from_value::<registry_flow::DocumentStart>(spoof).is_err());
 }
+
+#[test]
+fn signed_submission_keeps_predecessor_out_of_the_public_input() {
+    let now = Utc::now();
+    let id = "00000000-0000-4000-8000-000000000003";
+    let schema = concat!(
+        "urn:breg:event-schema:events:application:application_submitted:sha256:",
+        "7fe44e0714de1ae5bab6c3752aac45a67dc92c6fa14222baa7f8940092e62041"
+    )
+    .to_owned();
+    let mut source = HookSource {
+        subject: HookSubject::Record,
+        keys: DeliveryKeys::new(DeliveryKey::new(&[7; 32]).unwrap(), None).unwrap(),
+        source: "source-a".into(),
+        event_type: "application_submitted".into(),
+        schema,
+        replay_seconds: 120,
+        object_type: "application".into(),
+        projection: BTreeMap::from([
+            ("recordId".into(), HookField::Data("recordId".into())),
+            ("revision".into(), HookField::Revision),
+        ]),
+    };
+    let record = "00000000-0000-4000-8000-000000000005";
+    let mut event = json!({
+        "id": id, "source":source.source, "type":source.event_type,
+        "time":now.to_rfc3339_opts(chrono::SecondsFormat::Secs,true),
+        "subject":{"recordReference":"opaque","recordRevision":4},
+        "dataschema":source.schema, "causation":{"root":id,"hop":0},
+        "data":{"recordId":record,"revision":4,"recordType":"application",
+            "trigger":"patched","packageRevision":"fixture","values":{}}
+    });
+    let signed = |value: &serde_json::Value, source: &HookSource| {
+        let body = registry_platform_canonical_json::canonicalize_json(value).unwrap();
+        let signature = sign(&source.keys, id, now.timestamp() as u64, &body).unwrap();
+        let mut headers = HeaderMap::new();
+        for (k, v) in [
+            ("webhook-id", id),
+            ("webhook-signature", &signature),
+            ("webhook-timestamp", &now.timestamp().to_string()),
+            ("content-type", "application/json"),
+        ] {
+            headers.insert(k, v.parse().unwrap());
+        }
+        verify_event(source, &headers, &body)
+    };
+    let absent = signed(&event, &source).unwrap();
+    assert!(serde_json::to_value(&absent.producer)
+        .unwrap()
+        .get("predecessor")
+        .is_none());
+    for (value, expected) in [
+        (json!(null), json!("firstSubmission")),
+        (json!(3), json!({"revision":3})),
+    ] {
+        event["data"]["values"]["replaces-revision"] = value;
+        let checked = signed(&event, &source).unwrap();
+        assert_eq!(checked.input, json!({"recordId":record,"revision":4}));
+        assert_ne!(checked.producer.digest, absent.producer.digest);
+        assert_eq!(
+            serde_json::to_value(&checked.producer).unwrap()["predecessor"],
+            expected
+        );
+    }
+    for invalid in [
+        json!(0),
+        json!(-1),
+        json!(4),
+        json!(5),
+        json!(1.5),
+        json!("3"),
+        json!(true),
+        json!([]),
+        json!({}),
+    ] {
+        event["data"]["values"]["replaces-revision"] = invalid;
+        assert!(signed(&event, &source).is_err());
+    }
+    event["data"]["values"] = json!({"replaces-revision":2});
+    for (key, value) in [
+        ("revision", json!(3)),
+        ("recordType", json!("other")),
+        ("trigger", json!("created")),
+        ("values", json!(null)),
+    ] {
+        let mut changed = event.clone();
+        changed["data"][key] = value;
+        assert!(signed(&changed, &source).is_err(), "{key}");
+    }
+    let mut changed = event.clone();
+    changed["dataschema"] = json!(source.schema.replace("7fe44e07", "0fe44e07"));
+    assert!(signed(&changed, &source).is_err());
+    // Neither another installed schema nor another event type opts into the evidence.
+    source.schema = changed["dataschema"].as_str().unwrap().into();
+    let other = signed(&changed, &source).unwrap();
+    assert!(serde_json::to_value(other.producer)
+        .unwrap()
+        .get("predecessor")
+        .is_none());
+    source.schema = event["dataschema"].as_str().unwrap().into();
+    source.event_type = "record-created".into();
+    event["type"] = json!(source.event_type);
+    let other = signed(&event, &source).unwrap();
+    assert!(serde_json::to_value(other.producer)
+        .unwrap()
+        .get("predecessor")
+        .is_none());
+}

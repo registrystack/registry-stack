@@ -46,7 +46,7 @@ def smoke(variant, args):
             else:
                 service.request("breg", "/v1/records/permits?accessProfile=inspector", "inspector")
                 from permits import exercise
-                exercise(service)
+                exercise(service, cross_office=variant == "offices")
 
 
 if __name__ == "__main__":
@@ -60,7 +60,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.reviews and args.variant != "documents":
         parser.error("--reviews requires documents")
-    if args.delivery and args.variant not in ("documents", "offices"):
-        parser.error("--delivery requires documents or offices")
+    if args.delivery and args.variant != "documents":
+        parser.error("--delivery uses the certificate fixture and requires documents")
     smoke(args.variant, args)
     print("Owner startup, access and teardown passed")

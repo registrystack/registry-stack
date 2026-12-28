@@ -61,6 +61,7 @@ ENDPOINTS = [
     Endpoint("POST","/v1/review-requests/{request_id}/expire","settleReviewExpiry","ReviewResult","TimedReviewRequestAccepted",review=True),
     Endpoint("POST","/v1/review-requests","createOrRecoverReviewRequest","ReviewRequestAccepted","ReviewCreateRequest",idempotency=True,review=True),
     Endpoint("GET","/v1/review-requests/{request_id}","getReviewRequest","ReviewRequestView",query="ReviewRequestQuery",review=True),
+    Endpoint("GET","/v1/review-submissions/acceptance","lookupReviewAcceptance","ReviewAcceptance",idempotency=True,review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/acceptance","getReviewAcceptance","ReviewAcceptance",review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/result","getReviewResult","ReviewResult",review=True),
     Endpoint("GET","/v1/review-requests/{request_id}/result/file","openReviewResultFile",download=True),
@@ -353,6 +354,8 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.query:parameters+=query_parameters(endpoint.query,schemas)
         if endpoint.revision:parameters.append(parameter("If-Match","header",{"type":"string","pattern":'^"[1-9][0-9]*"$' if endpoint.revision=="positive" else '^"(?:0|[1-9][0-9]*)"$'},True,"Quoted current revision."))
         if endpoint.idempotency:parameters.append(parameter("Idempotency-Key","header",{"type":"string","minLength":1,"maxLength":256,"pattern":"^[!-~]+$"},True,"Retain this exact key and request bytes for explicit recovery."))
+        if endpoint.operation_id == "lookupReviewAcceptance":
+            parameters.append(parameter("Registry-Review-Submission-Digest","header",{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},True,"Exact digest of the original submission, including the elapsed deadline if one was supplied."))
         if endpoint.upload:
             parameters.append(parameter("Registry-Content-Digest","header",{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},True,"SHA-256 of the file. Casework refuses bytes that do not match it."))
         responses={str(status):response(endpoint.response if status in (200,201) else None) for status in op["successStatuses"]}
@@ -371,14 +374,14 @@ def document(contract: dict, wire: dict) -> dict:
                 "description":"The provider accepts immutable elapsed deadlines on this policy.",
                 "required":True, "schema":{"const":"registry.review.expiry.v1"},
             }
-        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest"):
+        if endpoint.body in ("ReviewCreateRequest","TimedReviewCreateRequest") or endpoint.operation_id == "lookupReviewAcceptance":
             for status in ("200", "201"):
                 if status in responses:
                     responses[status]["headers"]["Registry-Review-Producer"] = {"description":"Authenticated trusted producer identity for this acceptance or exact recovery. Optional for compatibility with older providers; never a substitute for the submission digest.","schema":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$"}}
-                    if endpoint.body == "TimedReviewCreateRequest":
+                    if endpoint.body == "TimedReviewCreateRequest" or endpoint.operation_id == "lookupReviewAcceptance":
                         header = responses[status]["headers"]["Registry-Review-Producer"]
                         header["required"] = True
-                        header["description"] = "Authenticated producer identity used to verify the timed submission digest."
+                        header["description"] = "Authenticated producer identity used to verify the submission digest."
         codes=operation_problem_codes(op, contract["frameworkProblems"])
         for status,value in problem_responses(codes,catalog,endpoint).items():
             if status not in responses:responses[status]=value
@@ -394,6 +397,11 @@ def document(contract: dict, wire: dict) -> dict:
             operation["description"]="Repeating the same file is safe and continues an upload whose reply was lost. Another file replaces the attached one."
         if endpoint.response and endpoint.response not in schemas:raise ValueError(f"missing Rust success DTO {endpoint.response}")
         if endpoint.idempotency:operation["description"]="Recovery repeats the exact request and caller-supplied idempotency key. Clients do not retry mutations implicitly."
+        if endpoint.operation_id == "lookupReviewAcceptance":
+            operation["description"] = (
+                "Read a retained acceptance with the original producer, key and submission digest. "
+                "Missing evidence leaves the submission unresolved. This read cannot create or settle work."
+            )
         if endpoint.operation_id == "redeliverCompletion":
             operation["description"] = (
                 "Use a separate human recovery profile and the quoted redeliveryGeneration from the exact delivery read. "

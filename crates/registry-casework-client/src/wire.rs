@@ -343,6 +343,8 @@ struct ReviewPolicyWire {
     resubmission: Option<registry_casework_core::ReviewResubmissionPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     correctable: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    required_answers: BTreeMap<String, registry_casework_core::RequiredReviewAnswer>,
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,

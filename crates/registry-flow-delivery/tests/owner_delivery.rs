@@ -462,6 +462,21 @@ async fn exercise_approval(revoke_pending: bool) {
             .unwrap();
         assert_eq!(revoked.progress, Progress::InactiveGrant);
         assert_ne!(revoked.status, MessageStatus::Delivered);
+        // Even a genuine revoked grant ID cannot establish loss of access
+        // for a different reader, version or original validity period.
+        for (pointer, changed) in [
+            ("/receipt/grantee/subject", "reader-a"),
+            ("/receipt/versionId", "different-version"),
+            ("/receipt/expiresAt", "2026-01-01T00:00:00Z"),
+        ] {
+            let mut saved = serde_json::to_value(&grant).unwrap();
+            *saved.pointer_mut(pointer).unwrap() = json!(changed);
+            let other = serde_json::from_value(saved).unwrap();
+            assert_eq!(
+                store.check_access(&other, &issuer.store()).await,
+                Err(Failure::InvalidEvidence)
+            );
+        }
     }
     assert!(gateway.report(&messaging, &sms, true).await.is_success());
     let observed = sender
