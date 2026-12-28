@@ -558,8 +558,14 @@ mod tests {
     #[test]
     fn the_original_envelope_and_interval_determine_approval_identity() {
         let original = approval_request();
-        let parse =
-            |body: &Value| submission(&serde_json::to_vec(body).unwrap(), "sender", "source", false);
+        let parse = |body: &Value| {
+            submission(
+                &serde_json::to_vec(body).unwrap(),
+                "sender",
+                "source",
+                false,
+            )
+        };
         let filed = |timestamp: &str| {
             let mut request = original.clone();
             request["firstSubmittedAt"] = json!(timestamp);

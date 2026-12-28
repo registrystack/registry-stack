@@ -226,10 +226,10 @@ pub fn timer_create_target_id_for_test(
         target_entity_id,
     )
 }
-pub(crate) use read::{compiled_api_name, install_read_path_context};
 pub use read::PostgresRecordReadService;
 #[cfg(feature = "postgres-test")]
 pub use read::ReadFaultPoint;
+pub(crate) use read::{compiled_api_name, install_read_path_context};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use rehearsal::{
     rehearse_successor_migration, BaselineFingerprintDrift, MigrationRehearsalError,

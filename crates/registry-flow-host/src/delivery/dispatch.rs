@@ -523,7 +523,8 @@ impl Delivery {
                     let receipt = if close {
                         require(accepted.is_none_or(|a| a.binding["trace"] == json!(trace)))?;
                         // Settle the original key. A missing lookup cannot prove prevention.
-                        let Some(receipt) = sender.settle(&notice, &bearer).await.map_err(failure)?
+                        let Some(receipt) =
+                            sender.settle(&notice, &bearer).await.map_err(failure)?
                         else {
                             return trace.prevented(&notice, accepted, None);
                         };
