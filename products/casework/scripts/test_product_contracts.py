@@ -66,6 +66,16 @@ class ProductContractTests(unittest.TestCase):
                 required.update({"acceptance", "result"})
             self.assertEqual(set(variant["required"]), required)
 
+    def test_grouped_decision_binds_work_without_disclosing_the_proofs(self):
+        api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
+        headers = api["paths"]["/v1/review-policies/{policyId}"]["get"]["responses"]["200"]["headers"]
+        self.assertEqual(headers["Registry-Review-Group"]["schema"]["const"], "registry.review.group.v1")
+        schemas = api["components"]["schemas"]
+        self.assertIn("answerRoles", schemas["ReviewPolicyClosure"]["properties"])
+        self.assertEqual(set(schemas["ReviewGroupSnapshot"]["required"]), {"decisionPolicy", "display", "work"})
+        self.assertIn("findings", schemas["ReviewTaskContext"]["properties"])
+        self.assertEqual(set(schemas["ReviewFinding"]["properties"]), {"item", "outcome", "result"})
+
     def test_independent_work_declares_a_separate_endpoint_and_capability(self):
         api = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
         paths = api["paths"]

@@ -390,6 +390,10 @@ def document(contract: dict, wire: dict) -> dict:
             if status in (404,410):
                 responses[str(status)]["x-registry-empty-answer"] = True
         if endpoint.operation_id == "getReviewPolicy":
+            responses["200"]["headers"]["Registry-Review-Group"] = {
+                "description":"Present for a grouped decision or one of its answer policies when the owner has a membership reader for that decision.",
+                "schema":{"const":"registry.review.group.v1"},
+            }
             responses["200"]["headers"]["Registry-Review-Work"] = {
                 "description":"Present for a policy that accepts independent initial work with a pinned policy, an opaque work ID and an optional elapsed deadline.",
                 "schema":{"const":"registry.review.work.v1"},
@@ -428,7 +432,9 @@ def document(contract: dict, wire: dict) -> dict:
         if endpoint.operation_id == "createOrRecoverReviewWork":
             operation["description"] = (
                 "Use a fresh non-nil UUID and the actual filing subject. Pin the policy and supply the procedure, "
-                "step and round 1 without a comparison, correction or answer proofs. "
+                "step and round 1 without a comparison or correction. "
+                "For a grouped policy, submit a ReviewGroupSnapshot in request.context.snapshot. "
+                "An authorized revisit supplies the exact previous answer and uses a fresh work ID. "
                 "The submission digest binds the complete envelope. Keep the original creation key for recovery."
             )
         if endpoint.operation_id == "closeReviewSubmission":

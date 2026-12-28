@@ -1867,6 +1867,18 @@ fn for_each_project_local_id_namespace(
             visit(code, LocalIdSite::Value, values);
         }
         visit(
+            "casework.review-policy.answer-role-id-collision",
+            LocalIdSite::Key,
+            policy
+                .answer_roles
+                .keys()
+                .map(|id| {
+                    let key = registry_platform_yaml::escape_pointer_segment(id);
+                    (id.clone(), format!("{base}/answerRoles/{key}"))
+                })
+                .collect(),
+        );
+        visit(
             "casework.review-policy.outcome-id-collision",
             LocalIdSite::Key,
             keyed_ids(&format!("{base}/outcomes"), &policy.outcomes),

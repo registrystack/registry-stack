@@ -1671,3 +1671,20 @@ fn answer_roles_bind_final_outcomes_and_bounded_revisits_in_the_reviewed_closure
         );
     }
 }
+
+#[test]
+fn answer_role_names_cannot_differ_only_in_their_separator() {
+    let mut project = decode(grouped_answers());
+    let policy = project
+        .review_policies
+        .iter_mut()
+        .find(|p| p.id == "notice-review")
+        .unwrap();
+    let role = policy.answer_roles.remove("file").unwrap();
+    policy.answer_roles.insert("assigned-file".into(), role);
+    let role = policy.answer_roles.remove("sites").unwrap();
+    policy.answer_roles.insert("assigned_file".into(), role);
+    assert!(project.findings().iter().any(|finding| finding.code
+        == "casework.review-policy.answer-role-id-collision"
+        && finding.pointer == "/reviewPolicies/notice-review/answerRoles/assigned_file"));
+}
