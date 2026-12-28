@@ -36,7 +36,6 @@ env:
     full_sweep
     rust
     rust_policy
-    platform
     platform_assurance
     platform_coverage
     platform_hygiene
