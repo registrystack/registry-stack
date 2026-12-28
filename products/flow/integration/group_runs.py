@@ -38,8 +38,9 @@ def authority(root, source):
     base = signed_runs.custody_fixture()
     owner = base.Journey(root)
     owner.key = base.Key(root / "issuer.pem", "group-issuer")
-    owner.casework_origin = f"http://127.0.0.1:{base.free_port()}"
-    with signed_runs.enrollment(source, owner, base) as (origin, credentials):
+    reservation, port = base.reserved_port()
+    owner.casework_origin = f"http://127.0.0.1:{port}"
+    with reservation, signed_runs.enrollment(source, owner, base) as (origin, credentials):
         yield base, owner, origin, credentials
 
 
