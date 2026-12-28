@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: licence_checks, version: "1"}
+connections: {register: breg.licences}
+processes:
+  weekly_check:
+    file: processes/weekly_check.bpmn
+    schedule: {id: due_licences, weekdays: [monday], at: '08:00', timezone: Asia/Manila, lateStartMinutes: 60}
+    asService: {role: licence-reader, products: [register]}
+  manual:
+    file: processes/manual.bpmn
+    callers: {machine: {roles: [clerk]}}
+    asService: {role: licence-reader, products: [register]}
+  check:
+    file: processes/check.bpmn
+    callable:
+      inputs:
+        licence: {type: reference, basis: confirmed}
+      returns: {checked: {}}

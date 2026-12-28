@@ -1,0 +1,49 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "version": "1",
+  "provider": "breg.licences",
+  "requests": {
+    "select": {"version": "1", "fields": {"licence": {"type": "reference", "basis": "confirmed"}}}
+  },
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "due-records",
+        "settings": {"projection": "due"},
+        "origins": {},
+        "inputs": {
+          "day": {"type": "date", "basis": "derived"},
+          "asOf": {"type": "instant", "basis": "derived"}
+        },
+        "outputs": {
+          "status": {"type": "code", "codes": ["current"], "basis": "confirmed"},
+          "licences": {
+            "type": "collection", "basis": "confirmed", "identity": "licence",
+            "maximumItems": 8, "maximumBytes": 8192,
+            "items": {"licence": {"type": "reference", "basis": "confirmed"}}
+          }
+        },
+        "recovery": {
+          "method": "read", "protection": "none", "maximumAttempts": 2,
+          "retryDelaySeconds": 1, "windowSeconds": 60, "evidenceSeconds": 3600
+        }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "licensing",
+        "purpose": "licence-check",
+        "settings": {"projection": "licence"},
+        "origins": {},
+        "inputs": {"licence": {"type": "reference", "basis": "confirmed"}},
+        "outputs": {"status": {"type": "code", "codes": ["current"], "basis": "confirmed"}},
+        "recovery": {
+          "method": "read", "protection": "none", "maximumAttempts": 2,
+          "retryDelaySeconds": 1, "windowSeconds": 60, "evidenceSeconds": 3600
+        }
+      }
+    ]
+  }
+}
