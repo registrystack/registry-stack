@@ -84,6 +84,20 @@ struct Block {
     indent: usize,
 }
 
+impl Block {
+    /// The line after the last one that belongs to the block. Blank lines after
+    /// it, and comments no deeper than the block's key, belong to what follows.
+    fn content_end(self, lines: &[String]) -> usize {
+        (self.start..self.end)
+            .rfind(|index| {
+                let line = &lines[*index];
+                let text = line.trim();
+                !text.is_empty() && !(text.starts_with('#') && indentation(line) <= self.indent)
+            })
+            .map_or(self.end, |index| index + 1)
+    }
+}
+
 /// Patches the version and digest lines of each authored module lock entry
 /// where they stand, so every comment and scalar style around them survives.
 ///
@@ -151,7 +165,7 @@ pub(crate) fn patch_module_locks(bytes: &[u8], locks: &[ModuleLockSource]) -> Op
                 ));
             }
             (None, Some(digest)) => replacements.push((
-                item.end,
+                item.content_end(&lines),
                 format!(
                     "{}digest: {}",
                     " ".repeat(item_indent + 2),
@@ -334,5 +348,23 @@ mod tests {
                 "surrounding source must retain {newline:?} line endings"
             );
         }
+    }
+
+    #[test]
+    fn a_missing_digest_goes_before_what_introduces_the_next_entry() {
+        let project = "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject:\n  id: block-lock\n  canonicalBaseIri: https://example.test\n  version: \"1\"\n  defaultLanguage: en\n";
+        let datasets = "datasets:\n  records: {}\n";
+        let source = format!(
+            "{project}modules:\n  core:\n    version: \"1\"\n    # Pinned for the pilot.\n\n  # Shared by every office.\n  extra:\n    version: \"1\"\n\n# Where Records live.\n{datasets}"
+        );
+        let digest = format!("    digest: \"sha256:{}\"\n", "a".repeat(64));
+        let rendered = patch_module_locks(source.as_bytes(), &[lock("core"), lock("extra")])
+            .expect("block module locks patch");
+        assert_eq!(
+            String::from_utf8(rendered).expect("UTF-8"),
+            format!(
+                "{project}modules:\n  core:\n    version: \"1\"\n    # Pinned for the pilot.\n{digest}\n  # Shared by every office.\n  extra:\n    version: \"1\"\n{digest}\n# Where Records live.\n{datasets}"
+            )
+        );
     }
 }
