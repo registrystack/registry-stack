@@ -32,7 +32,11 @@ impl Office {
     async fn live(&self) -> Result<ReviewPolicyClosure> {
         let bearer = self.bearer().await?;
         let id = self.config.policy.id.as_str();
-        let response = if self.group.is_some() {
+        let response = if self.config.formal_return() {
+            self.client
+                .formal_return_policy(self.auth(&bearer), id)
+                .await
+        } else if self.group.is_some() {
             self.client
                 .group_review_policy(self.auth(&bearer), id)
                 .await
@@ -51,7 +55,15 @@ impl Office {
         Ok(policy)
     }
 
-    fn validate_display(&self, policy: &ReviewPolicyClosure, body: &Body) -> Result<()> {
+    fn validate_display(
+        &self,
+        policy: &ReviewPolicyClosure,
+        body: &Body,
+        protected: &Value,
+    ) -> Result<()> {
+        if self.config.formal_return() {
+            return returns::validate(policy, body, protected);
+        }
         let ReviewContext::Submitted { snapshot } = &body.request().context else {
             return Err(Error::Invalid);
         };
@@ -80,16 +92,16 @@ impl Office {
         })
     }
 
-    async fn admission_bearer(&self, body: &Body) -> Result<BearerToken> {
+    async fn admission_bearer(&self, body: &Body, protected: &Value) -> Result<BearerToken> {
         let policy = self.live().await?;
-        self.validate_display(&policy, body)?;
+        self.validate_display(&policy, body, protected)?;
         self.bearer().await
     }
 
     async fn admit(&self, r: &Invocation, body: &Body, mode: Mode) -> Result<Observation> {
         // Only a new dispatch can prove it stopped before submission. A
         // failed lookup cannot establish what happened to the original.
-        let bearer = match self.admission_bearer(body).await {
+        let bearer = match self.admission_bearer(body, &r.protected).await {
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
             }
@@ -284,7 +296,7 @@ impl Office {
             require(self.acceptance(r, body, &original)? == *saved)?;
         }
         let policy = self.live().await?;
-        self.validate_display(&policy, body)?;
+        self.validate_display(&policy, body, &r.protected)?;
         let bearer = self.bearer().await?;
         let closure = self
             .client
@@ -403,26 +415,13 @@ pub(super) fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
     };
     check_result_form(receipt, result, pin)?;
     if result.status.into() == ReviewResultStatus::ChangesRequested {
-        let outcome = result.outcome.as_deref().ok_or(Error::Invalid)?;
-        let rule = policy
-            .outcomes
-            .iter()
-            .find(|r| r.id == outcome)
-            .ok_or(Error::Invalid)?;
-        let reason = result.public_reason.as_deref();
-        require(
-            policy.purpose == ReviewPurpose::Approval
-                && serde_json::to_value(rule.settlement)? == Settlement::RETURN_CODE
-                && match serde_json::to_value(rule.public_reason)?.as_str() {
-                    Some("required") => reason.is_some(),
-                    Some("optional") => true,
-                    Some("none") => reason.is_none(),
-                    _ => false,
-                }
-                && rule
-                    .maximum_public_reason_length
-                    .is_none_or(|max| reason.is_none_or(|s| s.chars().count() <= max as usize)),
-        )?;
+        policy
+            .validate_return(
+                result.outcome.as_deref(),
+                result.public_reason.as_deref(),
+                result.result.as_ref(),
+            )
+            .map_err(|_| Error::Invalid)?;
     }
     Ok(())
 }
@@ -458,7 +457,7 @@ impl Owner for Office {
     async fn access(&self, r: &Invocation) -> Result<()> {
         let body = self.submission(r)?;
         let policy = self.live().await?;
-        self.validate_display(&policy, &body)
+        self.validate_display(&policy, &body, &r.protected)
     }
     async fn permits(&self, r: &Invocation) -> bool {
         self.access(r).await.is_ok()

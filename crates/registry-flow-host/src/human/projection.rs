@@ -80,12 +80,15 @@ fn display_accepts(schema: &Value, field: &Field) -> bool {
 }
 
 impl Config {
+    pub(super) fn formal_return(&self) -> bool {
+        self.outcomes
+            .values()
+            .any(|o| o.settlement == Settlement::ChangesRequested)
+    }
+
     fn check_return(&self, op: &Operation) -> Result<()> {
         let by_key = op.recovery.settlement == Some(registry_flow_core::Settlement::ByKey);
-        let returns = self
-            .outcomes
-            .values()
-            .any(|o| o.settlement == Settlement::ChangesRequested);
+        let returns = self.formal_return();
         if !returns && !by_key {
             return Ok(());
         }
@@ -110,13 +113,16 @@ impl Config {
         // only of the checked settlement, outcome, time and selected reason.
         if !by_key
             || op.activity != Activity::RequestDecision
+            || self.approval_form
+            || !self.answers.is_empty()
+            || !self.shown_files.is_empty()
+            || !self.file_versions.is_empty()
+            || !self.results.is_empty()
             || !required(&self.completed_at, Type::Instant)
             || !required(&self.outcome, Type::Code)
             || self
-                .results
-                .values()
-                .chain(self.file_versions.keys())
-                .chain(self.receipt.iter())
+                .receipt
+                .iter()
                 .map(|k| k.as_str())
                 .chain(op.correlates.keys().map(String::as_str))
                 .any(|k| op.outputs.get(k).is_some_and(active))
@@ -312,6 +318,8 @@ impl Office {
             ReviewPurpose::Approval
         };
         if policy.binding() != conf.binding()?
+            || conf.formal_return() != policy.formal_return().is_some()
+            || (conf.formal_return() && self.group.is_some())
             || policy.purpose != purpose
             || policy.context != ReviewContextPolicy::Submitted
             || policy.stages.is_empty()

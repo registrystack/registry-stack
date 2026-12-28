@@ -27,6 +27,7 @@ mod dispatch;
 mod group;
 mod nested;
 mod projection;
+mod returns;
 #[cfg(test)]
 mod tests;
 
@@ -517,14 +518,27 @@ impl Config {
             .map(u32::try_from)
             .transpose()
             .map_err(|_| Error::Invalid)?;
+        require(self.formal_return() == protected.get("returnReview").is_some())?;
+        if !self.formal_return() {
+            require(
+                protected.get("requesterReference").is_none()
+                    && protected.get("returnPredecessor").is_none(),
+            )?;
+        }
         let body = if protected.get("occurrence").is_some() {
-            require(protected["round"] == 1)?;
-            Body::Work(ReviewWorkSubmission {
+            let mut work = ReviewWorkSubmission {
                 work_id: serde_json::from_value(protected["workId"].clone())?,
                 request,
                 expires_after_seconds,
-            })
+            };
+            if self.formal_return() {
+                returns::bind(self, &mut work, protected, evidence, key)?;
+            } else {
+                require(protected["round"] == 1)?;
+            }
+            Body::Work(work)
         } else {
+            require(!self.formal_return())?;
             match expires_after_seconds {
                 None => Body::Ordinary(request),
                 Some(expires_after_seconds) => Body::Timed(TimedReviewCreateRequest {
@@ -643,14 +657,23 @@ impl Body {
         match (&body, prior.get("occurrence")) {
             (Self::Work(work), Some(occurrence)) => {
                 let name = work.request.work.as_ref().ok_or(Error::Invalid)?;
-                require(
-                    prior["workId"] == json!(work.work_id)
-                        && prior["round"] == 1
-                        && name.round == 1
-                        && prior["procedure"] == name.procedure
-                        && occurrence["step"] == name.step
-                        && prior["operationKey"] == work.request.requester_reference,
-                )?;
+                if prior.get("returnReview").is_some() {
+                    returns::identity(
+                        work,
+                        prior,
+                        prior["operationKey"].as_str().ok_or(Error::Invalid)?,
+                    )?;
+                } else {
+                    require(
+                        prior["workId"] == json!(work.work_id)
+                            && prior["round"] == 1
+                            && name.round == 1
+                            && prior["procedure"] == name.procedure
+                            && occurrence["step"] == name.step
+                            && prior.get("requesterReference").is_none()
+                            && prior["operationKey"] == work.request.requester_reference,
+                    )?;
+                }
             }
             (Self::Work(_), _) | (_, Some(_)) => return Err(Error::Invalid),
             _ => {}
