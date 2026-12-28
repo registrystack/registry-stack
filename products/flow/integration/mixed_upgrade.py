@@ -116,6 +116,14 @@ def handoff(old, new, first):
     assert plan["inventory"] == inventory
     assert plan["priorBindingRevisions"] == [old.plan["bindingRevision"]]
     assert plan["bindingRevision"] != old.plan["bindingRevision"]
+    # The native owners stay in place while their exported Flow contracts change.
+    for alias, previous in old.config["providers"].items():
+        current = new.config["providers"][alias]
+        assert previous["provider"] == current["provider"]
+        assert previous["expectedDigest"] != current["expectedDigest"]
+        for provider, version in ((previous, "1"), (current, "2")):
+            contract = json.loads(host.env[provider["contractRef"].removeprefix("secret:env/")])
+            assert contract["apiVersion"].endswith("/provider/v1alpha" + version)
     activate(new, plan, joined, "2", *options)
     assert new.activation != old.activation
     upgrade.refuse(host, "serve", "flow.deployment.incompatible")
