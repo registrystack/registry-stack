@@ -147,6 +147,10 @@ pub struct BRegResponseMetadata {
     #[serde(skip)]
     action_settlement: bool,
     #[serde(skip)]
+    proposal_settlement: bool,
+    #[serde(skip)]
+    proposal_observation: bool,
+    #[serde(skip)]
     response_bytes: Option<usize>,
 }
 
@@ -158,6 +162,8 @@ impl BRegResponseMetadata {
             location: None,
             engine_version: None,
             action_settlement: false,
+            proposal_settlement: false,
+            proposal_observation: false,
             response_bytes: None,
         }
     }
@@ -170,10 +176,26 @@ impl BRegResponseMetadata {
         self.action_settlement
     }
 
+    /// Check the selected Action and caller-visible operations separately.
+    #[must_use]
+    pub fn supports_proposal_settlement(&self) -> bool {
+        self.proposal_settlement
+    }
+
+    /// Check the selected Proposal's Get grant separately.
+    #[must_use]
+    pub fn supports_proposal_observation(&self) -> bool {
+        self.proposal_observation
+    }
+
     pub(crate) fn with_action_settlement(mut self, headers: &reqwest::header::HeaderMap) -> Self {
-        let mut values = headers.get_all("registry-action-settlement").iter();
-        self.action_settlement =
-            values.next().is_some_and(|h| h == "by-key-v1") && values.next().is_none();
+        let unique = |name: &str, expected: &str| {
+            let mut values = headers.get_all(name).iter();
+            values.next().is_some_and(|h| h == expected) && values.next().is_none()
+        };
+        self.proposal_settlement = unique("registry-proposal-settlement", "by-key-v1");
+        self.proposal_observation = unique("registry-proposal-status", "submission-v1");
+        self.action_settlement = unique("registry-action-settlement", "by-key-v1");
         self
     }
 

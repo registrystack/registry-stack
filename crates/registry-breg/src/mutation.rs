@@ -14,12 +14,12 @@ mod reference_reach;
 use membership::RecordMembership;
 pub(crate) use membership::{action_write_stays_in_reach, probe_action_memberships};
 mod proposal;
+pub(crate) use proposal::REVIEW_PROGRESS_REFERENCE;
 pub(crate) use proposal::{
     additional_form_digest, for_same_request, link_readable, proposal_http_method,
     proposal_operation_name, thread_of, CheckedProposalTaskAuthority, ProposalApplyPreflight,
     ProposalReadDisclosure,
 };
-pub(crate) use proposal::{PUBLIC_REASON_REFERENCE, REVIEW_PROGRESS_REFERENCE};
 mod timer;
 pub(crate) use timer::{
     begin_record_timer_staging, lock_timer_control, refreshed_timer_metadata,

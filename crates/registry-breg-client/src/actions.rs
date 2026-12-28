@@ -827,6 +827,9 @@ impl BaseRegistryClient {
         }
         let raw = self
             .execute_action_start(
+                action
+                    .proposal_settlement
+                    .then(|| action.definition_revision()),
                 action.invoke_path(),
                 action.access_profile(),
                 request.body.to_vec(),

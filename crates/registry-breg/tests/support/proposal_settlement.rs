@@ -60,6 +60,16 @@ async fn read_cannot_create_and_settlement_prevents_a_late_submit() {
         client.read_proposal(&draft).await.unwrap().value.revision(),
         draft.revision()
     );
+    fixture.database.admin.execute("UPDATE registry_internal.registry_idempotency
+        SET created_at=transaction_timestamp()-interval '2 seconds',receipt_expires_at=transaction_timestamp()-interval '1 second'",&[]).await.unwrap();
+    for operation in ["observeReceipt", "settleReceipt"] {
+        assert_eq!(
+            exchange(operation).await.unwrap().status(),
+            reqwest::StatusCode::GONE
+        );
+    }
+    assert!(client.execute_proposal(&attempt).await.is_err());
+    assert_eq!(counts(&fixture).await, (before.0 + 1, 0, 0));
     fixture.finish().await;
 }
 
@@ -80,7 +90,7 @@ async fn exact_version_observation_does_not_apply() {
             fixture.http.base_url,
             draft.id()
         ))
-        .header("registry-proposal-observation", "submission-v1")
+        .header("registry-proposal-status", "submission-v1")
         .send()
         .await
         .unwrap();
@@ -221,8 +231,9 @@ async fn command_receipt_after_revision_advance_requires_the_original_binding() 
     }
     assert_eq!(before, counts(&fixture).await);
     // Loss of the owner's correlation cannot be converted into a prevented claim.
-    fixture.database.admin.execute("DELETE FROM registry_internal.registry_proposal_idempotency_links
-        WHERE key_reference IN (SELECT key_reference FROM registry_internal.registry_idempotency WHERE idempotency_key='recover-command')",&[]).await.unwrap();
+    let removed=fixture.database.admin.execute("DELETE FROM registry_internal.registry_proposal_idempotency_links
+        WHERE key_reference IN (SELECT key_reference FROM registry_internal.registry_idempotency WHERE record_reference=$1 AND record_revision=$2)",&[&format!("/v1/proposals/{}",held.id()),&(held.revision() as i64)]).await.unwrap();
+    assert_eq!(removed, 1);
     assert!(
         !exchange(&fixture.http.base_url, "settleReceipt", &original)
             .await
@@ -241,7 +252,7 @@ async fn observe(fixture: &client_http::ClientFixture, id: &str, version: u32) -
             "{}/v1/proposals/{id}/submissions/{version}?accessProfile=clerk",
             fixture.http.base_url
         ))
-        .header("registry-proposal-observation", "submission-v1")
+        .header("registry-proposal-status", "submission-v1")
         .send()
         .await
         .unwrap();
@@ -263,6 +274,13 @@ async fn read_honors_manual_and_automatic_application_and_rechecks_frozen_target
         "pending"
     );
     assert_eq!(counts(&fixture).await.2, 0);
+    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_application_jobs SET state='blocked',last_error_code='dependency-outage',attempt_count=1", &[]).await.unwrap();
+    let before = counts(&fixture).await;
+    assert_eq!(
+        observe(&fixture, automatic.id(), 1).await["disposition"],
+        "blocked"
+    );
+    assert_eq!(counts(&fixture).await, before);
     fixture.finish().await;
 
     let fixture =
@@ -348,6 +366,26 @@ async fn retained_changes_requested_precedes_successor_and_never_approves_it() {
         observe(&fixture, second.id(), 2).await["disposition"],
         "pending"
     );
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let returned = client
+        .observe_proposal_submission(&get, "correct-name", second.id(), 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        returned.return_reference(),
+        Some(format!("/v1/proposals/{}/submissions/1", first.id()))
+    );
+    assert!(client
+        .observe_proposal_submission(&get, "correct-name", second.id(), 3)
+        .await
+        .is_err());
     let requests: i64 = fixture
         .database
         .admin
@@ -385,6 +423,28 @@ async fn each_transition_reads_its_own_receipt_and_cannot_repurpose_an_earlier_k
     .enumerate()
     {
         let name = format!("sequence-command-{n}");
+        let get = client
+            .registry_contract(Some("clerk"))
+            .await
+            .unwrap()
+            .value
+            .select_proposal_get("clerk")
+            .unwrap();
+        let prevent_key = key(&format!("unused-command-{n}"));
+        let unused = client
+            .prepare_proposal(&current, operation, body.clone(), &prevent_key)
+            .unwrap();
+        let before = counts(&fixture).await;
+        assert!(matches!(
+            client
+                .settle_proposal_receipt(&get, &unused, &prevent_key)
+                .await
+                .unwrap()
+                .value,
+            registry_breg_client::BRegProposalSettlement::Prevented
+        ));
+        assert!(client.execute_proposal(&unused).await.is_err());
+        assert_eq!(counts(&fixture).await, (before.0 + 1, before.1, before.2));
         let attempt = client
             .prepare_proposal(&current, operation, body.clone(), &key(&name))
             .unwrap();
@@ -445,5 +505,364 @@ async fn each_transition_reads_its_own_receipt_and_cannot_repurpose_an_earlier_k
         "cancelled"
     );
     assert_eq!(counts(&fixture).await, before);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn prepared_start_and_apply_have_local_exact_receipts_not_readiness() {
+    use registry_breg_client::{
+        BRegProposalDisposition as Status, BRegProposalSettlement as Settlement,
+    };
+    let (fixture, review) = proposal_status::fixture(true).await;
+    let client = &fixture.http.client;
+    let contract = client.registry_contract(Some("clerk")).await.unwrap();
+    assert!(contract.metadata.supports_proposal_settlement());
+    assert!(contract.metadata.supports_proposal_observation());
+    let action = contract
+        .value
+        .select_action("correct-name", "clerk")
+        .unwrap();
+    let get = contract.value.select_proposal_get("clerk").unwrap();
+    let openapi: Value = registry_platform_httputil::reqwest_client()
+        .get(format!(
+            "{}/openapi.json?accessProfile=clerk",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paths = &openapi["paths"];
+    for path in ["/v1/proposals/{proposal_id}/submit", action.invoke_path()] {
+        assert_eq!(
+            paths[path]["post"]["x-registry-proposal-settlement"],
+            "by-key-v1"
+        );
+        assert!(
+            paths[path]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+                ["oneOf"]
+                .is_array()
+        );
+    }
+    assert_eq!(
+        paths["/v1/proposals/{proposal_id}/submissions/{submission_version}"]["get"]
+            ["x-registry-proposal-status"],
+        "submission-v1"
+    );
+    let packaged: Value = serde_json::from_slice(
+        &fixture.registry.artifacts().entries()["generated/openapi.json"].bytes,
+    )
+    .unwrap();
+    assert!(packaged["paths"][action.invoke_path()]["post"]
+        .get("x-registry-proposal-settlement")
+        .is_none());
+    let inputs = Map::new();
+    let request = BRegActionInvocationRequest::new(&action, inputs.clone(), None).unwrap();
+    let start_key = key("first-start");
+    let saved = client
+        .prepare_action(&action, &request, &start_key)
+        .unwrap();
+    assert!(matches!(
+        client
+            .observe_proposal_start_receipt(&action, &saved, &inputs, &start_key)
+            .await
+            .unwrap()
+            .value,
+        Settlement::Absent
+    ));
+    assert_eq!(counts(&fixture).await, (0, 0, 0));
+    let created = client
+        .start_proposal(&action, &request, &start_key)
+        .await
+        .unwrap()
+        .value;
+    assert!(client
+        .settle_proposal_start_receipt(&action, &saved, &inputs, &key("different"))
+        .await
+        .is_err());
+    let Settlement::Committed(held) = client
+        .settle_proposal_start_receipt(&action, &saved, &inputs, &start_key)
+        .await
+        .unwrap()
+        .value
+    else {
+        panic!("missing Start receipt");
+    };
+    assert_eq!(held.id(), created.id());
+    let submitted = proposal_status::submit(&fixture, "observe-approval").await;
+    let watch = || client.observe_proposal_submission(&get, "correct-name", submitted.id(), 1);
+    let policy =
+        json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
+    inject_review_decision(&fixture, &review, policy, "approved").await;
+    let ready = client.read_proposal(&submitted).await.unwrap().value;
+    let blocked = key("prevent-review-apply");
+    let late = client
+        .prepare_proposal(
+            &ready,
+            "apply",
+            json!({"submissionVersion":1,"effectDigest":ready.effect_digest().unwrap()}),
+            &blocked,
+        )
+        .unwrap();
+    let calls = review.calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &blocked)
+            .await
+            .unwrap()
+            .value,
+        Settlement::Prevented
+    ));
+    assert!(client.execute_proposal(&late).await.is_err());
+    assert_eq!(
+        review.calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls
+    );
+    let before = counts(&fixture).await;
+    assert_eq!(
+        watch().await.unwrap().value.disposition,
+        Status::ReadyToApply
+    );
+    for mode in [1, 2, 3] {
+        review.mode.store(mode, std::sync::atomic::Ordering::SeqCst);
+        assert!(watch().await.is_err());
+    }
+    review.mode.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(counts(&fixture).await, before);
+    let current = client.read_proposal(&submitted).await.unwrap().value;
+    let k = key("review-apply-proof");
+    let apply = client
+        .prepare_proposal(
+            &current,
+            "apply",
+            json!({"submissionVersion":1,"effectDigest":current.effect_digest().unwrap()}),
+            &k,
+        )
+        .unwrap();
+    assert!(matches!(
+        client
+            .observe_proposal_receipt(&get, &apply, &k)
+            .await
+            .unwrap()
+            .value,
+        Settlement::Absent
+    ));
+    let first = client.execute_proposal(&apply).await.unwrap().value;
+    review.mode.store(3, std::sync::atomic::Ordering::SeqCst);
+    let calls = review.calls.load(std::sync::atomic::Ordering::SeqCst);
+    let restored =
+        registry_breg_client::BRegPreparedProposal::from_slice(apply.as_bytes()).unwrap();
+    assert!(client.execute_proposal(&restored).await.is_err());
+    for result in [
+        client.observe_proposal_receipt(&get, &restored, &k).await,
+        client.settle_proposal_receipt(&get, &restored, &k).await,
+    ] {
+        let Settlement::Committed(current) = result.unwrap().value else {
+            panic!("lost original receipt")
+        };
+        assert_eq!(current.revision(), first.revision());
+    }
+    let applied = watch().await.unwrap().value;
+    assert_eq!(applied.disposition, Status::Applied);
+    assert_eq!(applied.results.len(), 1);
+    assert_eq!(
+        review.calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls
+    );
+    assert_eq!(counts(&fixture).await, (before.0 + 1, 1, 1));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn rejection_and_mismatched_review_evidence_are_never_ready() {
+    let (fixture, review) = proposal_status::fixture(true).await;
+    let proposal = proposal_status::submit(&fixture, "reject-approval").await;
+    let policy =
+        json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
+    inject_review_decision(&fixture, &review, policy, "rejected").await;
+    let observed = observe(&fixture, proposal.id(), 1).await;
+    assert_eq!(observed["disposition"], "rejected");
+    assert_eq!(observed["decision"]["publicReason"], "Public reason canary");
+    let client = &fixture.http.client;
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_results SET result_id=$1",
+            &[&uuid::Uuid::new_v4()],
+        )
+        .await
+        .unwrap();
+    assert!(client
+        .observe_proposal_submission(&get, "correct-name", proposal.id(), 1)
+        .await
+        .is_err());
+    assert_eq!(counts(&fixture).await.2, 0);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn absent_stale_attempt_cannot_be_settled_using_a_new_condition() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    let get = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_get("clerk")
+        .unwrap();
+    let draft = start(&fixture, "Stale", "first").await;
+    let action = client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap()
+        .value
+        .select_action("correct-name", "clerk")
+        .unwrap();
+    let inputs = draft.input().unwrap();
+    let body = BRegActionInvocationRequest::new(&action, inputs.clone(), None).unwrap();
+    let blocked = key("late-start-with-target");
+    let late = client.prepare_action(&action, &body, &blocked).unwrap();
+    let before = counts(&fixture).await;
+    assert!(matches!(
+        client
+            .observe_proposal_start_receipt(&action, &late, inputs, &blocked)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegProposalSettlement::Absent
+    ));
+    assert_eq!(counts(&fixture).await, before);
+    assert!(matches!(
+        client
+            .settle_proposal_start_receipt(&action, &late, inputs, &blocked)
+            .await
+            .unwrap()
+            .value,
+        registry_breg_client::BRegProposalSettlement::Prevented
+    ));
+    assert!(client
+        .start_proposal(&action, &body, &blocked)
+        .await
+        .is_err());
+    let mut changed = inputs.clone();
+    changed.insert("value".into(), json!("Changed"));
+    assert!(client
+        .settle_proposal_start_receipt(&action, &late, &changed, &blocked)
+        .await
+        .is_err());
+    assert_eq!(counts(&fixture).await, (before.0 + 1, before.1, before.2));
+    let stale = client
+        .prepare_proposal(&draft, "submit", json!({}), &key("stale"))
+        .unwrap();
+    let edit = client
+        .prepare_proposal(
+            &draft,
+            "edit",
+            json!({"input":draft.input().unwrap()}),
+            &key("advance"),
+        )
+        .unwrap();
+    client.execute_proposal(&edit).await.unwrap();
+    let before = counts(&fixture).await;
+    assert!(client
+        .settle_proposal_receipt(&get, &stale, &key("stale"))
+        .await
+        .is_err());
+    assert!(client
+        .settle_proposal_receipt(&get, &stale, &key("advance"))
+        .await
+        .is_err());
+    assert_eq!(counts(&fixture).await, before);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn automatic_recovery_stays_staff_only_and_get_does_not_require_a_write_grant() {
+    use registry_breg_client::BRegProposalDisposition as Status;
+    let mut source = registry_source(true);
+    let mut observer = source["accessProfiles"]["clerk"].clone();
+    observer["default"] = json!(false);
+    let permissions = observer["permissions"].as_object_mut().unwrap();
+    permissions.remove("actions");
+    permissions.remove("records");
+    let grant = permissions["proposals"][0].as_object_mut().unwrap();
+    grant.insert("operations".into(), json!(["get"]));
+    grant.remove("writableAttachments");
+    source["accessProfiles"]["observer"] = observer;
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let proposal = proposal_status::submit(&fixture, "auto-guard").await;
+    let service = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        "author",
+        BTreeSet::from(["proposal:manage".into()]),
+        Some("registry-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+        registry_platform_oidc::ActorKind::Service,
+    )
+    .unwrap();
+    let other = fixture.client_for(service).await;
+    let contract = other
+        .client
+        .registry_contract(Some("observer"))
+        .await
+        .unwrap();
+    assert!(!contract.metadata.supports_proposal_settlement());
+    assert!(contract.metadata.supports_proposal_observation());
+    let get = contract.value.select_proposal_get("observer").unwrap();
+    let before = counts(&fixture).await;
+    let observed = other
+        .client
+        .observe_proposal_submission(&get, "correct-name", proposal.id(), 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(observed.disposition, Status::Pending);
+    let current = serde_json::to_value(&proposal).unwrap();
+    for op in ["apply", "retry"] {
+        let body = if op == "apply" {
+            json!({"submissionVersion":1,"effectDigest":proposal.effect_digest().unwrap()})
+        } else {
+            json!({})
+        };
+        let etag = current["links"][op]["ifMatch"].as_str().unwrap();
+        for command in [
+            body.clone(),
+            json!({"settleReceipt":{"actionId":"correct-name","actionRevision":proposal.action_revision(),"revision":proposal.revision(),"submissionVersion":1,"command":body}}),
+        ] {
+            let reply = registry_platform_httputil::reqwest_client()
+                .post(format!(
+                    "{}/v1/proposals/{}/{op}?accessProfile=clerk",
+                    other.base_url,
+                    proposal.id()
+                ))
+                .header("if-match", etag)
+                .header("idempotency-key", format!("blocked-{op}"))
+                .json(&command)
+                .send()
+                .await
+                .unwrap();
+            assert!(reply.status().is_client_error());
+        }
+    }
+    assert_eq!(counts(&fixture).await, before);
+    drop(other);
     fixture.finish().await;
 }

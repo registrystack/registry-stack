@@ -4229,6 +4229,19 @@ async fn proposal_settlement_keeps_an_applicant_message_and_answer_under_their_o
     assert_eq!(hidden.disposition, BRegProposalDisposition::Pending);
     assert_eq!(hidden.ask_id, None);
     let current = client.get_proposal(&get, &id_string).await.unwrap().value;
+    let blocked = BRegIdempotencyKey::parse("prevent-message").unwrap();
+    let late = client
+        .prepare_proposal_message(&current, "Clarification", &blocked)
+        .unwrap();
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &blocked)
+            .await
+            .unwrap()
+            .value,
+        BRegProposalSettlement::Prevented
+    ));
+    assert!(client.execute_proposal(&late).await.is_err());
     let key = BRegIdempotencyKey::parse("message-only").unwrap();
     let message = client
         .prepare_proposal_message(&current, "Clarification", &key)
@@ -4240,6 +4253,19 @@ async fn proposal_settlement_keeps_an_applicant_message_and_answer_under_their_o
         additions: vec![],
         form_entries: vec![],
     };
+    let blocked = BRegIdempotencyKey::parse("prevent-answer").unwrap();
+    let late = client
+        .prepare_proposal_answer(&sent, &ask.to_string(), &request, &blocked)
+        .unwrap();
+    assert!(matches!(
+        client
+            .settle_proposal_receipt(&get, &late, &blocked)
+            .await
+            .unwrap()
+            .value,
+        BRegProposalSettlement::Prevented
+    ));
+    assert!(client.execute_proposal(&late).await.is_err());
     let answer = client
         .prepare_proposal_answer(&sent, &ask.to_string(), &request, &answer_key)
         .unwrap();

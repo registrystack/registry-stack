@@ -360,7 +360,7 @@ impl BaseRegistryClient {
         &self,
         raw: BRegComplete<BRegRawDocument>,
     ) -> Result<BRegComplete<BRegMetadata>, BaseRegistryClientError> {
-        let value = BRegMetadata::from_slice(raw.value.as_bytes())
+        let mut value = BRegMetadata::from_slice(raw.value.as_bytes())
             .map_err(|error| {
                 BaseRegistryClientError::protocol_metadata(
                     StatusCode::OK.as_u16(),
@@ -369,6 +369,7 @@ impl BaseRegistryClient {
                 )
             })?
             .bind_source(self.source_binding());
+        value.proposal_settlement = raw.metadata.supports_proposal_settlement();
         Ok(BRegComplete {
             value,
             metadata: raw.metadata,
@@ -1905,6 +1906,33 @@ impl BaseRegistryClient {
             .await
     }
 
+    /// Reconciliation and status reads are single exchanges, including a
+    /// POST carrying an idempotency key. Only the original send may retry.
+    pub(crate) async fn proposal_observation_exchange(
+        &self,
+        link: &BRegProposalLink,
+        receipt: Option<(Vec<u8>, &BRegIdempotencyKey)>,
+    ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
+        let builder = match receipt {
+            Some((body, key)) => {
+                let request = self
+                    .proposal_request(link, Some(body))?
+                    .header("idempotency-key", key.as_str());
+                if link.path().contains("/additions/") {
+                    request.query(&[("receipt", "by-key-v1")])
+                } else {
+                    request
+                }
+            }
+            None => self
+                .proposal_request(link, None)?
+                .header("registry-proposal-status", "submission-v1"),
+        };
+        let request = self.authorize(builder, Credential::Optional).await?;
+        self.decode_proposal_response(self.transport.send(request).await?, StatusCode::OK)
+            .await
+    }
+
     fn proposal_request(
         &self,
         link: &BRegProposalLink,
@@ -1980,6 +2008,7 @@ impl BaseRegistryClient {
 
     pub(crate) async fn execute_action_start(
         &self,
+        revision: Option<&str>,
         path: &str,
         profile: &str,
         body: Vec<u8>,
@@ -1996,6 +2025,10 @@ impl BaseRegistryClient {
             .header(CONTENT_TYPE, APPLICATION_JSON)
             .header("idempotency-key", key.as_str())
             .body(body);
+        let builder = match revision {
+            Some(revision) => builder.header("registry-proposal-action-revision", revision),
+            None => builder,
+        };
         self.send_keyed(builder, move |response| async move {
             let wire = self
                 .proposal_wire(response, StatusCode::CREATED, ProblemContext::Default)

@@ -368,6 +368,30 @@ async fn signed_proposal_start_and_lifecycle_receipts_reject_sibling_grants() {
     .await;
     assert_eq!(code, StatusCode::CREATED, "{replay}");
     assert_eq!(draft, replay);
+    for intent in ["observeReceipt", "settleReceipt"] {
+        let request = json!({(intent):{"command":body,"actionId":draft["actionId"],"actionRevision":draft["actionRevision"]}});
+        let (status, receipt, _) = send(
+            &first,
+            Method::POST,
+            path,
+            request.clone(),
+            Some("same-start"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt, draft);
+        let (status, _, _) = send(
+            &sibling,
+            Method::POST,
+            path,
+            request,
+            Some("same-start"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
     let (code, error, _) = send(&sibling, Method::POST, path, body, Some("same-start"), None).await;
     assert_eq!(
         code,
@@ -413,11 +437,38 @@ async fn signed_proposal_start_and_lifecycle_receipts_reject_sibling_grants() {
     .await;
     assert_eq!(code, StatusCode::OK, "{replay}");
     assert_eq!(edited, replay);
+    let read = |intent: &str| {
+        json!({(intent):{"command":body,"actionId":draft["actionId"],"actionRevision":draft["actionRevision"],
+        "submissionVersion":draft["submissionVersion"],"revision":draft["revision"]}})
+    };
+    for intent in ["observeReceipt", "settleReceipt"] {
+        let (status, receipt, _) = send(
+            &lifecycle,
+            Method::POST,
+            &path,
+            read(intent),
+            Some("same-edit"),
+            etag.as_deref(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(receipt, edited);
+        let (status, _, _) = send(
+            &sibling_lifecycle,
+            Method::POST,
+            &path,
+            read(intent),
+            Some("same-edit"),
+            etag.as_deref(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
     let (code, error, _) = send(
         &sibling_lifecycle,
         Method::POST,
         &path,
-        body,
+        body.clone(),
         Some("same-edit"),
         etag.as_deref(),
     )
@@ -450,6 +501,18 @@ async fn signed_proposal_start_and_lifecycle_receipts_reject_sibling_grants() {
         .get(0);
     assert_eq!(revision, 2, "siblings cause no transition");
     status.active.store(false, Ordering::SeqCst);
+    for intent in ["observeReceipt", "settleReceipt"] {
+        let (status, _, _) = send(
+            &lifecycle,
+            Method::POST,
+            &path,
+            read(intent),
+            Some("same-edit"),
+            etag.as_deref(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    }
     let (code, _, _) = send(
         &first,
         Method::POST,
