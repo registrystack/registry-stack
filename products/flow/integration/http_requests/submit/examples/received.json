@@ -1,0 +1,15 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "submit",
+  "input": {"target": "http://depot.invalid/parcels", "verb": "SUBMIT", "item": "a/b %", "count": 3, "privateTag": "local-only"},
+  "events": [{"step": "send", "response": {"status": "received", "note": "queued"}}],
+  "expect": {
+    "calls": [{"step": "send", "operation": "web.request",
+      "values": {"target": "http://depot.invalid/parcels", "verb": "SUBMIT", "item": "a/b %", "count": 3}}],
+    "disclosures": {"send": {"operation": "web.request", "recipient": "depot", "purpose": "dispatch",
+      "settings": {"request": "submit", "version": "1"}, "fields": ["count", "item", "target", "verb"], "verifiedInitiator": false}},
+    "end": "received",
+    "output": {}
+  }
+}

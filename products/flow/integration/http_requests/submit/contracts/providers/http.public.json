@@ -1,0 +1,46 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "http.public",
+  "version": "1",
+  "requests": {
+    "parcel": {
+      "version": "1",
+      "fields": {
+        "target": {"type": "string", "maximumLength": 256, "basis": "confirmed"},
+        "verb": {"type": "string", "maximumLength": 16, "basis": "confirmed"},
+        "item": {"type": "string", "maximumLength": 48, "basis": "confirmed"},
+        "count": {"type": "integer", "minimum": 1, "maximum": 10, "basis": "confirmed"},
+        "privateTag": {"type": "code", "codes": ["local-only"], "basis": "confirmed"}
+      }
+    }
+  },
+  "operations": {
+    "request": [{
+      "activity": "http-request",
+      "settings": {"request": "submit", "version": "1"},
+      "recipient": "depot",
+      "purpose": "dispatch",
+      "inputs": {
+        "target": {"type": "string", "maximumLength": 256, "basis": "confirmed"},
+        "verb": {"type": "string", "maximumLength": 16, "basis": "confirmed"},
+        "item": {"type": "string", "maximumLength": 48, "basis": "confirmed"},
+        "count": {"type": "integer", "minimum": 1, "maximum": 10, "basis": "confirmed"}
+      },
+      "origins": {
+        "target": {"group": "parcel", "start": true, "field": "target"},
+        "verb": {"group": "parcel", "start": true, "field": "verb"},
+        "item": {"group": "parcel", "start": true, "field": "item"},
+        "count": {"group": "parcel", "start": true, "field": "count"}
+      },
+      "outputs": {
+        "status": {"type": "code", "codes": ["received"], "basis": "proposed"},
+        "note": {"type": "string", "maximumLength": 32, "basis": "proposed"}
+      },
+      "recovery": {
+        "method": "reconcile", "protection": "none", "settlement": "manual",
+        "maximumAttempts": 1, "retryDelaySeconds": 1, "windowSeconds": 15, "evidenceSeconds": 300
+      }
+    }]
+  }
+}

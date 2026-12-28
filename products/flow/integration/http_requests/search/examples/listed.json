@@ -1,0 +1,14 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "search",
+  "input": {"item": "paper", "privateTag": "local-only"},
+  "events": [{"step": "send", "response": {"status": "listed", "note": "in stock"}}],
+  "expect": {
+    "calls": [{"step": "send", "operation": "web.request", "values": {"item": "paper"}}],
+    "disclosures": {"send": {"operation": "web.request", "recipient": "depot", "purpose": "directory",
+      "settings": {"request": "search", "version": "1"}, "fields": ["item"], "verifiedInitiator": false}},
+    "end": "listed",
+    "output": {}
+  }
+}

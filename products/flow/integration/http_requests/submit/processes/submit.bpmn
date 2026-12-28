@@ -1,0 +1,22 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:dispatch"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="submit" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="web.parcel"/></extensionElements>
+    </startEvent>
+    <serviceTask id="send" name="Send parcel details">
+      <extensionElements>
+        <flow:call ref="web.request" request="submit" version="1">
+          <flow:input name="target" from="start.target"/>
+          <flow:input name="verb" from="start.verb"/>
+          <flow:input name="item" from="start.item"/>
+          <flow:input name="count" from="start.count"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="received"/>
+    <sequenceFlow id="entry" sourceRef="start" targetRef="send"/>
+    <sequenceFlow id="reply" sourceRef="send" targetRef="received"/>
+  </process>
+</definitions>

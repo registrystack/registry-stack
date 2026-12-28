@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: dispatch, version: "1"}
+connections: {web: http.public}
+processes:
+  submit:
+    file: processes/submit.bpmn
+    callers: {machine: {roles: [counter-intake]}}
+    asService: {role: http-worker, products: [web]}
+httpRequests:
+  submit:
+    connection: web
+    effect: write
+    destination: unrestricted
+    inputs:
+      target: {type: string, maximumLength: 256, basis: confirmed}
+      verb: {type: string, maximumLength: 16, basis: confirmed}
+      item: {type: string, maximumLength: 48, basis: confirmed}
+      count: {type: integer, minimum: 1, maximum: 10, basis: confirmed}
+    url: {from: target}
+    method: {from: verb}
+    query:
+      - {name: tag, value: {from: item}}
+      - {name: tag, value: {value: local}}
+    headers:
+      Accept: {value: application/json}
+      Idempotency-Key: {from: operationKey}
+    mediaType: application/json
+    body:
+      json:
+        /parcel/name: {from: item}
+        /parcel/count: {from: count}
+    limits: {maximumRequestBytes: 1024, maximumResponseBytes: 256}
+    responses:
+      "200":
+        status: received
+        fields:
+          note: {type: string, pointer: /note, maximumLength: 32}
+    recovery:
+      method: reconcile
+      protection: none
+      settlement: manual
+      maximumAttempts: 1
+      retryDelaySeconds: 1
+      windowSeconds: 15
+      evidenceSeconds: 300
