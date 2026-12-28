@@ -71,6 +71,8 @@ use crate::serve::{Authenticator, Caller, CallerRefusal, RequestRefusal, Require
 use registry_platform_authcommon::{DeclaredScope, FailedCheck, RefusalNote};
 use registry_platform_oidc::call_context::VerifiedCallContext;
 
+mod native;
+
 const REQUEST_ID_HEADER: &str = "x-registry-request-id";
 const WRITE_REQUEST_DIGEST_DOMAIN: &[u8] = b"registry-adapter:write-request:v2\0";
 
@@ -1133,15 +1135,27 @@ async fn readiness(state: Arc<FacadeState>) -> Response {
 /// check deliberately does not touch an upstream source.
 async fn runtime_contract(state: Arc<FacadeState>, headers: HeaderMap) -> Response {
     let request_id = new_id();
-    if let Err(response) = authenticate(&state, &headers, &request_id, None).await {
-        return response;
-    }
+    let (caller, _) = match authenticate(&state, &headers, &request_id, None).await {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
     if !state.audit.ready().await {
         tracing::error!("the effective contract audit journal readiness check failed");
         return contract_unavailable(&request_id);
     }
     match serde_json::to_value(RuntimeContractResponse::ready(&state.effective_contract)) {
-        Ok(body) => with_request_id(json_response(StatusCode::OK, &body), &request_id),
+        Ok(body) => {
+            let mut response = with_request_id(json_response(StatusCode::OK, &body), &request_id);
+            if native::describe(&state, &caller, &headers, &mut response).is_none() {
+                return protocol_problem(
+                    StatusCode::PRECONDITION_FAILED,
+                    PIN_PROBLEM_CODE,
+                    "Effective contract precondition failed",
+                    &request_id,
+                );
+            }
+            response
+        }
         Err(error) => {
             tracing::error!(%error, "the effective contract response could not be serialized");
             contract_unavailable(&request_id)
@@ -1374,7 +1388,9 @@ async fn answer(
             &caller.scope_claim,
         );
     }
-    if !effective_contract_matches(headers, &state.effective_contract.digest) {
+    if !effective_contract_matches(headers, &state.effective_contract.digest)
+        || !native::matches(state, &caller, headers)
+    {
         return refuse_contract_pin(state, operation, &caller, &request_id).await;
     }
 
