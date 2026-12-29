@@ -770,6 +770,46 @@ fn check_names_the_products_whose_role_profiles_it_does_not_compare() {
 }
 
 #[test]
+fn check_and_plan_refuse_a_flow_contract_made_for_another_register_version() {
+    let fixture = Fixture::new();
+    write_several_projects(&fixture);
+    let contract = |revision: char| {
+        let revision = format!("sha256:{}", revision.to_string().repeat(64));
+        json!({"records": {"provider": "breg.places", "operations": {"look": [{
+            "activity": "read-record", "settings": {},
+            "native": {"project": "places", "revision": revision},
+        }]}}})
+        .to_string()
+    };
+    let contracts = fixture.root.join("steps/owner-contracts.json");
+    for command in ["check", "plan"] {
+        let run = || {
+            service_command(&fixture, command)
+                .args(["--format", "json", "--deny-warnings"])
+                .output()
+                .unwrap()
+        };
+        fs::write(&contracts, contract('1')).unwrap();
+        let current = run();
+        assert!(current.status.success(), "{current:?}");
+        fs::write(&contracts, contract('2')).unwrap();
+        let outdated = assert_refusal(
+            run(),
+            "rstack.service.action-contract-outdated",
+            "/products/flow/projects/steps/path",
+        );
+        let action = outdated["diagnostics"][0]["suggestedAction"]
+            .as_str()
+            .unwrap();
+        let register = fixture.root.join("second");
+        assert!(
+            action.contains(&format!("bregctl explain model {}", register.display())),
+            "{action}"
+        );
+    }
+}
+
+#[test]
 fn checks_a_service_offline_with_a_configuration_report() {
     let fixture = Fixture::new();
     // A function any signed-in person may call is a warning. It never
