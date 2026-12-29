@@ -52,9 +52,12 @@
   instead of creating a second one.
   If you copied the project, add the same unique constraint. `bregctl apply`
   fails while the register holds two links for one person and principal, so
-  correct one of them first. The example lets nobody delete a link. As the
-  registrar, change `principal` on the ended Record to a value that no sign-in
-  uses.
+  correct each such pair before you apply. `bregctl plan` does not report them.
+  The example lets nobody delete a link. As the registrar, change `principal` on
+  the ended Record, or on one of two ended Records, to a value that no sign-in
+  uses. After a failed `apply`, BReg does not serve until you run
+  `bregctl migration reconcile --apply` with the same package and start BReg
+  again. Then correct the links and apply once more.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is
