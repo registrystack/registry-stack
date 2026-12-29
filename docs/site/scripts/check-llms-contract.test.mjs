@@ -15,6 +15,7 @@ import {
   unreachableCommandPages,
   versionIndexLength,
 } from './check-llms-contract.mjs';
+import { TOOL_ADVICE } from '../src/lib/llms-index.mjs';
 
 const manifest = {
   current: 'latest',
@@ -94,6 +95,25 @@ test('every documentation file that AGENTS.md of a registry project names is che
   assert.deepEqual([...text.matchAll(/`([\w/-]+\.(?:md|txt))`/g)].map(([, file]) => file), ['llms.txt', ...pages]);
   const checked = sampleMarkdownFiles(checkedDocset(manifest, {}));
   for (const page of pages) assert.ok(checked.includes(page), page);
+});
+
+test('the advice in llms.txt says the same as AGENTS.md of a registry project', async () => {
+  const source = new URL('../../../crates/registry-bregctl/src/agent_rules.rs', import.meta.url);
+  const text = await readFile(source, 'utf8');
+  const shared = [
+    '`https://docs.registrystack.org/v/VERSION/`',
+    '`https://docs.registrystack.org/dev/`',
+    'Start with `service.yaml`',
+    'It names the roles and the project of each product.',
+    '`configure/run-a-project-with-rstack-dev.md`',
+    'Where a check disagrees with a page, the check is right.',
+    'Ask a person before you widen who can read or change data.',
+  ];
+  for (const words of shared) {
+    assert.ok(text.includes(words), `agent_rules.rs: ${words}`);
+    assert.ok(TOOL_ADVICE.includes(words), `llms.txt: ${words}`);
+  }
+  assert.equal(TOOL_ADVICE.match(/^- /gm).length, 5);
 });
 
 test('older historical docset keeps its Registry Notary corpus check', () => {
