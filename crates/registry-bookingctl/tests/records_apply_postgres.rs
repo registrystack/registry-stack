@@ -306,7 +306,7 @@ fn records_apply_refuses_a_different_activation_posture() {
         assert_eq!(finding["suggestedAction"], action, "{report}");
         // The pre-check refuses before the audit opens, so no records.apply
         // entry exists and the message is not the swap's.
-        let audit = std::fs::read_to_string(root.path().join("audit.bookingctl.ndjson"))
+        let audit = std::fs::read_to_string(root.path().join("audit.schedulingctl.ndjson"))
             .unwrap_or_default();
         assert!(!audit.contains("records.apply"), "{audit}");
         assert!(
@@ -430,8 +430,8 @@ async fn records_apply_replaces_facts_wholesale_and_audits_each_write() {
     assert_eq!(facts.exceptions[0].id, "staff-training");
     assert_eq!(facts.exceptions[0].date, "2026-10-07");
 
-    // The command writes beside the runtime's audit file, never into it.
-    let audit_path = root.path().join("audit.bookingctl.ndjson");
+    // The companion keeps its original suffix so upgrades continue the same audit stream.
+    let audit_path = root.path().join("audit.schedulingctl.ndjson");
     assert!(!root.path().join("audit.ndjson").exists());
     let audit = audit_entries(&audit_path);
     assert_eq!(audit.len(), 2, "{audit:?}");
@@ -593,7 +593,7 @@ async fn records_apply_rejects_a_different_deployment_identity_without_writing()
         .expect("the existing records remain readable");
     assert_eq!(after, before, "the refused package changed the facts");
     assert!(
-        audit_entries(&root.path().join("other-audit.bookingctl.ndjson")).is_empty(),
+        audit_entries(&root.path().join("other-audit.schedulingctl.ndjson")).is_empty(),
         "the refused package wrote an audit entry"
     );
 
@@ -621,7 +621,7 @@ async fn records_apply_rejects_a_different_deployment_identity_without_writing()
     // The request entry was written before the transaction the store
     // refused; the refusal still writes a paired response so the request is
     // never left orphaned.
-    let entries = audit_entries(&root.path().join("adopted-audit.bookingctl.ndjson"));
+    let entries = audit_entries(&root.path().join("adopted-audit.schedulingctl.ndjson"));
     assert_eq!(entries.len(), 4, "{entries:?}");
     let refused = &entries[2..];
     assert_eq!(refused[0]["phase"], "request");
@@ -651,7 +651,7 @@ async fn records_apply_rejects_a_different_deployment_identity_without_writing()
         ]
     );
     let text =
-        std::fs::read_to_string(root.path().join("adopted-audit.bookingctl.ndjson")).unwrap();
+        std::fs::read_to_string(root.path().join("adopted-audit.schedulingctl.ndjson")).unwrap();
     assert!(
         !text.contains("belongs to another deployment"),
         "the store's refusal leaked into the audit stream: {text}"
@@ -665,7 +665,7 @@ async fn records_apply_rejects_a_different_deployment_identity_without_writing()
         runtime(&adopted_project, &root.path().join("blocked-audit.ndjson")),
     )
     .unwrap();
-    std::fs::create_dir(root.path().join("blocked-audit.bookingctl.ndjson")).unwrap();
+    std::fs::create_dir(root.path().join("blocked-audit.schedulingctl.ndjson")).unwrap();
     let error = apply_error(&blocked_config, &root.path().join("second.yaml"));
     assert!(
         error.starts_with("opening the bookingctl audit destination"),
@@ -775,7 +775,7 @@ async fn records_apply_refuses_a_database_where_this_package_is_not_active() {
         "the refused apply wrote records"
     );
     assert!(
-        !root.path().join("audit.bookingctl.ndjson").exists(),
+        !root.path().join("audit.schedulingctl.ndjson").exists(),
         "the refused apply opened the audit stream"
     );
 
@@ -823,7 +823,7 @@ async fn records_apply_refuses_a_database_where_this_package_is_not_active() {
         "the refused apply wrote records"
     );
     assert!(
-        audit_entries(&root.path().join("audit.bookingctl.ndjson")).is_empty(),
+        audit_entries(&root.path().join("audit.schedulingctl.ndjson")).is_empty(),
         "the refused apply audited a records write"
     );
 
