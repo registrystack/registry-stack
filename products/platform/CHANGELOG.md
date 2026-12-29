@@ -47,6 +47,14 @@
   The [publisher example](examples/service-previews/dhis2-publisher/service.yaml)
   shows a machine caller with this role.
 
+- The `delegate-invitation` example allows one `person-account` for each person
+  and principal. To restore an ended link, set `active` on the existing Record
+  instead of creating a second one.
+  If you copied the project, add the same unique constraint. `bregctl apply`
+  fails while the register holds two links for one person and principal, so
+  correct one of them first. The example lets nobody delete a link. As the
+  registrar, change `principal` on the ended Record to a value that no sign-in
+  uses.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is

@@ -57,6 +57,9 @@ recordTypes:
         type: boolean
         required: true
         classification: internal
+    constraints:
+      - type: unique
+        fields: [person, principal]
     lookups:
       - id: by-person-and-principal
         fields: [person, principal]
