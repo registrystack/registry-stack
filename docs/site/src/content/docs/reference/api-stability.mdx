@@ -111,7 +111,7 @@ Follow the [stable format migration](../../operate/advanced/upgrade-and-retire/#
     products/breg/contracts/definition-of-done.yaml, BREG-V1-ACTION-EVIDENCE-TRIAL;
     products/discovery/README.md, the published registry-discovery-v1alpha1 profile resources;
     crates/registry-discovery-profile/src/lib.rs, PROFILE_ID;
-    release/scripts/release_roster.py, DOCUMENT_GENERATION_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE, SESSION_FIRST_RELEASE,
+    release/scripts/release_roster.py, RENDER_CLIENT_FIRST_RELEASE, DOCUMENTS_FIRST_RELEASE, SESSION_FIRST_RELEASE,
     SESSION_IMAGE_FIRST_RELEASE, ADAPTER_FIRST_RELEASE, EVIDENCE_OID4VP_FIRST_RELEASE;
     crates/registry-stack-client/src/lib.rs, record, auth and document_generation. */}
 
@@ -212,7 +212,7 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR, check_forward_path(), select_from_tag(),
     check_floor_is_current(), select_products(), main(), fetch_release(), rehearse_evidence(),
     evidence_snapshot(), evidence_history(), verify_evidence_audit(), verify_evidence_jws(),
-    rehearse_notifications(), view_differences(), row_count_losses(), audit_stream_losses(), rehearse_breg();
+    rehearse_messaging(), view_differences(), row_count_losses(), audit_stream_losses(), rehearse_breg();
     products/evidence/CHANGELOG.md, Unreleased; products/notifications/CHANGELOG.md, Unreleased, 0.46.0;
     crates/registry-notifications/src/store.rs; products/booking/CHANGELOG.md, Unreleased;
     crates/registry-booking/src/store.rs; crates/registry-discovery/Cargo.toml;
