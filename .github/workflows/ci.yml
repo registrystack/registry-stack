@@ -5609,6 +5609,18 @@ jobs:
         if: needs.changes.outputs.service_previews == 'true'
         run: cargo build --locked --bin registry-session -p registry-session
 
+      - name: Check the standalone Casework preview with the built Registry Session
+        if: needs.changes.outputs.service_previews == 'true'
+        env:
+          RSTACK_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP}/casework-preview-session.log"
+          cargo test --locked -p registry-rstack-dev --lib -- --ignored --exact \
+            preview::tests::casework_only_preview_passes_the_registry_session_checker \
+            | tee "${log}"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "${log}" || { echo "::error::expected the Casework preview Session check to pass"; exit 1; }
+
       - name: Check service preview browser route parity
         if: needs.changes.outputs.service_previews == 'true'
         run: node --test clients/typescript/preview/tests/route-parity.mjs

@@ -22,10 +22,11 @@ test('the five source groups partition the default preview run exactly once', ()
   assert.deepEqual(grouped.toSorted(), complete.toSorted())
   assert.equal(new Set(grouped).size, grouped.length)
   assert.deepEqual(complete.toSorted(), [
-    'built-ui', 'current-source', 'current-source-esignet', 'dev-ui', 'esignet',
+    'built-ui', 'casework-only', 'current-source', 'current-source-esignet', 'dev-ui', 'esignet',
     'examples', 'failed-start', 'function-free', 'rebuild', 'shared-sign-in',
   ])
-  assert.deepEqual(previewPlan('--group=review'), ['current-source', 'current-source-esignet'])
+  assert.deepEqual(previewPlan('--group=review'), ['casework-only', 'current-source', 'current-source-esignet'])
+  assert.deepEqual(previewPlan('--casework-only'), ['casework-only'])
   assert.deepEqual(previewPlan('--group=sign-in'), ['esignet', 'shared-sign-in'])
   assert.deepEqual(previewPlan('--group=examples'), ['examples', 'rebuild'])
   assert.ok(!complete.includes('public-functions'))

@@ -35,11 +35,24 @@ export async function readArtifact(path = new URL('./manifest.json', import.meta
 
 export const artifactDirectory = dirname(fileURLToPath(import.meta.url))
 
-// The kind of each product a preview reaches, by service product ID: the
-// BReg product and each routed product.
+// Existing register plans identify their primary by member and omit kind.
+export function primaryKind(plan) {
+  if (plan.product.kind === undefined) return 'breg'
+  if (plan.product.kind !== 'casework' || plan.product.member !== undefined
+    || plan.routeProducts?.length || plan.registers?.length || plan.sourceProject !== undefined
+    || !plainObject(plan.preview.actors) || plan.preview.breg !== undefined
+    || Object.values(plan.preview.actors).some(routes => !plainObject(routes) || Object.keys(routes).length)
+    || plan.preview.publicFunctions?.length || plan.preview.coordinatorFunctions?.length
+    || plan.preview.webhookFunctions?.length || Object.keys(plan.functionServiceProducts ?? {}).length) {
+    throw new Error('Expected a standalone Casework preview or a primary register.')
+  }
+  return 'casework'
+}
+
+// The kind of each product a preview reaches, by service product reference.
 export function productKinds(plan) {
   const kinds = new Map((plan.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.kind]))
-  kinds.set(plan.product.id, 'breg')
+  kinds.set(plan.product.id, primaryKind(plan))
   return kinds
 }
 
@@ -206,21 +219,24 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   if (loopbackOrigin(origin) !== `http://127.0.0.1:${port}` || !Number.isInteger(port)) {
     throw new Error('The preview address differs from the reserved run address.')
   }
-  if (loopbackOrigin(run.breg?.baseUrl) === origin || run.breg?.audience !== artifact.product.audience
+  const kind = primaryKind(artifact)
+  const primary = run[kind]
+  if ((kind === 'casework' && run.breg !== undefined)
+    || loopbackOrigin(primary?.baseUrl) === origin || primary.audience !== artifact.product.audience
     || run.preview.productId !== artifact.product.id || run.preview.profile !== artifact.product.profile) {
     throw new Error('The preview product or audience differs from the checked plan.')
   }
   const { functionHost, session } = run.preview
   // Session signs people in and holds their tokens for every browser preview.
   if (session === undefined) throw new Error('The preview needs Registry Session.')
-  checkSession(artifact, run)
+  checkSession(artifact, run, primary.baseUrl)
   if (servedFunctions(artifact.preview).length > 0) {
     if (run.preview.bundleDigest !== undefined && !/^[0-9a-f]{64}$/u.test(run.preview.bundleDigest)) {
       throw new Error('Expected the preview bundle digest.')
     }
     const functionPort = functionHost?.port
     if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
-      || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
+      || `http://127.0.0.1:${functionPort}` === primary.baseUrl
       || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
       throw new Error('The preview needs the reserved function host port and owner-only host key file.')
     }
@@ -229,10 +245,10 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   }
   checkFunctionSecrets(artifact, run.preview.functionSecrets)
   checkFunctionConnections(artifact, run.preview.functionConnections)
-  return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+  return { schema, runId: run.runId, origin, port, [kind]: primary, preview: run.preview }
 }
 
-function checkSession(artifact, run) {
+function checkSession(artifact, run, primaryOrigin) {
   const { session, authorizationFile, actors, reviewDoor, people, functionHost } = run.preview
   const entries = plainObject(session) ? Object.entries(session) : []
   const keys = entries.map(([name]) => name)
@@ -247,7 +263,7 @@ function checkSession(artifact, run) {
   const profiles = plainObject(session?.actorProfiles) ? Object.entries(session.actorProfiles) : []
   const products = plainObject(session?.products) ? Object.entries(session.products) : []
   const inventory = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
-  inventory.set(artifact.product.id, 'breg')
+  inventory.set(artifact.product.id, primaryKind(artifact))
   const sessionOrigin = value => {
     try {
       return loopbackOrigin(value)
@@ -278,21 +294,21 @@ function checkSession(artifact, run) {
   const functionDoorOrigin = plainObject(functionDoor) && Number.isInteger(functionDoor.port)
     ? `http://127.0.0.1:${functionDoor.port}` : undefined
   const reserved = new Set([
-    run.origin, run.breg.baseUrl, functionHost && `http://127.0.0.1:${functionHost.port}`,
+    run.origin, primaryOrigin, functionHost && `http://127.0.0.1:${functionHost.port}`,
     reviewOrigin, functionDoorOrigin,
   ].filter(Boolean))
   const reviewConfigured = session?.reviewCheckOrigin !== undefined || review !== undefined
   const validReview = !reviewConfigured || (typeof session.reviewCheckOrigin === 'string'
     && plainObject(review) && Object.keys(review).length === 1
     && Number.isInteger(review.port) && review.port >= 1 && review.port <= 65535
-    && reviewOrigin !== run.origin && reviewOrigin !== run.breg.baseUrl
+    && reviewOrigin !== run.origin && reviewOrigin !== primaryOrigin
     && !origins.includes(reviewOrigin)
     && (artifact.routeProducts ?? []).some(product => product.kind === 'casework'))
   const validFunctionDoor = functionDoor === undefined
     ? !(reviewConfigured && needsPass)
     : reviewConfigured && needsPass && plainObject(functionDoor) && Object.keys(functionDoor).length === 1
       && Number.isInteger(functionDoor.port) && functionDoor.port >= 1 && functionDoor.port <= 65535
-      && functionDoorOrigin !== run.origin && functionDoorOrigin !== run.breg.baseUrl
+      && functionDoorOrigin !== run.origin && functionDoorOrigin !== primaryOrigin
       && functionDoorOrigin !== reviewOrigin && !origins.includes(functionDoorOrigin)
   const validProducts = products.length > 0 && products.every(([id, product]) => {
     const productProfiles = plainObject(product?.actorProfiles) ? Object.entries(product.actorProfiles) : []
@@ -326,7 +342,7 @@ function checkSession(artifact, run) {
     || !validReview || !validFunctionDoor
     || aliases.length < 1 || profiles.length !== aliases.length || profiles.some(([alias]) => !aliases.includes(alias))
     || profiles.some(([, profile]) => profile !== null && (typeof profile !== 'string' || !localId.test(profile)))
-    || !validProducts || !validRoutes || primary?.origin !== run.breg.baseUrl || !isDeepStrictEqual(primary?.actorProfiles, session.actorProfiles)
+    || !validProducts || !validRoutes || primary?.origin !== primaryOrigin || !isDeepStrictEqual(primary?.actorProfiles, session.actorProfiles)
     || aliases.some(alias => Object.keys(artifact.preview.actors?.[alias] ?? { breg: artifact.preview.breg }).some(kind =>
       !products.some(([id, product]) => inventory.get(id) === kind && Object.hasOwn(product.actorProfiles, alias))))
     || authorizationFile !== undefined || actors !== undefined || reviewDoor !== undefined || people !== undefined) {
@@ -350,7 +366,7 @@ function checkSession(artifact, run) {
     const origin = sessionOrigin(product?.origin)
     if (roles === undefined || !plainObject(product) || Object.keys(product).length !== 3
       || product.runtimeId !== id || !localId.test(id ?? '') || origin === undefined
-      || (reserved.has(origin) && origin !== run.breg.baseUrl) || origins.includes(origin)
+      || (reserved.has(origin) && origin !== primaryOrigin) || origins.includes(origin)
       || (destinations.has(id) && destinations.get(id) !== origin)
       || !plainObject(product.clientProfiles) || Object.keys(product.clientProfiles).length !== roles.size) {
       throw invalidBinding()

@@ -104,6 +104,91 @@ An `rstack dev` actors preview uses its run-private review door for live source 
 `registry.casework.call` stays as it was. A server client has no `reviews` member.
 See [tasks/README.md](tasks/README.md).
 
+### Preview Casework on its own
+
+Show how many review policies a signed-in staff member can see. Use Node 24,
+Docker and matching releases of `rstack`, `casework` and `caseworkctl`.
+Install Registry Session with `rstack install session` and create the starter.
+
+```sh
+caseworkctl init ./casework --template standalone-decision
+```
+
+Work inside `./casework` from here on. Install the same release of
+`@registrystack/client` here so the preview can find its build tools.
+Create the service manifest.
+
+```yaml
+# manifest.yaml
+public_services: [{id: reviews, title: Review decisions}]
+```
+
+Add these top-level keys to `service.yaml`. Keep the generated product and roles.
+
+```yaml
+# service.yaml
+service: {manifest: manifest.yaml, publicService: reviews}
+ui: {project: web, output: dist}
+functions:
+  inbox:
+    asCaller: [casework]
+    callers: {page: {roles: [staff]}}
+```
+
+In `dev.yaml`, replace `issuer` and add `preview`. Keep the audience and people.
+Leave identities used by a binding or marked `clientCredentials: true` out of
+`preview.actors`. They cannot sign in through the browser. The empty mapping
+lets `staff` call the function without granting direct product routes.
+The run issuer leaves the requester's fixed producer trust unchanged.
+
+```yaml
+# dev.yaml
+issuer: run
+preview: {page: /, actors: {staff: {}}}
+```
+
+Create these three files. The preview bundles the page as `/app.js` and
+generates the route and server bindings.
+
+```html
+<!-- web/public/index.html -->
+<!doctype html>
+<title>Review policies</title>
+<p>Loading review policies...</p>
+<script type="module" src="/app.js"></script>
+```
+
+```ts
+// web/src/page.ts
+import { functions } from '../../generated/routes.js'
+
+functions.attempt('inbox')({ method: 'GET' }).then(answer => {
+  document.body.textContent = answer.ok
+    ? `Visible review policies: ${answer.data}`
+    : `Could not load review policies (${answer.status})`
+})
+```
+
+```ts
+// functions/inbox/index.ts
+import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('inbox', async (_request, ctx) => {
+  const { data } = await ctx.asCaller.casework.call('listReviewPolicies')
+  return Response.json(data.length)
+})
+```
+
+Check the plan and build the preview offline.
+
+```sh
+rstack dev check .
+rstack dev export-preview . --output ../preview-bundle
+```
+
+Run `rstack dev start .`, open the printed application URL and sign in as
+`staff`. The starter shows `Visible review policies: 1`.
+
 ### Evidence OpenID4VP
 
 Use the applicant credential to start a presentation session and read its

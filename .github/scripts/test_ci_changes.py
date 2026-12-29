@@ -6130,6 +6130,14 @@ on:
         for name in ("service_previews", "chart_cluster", "reference_host_smoke", "ci_binaries"):
             self.assertTrue(outputs[name], name)
 
+    def test_client_readme_runs_the_casework_preview_without_the_reference_host(self) -> None:
+        outputs = classify(self.workspace, ("clients/typescript/README.md",))
+        self.assertTrue(outputs["service_previews"])
+        self.assertTrue(outputs["typescript_clients"])
+        self.assertTrue(outputs["ci_binaries"])
+        self.assertFalse(outputs["reference_host_smoke"])
+        self.assertFalse(outputs["chart_cluster"])
+
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
             "crates/registry-rstack-service/src/lib.rs",

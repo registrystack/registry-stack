@@ -1853,7 +1853,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
             pass: Some(listener),
             webhook: None,
             store: DatabaseTransport::LoopbackPlaintext,
-            person_audience: "urn:registry:people",
+            person_audience: Some("urn:registry:people"),
             modules: &[],
             scopes: &[],
             functions: Some(&functions),

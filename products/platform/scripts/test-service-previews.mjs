@@ -6,6 +6,7 @@ import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { createServer, request } from 'node:http'
+import { createRequire } from 'node:module'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { promisify } from 'node:util'
@@ -1786,11 +1787,54 @@ if (fs.existsSync('add-unserved')) {
   console.log('Built previews and the reference host served the same fonts, and unserved assets left the export unchanged.')
 }
 
+// Exercise the client README against the files caseworkctl actually generates.
+// Only copy the pinned client dependency, never the register example's project.
+async function caseworkStarter(project, caseworkctl, archive, dev) {
+  const client = new URL('../../../clients/typescript/', import.meta.url)
+  const { parse, stringify } = createRequire(new URL('package.json', client))('yaml')
+  const readme = await readFile(new URL('README.md', client), 'utf8')
+  const snippets = [...readme.matchAll(/^```(?:yaml|html|ts)\n([^\n]+)\n([\s\S]*?)^```$/gmu)]
+  function sample(label) {
+    const matches = snippets.filter(([, name]) => name === label)
+    assert.equal(matches.length, 1, `Expected one Casework example for ${label} in the client README.`)
+    return matches[0][2]
+  }
+  await command(caseworkctl, ['init', project, '--template', 'standalone-decision'])
+  await writeFile(join(project, 'manifest.yaml'), sample('# manifest.yaml'))
+  for (const name of ['service.yaml', 'dev.yaml']) {
+    const file = join(project, name)
+    const generated = parse(await readFile(file, 'utf8'))
+    await writeFile(file, stringify({ ...generated, ...parse(sample('# ' + name)) }))
+  }
+  for (const file of ['web/public/index.html', 'web/src/page.ts', 'functions/inbox/index.ts']) {
+    await mkdir(join(project, dirname(file)), { recursive: true })
+    await writeFile(join(project, file), sample(file.endsWith('.html') ? `<!-- ${file} -->` : '// ' + file))
+  }
+  for (const file of ['package.json', 'package-lock.json']) {
+    await cp(join(sourceExamples, 'business-registration', file), join(project, file))
+  }
+  await stagePreviewClient(project, archive, { pin: true })
+  await command('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
+  assert.equal((await dev('check', project)).ok, true)
+  const output = join(dirname(project), 'casework-export')
+  assert.equal((await dev('export-preview', project, '--output', output)).status, 'exported')
+  const file = join(project, 'dev.yaml')
+  const valid = await readFile(file, 'utf8')
+  const mixed = parse(valid)
+  mixed.people.requester.clientCredentials = true
+  mixed.preview.actors.requester = {}
+  await writeFile(file, stringify(mixed))
+  for (const args of [['check', project], ['export-preview', project, '--output', output + '-mixed']]) {
+    await assert.rejects(dev(...args), /\/preview\/actors\/requester/u)
+  }
+  await writeFile(file, valid)
+}
+
 // Group only source-build smoke. Keep the examples together: they compare
 // volumes, reuse the exported reference host and rebuild the same project.
 const sourceGroups = {
   ui: ['built-ui', 'dev-ui'],
-  review: ['current-source', 'current-source-esignet'],
+  review: ['casework-only', 'current-source', 'current-source-esignet'],
   'sign-in': ['esignet', 'shared-sign-in'],
   examples: ['examples', 'rebuild'],
   failures: ['function-free', 'failed-start'],
@@ -1805,7 +1849,7 @@ export function previewPlan(selector, managed = false) {
     return [...sourceGroups[group]]
   }
   if (selector === '--built-ui' || selector === '--dev-ui') return [selector.slice(2)]
-  assert.ok(['--current-source', '--current-source-esignet', '--current-source-page-as-service',
+  assert.ok(['--casework-only', '--current-source', '--current-source-esignet', '--current-source-page-as-service',
     '--esignet', '--public-functions'].includes(selector), 'Unknown preview selector.')
   assert.ok(!managed, 'This preview needs the source-build product binaries.')
   return [selector.slice(2)]
@@ -1817,7 +1861,7 @@ async function main() {
   const selectors = args.filter(input => !isAbsolute(input))
   assert.ok(inputs.length === 3 && selectors.length <= 1,
     'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz '
-      + '[--dev-ui | --built-ui | --current-source | --current-source-esignet | --current-source-page-as-service '
+      + '[--dev-ui | --built-ui | --casework-only | --current-source | --current-source-esignet | --current-source-page-as-service '
       + `| --esignet | --public-functions | --group=<${Object.keys(sourceGroups).join('|')}>]`)
   const [rstack, browserModule, clientTarball] = inputs
   const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
@@ -2347,6 +2391,21 @@ document.documentElement.dataset.previewLoaded = 'true'
     if (plan.every(name => sourceGroups.ui.includes(name))) return
 
     const reviews = []
+    if (plan.includes('casework-only')) {
+      const project = join(scratch, 'casework')
+      await caseworkStarter(project, env.RSTACK_CASEWORKCTL_BIN ?? join(dirname(rstack), 'caseworkctl'), archive, dev)
+      await runProject(project, 'inbox', null, undefined, async (browser, url, journey, report) => {
+        assert.deepEqual(report.signInAs, ['staff'])
+        const page = await browser.newPage()
+        try {
+          await signInPreview(page, report, 'staff')
+          await page.getByText('Visible review policies: 1', { exact: true }).waitFor()
+        } finally {
+          await page.close()
+        }
+      })
+      reviews.push({ name: 'casework-only', signedIn: 'staff' })
+    }
     for (const kind of plan.filter(name => name.startsWith('current-source'))) {
       const eSignet = kind === 'current-source-esignet'
       const pageService = kind === 'current-source-page-as-service'
