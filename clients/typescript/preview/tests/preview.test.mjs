@@ -115,6 +115,76 @@ const manifestItem = id => ({
   id, entry: 'functions/' + id + '.mjs', secrets: [], timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
 })
 
+test('a Casework-only preview configures only its dedicated module and declared function', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-casework-preview-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'checked service')
+  const declarationDigest = createHash('sha256').update('checked service').digest('hex')
+  const product = { id: 'casework', kind: 'casework', audience: 'urn:review', profile: 'staff' }
+  const plan = {
+    declarationDigest, serviceId: 'reviews', product: { ...product, project: root },
+    preview: { page: '/', functions: ['inbox'], actors: { staff: {} }, functionActors: { inbox: ['staff'] } },
+    manifestFunctions: [manifestItem('inbox')], functionProducts: { inbox: ['casework'] },
+  }
+  const args = generatorArguments(plan, root)
+  assert.deepEqual(args.slice(1), ['--products', 'casework', '--preview', '--preview-function',
+    'inbox=casework:casework', '--output', join(root, 'generated', 'service.ts')])
+  const artifact = JSON.parse(previewManifest(plan, ['inbox'], 'web/dist'))
+  assert.deepEqual(artifact.product, product)
+  const ui = join(root, 'web')
+  const entry = join(root, 'functions', 'inbox', 'index.ts')
+  for (const path of ['web/src', 'web/public', 'functions/inbox']) await mkdir(join(root, path), { recursive: true })
+  await writeFile(join(ui, 'public', 'index.html'), '<script type="module" src="/app.js"></script>')
+  await writeFile(join(ui, 'src', 'page.ts'), `
+    import { functions } from '../../generated/service.js'
+    document.onclick = () => functions.attempt('inbox')({ method: 'GET' })
+  `)
+  await writeFile(entry, `
+    import { defineFunction } from '../../generated/server.js'
+    export default defineFunction('inbox', async (_request, ctx) => {
+      const { data } = await ctx.asCaller.casework.call('listReviewTasks', { query: { limit: 1 } })
+      return Response.json({ status: data.status })
+    })
+  `)
+  const built = join(root, 'bundle')
+  await buildPreview({
+    ...plan, file: deployment, workspaceRoot: root, ui: { project: ui, output: join(ui, 'dist') }, functions: { inbox: entry },
+  }, built)
+  const manifest = JSON.parse(await readFile(join(built, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.functionProducts, plan.functionProducts)
+  const pageBundle = await readFile(join(built, manifest.staticOutput, 'app.js'), 'utf8')
+  assert.match(pageBundle, /\/api\/functions\/inbox/u)
+  assert.doesNotMatch(pageBundle, /\/v1\/review-tasks|\/registry\//u)
+  const casework = { baseUrl: 'http://127.0.0.1:45200', audience: product.audience }
+  const actorProfiles = { staff: 'staff' }
+  const session = { ...unusedSession, actorProfiles, products: { casework: { origin: casework.baseUrl, actorProfiles } } }
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1', runId: 'local', insecureLocal: true,
+    origin: 'http://127.0.0.1:45201', port: 45201, casework,
+    preview: { declarationDigest, productId: product.id, profile: product.profile, session,
+      functionHost: { port: 45202, keyFile: join(root, 'key') } },
+  }
+  const config = await prepareRuntimeConfig({ artifact, deployment, run })
+  assert.deepEqual(config.casework, casework)
+  assert.equal(Object.hasOwn(config, 'breg'), false)
+  for (const invalid of [
+    { ...run, breg: casework },
+    { ...run, casework: { ...casework, audience: 'urn:other' } },
+    { ...run, casework: { ...casework, baseUrl: session.checkOrigin } },
+    { ...run, preview: { ...run.preview, session: { ...session, passCheckOrigin: undefined } } },
+    { ...run, preview: { ...run.preview, session: { ...session, actorProfiles: { staff: 'other' } } } },
+  ]) await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: invalid }))
+  assert.throws(() => generatorArguments({ ...plan, functionProducts: { inbox: ['unknown'] } }, root))
+  assert.throws(() => generatorArguments({ ...plan, product: { ...product, member: 'records' } }, root))
+  assert.throws(() => generatorArguments({ ...plan, routeProducts: [{ kind: 'breg', id: 'records' }] }, root))
+  assert.throws(() => generatorArguments({
+    ...plan, preview: { ...plan.preview, actors: { staff: { casework: { get: ['/v1/review-tasks'] } } } },
+  }, root))
+  const page = { ...plan, preview: { actors: { staff: {} }, functions: [], page: '/' }, functionProducts: {} }
+  assert.deepEqual(generatorArguments(page, root).slice(1, 4), ['--products', 'casework', '--preview'])
+})
+
 test('preview policy matches both Record revision parameters without expanding methods or routes', () => {
   const recordId = '00000000-0000-0000-0000-000000000001'
   const root = '/v1/records/applications/'

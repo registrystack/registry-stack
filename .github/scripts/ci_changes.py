@@ -2636,6 +2636,8 @@ def classify(
     service_previews = (
         complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | SERVICE_PREVIEW_PRODUCT_PACKAGES))
+        # Only the standalone Casework preview builds the README snippets.
+        or "clients/typescript/README.md" in paths
         or any(matches(path, *SERVICE_PREVIEW_INPUTS) for path in paths)
     )
 
