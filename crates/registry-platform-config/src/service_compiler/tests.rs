@@ -1657,7 +1657,11 @@ fn product_names_keep_service_keys_distinct_from_ids_and_client_members() {
 
 #[test]
 fn product_names_reserve_register_client_members() {
-    for name in ["booking", "notifications", "document-generation"] {
+    for (name, member) in [
+        ("booking", "booking"),
+        ("notifications", "notifications"),
+        ("document-generation", "documentGeneration"),
+    ] {
         let service = FUNCTION_SERVICE.replace(
             "permits: {path: registry}",
             &format!("{name}: {{path: registry}}"),
@@ -1667,6 +1671,7 @@ fn product_names_reserve_register_client_members() {
             .expect("reserved project name");
         let diagnostic = refusal(report);
         assert_eq!(diagnostic.code, "rstack.service.client-member");
+        assert!(diagnostic.message.contains(member), "{diagnostic:?}");
         assert_eq!(diagnostic.path, format!("/products/breg/projects/{name}"));
     }
 }
