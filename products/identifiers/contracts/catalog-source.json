@@ -83,23 +83,23 @@
       "cargoExample": "problem-catalog"
     },
     {
-      "owner": "scheduling",
+      "owner": "booking",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "uriPrefix": "https://id.registrystack.org/problems/registry-scheduling/",
-      "sourcePath": "crates/registry-scheduling-core/src/problem.rs",
-      "exporterPath": "crates/registry-scheduling-core/examples/problem-catalog.rs",
-      "cargoPackage": "registry-scheduling-core",
+      "uriPrefix": "https://id.registrystack.org/problems/registry-booking/",
+      "sourcePath": "crates/registry-booking-core/src/problem.rs",
+      "exporterPath": "crates/registry-booking-core/examples/problem-catalog.rs",
+      "cargoPackage": "registry-booking-core",
       "cargoExample": "problem-catalog"
     },
     {
-      "owner": "messaging",
+      "owner": "notifications",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "uriPrefix": "https://id.registrystack.org/problems/registry-messaging/",
-      "sourcePath": "crates/registry-messaging-core/src/problem.rs",
-      "exporterPath": "crates/registry-messaging-core/examples/problem-catalog.rs",
-      "cargoPackage": "registry-messaging-core",
+      "uriPrefix": "https://id.registrystack.org/problems/registry-notifications/",
+      "sourcePath": "crates/registry-notifications-core/src/problem.rs",
+      "exporterPath": "crates/registry-notifications-core/examples/problem-catalog.rs",
+      "cargoPackage": "registry-notifications-core",
       "cargoExample": "problem-catalog"
     },
     {
@@ -459,9 +459,9 @@
       "reason": "RegistryReleaseLockV1 identifiers belong to retired registryctl release tooling."
     },
     {
-      "glob": "crates/registry-render/src/problem.rs",
+      "glob": "crates/registry-document-generation/src/problem.rs",
       "classification": "released-external-vocabulary",
-      "reason": "Render publishes its problem types under its own released base, https://render.registrystack.org/problems, with its own code vocabulary, so they are not Registry Stack identifiers and have no problemSources entry under id.registrystack.org. Moving the released base would break clients that match it."
+      "reason": "Document Generation uses the released external problem vocabulary under https://render.registrystack.org/problems. Its type URIs are outside id.registrystack.org."
     }
   ],
   "schemaSources": [
@@ -814,52 +814,52 @@
       "description": "Registry Casework caseworkctl JSON report schemas, generated and held to caseworkctl's output by its contract test."
     },
     {
-      "glob": "products/scheduling/generated/runtime/*.schema.json",
-      "sourcePath": "crates/registry-scheduling/src/schema.rs",
-      "owner": "scheduling",
+      "glob": "products/booking/generated/runtime/*.schema.json",
+      "sourcePath": "crates/registry-booking/src/schema.rs",
+      "owner": "booking",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Scheduling runtime configuration JSON Schema."
+      "description": "Registry Booking runtime configuration JSON Schema."
     },
     {
-      "glob": "products/scheduling/generated/project/*.schema.json",
-      "sourcePath": "crates/registry-scheduling-core/src/schema.rs",
-      "owner": "scheduling",
+      "glob": "products/booking/generated/project/*.schema.json",
+      "sourcePath": "crates/registry-booking-core/src/schema.rs",
+      "owner": "booking",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Scheduling project JSON Schema."
+      "description": "Registry Booking project JSON Schema."
     },
     {
-      "glob": "products/scheduling/generated/records/*.schema.json",
-      "sourcePath": "crates/registry-scheduling-core/src/schema.rs",
-      "owner": "scheduling",
+      "glob": "products/booking/generated/records/*.schema.json",
+      "sourcePath": "crates/registry-booking-core/src/schema.rs",
+      "owner": "booking",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Scheduling records JSON Schema."
+      "description": "Registry Booking records JSON Schema."
     },
     {
-      "glob": "products/scheduling/generated/fixture/*.schema.json",
-      "sourcePath": "crates/registry-scheduling-core/src/schema.rs",
-      "owner": "scheduling",
+      "glob": "products/booking/generated/fixture/*.schema.json",
+      "sourcePath": "crates/registry-booking-core/src/schema.rs",
+      "owner": "booking",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Scheduling fixture JSON Schema."
+      "description": "Registry Booking fixture JSON Schema."
     },
     {
-      "glob": "products/messaging/generated/authoring/*.schema.json",
-      "sourcePath": "crates/registry-messaging/src/schema.rs",
-      "owner": "messaging",
+      "glob": "products/notifications/generated/authoring/*.schema.json",
+      "sourcePath": "crates/registry-notifications/src/schema.rs",
+      "owner": "notifications",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema."
+      "description": "Registry Notifications project, template, and HTTP provider authoring JSON Schema."
     },
     {
-      "glob": "products/messaging/generated/runtime/*.schema.json",
-      "sourcePath": "crates/registry-messaging/src/schema.rs",
-      "owner": "messaging",
+      "glob": "products/notifications/generated/runtime/*.schema.json",
+      "sourcePath": "crates/registry-notifications/src/schema.rs",
+      "owner": "notifications",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Messaging runtime configuration JSON Schema."
+      "description": "Registry Notifications runtime configuration JSON Schema."
     },
     {
       "glob": "products/documents/generated/project/*.schema.json",
@@ -922,12 +922,12 @@
       "description": "Registry Adapter project, profile, pack, fixture, runtime configuration, payment connections, ingestion job, job runtime configuration, and effective contract JSON Schema."
     },
     {
-      "glob": "products/render/schemas/*.schema.json",
-      "sourcePath": "crates/registry-render/src/schema.rs",
-      "owner": "render",
+      "glob": "products/document-generation/schemas/*.schema.json",
+      "sourcePath": "crates/registry-document-generation/src/schema.rs",
+      "owner": "document-generation",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Registry Render project, label table, and runtime configuration JSON Schema."
+      "description": "Registry Document Generation project, label table, and runtime configuration JSON Schema."
     },
     {
       "glob": "products/manifest/schemas/*.schema.json",

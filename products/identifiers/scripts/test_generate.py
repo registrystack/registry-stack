@@ -39,6 +39,29 @@ class FunctionProblemCatalogTest(unittest.TestCase):
         self.assertEqual(sorted(codes - active), [])
 
 
+class ProductCatalogTest(unittest.TestCase):
+    def test_renamed_products_publish_under_their_own_identifiers(self) -> None:
+        entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
+        current = {e["uri"]: e for e in entries if e["status"] == "active"}
+        for previous, owner in (
+            ("scheduling", "booking"),
+            ("messaging", "notifications"),
+            ("render", "document-generation"),
+        ):
+            with self.subTest(product=owner):
+                for pattern in ("/schemas/{}/", "/problems/registry-{}/"):
+                    self.assertFalse(any(pattern.format(previous) in uri for uri in current))
+                root = f"{generate.BASE_URL}/schemas/{owner}/"
+                for kind in ("project", "runtime"):
+                    uri = f"{root}{kind}/{kind}.v1alpha1.schema.json"
+                    self.assertEqual(current[uri]["owner"], owner)
+                if owner != "document-generation":
+                    prefix = f"{generate.BASE_URL}/problems/registry-{owner}/"
+                    problems = [e for uri, e in current.items() if uri.startswith(prefix)]
+                    self.assertTrue(problems)
+                    self.assertEqual({e["owner"] for e in problems}, {owner})
+
+
 class FlowCatalogTest(unittest.TestCase):
     def test_schemas_bind_their_generators_and_artifacts(self) -> None:
         entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
