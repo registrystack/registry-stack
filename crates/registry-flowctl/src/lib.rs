@@ -70,6 +70,9 @@ pub enum Action {
         /// Compare the local project with a service-scoped operator snapshot.
         #[arg(long, value_name = "FILE")]
         target: Option<PathBuf>,
+        /// Compare document and message steps with an owner's template export. Repeat for each owner.
+        #[arg(long, value_name = "FILE")]
+        template_contracts: Vec<PathBuf>,
     },
     /// Inspect checked operations, eligible inputs, recipients, consumers and schedules.
     Inspect {

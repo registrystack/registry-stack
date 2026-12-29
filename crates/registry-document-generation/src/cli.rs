@@ -339,6 +339,17 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum GenerateCommand {
+    /// Write the version, the locales and the data schema of each document
+    /// type, so that another tool can compare them with what it sends.
+    ///
+    /// Reads an authored bundle or a package. The output file must not exist.
+    Templates {
+        /// Authored bundle or package directory.
+        bundle: PathBuf,
+        /// New JSON file.
+        #[arg(long, value_name = "FILE")]
+        output: PathBuf,
+    },
     /// Write the identity facts the deployment states about its issuer: the
     /// issuer, the audience, the admitted clients, and the scope each route
     /// requires, with the requester clients of its seals.
@@ -822,6 +833,12 @@ fn run_inner(cli: Cli) -> Result<i32, DocumentGenerationProblem> {
             })?;
             let code = crate::server::serve(&runtime, declared)?;
             Ok(code)
+        }
+        Command::Generate(GenerateCommand::Templates { bundle, output }) => {
+            let bundle = Bundle::load_for_preview(&bundle)?;
+            let count = crate::template_contracts::write(&bundle, &output)?;
+            println!("wrote {count} template contract(s) to {}", output.display());
+            Ok(0)
         }
         Command::Generate(GenerateCommand::IdentityFacts {
             package,
