@@ -136,7 +136,9 @@ What 1.0 promises the institutions that run this.
       previous release's verified Evidence, Messaging, BReg, Casework and
       Scheduling binaries, upgrades it with binaries built from the source, and
       fails when retained state is no longer served or a row is lost. It
-      exercises the forward path only, not rollback.
+      exercises the forward path and reopens a stopped Notifications
+      snapshot with its previous runtime. See the [product upgrade
+      procedure](exercises/product-names.md) for rollback limits.
       Backup and restore guidance for generated and single-node deployments is
       documented in [`backup-and-restore.mdx` as published at v0.19.0](https://github.com/registrystack/registry-stack/blob/v0.19.0/docs/site/src/content/docs/operate/backup-and-restore.mdx)
       (#226; the page was retired from the published docs with the Relay V1

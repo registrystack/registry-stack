@@ -1,0 +1,55 @@
+# Include these entries in the minor release's warnings alongside the other changes.
+- code: booking-product-name
+  classification: breaking-product-replacement
+  products: [booking]
+  surface: configuration
+  detail: Registry Booking replaces Scheduling. Calls to /v1/scheduling move to /v1/booking and the service description now returns projectId.
+  action: Stop writers, restore a copy, convert the authored project and runtime envelopes, reissue booking scopes and task grants, and plan against the previous activation before applying.
+  example:
+    file: booking.yaml
+    before: |
+      apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1
+      kind: SchedulingProject
+    after: |
+      apiVersion: id.registrystack.org/formats/booking/project/v1alpha1
+      kind: BookingProject
+  notes: Registry Booking
+  check:
+    - bookingctl check "$PWD/project"
+    - bookingctl --format json plan --runtime-config "$PWD/runtime.yaml"
+    - bookingctl --format json status --runtime-config "$PWD/runtime.yaml"
+- code: document-generation-product-name
+  classification: breaking-product-replacement
+  products: [document-generation]
+  surface: configuration
+  detail: Registry Document Generation replaces Render. One registry-document-generation binary provides authoring, compilation and serving.
+  action: Convert the authored project, package it in a new directory, and compare a fixed-input PDF and its verification result before restarting the service.
+  example:
+    file: document-generation.yaml
+    before: |
+      kind: RenderProject
+    after: |
+      kind: DocumentGenerationProject
+  notes: Registry Document Generation
+  check:
+    - registry-document-generation check --bundle "$PWD/project"
+    - registry-document-generation --version
+- code: notifications-product-name
+  classification: breaking-product-replacement
+  products: [notifications]
+  surface: configuration
+  detail: Registry Notifications replaces Messaging. Message receipts, dispatch history and provider references must survive the change.
+  action: Stop dispatch, preserve the active package, configure the same provider identities, reissue notifications permissions, and reconcile uncertain sends with the provider before enabling workers.
+  example:
+    file: notifications.yaml
+    before: |
+      apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
+      kind: MessagingProject
+    after: |
+      apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+      kind: NotificationsProject
+  notes: Registry Notifications
+  check:
+    - notificationsctl check --runtime-config "$PWD/runtime.yaml"
+    - notificationsctl --format json plan --runtime-config "$PWD/runtime.yaml"
+    - notificationsctl --format json status --runtime-config "$PWD/runtime.yaml"
