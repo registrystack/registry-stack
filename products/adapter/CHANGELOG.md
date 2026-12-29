@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- BREAKING: Connector operation descriptors use `Product::Booking` and the
+  wire value `booking`. Update consumers of the descriptor before reading
+  a new inventory. The set of available job destinations is unchanged.
+
 - BREAKING: Ingestion jobs reject the `signed-coordinator-event` destination
   and its runtime binding. Keep jobs with outstanding deliveries on their
   original installation. Remove completed jobs from the deployment and
