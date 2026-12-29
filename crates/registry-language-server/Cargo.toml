@@ -11,8 +11,12 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
+# Only the authoring/compiler API. Neither the runtime nor tooling features are enabled.
+registry-breg.workspace = true
 registry-evidence-authoring.workspace = true
+registry-platform-config = { workspace = true, features = ["service-authoring"] }
 registry-platform-yaml.workspace = true
+roxmltree = "=0.21.1"
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,6 +29,7 @@ tree-sitter-yaml.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
+jsonschema.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower = { workspace = true, features = ["util"] }

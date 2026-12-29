@@ -95,6 +95,6 @@ fn scalar_end_at(value: &YamlValue, start: Position) -> Option<Position> {
             }
         }),
         YamlValue::Sequence(items) => items.iter().find_map(|item| scalar_end_at(item, start)),
-        YamlValue::Other => None,
+        YamlValue::Other | YamlValue::Empty(_) => None,
     }
 }

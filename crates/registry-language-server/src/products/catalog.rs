@@ -506,6 +506,7 @@ const CASEWORK_DECLARATIONS: &[N] = &[
         "Casework context provider deployment",
     ),
     N::global("reviewPolicies/$key", "Casework review policy"),
+    N::keyed("reviewPolicies/*/version", "Casework review policy version"),
     N::keyed("reviewPolicies/*/stages/*/id", "Casework review stage"),
     N::keyed("reviewPolicies/*/outcomes/$key", "Casework review outcome"),
     N {
@@ -737,6 +738,9 @@ const NOTIFICATIONS_DOCUMENTS: &[DocumentRules] = &[
             N::global("providers/$key", "Notifications provider"),
             N::global("senderProfiles/$key", "Notifications sender profile"),
             N::global("templates/*/id", "Notifications template"),
+            // An access profile names the template family. Its declarations
+            // and metadata files still distinguish each shipped version.
+            N::scoped("templates/*/version", "Notifications template version", 0, "id"),
             N::global("accessProfiles/*/id", "Notifications access profile"),
         ],
         references: &[

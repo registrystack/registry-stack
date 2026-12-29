@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Registry Stack native authoring protocol v1",
+  "description": "One stdin payload or stdout result. The host chooses the mode, selection and authorized inventory.",
+  "oneOf": [
+    {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/snapshotQuery"},
+    {"$ref": "#/$defs/response"},
+    {"$ref": "#/$defs/error"},
+    {"$ref": "#/$defs/capabilities"},
+    {"$ref": "#/$defs/bundle"}
+  ],
+  "$defs": {
+    "protocol": {"const": "registry-authoring/v1"},
+    "scope": {"type": "string", "pattern": "^[a-zA-Z0-9._-]{1,128}$"},
+    "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "offset": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "path": {
+      "description": "Normalized admitted relative path with slash separators. The reader checks each component.",
+      "type": "string", "minLength": 1, "maxLength": 4096,
+      "pattern": "^[^/.:\\\\][^/:\\\\]*(/[^/.:\\\\][^/:\\\\]*)*$"
+    },
+    "basis": {"enum": ["saved", "editing", "review"]},
+    "operation": {"enum": ["definition", "references", "completion", "hover", "symbols", "diagnostics", "impact", "access", "schema"]},
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "point": {
+      "description": "Zero-based position. Character counts UTF-16 code units within the line.",
+      "type": "object", "additionalProperties": false, "required": ["line", "character"],
+      "properties": {"line": {"$ref": "#/$defs/offset"}, "character": {"$ref": "#/$defs/offset"}}
+    },
+    "range": {
+      "description": "End is exclusive.",
+      "type": "object", "additionalProperties": false, "required": ["start", "end"],
+      "properties": {"start": {"$ref": "#/$defs/point"}, "end": {"$ref": "#/$defs/point"}}
+    },
+    "cursor": {
+      "type": "object", "additionalProperties": false, "required": ["file", "version", "line", "character"],
+      "properties": {
+        "file": {"$ref": "#/$defs/path"}, "version": {"$ref": "#/$defs/version"},
+        "line": {"$ref": "#/$defs/offset"}, "character": {"$ref": "#/$defs/offset"}
+      }
+    },
+    "identity": {
+      "type": "object", "additionalProperties": false, "required": ["product", "project", "kind", "key"],
+      "properties": {
+        "project": {"$ref": "#/$defs/path"}, "product": {"type": "string", "minLength": 1},
+        "instance": {"type": ["string", "null"]}, "service": {"anyOf": [{"$ref": "#/$defs/path"}, {"type": "null"}]},
+        "module": {"type": ["string", "null"]}, "container": {"type": ["string", "null"]},
+        "kind": {"type": "string", "minLength": 1}, "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "request": {
+      "type": "object", "additionalProperties": false, "required": ["protocol", "scope", "operation"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/protocol"}, "scope": {"$ref": "#/$defs/scope"},
+        "operation": {"$ref": "#/$defs/operation"}, "requiredCapabilities": {"$ref": "#/$defs/strings"},
+        "expectedRevision": {"$ref": "#/$defs/digest"}, "target": {"$ref": "#/$defs/identity"},
+        "position": {"$ref": "#/$defs/cursor"}
+      },
+      "oneOf": [
+        {
+          "properties": {"operation": {"enum": ["definition", "references", "hover", "impact", "access"]}},
+          "oneOf": [{"required": ["position"]}, {"required": ["target"]}]
+        },
+        {
+          "properties": {"operation": {"enum": ["completion", "schema"]}},
+          "required": ["position"], "not": {"required": ["target"]}
+        },
+        {
+          "properties": {"operation": {"enum": ["symbols", "diagnostics"]}},
+          "not": {"required": ["target"]}
+        }
+      ]
+    },
+    "file": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["path", "role", "version", "sha256", "contentBase64"],
+          "properties": {
+            "path": {"$ref": "#/$defs/path"}, "role": {"const": "source"},
+            "version": {"$ref": "#/$defs/version"}, "sha256": {"$ref": "#/$defs/digest"},
+            "contentBase64": {"type": "string", "contentEncoding": "base64", "maxLength": 1398104}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["path", "role"],
+          "properties": {"path": {"$ref": "#/$defs/path"}, "role": {"enum": ["asset", "absent"]}}
+        }
+      ]
+    },
+    "snapshotQuery": {
+      "type": "object", "additionalProperties": false, "required": ["request", "snapshot"],
+      "properties": {
+        "request": {"$ref": "#/$defs/request"},
+        "snapshot": {
+          "type": "object", "additionalProperties": false, "required": ["selection", "basis", "files"],
+          "properties": {
+            "selection": {"$ref": "#/$defs/path"}, "basis": {"$ref": "#/$defs/basis"},
+            "files": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/file"}}
+          }
+        }
+      }
+    },
+    "coverage": {
+      "type": "object", "additionalProperties": false, "required": ["status", "relationships", "reasons"],
+      "properties": {
+        "status": {"enum": ["complete", "partial", "ambiguous", "stale", "unavailable"]},
+        "relationships": {"$ref": "#/$defs/strings"}, "reasons": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "location": {
+      "type": "object", "additionalProperties": false, "required": ["provider", "relationship", "target", "file", "range"],
+      "properties": {
+        "provider": {"type": "string"}, "relationship": {"type": "string"}, "target": {"$ref": "#/$defs/identity"},
+        "file": {"$ref": "#/$defs/path"}, "range": {"$ref": "#/$defs/range"}
+      }
+    },
+    "completion": {
+      "type": "object", "additionalProperties": false, "required": ["provider", "target", "label", "insertText", "range"],
+      "properties": {
+        "provider": {"type": "string"}, "label": {"type": "string"}, "insertText": {"type": "string"},
+        "target": {"anyOf": [{"$ref": "#/$defs/identity"}, {"type": "null"}]}, "range": {"$ref": "#/$defs/range"}
+      }
+    },
+    "diagnostic": {
+      "type": "object", "additionalProperties": false, "required": ["code", "provider", "file", "range", "recovery"],
+      "properties": {
+        "provider": {"type": "string"}, "code": {"type": ["string", "null"]}, "recovery": {"type": "string"},
+        "file": {"$ref": "#/$defs/path"}, "range": {"$ref": "#/$defs/range"}
+      }
+    },
+    "response": {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocol", "build", "scope", "basis", "revision", "operation", "position", "target", "coverage", "enabled", "locations", "completions", "diagnostics", "facts"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/protocol"}, "build": {"type": "string"},
+        "scope": {"$ref": "#/$defs/scope"}, "basis": {"$ref": "#/$defs/basis"},
+        "revision": {"anyOf": [{"$ref": "#/$defs/digest"}, {"const": ""}]},
+        "operation": {"$ref": "#/$defs/operation"}, "enabled": {"$ref": "#/$defs/strings"},
+        "position": {"anyOf": [{"$ref": "#/$defs/cursor"}, {"type": "null"}]},
+        "target": {"anyOf": [{"$ref": "#/$defs/identity"}, {"type": "null"}]},
+        "coverage": {"$ref": "#/$defs/coverage"},
+        "locations": {"type": "array", "items": {"$ref": "#/$defs/location"}},
+        "completions": {"type": "array", "items": {"$ref": "#/$defs/completion"}},
+        "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
+        "facts": {"type": "array", "items": {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string"}}}}
+      }
+    },
+    "error": {
+      "type": "object", "additionalProperties": false, "required": ["protocol", "build", "error"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/protocol"}, "build": {"type": "string"},
+        "error": {
+          "type": "object", "additionalProperties": false, "required": ["code", "recovery"],
+          "properties": {
+            "code": {"enum": ["invalid", "incompatible", "limit", "unavailable", "stale"]},
+            "recovery": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object", "additionalProperties": false,
+      "required": ["protocol", "build", "operations", "capabilities", "languages", "formats", "schemas", "positionEncoding", "modes", "limits"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/protocol"}, "build": {"type": "string"},
+        "operations": {"type": "array", "items": {"$ref": "#/$defs/operation"}},
+        "capabilities": {"$ref": "#/$defs/strings"}, "languages": {"$ref": "#/$defs/strings"},
+        "formats": {"$ref": "#/$defs/strings"}, "modes": {"$ref": "#/$defs/strings"},
+        "hostActions": {"type":"array","uniqueItems":true,"items":{"enum":["prepare","review"]}},
+        "positionEncoding": {"const": "utf-16"}, "limits": {"type": "object"},
+        "schemas": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["product", "file", "uri", "format"],
+            "properties": {"product": {"type": "string"}, "file": {"type": "string"}, "uri": {"type": "string"}, "format": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "bundle": {
+      "type": "object", "additionalProperties": false, "required": ["protocol", "build", "schemas"],
+      "properties": {
+        "protocol": {"$ref": "#/$defs/protocol"}, "build": {"type": "string"},
+        "schemas": {"type": "object", "additionalProperties": {"type": "object", "required": ["$id"]}}
+      }
+    }
+  }
+}
