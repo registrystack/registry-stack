@@ -373,22 +373,22 @@ test('a function pass preserves BReg parties pagination without adding accessPro
   ])
 })
 
-test('Scheduling receives its pinned profile only on routes that select one', async t => {
-  const scheduling = await product(t)
+test('Booking receives its pinned profile only on routes that select one', async t => {
+  const booking = await product(t)
   const { page, internal } = await functionRun(t, {
     handlers: { check: async request => {
       const headers = { ...swapHeaders, authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass) }
       for (const path of ['/v1/availability?offering=clinic', '/v1/operational/appointments?service=clinic']) {
-        await fetch(internal.origin + '/products/scheduling' + path, { headers })
+        await fetch(internal.origin + '/products/booking' + path, { headers })
       }
       return new Response(null, { status: 204 })
     } },
-    products: { scheduling: { kind: 'scheduling', origin: scheduling.origin, profile: 'scheduler',
-      authorization: async () => 'Bearer synthetic.scheduling' } },
-    functionProducts: { check: ['scheduling'] },
+    products: { booking: { kind: 'booking', origin: booking.origin, profile: 'scheduler',
+      authorization: async () => 'Bearer synthetic.booking' } },
+    functionProducts: { check: ['booking'] },
   })
   assert.equal((await page('/api/functions/check')).status, 204)
-  assert.deepEqual(scheduling.seen.map(call => call.url),
+  assert.deepEqual(booking.seen.map(call => call.url),
     ['/v1/availability?offering=clinic', '/v1/operational/appointments?service=clinic&accessProfile=scheduler'])
 })
 

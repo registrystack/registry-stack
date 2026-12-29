@@ -122,7 +122,7 @@ export interface Operation {
   keyed?: boolean
   quotedIdempotencyKey?: boolean
   mutating?: boolean
-  messaging?: boolean
+  notifications?: boolean
   requiresExistingKey?: boolean
   signed?: boolean
   anonymous?: boolean
@@ -362,9 +362,9 @@ export function matchesTrace(headers: Headers, trace: unknown): boolean {
   return id !== undefined && id === trace
 }
 
-function matchesMessagingProblem(headers: Headers, problem: Record<string, unknown>): boolean {
+function matchesNotificationsProblem(headers: Headers, problem: Record<string, unknown>): boolean {
   return typeof problem.code === 'string' && matchesTrace(headers, problem.traceId) &&
-    problem.type === 'https://id.registrystack.org/problems/registry-messaging/' + problem.code.replaceAll('.', '/')
+    problem.type === 'https://id.registrystack.org/problems/registry-notifications/' + problem.code.replaceAll('.', '/')
 }
 
 function containsCredential(value: unknown, token: string): boolean {
@@ -809,7 +809,7 @@ export class Transport {
           ? operation.product ?? 'registry' : undefined,
         idempotencyKey: token && idempotencyKey?.includes(token) ? undefined : idempotencyKey,
         retryAfterSeconds: (this.#options.onFailure && (status === 429 || status === 503))
-          || (operation.messaging && status === 429 && problem) || reason === 'busy'
+          || (operation.notifications && status === 429 && problem) || reason === 'busy'
           ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
         outcomeUnknown,
       })
@@ -992,7 +992,7 @@ export class Transport {
         stage = 'schema'
         const problemStatus = operation.problemValidators?.[response.status] ? String(response.status) : 'default'
         const validate = operation.problemValidators?.[problemStatus]
-        if (validate && (!operation.messaging || response.headers.get('content-type') === 'application/problem+json')) {
+        if (validate && (!operation.notifications || response.headers.get('content-type') === 'application/problem+json')) {
           let candidate: Record<string, unknown> | undefined
           try {
             candidate = parseProblem(raw, media)
@@ -1000,7 +1000,7 @@ export class Transport {
             if (!pageMode || response.status !== 401 || !(error instanceof UnsafeInteger)) throw error
           }
           if (candidate && candidate.status === response.status && validate(candidate, response.headers)
-              && (!operation.messaging || matchesMessagingProblem(response.headers, candidate))
+              && (!operation.notifications || matchesNotificationsProblem(response.headers, candidate))
               && (!operation.tracedProblems?.includes(problemStatus) || matchesTrace(response.headers, candidate.traceId))
               && (!token || !containsCredential(candidate, token))) problem = candidate
         }

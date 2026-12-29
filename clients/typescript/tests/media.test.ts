@@ -3,8 +3,8 @@ import { make } from './helpers.ts'
 import assert from 'node:assert/strict'
 import { Client as Evidence } from '../generated/evidence.ts'
 import { Client as Documents } from '../generated/documents.ts'
-import { Client as Messaging } from '../generated/messaging.ts'
-import { Client as Scheduling } from '../generated/scheduling.ts'
+import { Client as Notifications } from '../generated/notifications.ts'
+import { Client as Booking } from '../generated/booking.ts'
 import { Client as Facility } from '../generated/breg-facility.ts'
 import { Transport } from '../core.ts'
 import { validator } from '../schema.ts'
@@ -58,11 +58,11 @@ test('Evidence supports declared compact credentials and typed Accept negotiatio
 })
 
 test('bodyless response retains status and rejects a transmitted body', async () => {
-  const scheduling = make(Scheduling, fixture(async (_url, init) => {
+  const booking = make(Booking, fixture(async (_url, init) => {
     assert.equal(new Headers(init?.headers).has('idempotency-key'), false)
     return new Response(null, { status: 204 })
   }))
-  const result = await scheduling.call('releaseHold', { path: { holdId: 'fixture' } })
+  const result = await booking.call('releaseHold', { path: { holdId: 'fixture' } })
   assert.equal(result.data, undefined)
   assert.equal(result.status, 204)
   assert.equal(result.idempotencyKey, undefined)
@@ -184,50 +184,50 @@ test('unknown generated names reject asynchronously', async () => {
 
 for (const problem of [
   {
-    type: 'https://id.registrystack.org/problems/registry-messaging/call-context/invalid',
+    type: 'https://id.registrystack.org/problems/registry-notifications/call-context/invalid',
     title: 'Call context invalid',
     detail: 'The signed call context could not be verified for this request.',
     code: 'call-context.invalid', status: 400, traceId,
   },
   {
-    type: 'https://id.registrystack.org/problems/registry-messaging/acting-for/unsupported',
+    type: 'https://id.registrystack.org/problems/registry-notifications/acting-for/unsupported',
     title: 'Acting for a party is unsupported',
-    detail: 'Messaging does not accept requests on behalf of a represented party.',
+    detail: 'Notifications does not accept requests on behalf of a represented party.',
     code: 'acting-for.unsupported', status: 403, traceId,
   },
 ]) {
-  test('Messaging getMessage requires a matching type and trace for ' + problem.code, async () => {
+  test('Notifications getMessage requires a matching type and trace for ' + problem.code, async () => {
     const { status, code } = problem
     const headers = { 'content-type': 'application/problem+json', traceparent }
     const call = (body: typeof problem) =>
-      make(Messaging, fixture(async () => Response.json(body, { status, headers })))
+      make(Notifications, fixture(async () => Response.json(body, { status, headers })))
         .call('getMessage', { path: { messageId: 'fixture' } })
     const unexpected = { kind: 'unexpected', status, problem: undefined, code: undefined }
     await assert.rejects(call(problem), { kind: 'refused', status, code, traceId, problem })
-    const type = 'https://id.registrystack.org/problems/registry-messaging/profile/not-authorized'
+    const type = 'https://id.registrystack.org/problems/registry-notifications/profile/not-authorized'
     await assert.rejects(call({ ...problem, type }), unexpected)
     await assert.rejects(call({ ...problem, traceId: '3'.repeat(32) }), unexpected)
   })
 }
 
-test('Messaging only exposes retry delay on a declared, correlated refusal', async () => {
-  let type = 'https://id.registrystack.org/problems/registry-messaging/rate-limit/exceeded'
-  const messaging = make(Messaging, fixture(async () => new Response(JSON.stringify({
+test('Notifications only exposes retry delay on a declared, correlated refusal', async () => {
+  let type = 'https://id.registrystack.org/problems/registry-notifications/rate-limit/exceeded'
+  const notifications = make(Notifications, fixture(async () => new Response(JSON.stringify({
     type, status: 429, title: 'Too Many Requests', code: 'rate-limit.exceeded', detail: 'Try again later', traceId,
   }), { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '30', traceparent } })))
-  const call = () => messaging.call('submitMessage', { body: { senderProfile: 'fixture', to: { email: 'fixture@example.org' }, content: { text: 'fixture' } } })
+  const call = () => notifications.call('submitMessage', { body: { senderProfile: 'fixture', to: { email: 'fixture@example.org' }, content: { text: 'fixture' } } })
   await assert.rejects(call(), { kind: 'refused', code: 'rate-limit.exceeded', retryAfterSeconds: 30 })
-  type = 'https://id.registrystack.org/problems/registry-messaging/quota/exceeded'
+  type = 'https://id.registrystack.org/problems/registry-notifications/quota/exceeded'
   await assert.rejects(call(), { kind: 'unexpected', retryAfterSeconds: undefined, code: undefined })
 })
 
 test('receipt lookup refuses a missing original key before dispatch', async () => {
   let requests = 0
-  const messaging = make(Messaging, fixture(async () => {
+  const notifications = make(Notifications, fixture(async () => {
     requests++
     return new Response(null, { status: 500 })
   }))
-  await assert.rejects(messaging.call('readMessageReceipt', { body: {} } as never),
+  await assert.rejects(notifications.call('readMessageReceipt', { body: {} } as never),
     { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' })
   assert.equal(requests, 0)
 })
@@ -259,17 +259,17 @@ test('Document Store receipt reads repeat the original key and body without crea
   ])
 })
 
-test('Scheduling receipt lookup needs the original key and sends exactly it as a read', async () => {
+test('Booking receipt lookup needs the original key and sends exactly it as a read', async () => {
   const keys: Array<string | null> = []
-  const scheduling = make(Scheduling, fixture(async (_url, init) => {
+  const booking = make(Booking, fixture(async (_url, init) => {
     keys.push(new Headers(init?.headers).get('idempotency-key'))
     return new Response(null, { status: 503 })
   }))
   const body = {} as never
-  await assert.rejects(scheduling.call('readAppointmentReceipt', { body } as never),
+  await assert.rejects(booking.call('readAppointmentReceipt', { body } as never),
     { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' })
   assert.deepEqual(keys, [])
-  await assert.rejects(scheduling.call('readAppointmentReceipt', { body, idempotencyKey: 'original-key' }),
+  await assert.rejects(booking.call('readAppointmentReceipt', { body, idempotencyKey: 'original-key' }),
     { kind: 'unreachable', status: 503, outcomeUnknown: false, idempotencyKey: 'original-key' })
   assert.deepEqual(keys, ['original-key'])
 })
@@ -297,20 +297,20 @@ test('a signed review completion sends the signed bytes unchanged and no bearer 
     body: { id: 'evt-1' } as never }), { name: 'TypeError', message: 'Signed request body must be the signed bytes' })
 })
 
-test('Scheduling getAppointment recognizes acting-for.unsupported as a typed refusal', async () => {
+test('Booking getAppointment recognizes acting-for.unsupported as a typed refusal', async () => {
   const problem = {
-    type: 'https://id.registrystack.org/problems/registry-scheduling/acting-for/unsupported',
+    type: 'https://id.registrystack.org/problems/registry-booking/acting-for/unsupported',
     title: 'Acting for a party is unsupported',
     detail: 'This operation does not support acting for a party.',
     code: 'acting-for.unsupported', status: 403, traceId,
   }
   const headers = { 'content-type': 'application/problem+json', traceparent }
   const call = (body: Record<string, unknown>) =>
-    make(Scheduling, fixture(async () => Response.json(body, { status: 403, headers })))
+    make(Booking, fixture(async () => Response.json(body, { status: 403, headers })))
       .call('getAppointment', { path: { appointmentId: 'fixture' } })
   const unexpected = { kind: 'unexpected', status: 403, problem: undefined, code: undefined }
   await assert.rejects(call(problem), { kind: 'refused', status: 403, code: problem.code, traceId, problem })
-  const type = 'https://id.registrystack.org/problems/registry-scheduling/profile/not-authorized'
+  const type = 'https://id.registrystack.org/problems/registry-booking/profile/not-authorized'
   await assert.rejects(call({ ...problem, type }), unexpected)
   const { traceId: _traceId, ...withoutTrace } = problem
   await assert.rejects(call(withoutTrace), unexpected)

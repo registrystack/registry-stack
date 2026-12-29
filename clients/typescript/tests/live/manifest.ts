@@ -10,9 +10,9 @@ export interface LiveManifest {
     readonly casework: string
     readonly documents: string
     readonly evidence: string
-    readonly messaging: string
-    readonly scheduling: string
-    readonly render: string
+    readonly notifications: string
+    readonly booking: string
+    readonly documentGeneration: string
     readonly discovery: string
     readonly adapter: string
     readonly evidenceOid4vp: string
@@ -26,10 +26,10 @@ export interface LiveManifest {
     readonly caseworkRequester: string
     readonly documentsCustodian: string
     readonly evidenceCaller: string
-    readonly messagingSender: string
-    readonly messagingOperator: string
-    readonly schedulingReader: string
-    readonly renderCaller: string
+    readonly notificationsSender: string
+    readonly notificationsOperator: string
+    readonly bookingReader: string
+    readonly documentGenerationCaller: string
     readonly adapterReader: string
     readonly adapterWriter: string
     readonly oid4vpApplicant: string
@@ -52,7 +52,7 @@ export interface LiveManifest {
   readonly metadata: {
     readonly issuer: string
     readonly caseworkStaffSubject: string
-    readonly renderDocumentType: string
+    readonly documentType: string
     readonly oid4vpPolicy: string
     readonly oid4vciConfigurationId: string
     readonly mcpToolName: string

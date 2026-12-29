@@ -2612,7 +2612,7 @@ test('an actors policy compiles per-product routes and is exclusive with the sin
     { page: '/', functions: [] },
     { page: '/', functions: [], actors: {} },
     { page: '/', functions: [], actors: { Applicant: {} } },
-    { page: '/', functions: [], actors: { applicant: { messaging: {} } } },
+    { page: '/', functions: [], actors: { applicant: { notifications: {} } } },
     { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks/{record_id}/{taskId}'] } } } },
     { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks/{taskId}/{revision}/{revision}'] } } } },
   ]) {

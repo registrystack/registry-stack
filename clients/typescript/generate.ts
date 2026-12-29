@@ -13,8 +13,10 @@ const unescape = (key: string) => key.replaceAll('~1', '/').replaceAll('~0', '~'
 const child = (pointer: string, key: string) => pointer + '/' + escape(key)
 const fail = (pointer: string, reason: string): never => { throw new Error(pointer + ': ' + reason) }
 
+export const serverOnly: readonly string[] = ['evidence-oid4vci', 'notifications', 'document-generation']
+
 const unconstrained: Record<string, readonly string[]> = {
-  'Registry Scheduling API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
+  'Registry Booking API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
   'Registry Casework API': [
     'ReviewGroupSnapshot/properties/display',
     'ReviewHistoryEntry/properties/detail', 'ReviewPolicy/properties/displaySchema',
@@ -24,7 +26,7 @@ const unconstrained: Record<string, readonly string[]> = {
     'ReviewTaskDraftInput/properties/body', 'RoutingPredicate/oneOf/0/properties/equals',
     'RoutingPredicate/oneOf/1/properties/oneOf/items',
   ].map(pointer => '/components/schemas/' + pointer),
-  'Registry Messaging API': [
+  'Registry Notifications API': [
     '/components/schemas/SubmitMessageRequest/properties/data',
     '/components/schemas/TemplatePreviewRequest/properties/data',
     '/paths/~1v1~1provider-callbacks~1{provider_id}/post/requestBody/content/application~1json/schema',
@@ -40,8 +42,8 @@ const unconstrained: Record<string, readonly string[]> = {
 const receiptLookups: Record<string, readonly string[]> = {
   'Registry Casework API': ['get /v1/review-submissions/acceptance'],
   'Registry Stack Document Store API': ['post /v1/document-reservation-receipts', 'post /v1/documents/{documentId}/grant-receipts'],
-  'Registry Messaging API': ['post /v1/messages/receipt'],
-  'Registry Scheduling API': ['post /v1/appointments/receipt'],
+  'Registry Notifications API': ['post /v1/messages/receipt'],
+  'Registry Booking API': ['post /v1/appointments/receipt'],
 }
 const actionReceiptFields = ['lookupReceipt', 'observeReceipt', 'settleReceipt']
 
@@ -49,7 +51,7 @@ function looksLikeRead(id: string, path: string, operation: Node): boolean {
   return /^(?:read|get|list|lookup|search|find|fetch)(?![a-z])/u.test(id)
     || /\/receipts?$/u.test(path)
     || /^read\b/iu.test(String(operation.summary ?? ''))
-    || operation['x-scheduling-authority'] === 'reads-scope'
+    || operation['x-booking-authority'] === 'reads-scope'
 }
 
 interface QueryProfile {
@@ -812,7 +814,7 @@ export function generate(source: string, settings: Settings = {}): string {
         || title === 'Registry Discovery' && path === '/v1/evidence-types/resolve'
         || receiptLookup
       definition.mutating = method !== 'get' && !(bregProbe && method === 'head') && !(method === 'post' && safePost)
-      if (title === 'Registry Messaging API') definition.messaging = true
+      if (title === 'Registry Notifications API') definition.notifications = true
       let requestType = ''
       let availabilityRequest: { schema: Node; pointer: string } | undefined
       let hasAttachments = false
@@ -1353,6 +1355,9 @@ export function generate(source: string, settings: Settings = {}): string {
     ] : []),
     '  readonly #transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport'),
     '  constructor(transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport') + ') {',
+    ...(product && serverOnly.includes(product) ? [
+      "    if (typeof globalThis.document !== 'undefined') throw new TypeError('This product client runs only on a server.')",
+    ] : []),
     '    assertClientVersion(' + quote(packageVersion) + ')',
     '    this.#transport = transport',
     '  }',

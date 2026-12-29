@@ -28,9 +28,9 @@ const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
 const functionTransportMarginMs = 5_000
 const answerMarginMs = 2_000
-// Scheduling rejects unknown query fields. Only these public operations
+// Booking rejects unknown query fields. Only these public operations
 // select an access profile in the query.
-const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
+const bookingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
 const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
 const webhookFunctionPrefix = '/api/webhooks/functions'
@@ -45,7 +45,7 @@ export const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix =
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 function shouldPinAccessProfile(kind, path) {
-  if (kind === 'scheduling') return schedulingProfilePaths.has(path)
+  if (kind === 'booking') return bookingProfilePaths.has(path)
   // BReg's parties list accepts only limit and cursor.
   return kind !== 'breg' || path !== '/v1/acting-for/parties'
 }

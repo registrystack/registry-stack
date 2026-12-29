@@ -11,6 +11,9 @@ import { Client as ListFixture } from './fixtures/breg-list.ts'
 import { make } from './helpers.ts'
 import { Client as Casework } from '../generated/casework.ts'
 import { Client as Documents } from '../generated/documents.ts'
+import { Client as DocumentGeneration } from '../generated/document-generation.ts'
+import { Client as Notifications } from '../generated/notifications.ts'
+import { Client as Oid4vci } from '../generated/evidence-oid4vci.ts'
 import { Client as Evidence } from '../generated/evidence.ts'
 import {
   createRegistryClient as createThree, createRegistryServerClient as createThreeServer,
@@ -64,12 +67,26 @@ test('the page entry sends no Authorization, the page header and same-origin coo
   }
 })
 
-test('the page entry offers no Messaging, in the type and at run time', () => {
+test('the page offers Booking and Document Store but no server-only product', () => {
   const page = createAll({ baseUrl })
-  assert.ok(!('messaging' in page))
-  // @ts-expect-error the page entry has no Messaging
-  void page.messaging
-  assert.ok(page.scheduling)
+  assert.ok(page.booking)
+  assert.ok(page.documents)
+  // @ts-expect-error Notifications is server-only
+  assert.equal(page.notifications, undefined)
+  // @ts-expect-error Document Generation is server-only
+  assert.equal(page.documentGeneration, undefined)
+})
+
+test('the service keeps the two document products separate and uses product routes', async () => {
+  const { seen, fetch } = recording()
+  const server = createAllServer({ baseUrl, token: () => 'fixture', fetch })
+  await server.booking.call('describeBooking').catch(ignore)
+  await server.notifications.call('getReady').catch(ignore)
+  await server.documentGeneration.call('getV1DocumentTypes').catch(ignore)
+  await server.documents.call('listDocumentPolicies').catch(ignore)
+  assert.deepEqual(seen.map(call => new URL(call.url).pathname),
+    ['/v1/booking', '/ready', '/v1/document-types', '/v1/document-policies'])
+  assert.ok(!('document_generation' in server) && !('document-generation' in server))
 })
 
 test('registryMetadata reads only a server register’s caller-filtered v2 summary', async () => {
@@ -157,6 +174,9 @@ test('the server entry sends the bearer, omits cookies and does not send the pag
 test('the server entry refuses to construct where a document exists', () => {
   Object.defineProperty(globalThis, 'document', { value: hostile, configurable: true })
   try {
+    for (const ServerClient of [DocumentGeneration, Notifications, Oid4vci]) {
+      assert.throws(() => new ServerClient(new Transport({ baseUrl })), /server/u)
+    }
     assert.throws(() => withRegistryMetadata({ register: {}, scoped: new Transport({ baseUrl }) }, Minimal.registryMetadataProblems), /server/u)
     assert.throws(() => createThreeServer({ baseUrl, token: () => 'fixture' }), (error: unknown) =>
       error instanceof TypeError && error.message === 'A server client cannot run in a page, so use createRegistryClient in a page.')
@@ -168,7 +188,7 @@ test('the server entry refuses to construct where a document exists', () => {
 
 test('the server entry offers every installed product', () => {
   const registry = createAllServer({ baseUrl, token: () => 'fixture' })
-  for (const product of ['casework', 'documents', 'evidence', 'scheduling', 'messaging']) {
+  for (const product of ['casework', 'documents', 'evidence', 'booking', 'notifications', 'documentGeneration']) {
     assert.equal(typeof (registry as unknown as Record<string, { call?: unknown }>)[product]?.call, 'function', product)
   }
   assert.ok(!('coordinator' in registry))
@@ -181,7 +201,7 @@ test('only the installed products are present', () => {
   const registry = createThreeServer({ baseUrl, token: () => 'fixture' })
   assert.ok(registry.evidence instanceof Evidence)
   assert.equal(typeof registry.documents.call, 'function')
-  assert.ok(!('scheduling' in registry) && !('messaging' in registry))
+  assert.ok(!('booking' in registry) && !('notifications' in registry) && !('documentGeneration' in registry))
 })
 
 test('modules of one service share one transport: one token call and one base URL per request', async () => {
@@ -215,6 +235,18 @@ test('the generator refuses unknown products and a register that is not a BReg m
   }
   assert.throws(() => generateService(description('casework')), /register/u)
   assert.throws(() => generateService(description('breg-facility', ['casework', 'casework'])), /twice/u)
+})
+
+test('service generation imports the hyphenated product and exposes its camel case field only on servers', () => {
+  const description = {
+    registers: { directory: { register: 'breg-minimal', authorProfiles: ['directory-editor'] } },
+    products: ['documents', 'booking', 'document-generation', 'notifications'],
+  }
+  const service = generateService(description)
+  assert.match(service, /import \{ Client as DocumentGenerationClient \} from "@registrystack\/client\/products\/document-generation"/u)
+  assert.match(service, /documentGeneration: new DocumentGenerationClient\(transport\)/u)
+  const page = generateService(description, { entry: 'preview-page' })
+  assert.doesNotMatch(page, /products\/(document-generation|notifications)/u)
 })
 
 test('the generator is deterministic and attaches the helpers when installed', () => {
@@ -493,8 +525,8 @@ export function typedToItsOwnService(): void {
   void registry.facility.records_facility_listPage()
   // @ts-expect-error the facility registry has no contact records
   void registry.facility.records_contact_listPage()
-  // @ts-expect-error this service does not install Scheduling
-  void registry.scheduling
+  // @ts-expect-error this service does not install Booking
+  void registry.booking
 }
 
 test('both service entries supply the default profile only on routes that declare it', async () => {
@@ -517,7 +549,7 @@ test('both service entries supply the default profile only on routes that declar
 
 for (const withAdapter of [false, true]) {
   test('both service entries scope the single BReg profile with ' + (withAdapter ? 'an Adapter member' : 'only a BReg member'), async t => {
-    type ProfileMembers = Pick<ReturnType<typeof createAllServer>, 'casework' | 'scheduling'>
+    type ProfileMembers = Pick<ReturnType<typeof createAllServer>, 'casework' | 'booking'>
       & Pick<ReturnType<typeof createAll>, 'facility'>
     let page: (options: Parameters<typeof createAll>[0]) => ProfileMembers = createAll
     let server: (options: Parameters<typeof createAllServer>[0]) => ProfileMembers = createAllServer
@@ -531,7 +563,7 @@ for (const withAdapter of [false, true]) {
           tracker: { register: 'adapter-dhis2-tracker', kind: 'adapter' },
           facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] },
         },
-        products: ['casework', 'scheduling'],
+        products: ['casework', 'booking'],
       }, output, false, {
         coreImport: join(root, 'core.ts'),
         modulesImport: join(root, 'generated') + '/',
@@ -564,8 +596,8 @@ for (const withAdapter of [false, true]) {
       await registry.casework.call('describeCasework').catch(ignore)
       await registry.casework.call('releaseReviewTask', release).catch(ignore)
       await registry.casework.call('releaseReviewTask', { ...release, query: { accessProfile: 'reviewer' } }).catch(ignore)
-      await registry.scheduling.call('listOperationalAppointments', { query }).catch(ignore)
-      await registry.scheduling.call('listOperationalAppointments', { query: { ...query, accessProfile: 'scheduler' } }).catch(ignore)
+      await registry.booking.call('listOperationalAppointments', { query }).catch(ignore)
+      await registry.booking.call('listOperationalAppointments', { query: { ...query, accessProfile: 'scheduler' } }).catch(ignore)
 
       assert.deepEqual(seen.map(({ url }) => {
         const target = new URL(url)
@@ -634,7 +666,7 @@ test('OID4VCI is available only in the server entry of a service that installs i
 })
 
 test('generation refuses colliding register member names', () => {
-  for (const member of ['casework', 'oid4vci', 'constructor', '__proto__']) {
+  for (const member of ['casework', 'oid4vci', 'booking', 'notifications', 'document-generation', 'documentGeneration', 'constructor', '__proto__']) {
     assert.throws(() => generateService({
       registers: { [member]: { register: 'breg-minimal' } }, products: [],
     }), new RegExp(member))

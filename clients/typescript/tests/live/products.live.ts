@@ -8,9 +8,9 @@ import { Client as DocumentsClient } from '../../generated/documents.ts'
 import { Client as Oid4vciClient } from '../../generated/evidence-oid4vci.ts'
 import { Client as Oid4vpClient } from '../../generated/evidence-oid4vp.ts'
 import { Client as EvidenceClient } from '../../generated/evidence.ts'
-import { Client as MessagingClient } from '../../generated/messaging.ts'
-import { Client as RenderClient } from '../../generated/render.ts'
-import { Client as SchedulingClient } from '../../generated/scheduling.ts'
+import { Client as NotificationsClient } from '../../generated/notifications.ts'
+import { Client as DocumentGenerationClient } from '../../generated/document-generation.ts'
+import { Client as BookingClient } from '../../generated/booking.ts'
 import { McpClient } from '../../mcp.ts'
 import { fetchFixtureStats } from './fixture-http.ts'
 import type { LiveManifest } from './manifest.ts'
@@ -269,10 +269,10 @@ export function registerServerLiveMatrix(
     }))
   })
 
-  register(`${tag} Messaging: keyed submit with same-key retry, read, receipt lookup, and 401 refusal`, async () => {
-    const client = new MessagingClient(new Transport({
-      baseUrl: manifest.products.messaging,
-      token: () => manifest.tokens.messagingSender,
+  register(`${tag} Notifications: keyed submit with same-key retry, read, receipt lookup, and 401 refusal`, async () => {
+    const client = new NotificationsClient(new Transport({
+      baseUrl: manifest.products.notifications,
+      token: () => manifest.tokens.notificationsSender,
     }))
     const body = {
       senderProfile: 'reminders-sms',
@@ -301,17 +301,18 @@ export function registerServerLiveMatrix(
     const fetched = await client.call('getMessage', { path: { messageId: submitted.data.id } })
     assert.equal(fetched.data.id, submitted.data.id)
 
-    const anon = new MessagingClient(new Transport({ baseUrl: manifest.products.messaging, token: () => undefined }))
+    const anon = new NotificationsClient(new Transport({ baseUrl: manifest.products.notifications, token: () => undefined }))
     await expectUnauthorized(anon.call('getMessage', { path: { messageId: submitted.data.id } }))
   })
 
-  register(`${tag} Scheduling: read offerings and availability, task-grant refusal on keyed hold, and 401 refusal`, async () => {
-    const reader = new SchedulingClient(new Transport({
-      baseUrl: manifest.products.scheduling,
-      token: () => manifest.tokens.schedulingReader,
+  register(`${tag} Booking: read offerings and availability, task-grant refusal on keyed hold, and 401 refusal`, async () => {
+    const reader = new BookingClient(new Transport({
+      baseUrl: manifest.products.booking,
+      token: () => manifest.tokens.bookingReader,
     }))
-    const described = await reader.call('describeScheduling')
+    const described = await reader.call('describeBooking')
     assert.equal(described.status, 200)
+    assert.ok(described.data.projectId)
     const offerings = await reader.call('listOfferings')
     assert.equal(offerings.status, 200)
     assert.equal(offerings.developmentPeer, true)
@@ -324,11 +325,11 @@ export function registerServerLiveMatrix(
     })
     assert.equal(availability.status, 200)
     const firstSlot = availability.data.items.find(item => item.kind === 'slot')
-    assert.ok(firstSlot, 'Expected at least one available Scheduling slot')
+    assert.ok(firstSlot, 'Expected at least one available Booking slot')
 
     // rstack dev reserves `registry_grant_*` claims on runner-issued tokens, so
     // calling createHold proves the client generates an Idempotency-Key and
-    // decodes Scheduling's validated 403 task-grant refusal.
+    // decodes Booking's validated 403 task-grant refusal.
     const holdBody = {
       offering: 'registry-update-30',
       start: firstSlot.start,
@@ -346,22 +347,22 @@ export function registerServerLiveMatrix(
     assert.ok(denied instanceof RegistryError)
     assert.equal(denied.status, 403)
     assert.equal(denied.kind, 'refused')
-    assert.ok(denied.idempotencyKey, 'Scheduling createHold must carry a generated idempotencyKey')
+    assert.ok(denied.idempotencyKey, 'Booking createHold must carry a generated idempotencyKey')
     assert.ok(denied.problem !== undefined)
 
-    const anon = new SchedulingClient(new Transport({ baseUrl: manifest.products.scheduling, token: () => undefined }))
+    const anon = new BookingClient(new Transport({ baseUrl: manifest.products.booking, token: () => undefined }))
     await expectUnauthorized(anon.call('listOfferings'))
   })
 
-  register(`${tag} Render: read document types, keyed render with same-key retry, and 401 refusal`, async () => {
-    const client = new RenderClient(new Transport({
-      baseUrl: manifest.products.render,
-      token: () => manifest.tokens.renderCaller,
+  register(`${tag} Document Generation: read document types, repeat an unkeyed render, and check a 401 refusal`, async () => {
+    const client = new DocumentGenerationClient(new Transport({
+      baseUrl: manifest.products.documentGeneration,
+      token: () => manifest.tokens.documentGenerationCaller,
     }))
     const types = await client.call('getV1DocumentTypes')
     assert.equal(types.status, 200)
     assert.equal(types.developmentPeer, true)
-    assert.ok(types.data.documentTypes.some(item => item.id === manifest.metadata.renderDocumentType))
+    assert.ok(types.data.documentTypes.some(item => item.id === manifest.metadata.documentType))
 
     const renderBody = {
       locale: 'fr',
@@ -382,23 +383,23 @@ export function registerServerLiveMatrix(
       },
     }
     const rendered = await client.call('postV1RenderByType', {
-      path: { documentType: manifest.metadata.renderDocumentType },
+      path: { documentType: manifest.metadata.documentType },
       body: renderBody,
       accept: 'application/json',
     })
     assert.equal(rendered.status, 200)
-    assert.equal(rendered.idempotencyKey, undefined, 'Render takes no Idempotency-Key')
+    assert.equal(rendered.idempotencyKey, undefined, 'Document Generation takes no Idempotency-Key')
     assert.ok('pdfDigest' in rendered.data)
 
     const replayed = await client.call('postV1RenderByType', {
-      path: { documentType: manifest.metadata.renderDocumentType },
+      path: { documentType: manifest.metadata.documentType },
       body: renderBody,
       accept: 'application/json',
     })
     assert.ok('pdfDigest' in replayed.data)
     assert.equal(replayed.data.pdfDigest, rendered.data.pdfDigest)
 
-    const anon = new RenderClient(new Transport({ baseUrl: manifest.products.render, token: () => undefined }))
+    const anon = new DocumentGenerationClient(new Transport({ baseUrl: manifest.products.documentGeneration, token: () => undefined }))
     await expectUnauthorized(anon.call('getV1DocumentTypes'))
   })
 
