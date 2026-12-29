@@ -105,6 +105,7 @@ export function pageIndexProblems(index, { root, pages, corpora }) {
 
 /** Web tools for AI agents cut a file at about 100,000 characters. */
 export const INDEX_CHARACTERS = 100_000;
+const PART_CHARACTERS = 60_000;
 
 /**
  * Command pages that no chain of links from the page of their program reaches.
@@ -125,6 +126,23 @@ export function unreachableCommandPages(pages) {
     }
   }
   return [...pages.keys()].filter((file) => !reached.has(file));
+}
+
+/**
+ * Problems of the Markdown files that have no HTML page. Each one is a part of
+ * a long page, so that page has to link it, and one request has to read it.
+ *
+ * @param {Array<{ file: string, content: string, page: string | undefined }>} parts
+ *   `page` is the Markdown twin of the page above the part
+ */
+export function partProblems(parts) {
+  return parts.flatMap(({ file, content, page }) => {
+    const [folder, name] = file.split('/').slice(-2);
+    return [
+      ...(page?.includes(`](./${folder}/${name})`) ? [] : [`${file} is not linked from the page it is a part of`]),
+      ...(content.length < PART_CHARACTERS ? [] : [`${file} has ${content.length} characters`]),
+    ];
+  });
 }
 
 /**

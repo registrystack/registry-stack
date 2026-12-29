@@ -15,11 +15,7 @@ export const prerender = true;
 
 export const GET: APIRoute = async () => {
   const root = publicRoot(import.meta.env.BASE_URL);
-  const pages = (await publishedPages()).map(({ id, data }) => ({
-    id,
-    title: data.title,
-    description: data.description,
-  }));
+  const pages = await publishedPages();
   const title = typeof config.title === 'string' ? config.title : config.title.en;
   const index = [
     `# ${title}`,

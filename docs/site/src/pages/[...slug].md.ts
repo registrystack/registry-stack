@@ -5,34 +5,31 @@
 //   /explanation/architecture/ -> /explanation/architecture.md
 //   /                          -> /index.md
 //   /products/registry-relay/  -> /products/registry-relay.md
+// The parts of a long reference page have an address below it and no HTML page.
 //
 // Routes ending in a file extension (.md) are exempt from Astro's
 // trailingSlash enforcement, so this coexists with `trailingSlash: 'always'`.
-import type { CollectionEntry } from 'astro:content';
 import type { GetStaticPathsResult } from 'astro';
-import docsetsManifest from '../data/generated/docsets.json';
-import { resolveDocsetProductRegions, selectedDocset } from '../lib/docset-products.mjs';
 import { buildPageMarkdown, entrySlugToOutputPath } from '../lib/page-markdown';
-import { publishedPages } from '../lib/published-pages';
+import { publishedPages, type PublishedPage } from '../lib/published-pages';
 
 export const prerender = true;
 
 export async function getStaticPaths(): Promise<GetStaticPathsResult> {
-  return (await publishedPages()).map((entry) => ({
-    params: { slug: entrySlugToOutputPath(entry.id) },
-    props: { entry },
+  return (await publishedPages()).map((page) => ({
+    params: { slug: entrySlugToOutputPath(page.id) },
+    props: { page },
   }));
 }
 
-export async function GET({ props }: { props: { entry: CollectionEntry<'docs'> } }) {
-  const { entry } = props;
+export async function GET({ props }: { props: { page: PublishedPage } }) {
+  const { page } = props;
   const body = buildPageMarkdown(
-    entry.data.title,
-    entry.data.description,
-    // Drop the <DocsetProduct> regions the rendered page omits for this docset.
-    resolveDocsetProductRegions(entry.body ?? '', selectedDocset(docsetsManifest, process.env)),
+    page.title,
+    page.description,
+    page.body,
     import.meta.env.BASE_URL,
-    entry.id,
+    page.hasHtml ? page.id : '',
   );
   return new Response(body, {
     headers: { 'content-type': 'text/markdown; charset=utf-8' },
