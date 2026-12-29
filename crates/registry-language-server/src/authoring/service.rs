@@ -9,6 +9,7 @@ use registry_breg::contract::{self, BoundaryOperator, EntityPermissionSource, Re
 use registry_platform_config::service_compiler::access_report::{Declaration, DeclaredFunction};
 use registry_platform_yaml::LocalId;
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use tower_lsp_server::ls_types::{Position, Range};
@@ -671,27 +672,18 @@ struct RowCondition<'a> {
     field: &'a str,
     operator: BoundaryOperator,
     #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<&'static str>,
+    value: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     condition: Option<&'static str>,
 }
 
-fn row_condition<'a>(
-    row: &'a contract::RowBoundarySource,
-    node: Option<&YamlValue>,
-) -> RowCondition<'a> {
-    // This is a closed set of state labels. Never echo an arbitrary literal,
-    // an unreviewed claim name, or a value supplied in a request.
-    let value = match (
-        row.claim(),
-        row.operator,
-        node.and_then(|n| n.get_scalar("value"))
-            .map(|s| s.value.as_str()),
-    ) {
-        (None, BoundaryOperator::Equals, Some("active")) => Some("active"),
-        (None, BoundaryOperator::Equals, Some("inactive")) => Some("inactive"),
-        _ => None,
-    };
+fn row_condition(row: &contract::RowBoundarySource) -> RowCondition<'_> {
+    // This is a closed set of state labels and booleans. Never echo an arbitrary
+    // literal, an unreviewed claim name, or a value supplied in a request.
+    let value = row.fixed_value().filter(|value| {
+        row.operator == BoundaryOperator::Equals
+            && (value.is_boolean() || value == "active" || value == "inactive")
+    });
     let condition = if row.claim().is_some() {
         Some("claim")
     } else if value.is_none() {
@@ -742,11 +734,24 @@ fn callers(function: &DeclaredFunction, as_service: bool) -> Vec<&'static str> {
     .collect()
 }
 
+/// A blank file, or only `export {}`, which marks a file as a module.
+fn exports_nothing(source: &str) -> bool {
+    let text = source.trim();
+    let body = text.strip_suffix(';').unwrap_or(text).trim_end();
+    text.is_empty()
+        || body
+            .strip_prefix("export")
+            .map(str::trim)
+            .and_then(|s| s.strip_prefix('{'))
+            .and_then(|s| s.strip_suffix('}'))
+            .is_some_and(|s| s.trim().is_empty())
+}
+
 fn handler(snapshot: &Snapshot, function: &DeclaredFunction) -> Result<&'static str, Failure> {
     let path = relative(&snapshot.selection, &function.entry)?;
     Ok(match source(snapshot, &path)? {
         None => "unavailable",
-        Some(text) if text.trim().is_empty() => "empty",
+        Some(text) if exports_nothing(&text) => "empty",
         Some(_) => "unanalysed",
     })
 }
@@ -926,7 +931,7 @@ impl Evidence<'_> {
                 return Ok(());
             };
             uses.push((field, "row-boundary"));
-            let condition = row_condition(row, entry);
+            let condition = row_condition(row);
             if condition.value.is_none() {
                 gap(response, "row-condition-withheld");
             }

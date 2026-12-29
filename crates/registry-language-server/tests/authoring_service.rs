@@ -437,6 +437,81 @@ fn declaration_impact_marks_gaps_and_never_echoes_unreviewed_values() {
 }
 
 #[test]
+fn a_boolean_row_condition_states_its_value_and_keeps_its_type() {
+    let boolean = REGISTER.replace(
+        "{id: status, type: string, maximumLength: 80,",
+        "{id: status, type: boolean,",
+    );
+    let access = |register: &str| {
+        query(
+            "app/service.yaml",
+            &[
+                ("app/service.yaml", SERVICE),
+                ("licences/registry.yaml", register),
+                ("app/functions/search-licences/index.ts", ""),
+            ],
+            "access",
+            position(SERVICE, "search-licences:"),
+        )
+    };
+    for value in [true, false] {
+        let result = access(&boolean.replace("value: active", &format!("value: {value}")));
+        assert_eq!(
+            result["facts"][0]["rowBoundaries"],
+            json!([{"field":"status","operator":"equals","value":value}]),
+            "{result}"
+        );
+        let reasons = result["coverage"]["reasons"].as_array().unwrap();
+        assert!(!reasons.contains(&json!("row-condition-withheld")));
+    }
+    // Text and numbers stay private, even when they are spelled like a boolean.
+    for value in ["'true'", "\"false\"", "1"] {
+        let result = access(&REGISTER.replace("value: active", &format!("value: {value}")));
+        assert_eq!(
+            result["facts"][0]["rowBoundaries"],
+            json!([{"field":"status","operator":"equals","condition":"fixed"}]),
+            "{result}"
+        );
+        let reasons = result["coverage"]["reasons"].as_array().unwrap();
+        assert!(reasons.contains(&json!("row-condition-withheld")));
+    }
+}
+
+#[test]
+fn only_a_blank_entry_or_an_empty_export_list_is_an_empty_handler() {
+    let access = |handler: &str| {
+        query(
+            "app/service.yaml",
+            &[
+                ("app/service.yaml", SERVICE),
+                ("licences/registry.yaml", REGISTER),
+                ("app/functions/search-licences/index.ts", handler),
+            ],
+            "access",
+            position(SERVICE, "search-licences:"),
+        )
+    };
+    for source in ["", " \n", "export {};\n", "export {}", "export\n{ }\n;"] {
+        let result = access(source);
+        assert_eq!(result["facts"][0]["handler"], "empty", "{source:?}");
+        let reasons = result["coverage"]["reasons"].as_array().unwrap();
+        assert!(!reasons.contains(&json!("code-not-analysed")), "{source:?}");
+    }
+    for source in [
+        "export { read };",
+        "export {}; read();",
+        "// private note\nexport {};",
+        "export {} from './private-note.ts';",
+    ] {
+        let result = access(source);
+        assert_eq!(result["facts"][0]["handler"], "unanalysed", "{source:?}");
+        let reasons = result["coverage"]["reasons"].as_array().unwrap();
+        assert!(reasons.contains(&json!("code-not-analysed")), "{source:?}");
+        assert!(!result.to_string().contains("private"), "{source:?}");
+    }
+}
+
+#[test]
 fn missing_entry_is_distinct_from_empty_and_missing_project_never_substitutes_a_peer() {
     let selected = position(SERVICE, "search-licences:");
     let result = query(
