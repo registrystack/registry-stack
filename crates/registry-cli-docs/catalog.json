@@ -33247,8 +33247,8 @@
             {
               "name": "check",
               "invocation": "rstack service check",
-              "about": "Check an authored service declaration offline",
-              "long_about": null,
+              "about": "Check an authored service declaration and the projects it names offline",
+              "long_about": "Check an authored service declaration and the projects it names offline. The owning tool of each project runs its own check. A tool that is not installed is a warning. The check also compares the access profiles of the roles, and the pinned contracts of Flow projects, with the projects.",
               "usage": "rstack service check [OPTIONS] <FILE>",
               "arguments": [
                 {
@@ -33332,7 +33332,7 @@
                 },
                 {
                   "display": "-h, --help",
-                  "description": "Print help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -33703,7 +33703,7 @@
               "name": "plan",
               "invocation": "rstack service plan",
               "about": "Resolve project paths and prepare development and client generator inputs",
-              "long_about": null,
+              "long_about": "Resolve project paths and prepare development and client generator inputs. The projects are checked as service check does.",
               "usage": "rstack service plan [OPTIONS] <FILE>",
               "arguments": [
                 {
@@ -33754,6 +33754,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--deny-warnings",
+                  "description": "Exit 1 for an unaccepted warning",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--format <FORMAT>",
                   "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,
@@ -33796,7 +33805,7 @@
                 },
                 {
                   "display": "-h, --help",
-                  "description": "Print help",
+                  "description": "Print help (see a summary with '-h')",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
