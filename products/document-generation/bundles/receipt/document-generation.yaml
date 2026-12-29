@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
+project:
+  id: document-generation
+  version: '1'
+documentTypes:
+- id: receipt
+  version: 3
+  entryFile: templates/receipt.typ
+  schemaFile: schemas/receipt.schema.json
+  labels:
+  - ar
+  - fr

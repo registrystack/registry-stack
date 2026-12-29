@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "command": "check",
+  "status": "complete",
+  "apiVersion": "id.registrystack.org/formats/document-generation/ctl-report/v1alpha1",
+  "kind": "DocumentGenerationCtlReport",
+  "filesChecked": 4,
+  "errors": 0,
+  "warnings": 0,
+  "bundle": {
+    "projectVersion": "1",
+    "bundleHash": "fd34a9fc56e4e3abe93f1b35de472a71104c74b9b9f46374a9548977ada2be3b",
+    "fonts": 21,
+    "governedFiles": 17,
+    "documentTypes": [
+      {
+        "id": "receipt",
+        "version": 3,
+        "entryFile": "templates/receipt.typ",
+        "labels": [
+          "ar",
+          "fr"
+        ]
+      }
+    ]
+  },
+  "posture": {
+    "value": "production",
+    "source": "default"
+  },
+  "diagnostics": []
+}

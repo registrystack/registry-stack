@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "DisplayText": {
+      "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
+      "not": {
+        "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
+      },
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/document-generation/labels/labels.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`labels/<locale>.yaml`: the text a template prints, by label key.",
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/document-generation/labels/v1alpha1",
+      "type": "string"
+    },
+    "kind": {
+      "const": "DocumentGenerationLabels",
+      "type": "string"
+    },
+    "labels": {
+      "additionalProperties": {
+        "$ref": "#/$defs/DisplayText"
+      },
+      "description": "The text of each label, by key. Every locale of a document defines\nthe same keys.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "labels"
+  ],
+  "title": "Registry Document Generation label table",
+  "type": "object"
+}
