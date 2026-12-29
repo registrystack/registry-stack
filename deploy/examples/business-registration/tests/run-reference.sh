@@ -58,6 +58,8 @@ if "$claim" && { "$candidate" || [[ "$profile" != breg ]]; }; then
 fi
 
 declare -A verified_images=()
+standard=false
+unset CANDIDATE_TOOLS_IMAGE
 if [[ -v REFERENCE_SERVICE_RUNTIME_CRASH ]]; then
   [[ "$REFERENCE_SERVICE_RUNTIME_CRASH" == 1 && -n ${REFERENCE_SERVICE_RUNTIME_IMAGE:-} ]] ||
     refuse 'Use REFERENCE_SERVICE_RUNTIME_CRASH=1 only with a local service runtime image.'
@@ -126,6 +128,20 @@ if "$candidate"; then
       casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
     esac
   done
+  if [[ "$profile" == casework ]] && jq -e '.images | has("registry-service-tools")' "$binding" >/dev/null; then
+    standard=true
+    native_casework=$CANDIDATE_CASEWORK_IMAGE
+    native_casework_id=${verified_images[casework]}
+    runtime=$(jq -er '.images["registry-service-runtime"]' "$binding")
+    tools=$(jq -er '.images["registry-service-tools"]' "$binding")
+    runtime_id=$(image_id registry-service-runtime "$runtime") ||
+      refuse 'The serving image differs from the sealed candidate.'
+    image_id registry-service-tools "$tools" >/dev/null ||
+      refuse 'The tools image differs from the sealed candidate.'
+    export CANDIDATE_BREG_IMAGE=$runtime CANDIDATE_CASEWORK_IMAGE=$runtime CANDIDATE_TOOLS_IMAGE=$tools
+    verified_images[breg]=$runtime_id
+    verified_images[casework]=$runtime_id
+  fi
   REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
 else
   # The local overlay runs the same shared CI-profile Session executable.
@@ -317,11 +333,14 @@ prepare_candidate_images() {
   # model may add only public, digest-pinned support images.
   model=$("${compose[@]}" --profile setup config --format json)
   jq -e --arg breg "$CANDIDATE_BREG_IMAGE" --arg session "$CANDIDATE_SESSION_IMAGE" \
-    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" '
-    .services.breg.image == $breg and .services["breg-admin"].image == $breg and
+    --arg profile "$profile" --arg casework "${CANDIDATE_CASEWORK_IMAGE:-}" \
+    --arg tools "${CANDIDATE_TOOLS_IMAGE:-}" '
+    .services.breg.image == $breg and
+    .services["breg-admin"].image == (if $tools != "" then $tools else $breg end) and
     .services.session.image == $session and
     (if $profile == "casework" then
-      .services.casework.image == $casework and .services["casework-admin"].image == $casework
+      .services.casework.image == $casework and
+      .services["casework-admin"].image == (if $tools != "" then $tools else $casework end)
      else (.services | has("casework") | not) end) and
     (.services | has("coordinator") | not) and
     ([.services[] | has("build") | not] | all) and
@@ -329,7 +348,7 @@ prepare_candidate_images() {
   image_refs=$(jq -er '.services[].image' <<<"$model" | sort -u)
   while IFS= read -r image; do
     if [[ "$image" != "$CANDIDATE_BREG_IMAGE" && "$image" != "$CANDIDATE_SESSION_IMAGE" &&
-      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" ]]; then
+      "$image" != "${CANDIDATE_CASEWORK_IMAGE:-}" && "$image" != "${CANDIDATE_TOOLS_IMAGE:-}" ]]; then
       docker pull --platform linux/amd64 "$image"
     fi
   done <<<"$image_refs"
@@ -743,6 +762,24 @@ breg_secrets=(cursor-key)
 if "$claim"; then breg_secrets+=(call-context-jwks); fi
 bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg "${breg_secrets[@]}"
 if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
+if "$standard"; then
+  # Compare without printing credentials. Admin and migration URLs stay off the serving mounts.
+  for product in breg casework; do
+    files="$REFERENCE_CONFIG/$product/runtime/secrets"
+    [[ ! -e "$files/admin-database-url" && ! -e "$files/migration-database-url" ]] ||
+      refuse 'A serving copy contains elevated database credentials.'
+  done
+  for input in runtime.yaml secrets/runtime-database-url secrets/audit-key; do
+    left="$REFERENCE_CONFIG/breg/runtime/$input"
+    right="$REFERENCE_CONFIG/casework/runtime/$input"
+    [[ -s "$left" && -s "$right" ]] || refuse 'Missing per-service configuration.'
+    if cmp -s "$left" "$right"; then
+      refuse 'Expected distinct service inputs.'
+    else
+      [[ $? == 1 ]] || refuse 'Could not compare service inputs.'
+    fi
+  done
+fi
 if [[ "$profile" == breg ]] && ! "$claim"; then
   # Only report service state. The exit trap checks both log streams privately.
   startup=$("${up[@]}" 2>&1) || {
@@ -823,8 +860,7 @@ wait_for_serving() {
   return 1
 }
 wait_for_serving || refuse "The $profile reference host did not become ready."
-if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
-  phase 'restart only the pinned Functions host'
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]] || "$standard"; then
   started() {
     local service container
     for service in "$@"; do
@@ -833,6 +869,21 @@ if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
       docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$container" || return 1
     done
   }
+fi
+if "$standard"; then
+  phase 'restart Casework without restarting BReg or the gateway'
+  peers=(breg gateway session function-relay application postgres)
+  before_peers=$(started "${peers[@]}")
+  before_casework=$(started casework)
+  "${compose[@]}" restart --no-deps casework
+  wait_for_serving || refuse 'Casework did not become ready after restart.'
+  after_casework=$(started casework)
+  after_peers=$(started "${peers[@]}")
+  [[ "$before_casework" != "$after_casework" && "$before_peers" == "$after_peers" ]] ||
+    refuse 'Expected only Casework to restart.'
+fi
+if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then
+  phase 'restart only the pinned Functions host'
   peers=(breg casework gateway session function-relay)
   before_host=$(started application)
   before_peers=$(started "${peers[@]}")
@@ -909,6 +960,17 @@ REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "
 jq -ces 'select(length == 1) | .[0] | select(type == "object" and .doors == "proved") |
   {registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2 2>/dev/null ||
   refuse 'Expected one successful call pass door proof.'
+if "$standard"; then
+  phase 'return only Casework to its native image from this candidate'
+  before_peers=$(started "${peers[@]}")
+  export CANDIDATE_CASEWORK_IMAGE=$native_casework
+  "${compose[@]}" up -d --no-deps --force-recreate --no-build --pull never casework
+  wait_for_serving || refuse 'Casework did not become ready after rollback.'
+  rolled_back=$("${compose[@]}" ps --status running -q casework)
+  after_peers=$(started "${peers[@]}")
+  [[ "$(docker inspect --format '{{.Image}}' "$rolled_back")" == "$native_casework_id" &&
+     "$before_peers" == "$after_peers" ]] || refuse 'Expected only Casework to roll back.'
+fi
 if [[ "$profile" == casework ]]; then
   phase 'follow one call across the Session, BReg and Casework logs'
   node "$recipe/tests/review-trace.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" \
@@ -925,9 +987,11 @@ if "$candidate"; then
   gateway=$(sha256sum "$REFERENCE_CONFIG/gateway-checked/envoy.json" | cut -d' ' -f1)
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
   proof_path="$scratch/proof.json"
-  jq --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
+  jq --argjson standard "$standard" --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
     --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" '
-    . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
+    . + (if $standard then {service_images:{tools_applied:true, casework_restarted:true,
+         casework_native_rollback:true, peers_unchanged:true}} else {} end)
+      + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
          gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}' \
     "$binding" >"$proof_path"
 elif [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then

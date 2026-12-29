@@ -16,8 +16,16 @@ whether it can take traffic and what they can restore.
 
 ## Choose a serving image
 
-Use each product's native image by default.
-The Base Registry Engine (BReg), Casework, Notifications and Evidence can share one serving image in production.
+Use each product's native image until the verified release includes both service images.
+The [standard image procedure](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#run-separate-containers)
+uses one serving digest for the Base Registry Engine (BReg), Casework, Documents, Evidence, Notifications and Booking.
+Pin `registry-service-tools` from the same manifest for operator jobs.
+If you need one server, [build a single-product image without Rust](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#build-one-product-without-rust).
+Verify and keep its new digest separately.
+
+### Use the optional four-product image through v0.63
+
+BReg, Casework, Notifications and Evidence can share one serving image in production.
 A fix for one product can then require a rollout to every product using that image.
 
 1. [Authenticate the release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and [verify image bindings](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md#verify-release-identity-and-image-bindings).
@@ -57,6 +65,8 @@ It has no Helm chart, and the products give up their isolation from each other.
 {/* Evidence: crates/registry-service-runtime/src/main.rs, USAGE;
     crates/registry-service-runtime/tests/cli.rs;
     release/VERIFY.md, Verify release identity and image bindings;
+    release/scripts/release_roster.py, SERVICE_COMMANDS;
+    release/scripts/build-single-product-image.py, build;
     deploy/helm_runtime_values.py;
     deploy/helm_service_bundle.py;
     deploy/stack_operator.py, require_supported_bundle_workloads;
