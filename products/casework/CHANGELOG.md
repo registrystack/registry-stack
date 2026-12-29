@@ -10,6 +10,13 @@
   keeps every other byte of `casework.yaml`. It warns when the policy keeps its
   version, and when the BReg project selects the policy by an exact digest that
   must change too. It never changes stages, outcomes, queues, producers or people.
+- `caseworkctl init` and `caseworkctl provider add` can create a project with a
+  working-day deadline: `--deadline-working-days`, `--working-week` and
+  `--timezone`, all three chosen by the author, and an optional `--due-time`. The
+  clock marks each review stage as due and does nothing else. Fill the empty
+  `holiday-sets/holidays-1.yaml`. An administrator publishes it to the running
+  service, and until then no due time is calculated. Without these options the
+  created files are the same as before.
 
 - BREAKING: Replace `type: scheduling` with `type: booking` in task grant
   bounds. Keep the previous template and grant records. Stop issuance, list
