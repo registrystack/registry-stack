@@ -12597,6 +12597,73 @@ fn move_between_zones(proposal_boundary: Value) -> Value {
     source
 }
 
+/// Show the move in the review context, to reviewers whose rows differ on the
+/// Record grant and on the Proposal target.
+fn add_move_reviewers(source: &mut Value) {
+    source["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"] = json!({
+        "id":"move-context","fields":{
+            "changes":{"type":"changes","recordType":"target","fields":["jurisdiction"]}}});
+    let zones = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"in"}]);
+    let all = json!("unrestricted");
+    for (profile, record_rows, target_rows) in [
+        ("all-zones", &all, &all),
+        ("named-zones", &zones, &zones),
+        ("narrow-target", &all, &zones),
+        ("narrow-record", &zones, &all),
+    ] {
+        source["accessProfiles"][profile] = json!({"principalClaim":"sub",
+            "requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],
+            "permissions":{
+                "records":[{"recordType":"target","operations":["get"],
+                    "readableFields":["jurisdiction"],"rowBoundaries":record_rows}],
+                "proposals":[{"action":"correct-name","operations":["get-review-context"],
+                    "readableContextFields":["changes"],
+                    "targets":[{"recordType":"target","rowBoundaries":target_rows}]}]}});
+    }
+}
+
+/// Whether the batch read behind a reviewer's queue shows the Proposal. A
+/// Proposal it conceals carries no error.
+async fn reviewer_sees(
+    fixture: &client_http::ClientFixture,
+    profile: &str,
+    zones: &[&str],
+    proposal: &str,
+) -> bool {
+    let reviewer = fixture
+        .client_for(
+            VerifiedRequestClaims::authenticated_with_actor_kind(
+                "sub",
+                "reviewer",
+                BTreeSet::from(["proposal:manage".into()]),
+                Some("registry-administration".into()),
+                BTreeMap::from([(
+                    "jurisdiction".into(),
+                    VerifiedClaimValue::direct_string_set(zones.iter().copied()).unwrap(),
+                )]),
+                registry_platform_oidc::ActorKind::Human,
+            )
+            .unwrap(),
+        )
+        .await;
+    let binding = reviewer
+        .client
+        .registry_contract(Some(profile))
+        .await
+        .unwrap()
+        .value
+        .select_proposal_review_context(profile, "correct-name")
+        .unwrap();
+    reviewer
+        .client
+        .read_proposal_review_context_batch(&binding, &[proposal])
+        .await
+        .unwrap()
+        .value
+        .remove(0)
+        .is_some()
+}
+
 /// Create a Record in `zone-b`, which the `zone-a` clerk may not reach.
 async fn create_foreign_record(fixture: &client_http::ClientFixture) -> String {
     let colleague = client_http::ClientHttp::start(
@@ -12689,6 +12756,7 @@ async fn submit_checks_the_record_as_the_proposal_would_leave_it() {
     // The required review keeps the submission open, so Revise is offered.
     let mut wide = move_between_zones(json!("unrestricted"));
     proposal_status::require_review(&mut wide);
+    add_move_reviewers(&mut wide);
     let fixture = proposal_status::pending_review_fixture(compile(wide)).await;
     let foreign = create_foreign_record(&fixture).await;
     let swapped = json!({"input":{"target":foreign,"value":"zone-a"}});
@@ -12697,6 +12765,23 @@ async fn submit_checks_the_record_as_the_proposal_would_leave_it() {
         .await
         .unwrap();
     assert_eq!(submitted.state(), BRegProposalState::Submitted);
+
+    // A review context that shows the move needs both of the reviewer's grants
+    // to cover the Record before and after it.
+    for (profile, zones, visible) in [
+        ("all-zones", ["zone-a"].as_slice(), true),
+        ("named-zones", &["zone-a", "zone-b"], true),
+        ("named-zones", &["zone-a"], false),
+        ("named-zones", &["zone-b"], false),
+        ("narrow-target", &["zone-a"], false),
+        ("narrow-record", &["zone-a"], false),
+    ] {
+        assert_eq!(
+            reviewer_sees(&fixture, profile, zones, submitted.id()).await,
+            visible,
+            "{profile} with {zones:?}"
+        );
+    }
     let revised = send_command(
         &fixture,
         &submitted,
