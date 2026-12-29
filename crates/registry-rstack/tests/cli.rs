@@ -236,7 +236,7 @@ fn product_help_explains_every_argument_and_option() {
     let output = run(&["casework", "provider", "--help"]);
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(
-        help.contains("Commands:\n  add   Create an approval project"),
+        help.contains("Commands:\n  add      Create an approval project"),
         "{help}"
     );
 }
