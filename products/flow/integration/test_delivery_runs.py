@@ -39,7 +39,7 @@ class DeliveryProjects(unittest.TestCase):
 
     def test_installation_keeps_envelope_kind_and_selects_each_delivery_type(self):
         root, journey = self.generate("combined")
-        origins = {name: f"https://{name}.example.test" for name in ("render", "documents", "messaging")}
+        origins = {name: f"https://{name}.example.test" for name in ("document-generation", "documents", "notifications")}
         service = Mock(source=root, origins=origins)
         service.token.return_value = {"Authorization": "Bearer example"}
         service.request.return_value = (200, {"bundleHash": "1" * 64})
@@ -59,7 +59,7 @@ class DeliveryProjects(unittest.TestCase):
         with tempfile.TemporaryDirectory() as private:
             root = Path(private)
             service = occurrence_sms(root, None, None)
-            model = read(service / "messaging.yaml")
+            model = read(service / "notifications.yaml")
             self.assertEqual(model["senderProfiles"]["counter"]["defaultExpirySeconds"], 60)
             self.assertEqual(model["templates"], [{"id": "corrections", "version": "1"}])
             self.assertEqual(model["accessProfiles"]["case-notices"]["templates"], ["corrections"])

@@ -23,8 +23,8 @@ python3 smoke.py documents --reviews --delivery
 Each smoke run starts its own TLS database and local rstack dev services,
 uses explicit synthetic people, probes actual HTTP endpoints, and stops its
 run. The move check starts BReg. The certificate check exercises the pinned Casework review policy on its own.
-The documents check starts Casework, Render,
-Documents and Messaging with the development SMS gateway. To exercise the
+The documents check starts Casework, Document Generation,
+Documents and Notifications with the development SMS gateway. To exercise the
 certificate and notification owner APIs directly, add `--delivery` to the
 documents command. Add `--reviews` to exercise Casework approval and refusal using separate
 reviewer and producer credentials. Use `--bin-dir DIR` to point to a matching set of built
@@ -105,14 +105,14 @@ issuance for 500 when the approved capacity is 240.
 With `--review-recovery`, every Casework creation reply is lost. Each
 lookup must recover its own acceptance using the original key and digest.
 
-The harness separately sends the committed creation fields to Render and
+The harness separately sends the committed creation fields to Document Generation and
 verifies the PDF text and the authorised download through Documents. These
 are direct owner probes. Neither product is a connection in this Flow package.
 
 ## Certificates
 
 Run `python3 hosted.py documents` to drive the certificate package through
-the machine start endpoint, Casework, Render, Documents and Messaging.
+the machine start endpoint, Casework, Document Generation, Documents and Notifications.
 It requires the checked example and provider exports. Only the authenticated
 intake identity and an exact application, recipient and contact tuple may
 start work with an owner. The test uses the same synthetic phone for two
@@ -154,7 +154,7 @@ issued permit. It requires a fresh receipt lookup without another issuance.
 ## Permit templates
 
 Run `python3 publication.py` to check both permit document types with the
-Render CLI and read their PDFs with `pdftotext`. It also checks rejection
+Document Generation CLI and read their PDFs with `pdftotext`. It also checks rejection
 of extra contact data, excess capacity and overlong conditions. This test
 exercises the templates in isolation. It does not issue or deliver a permit.
 

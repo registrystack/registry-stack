@@ -66,7 +66,7 @@ For a v2 run, one `reconcile` requests one check of each eligible held or interr
 
 The `Wake` permission applies across the ledger. A hint names one run and can advance eligible observations there. It grants no access to results or permission to send. Flow still checks the current service authority at each attempt. Retrying an interrupted read consumes its original budget, even when another read is recovering independently.
 
-After automatic recovery ends, an authorised check can still confirm an existing operation. Only matching owner evidence can release its expiry. Stopping prevents further business steps. For delivery reports, Messaging's `expiresAt` limits sending. A submitted message awaits its owner's final report.
+After automatic recovery ends, an authorised check can still confirm an existing operation. Only matching owner evidence can release its expiry. Stopping prevents further business steps. For delivery reports, Notifications’ `expiresAt` limits sending. A submitted message awaits its owner's final report.
 
 An authorised `cancel` stops remaining work on a blocked run or a retired definition.
 If the register already confirmed a write, that write stands. The cancellation

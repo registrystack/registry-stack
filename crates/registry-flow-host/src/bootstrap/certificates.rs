@@ -7,11 +7,13 @@ use crate::{
     documents::{DocumentInstallation, PublicationInstallation, Reader},
     installation::{Documents, Policy, Publication},
 };
+use registry_document_generation_client::{
+    DocumentGenerationClient, DocumentGenerationClientConfig,
+};
 use registry_documents_client::{DocumentsClient, DocumentsClientConfig, PolicyBinding};
 use registry_flow::{Database, Error, Plan, Result};
-use registry_messaging_client::MessagingClientConfig;
+use registry_notifications_client::NotificationsClientConfig;
 use registry_platform_httputil::PeerPolicy;
-use registry_render_client::{RenderClient, RenderClientConfig};
 use std::sync::Arc;
 
 impl Site {
@@ -72,10 +74,10 @@ impl Site {
             producer_profile: self.grant("offices.review")?.profile.to_string(),
             source: config.source.to_string(),
             review_step: review.id.clone(),
-            render: delivery.render,
+            document_generation: delivery.document_generation,
             documents: delivery.documents,
-            messaging: delivery.messaging,
-            render_token: delivery.render_token,
+            notifications: delivery.notifications,
+            document_generation_token: delivery.document_generation_token,
             store_token: delivery.store_token,
             grant_token: delivery.grant_token,
             message_token: delivery.message_token,
@@ -100,22 +102,22 @@ impl Site {
             config.contacts_ref.clone(),
             config.contacts_digest.clone(),
         )?);
-        let render = RenderClient::new(
-            RenderClientConfig::new(self.endpoint("renderer")?.as_str()),
+        let document_generation = DocumentGenerationClient::new(
+            DocumentGenerationClientConfig::new(self.endpoint("renderer")?.as_str()),
             peer,
         )
-        .map_err(|_invalid_render_connection| Error::Incompatible)?;
+        .map_err(|_invalid_document_generation_connection| Error::Incompatible)?;
         let documents =
             DocumentsClient::new(DocumentsClientConfig::new(self.endpoint("store")?, peer))
                 .map_err(|_invalid_store_connection| Error::Incompatible)?;
-        let messaging = MessagingClientConfig::new(self.endpoint("notices")?, peer);
+        let notifications = NotificationsClientConfig::new(self.endpoint("notices")?, peer);
         Ok(PublicationInstallation {
             database: Arc::new(database.clone()),
             institution: package.institution.clone(),
-            render,
+            document_generation,
             documents,
-            messaging,
-            render_token: self.token("renderer.render")?,
+            notifications,
+            document_generation_token: self.token("renderer.render")?,
             store_token: self.token("store.reserve_and_upload")?,
             grant_token: self.token("store.grant")?,
             message_token: self.token("notices.send")?,

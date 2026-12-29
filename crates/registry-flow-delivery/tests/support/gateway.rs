@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A loopback-only SMS inbox. It deliberately sends no automatic report:
-//! the test releases a signed report after checking Messaging's pending state.
+//! the test releases a signed report after checking Notifications’ pending state.
 use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},

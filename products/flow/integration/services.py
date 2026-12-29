@@ -199,11 +199,11 @@ def launch(variant, bin_dir, pg, *, hook_origin=None, test_clock=None, candidate
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("RSTACK_", "PG", "REGISTRY_STACK_"))}
         env["RSTACK_DEV_STATE_DIR"] = str(state)
-        env["RSTACK_DEV_MESSAGING_MOCK_LATENCY_MS"] = "1500"
+        env["RSTACK_DEV_NOTIFICATIONS_MOCK_LATENCY_MS"] = "1500"
         for name in ("breg", "bregctl", "casework", "caseworkctl", "documents", "documentsctl",
-                     "messaging", "messagingctl", "render"):
-            env[f"RSTACK_{name.upper()}_BIN"] = str(
-                bin_dir / ("registry-render" if name == "render" else name))
+                     "notifications", "notificationsctl", "document-generation"):
+            env[f"RSTACK_{name.upper().replace('-', '_')}_BIN"] = str(
+                bin_dir / ("registry-document-generation" if name == "document-generation" else name))
         with ExitStack() as resources:
             events = []
             if hook_origin is None:

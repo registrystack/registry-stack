@@ -319,7 +319,7 @@ fn proposal_polling_uses_its_elapsed_budget_not_the_dispatch_retry() {
     assert_eq!(polling(Some(&wait), 75, 1), (75, 15));
 }
 
-// A verified Messaging report includes the original queued receipt as
+// A verified Notifications report includes the original queued receipt as
 // well as the sender's timestamps. Recover that acceptance only from the
 // adapter's authenticated report for the very same prepared invocation.
 fn reported_acceptance(evidence: &Value, output: &Value) -> Option<Acceptance> {

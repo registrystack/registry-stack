@@ -169,11 +169,11 @@ def identity(row, revision, previous=None):
     return dict(subject=subject, initiator=applicant, firstSubmittedAt=first)
 
 
-def messaging(root, _binaries, _scenario):
-    """Provision one approved SMS template on the existing disposable Messaging owner."""
+def notifications(root, _binaries, _scenario):
+    """Provision one approved SMS template on the existing disposable Notifications owner."""
     source = root / "service"
-    starter = PRODUCTS / "messaging/examples/starter"
-    model = read(starter / "messaging.yaml")
+    starter = PRODUCTS / "notifications/examples/starter"
+    model = read(starter / "notifications.yaml")
     model["providers"].pop("mail-relay")
     model["senderProfiles"] = dict(counter=model["senderProfiles"]["reminders-sms"])
     model["templates"] = [dict(id="corrections", version="1")]
@@ -184,9 +184,9 @@ def messaging(root, _binaries, _scenario):
     write(template / "schema.json", closed(instructions=dict(type="string", minLength=1, maxLength=256)))
     write(template / "sample.json", dict(instructions=REASON))
     (template / "en/text.j2").write_text("{{ instructions }}")
-    write(source / "messaging.yaml", model)
+    write(source / "notifications.yaml", model)
     dev = read(starter / "dev.yaml")
-    dev["people"]["messaging-case-system"] = dev["people"].pop("case-system")
+    dev["people"]["notifications-case-system"] = dev["people"].pop("case-system")
     journeys = read(starter / "dev-journeys.yaml")
     journeys["journeys"] = journeys["journeys"][:1]  # The starter's read-only availability probe.
     write(source / "dev-journeys.yaml", journeys)
@@ -336,13 +336,13 @@ def configure(owners, sms, project, env, pin, record):
     binding = dict(type="message", data=dict(instructions="reason"), directory=directory, transport="sms-reports")
     raw = (project / "contracts/providers/messaging.licensing.json").read_bytes()
     env["OUTBOX_EXPORT"] = raw.decode()
-    env["OUTBOX_TOKEN"] = sms.token("messaging-case-system")["Authorization"].split(" ", 1)[1]
+    env["OUTBOX_TOKEN"] = sms.token("notifications-case-system")["Authorization"].split(" ", 1)[1]
     grant = dict(hosted.grant("case-notices", office.WORKER, "OUTBOX_TOKEN"),
                  variants=[dict(settings=NOTICE, delivery=binding)])
-    roles[office.WORKER]["accessProfiles"]["messaging"] = ["case-notices"]
+    roles[office.WORKER]["accessProfiles"]["notifications"] = ["case-notices"]
     config["providers"]["outbox"] = dict(
         provider="messaging.licensing", expectedDigest=delivery.digest(raw), contractRef="secret:env/OUTBOX_EXPORT",
-        endpoint=sms.origins["messaging"], audience=read(sms.source / "dev.yaml")["audiences"]["messaging"],
+        endpoint=sms.origins["notifications"], audience=read(sms.source / "dev.yaml")["audiences"]["notifications"],
         operations=dict(deliver=grant))
     return config, roles, hook
 
@@ -366,7 +366,7 @@ def prepare(args, root, stack, channel, loss, *, capture=False, sms=None):
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     pin = definitions(root, args.bin_dir, origin)
     if sms is None:
-        sms = stack.enter_context(delivery_runs.owners(args.bin_dir, args.postgres_bin_dir, prepare=messaging))
+        sms = stack.enter_context(delivery_runs.owners(args.bin_dir, args.postgres_bin_dir, prepare=notifications))
     # Add this human only to the private fixture issuer's reviewer roster.
     # The signed BReg clerk remains a distinct credential for that same subject.
     with patch.dict(signed_runs.STAFF, {"licensing-clerk": "casework:staff"}):
@@ -658,7 +658,7 @@ def verify_notice(sms, delivered, decision, output):
     receipt = delivery.message(sms, output["message"])
     assert receipt["status"] == receipt["report"] == "delivered" and receipt["dispatch"] == "submitted"
     delivered.append(notice(decision))
-    print("Messaging delivered", len(decision["result"]["corrections"]), "approved corrections together.", flush=True)
+    print("Notifications delivered", len(decision["result"]["corrections"]), "approved corrections together.", flush=True)
 
 
 def age_return(control, run):

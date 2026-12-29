@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use registry_messaging_client::Recipient;
+use registry_notifications_client::Recipient;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
 use serde::Serialize;
 use serde_json::Value;

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
+use registry_document_generation_client::DocumentGenerationClient;
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
@@ -14,7 +15,6 @@ use registry_documents_client::{
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
-use registry_render_client::RenderClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
@@ -98,7 +98,7 @@ impl DocumentTemplate {
 
     pub async fn preflight(
         &self,
-        client: &RenderClient,
+        client: &DocumentGenerationClient,
         token: &BearerToken,
     ) -> Result<(), Failure> {
         let found = client
@@ -161,7 +161,7 @@ impl DocumentTemplate {
             return Err(Failure::Binding);
         }
         let request = json!({"locale":self.locale,"issuedAt":issued_at,"data":data});
-        RenderClient::validate_request(self.name.as_str(), &request)
+        DocumentGenerationClient::validate_request(self.name.as_str(), &request)
             .map_err(|_invalid_render_request| Failure::Binding)?;
         let key = effect.key("render")?;
         let binding = digest(&(&key, self, &request, subject))?;
@@ -196,7 +196,7 @@ impl Render<'_> {
 
     pub async fn render(
         &self,
-        client: &RenderClient,
+        client: &DocumentGenerationClient,
         token: &BearerToken,
     ) -> Result<Content, Failure> {
         let document = client
@@ -252,7 +252,7 @@ impl Render<'_> {
 }
 
 /// Persist only in protected Flow storage. The optional media type is
-/// present for an authenticated file, absent for the original Render wire.
+/// present for an authenticated file, absent for the original rendering protocol.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContentRef {

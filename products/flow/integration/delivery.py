@@ -50,7 +50,7 @@ def check_pdf(content, *expected):
 def render(service):
     body = dict(locale="en", issuedAt=ISSUED, data={"name": NAME})
     def call(request, expected=(200,)):
-        return service.request("render", "/v1/render/certificate", "render-reader",
+        return service.request("document-generation", "/v1/render/certificate", "document-generation-reader",
                                method="POST", body=request, expected=expected)
 
     _, error, _ = call(dict(body, data={"name": NAME, "unexpected": PRIVATE}), (400, 422))
@@ -111,7 +111,7 @@ def store(service, content):
 
 
 def message(service, message_id):
-    return service.request("messaging", f"/v1/messages/{message_id}", "messaging-case-system")[1]
+    return service.request("notifications", f"/v1/messages/{message_id}", "notifications-case-system")[1]
 
 
 def notice(service, template, value, previous):
@@ -119,7 +119,7 @@ def notice(service, template, value, previous):
     request = dict(senderProfile="counter", to=dict(phone=PHONE), locale="en",
                    template=dict(id=template, version=version), data={field: value})
     def submit(suffix="", body=request, key=template, expected=(202, 201)):
-        return service.request("messaging", "/v1/messages" + suffix, "messaging-case-system",
+        return service.request("notifications", "/v1/messages" + suffix, "notifications-case-system",
                                key=key, method="POST", body=body, expected=expected)[1]
 
     assert_inbox(inbox(service), previous)
@@ -141,7 +141,7 @@ def exercise(service):
     print("Documents reservation, upload verification, grant replay and role checks passed", flush=True)
     notice(service, "ready", document, [])
     notice(service, "refused", PUBLIC, [document])
-    print("Messaging receipt, delivery and exact SMS gateway fields passed", flush=True)
+    print("Notifications receipt, delivery and exact SMS gateway fields passed", flush=True)
     service.request("documents", "/v1/document-grants/" + grant, "documents-reader",
                     method="DELETE", expected=(200,))
     assert service.request("documents", "/v1/document-grants", "documents-staff")[1]["items"] == []

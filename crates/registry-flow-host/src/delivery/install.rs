@@ -208,7 +208,7 @@ fn grant_hours_use_the_document_store_year_and_canonical_decimal() {
 }
 
 #[test]
-fn document_notice_expiry_must_fit_the_longest_messaging_payload_retention() {
+fn document_notice_expiry_must_fit_the_longest_notifications_payload_retention() {
     let access = |hours| {
         serde_json::from_value::<Access>(json!({
             "grantRole":"access","documentRole":"stored","custodian":"institution",
@@ -295,9 +295,11 @@ impl Config {
                     data.keys().map(ExternalId::as_str),
                 )
                 .map_err(failure)?;
-                let client =
-                    RenderClient::new(RenderClientConfig::new(ctx.endpoint.as_str()), ctx.peer)
-                        .map_err(|_invalid_render_connection| Error::Incompatible)?;
+                let client = DocumentGenerationClient::new(
+                    DocumentGenerationClientConfig::new(ctx.endpoint.as_str()),
+                    ctx.peer,
+                )
+                .map_err(|_invalid_render_connection| Error::Incompatible)?;
                 Ok(Task::Render {
                     consumed: later_store(ctx, &ctx.step.id, "rendered"),
                     client,
@@ -538,7 +540,7 @@ impl Config {
                 .map_err(failure)?;
                 let sender = Sender::new(
                     &ctx.binding.destination,
-                    MessagingClientConfig::new(ctx.endpoint.clone(), ctx.peer),
+                    NotificationsClientConfig::new(ctx.endpoint.clone(), ctx.peer),
                 )
                 .map_err(failure)?;
                 Ok(Task::Message {

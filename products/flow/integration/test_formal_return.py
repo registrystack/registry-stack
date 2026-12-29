@@ -89,7 +89,7 @@ class FormalReturn(unittest.TestCase):
             self.assertEqual(send["settings"]["evidence"], "delivered")
             self.assertEqual(send["recovery"]["settlement"], "by-key")
 
-    def test_return_and_escalation_have_independent_rosters_and_minimal_messaging_grants(self):
+    def test_return_and_escalation_have_independent_rosters_and_minimal_notifications_grants(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             journey.office_policy(root)
@@ -97,8 +97,8 @@ class FormalReturn(unittest.TestCase):
             self.assertEqual(office["teams"]["licensing-office"]["serves"], ["licensing"])
             self.assertEqual(office["teams"]["escalation-office"]["serves"], ["escalation"])
             self.assertTrue(office["reviewPolicies"][journey.POLICY]["stages"][0]["excludeInitiator"])
-            base = journey.messaging(root, None, None)
-            model = read(base / "messaging.yaml")
+            base = journey.notifications(root, None, None)
+            model = read(base / "notifications.yaml")
             self.assertEqual(model["accessProfiles"]["case-notices"]["templates"], ["corrections"])
             self.assertEqual(model["accessProfiles"]["case-notices"]["senderProfiles"], ["counter"])
             template = base / "templates/corrections/1"

@@ -19,7 +19,7 @@ use registry_flow_delivery::{
     notices::{Evidence, Progress, Template, Transport},
     Effect, Failure, Mode,
 };
-use registry_messaging_client::{MessageStatus, Recipient};
+use registry_notifications_client::{MessageStatus, Recipient};
 use serde_json::json;
 use support::{Deployment, Gateway, Issuer};
 use tokio::time::sleep;
@@ -103,7 +103,7 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
     let issuer = Issuer::new();
     let verifier = support::Verifier::start().await;
     let docs = Deployment::verified_documents(&issuer, &verifier).await;
-    let render = Deployment::start("render", &issuer, None).await;
+    let render = Deployment::start("document-generation", &issuer, None).await;
     let (db, schema) = support::flow_database().await;
     let journal = Handoff::new(&db);
     let budget = TimeDelta::hours(1);
@@ -235,13 +235,13 @@ async fn exercise_approval(revoke_pending: bool) {
     let (db, schema) = support::flow_database().await;
     let protected = Handoff::new(&db);
     let budget = TimeDelta::hours(1);
-    let messaging = Deployment::start("messaging", &issuer, Some(&gateway)).await;
-    let render = Deployment::start("render", &issuer, None).await;
+    let notifications = Deployment::start("notifications", &issuer, Some(&gateway)).await;
+    let render = Deployment::start("document-generation", &issuer, None).await;
     let store = docs.store();
-    let sender = messaging.sender();
+    let sender = notifications.sender();
     let initial_audit = render.audit();
 
-    verify_refusal(&issuer, &docs, &messaging, &gateway).await;
+    verify_refusal(&issuer, &docs, &notifications, &gateway).await;
     assert_eq!(render.audit(), initial_audit);
 
     let Reviewed::Approved(approval) = review("b", "reader-b", Decision::Approved) else {
@@ -610,7 +610,10 @@ async fn exercise_approval(revoke_pending: bool) {
             );
         }
     }
-    assert!(gateway.report(&messaging, &sms, true).await.is_success());
+    assert!(gateway
+        .report(&notifications, &sms, true)
+        .await
+        .is_success());
     let observed = sender
         .observe(
             &notice,
@@ -631,9 +634,9 @@ async fn exercise_approval(revoke_pending: bool) {
             Progress::Confirmed
         }
     );
-    assert_eq!(messaging.count("messaging_messages").await, 2);
-    assert_eq!(messaging.count("messaging_attempts").await, 2);
-    assert_eq!(messaging.count("messaging_receipts").await, 2);
+    assert_eq!(notifications.count("messaging_messages").await, 2);
+    assert_eq!(notifications.count("messaging_attempts").await, 2);
+    assert_eq!(notifications.count("messaging_receipts").await, 2);
     assert_eq!(gateway.len(), 2);
     if !revoke_pending {
         client
@@ -723,7 +726,7 @@ async fn exercise_approval(revoke_pending: bool) {
             Err(Failure::Expired)
         ));
         assert_eq!(docs.count("documents_grants").await, 1);
-        assert_eq!(messaging.count("messaging_messages").await, 2);
+        assert_eq!(notifications.count("messaging_messages").await, 2);
         assert_eq!(gateway.len(), 2);
         println!(
             "The owner rejected the different certificate. No further grant or SMS was issued."
@@ -732,7 +735,7 @@ async fn exercise_approval(revoke_pending: bool) {
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
-    for audit in [docs.audit(), messaging.audit(), render.audit()] {
+    for audit in [docs.audit(), notifications.audit(), render.audit()] {
         assert!(!audit.is_empty());
         for private in [
             "Ada Example",
@@ -749,7 +752,7 @@ async fn exercise_approval(revoke_pending: bool) {
     }
     println!("Both messages progressed from queued through a pending state to authenticated delivery. Revocation blocked further ready notices.");
     render.finish().await;
-    messaging.finish().await;
+    notifications.finish().await;
     docs.finish().await;
 }
 
@@ -758,19 +761,19 @@ async fn refusal_does_not_require_render_access() {
     let issuer = Issuer::new();
     let gateway = Gateway::start().await;
     let docs = Deployment::start("documents", &issuer, None).await;
-    let messaging = Deployment::start("messaging", &issuer, Some(&gateway)).await;
-    verify_refusal(&issuer, &docs, &messaging, &gateway).await;
-    messaging.finish().await;
+    let notifications = Deployment::start("notifications", &issuer, Some(&gateway)).await;
+    verify_refusal(&issuer, &docs, &notifications, &gateway).await;
+    notifications.finish().await;
     docs.finish().await;
 }
 
 async fn verify_refusal(
     issuer: &Issuer,
     docs: &Deployment,
-    messaging: &Deployment,
+    notifications: &Deployment,
     gateway: &Gateway,
 ) {
-    let sender = messaging.sender();
+    let sender = notifications.sender();
     let Reviewed::Refused(rejected) = review(
         "a",
         "reader-a",
@@ -813,7 +816,7 @@ async fn verify_refusal(
     );
     assert_eq!(refused.body.as_object().unwrap().len(), 4);
     assert!(!gateway
-        .report(messaging, &refused, false)
+        .report(notifications, &refused, false)
         .await
         .is_success());
     let pending = sender
@@ -822,7 +825,10 @@ async fn verify_refusal(
         .unwrap();
     assert_eq!(pending.progress, Progress::Waiting);
     assert_ne!(pending.status, MessageStatus::Delivered);
-    assert!(gateway.report(messaging, &refused, true).await.is_success());
+    assert!(gateway
+        .report(notifications, &refused, true)
+        .await
+        .is_success());
     let observed = sender
         .observe(&refusal, &receipt, &issuer.notices(), None)
         .await
@@ -837,9 +843,9 @@ async fn verify_refusal(
     ] {
         assert_eq!(docs.count(table).await, 0);
     }
-    assert_eq!(messaging.count("messaging_messages").await, 1);
-    assert_eq!(messaging.count("messaging_attempts").await, 1);
-    assert_eq!(messaging.count("messaging_receipts").await, 1);
+    assert_eq!(notifications.count("messaging_messages").await, 1);
+    assert_eq!(notifications.count("messaging_attempts").await, 1);
+    assert_eq!(notifications.count("messaging_receipts").await, 1);
     println!(
         "Refusal delivered after signed callback. One SMS, one receipt, no documents or grants."
     );

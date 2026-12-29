@@ -4,7 +4,7 @@
 
 use crate::documents::DocumentContacts;
 use registry_flow::{Error, Result};
-use registry_messaging_client::Recipient;
+use registry_notifications_client::Recipient;
 use registry_platform_config::{SecretReference, SecretResolver};
 use registry_platform_yaml::Digest;
 use registry_platform_yaml::{ExternalId, Url};

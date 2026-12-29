@@ -11,7 +11,7 @@ class Templates(unittest.TestCase):
         templates = publication_templates()
         self.assertEqual([(name, v) for name, v, *_ in templates], [("permit", 1), ("permit-summary", 2)])
         self.assertNotEqual(templates[0][-1], templates[1][-1])
-        self.assertEqual(read(PERMIT_BUNDLE / "render.yaml")["project"]["id"], "permits")
+        self.assertEqual(read(PERMIT_BUNDLE / "document-generation.yaml")["project"]["id"], "permits")
         for _, _, schema, source in templates:
             self.assertFalse(schema["additionalProperties"])
             self.assertEqual(set(schema["required"]), {"permit", "capacity", "conditions"})

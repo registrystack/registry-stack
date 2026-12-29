@@ -14,9 +14,9 @@ def smoke(variant, args):
             "move": {"breg"},
             "submission": {"breg"},
             "certificate": {"casework"},
-            "documents": {"casework", "documents", "messaging", "render"},
+            "documents": {"casework", "documents", "notifications", "document-generation"},
             "permits": {"casework", "breg"},
-            "offices": {"breg", "casework", "documents", "messaging", "render"},
+            "offices": {"breg", "casework", "documents", "notifications", "document-generation"},
         }
         assert set(service.origins) == expected[variant]
         for name in sorted(service.origins):
@@ -30,9 +30,9 @@ def smoke(variant, args):
                 review(service)
         if "documents" in service.origins:
             service.request("documents", "/v1/document-policies", "documents-reader")
-            service.request("render", "/v1/document-types", "render-reader")
-            service.request("messaging", "/v1/messages", method="POST", body={}, expected=(401,))
-            service.request("documents", "/v1/document-policies", "render-reader", expected=(401,))
+            service.request("document-generation", "/v1/document-types", "document-generation-reader")
+            service.request("notifications", "/v1/messages", method="POST", body={}, expected=(401,))
+            service.request("documents", "/v1/document-policies", "document-generation-reader", expected=(401,))
             if args.delivery:
                 from delivery import exercise
                 exercise(service)

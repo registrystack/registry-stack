@@ -20,6 +20,15 @@ class Projects(unittest.TestCase):
     def read(self, root, filename):
         return yaml.safe_load((root / filename).read_text())
 
+    def test_document_journey_keeps_product_ids_separate_from_service_keys(self):
+        root = self.make("documents")
+        products = self.read(root, "service.yaml")["products"]
+        self.assertEqual(products["documentGeneration"], {"path": "document-generation"})
+        self.assertEqual(products["notifications"], {"path": "notifications"})
+        self.assertEqual(products["documents"], {"path": "documents"})
+        self.assertNotIn("document-generation", products)
+        self.assertIn("document-generation", self.read(root, "dev.yaml")["audiences"])
+
     def test_service_files_do_not_use_yaml_anchors(self):
         root = self.make("offices")
         for path in root.rglob("*.yaml"):
@@ -161,11 +170,11 @@ class Projects(unittest.TestCase):
         docs = self.read(root, "documents/documents.yaml")
         self.assertIn("issued_certificates", docs["documentPolicies"])
         self.assertEqual(docs["accessProfiles"]["custodian-app"]["institution"], "office")
-        msg = self.read(root, "messaging/messaging.yaml")
+        msg = self.read(root, "notifications/notifications.yaml")
         self.assertEqual(set(msg["providers"]), {"sms-gateway"})
         self.assertEqual(set(msg["senderProfiles"]), {"counter"})
         for template, version, name in [("ready", "2", "document"), ("refused", "1", "publicReason")]:
-            schema = self.read(root, f"messaging/templates/{template}/{version}/schema.json")
+            schema = self.read(root, f"notifications/templates/{template}/{version}/schema.json")
             self.assertEqual(schema["required"], [name])
             self.assertEqual(list(schema["properties"]), [name])
             self.assertFalse(schema["additionalProperties"])

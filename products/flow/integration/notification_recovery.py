@@ -35,9 +35,9 @@ class LostReplies(delivery_loss.Evidence):
 
 
 def occurrence_sms(root, binaries, scenario):
-    """Keep the real correction template and shorten only Messaging's send window."""
-    source = filing.messaging(root, binaries, scenario)
-    path = source / "messaging.yaml"
+    """Keep the real correction template and shorten only Notifications’ send window."""
+    source = filing.notifications(root, binaries, scenario)
+    path = source / "notifications.yaml"
     model = read(path)
     model["senderProfiles"]["counter"]["defaultExpirySeconds"] = 60
     write(path, model)
@@ -78,9 +78,9 @@ def exercise(args, case, *, occurrences=False):
             gateway = stack.enter_context(delivery_outcomes.provision(service, root, "late-report"))
         evidence = LostReplies()
         evidence.hold_reports = occurrences
-        origin = service.origins["messaging"]
-        relay = stack.enter_context(delivery_loss.transport(origin, delivery_loss.MESSAGING, evidence))
-        service.origins["messaging"] = relay
+        origin = service.origins["notifications"]
+        relay = stack.enter_context(delivery_loss.transport(origin, delivery_loss.NOTIFICATIONS, evidence))
+        service.origins["notifications"] = relay
         if occurrences:
             # The occurrence worker requires an owner-backed notice. Exercise
             # the signed BReg filing and the Casework release that authorizes it.
@@ -94,7 +94,7 @@ def exercise(args, case, *, occurrences=False):
             env.update(hosted.operator(documents=True), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                        CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
             host, _ = delivery.hosted_setup(args, service, root, env, journey, None, stack)
-        service.origins["messaging"] = origin
+        service.origins["notifications"] = origin
         worker = stack.enter_context(ExitStack())
         if case == "mail":
             # Interrupt only the first parent confirmation, after the child

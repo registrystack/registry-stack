@@ -61,8 +61,8 @@ def delivery_projects(source):
         model["documentPolicies"][name] = policy
     write(path, model)
 
-    render = source / "render"
-    model = read(render / "render.yaml")
+    render = source / "document-generation"
+    model = read(render / "document-generation.yaml")
     model["documentTypes"] = []
     for template, version, title in [("letter", 2, "Licence renewal letter"),
                                       ("licence-pdf", 1, "Licence certificate")]:
@@ -79,16 +79,16 @@ def delivery_projects(source):
             '#let payload = json(bytes(sys.inputs.data))\n#let d = payload.data\n'
             '#set text(font: "Libertinus Serif")\n= ' + title + '\n\n#d.holder\n\n'
             + page + '\n\nIssued #payload.issuedAt\n')
-    write(render / "render.yaml", model)
-    messaging = source / "messaging"
-    model = read(messaging / "messaging.yaml")
+    write(render / "document-generation.yaml", model)
+    notifications = source / "notifications"
+    model = read(notifications / "notifications.yaml")
     model["templates"] = [dict(id="ready", version="1")]
     model["senderProfiles"].pop("library")
     for unused in ("reminder", "due"):
-        (messaging / "templates" / unused).rename(source.parent / unused)
+        (notifications / "templates" / unused).rename(source.parent / unused)
     model["accessProfiles"]["case-notices"].update(senderProfiles=["mobile"], templates=["ready"])
-    write(messaging / "messaging.yaml", model)
-    (messaging / "templates/ready/1/en/text.j2").write_text("Licence ready {{ document }}")
+    write(notifications / "notifications.yaml", model)
+    (notifications / "templates/ready/1/en/text.j2").write_text("Licence ready {{ document }}")
 
 
 def owners(root, bin_dir, origin, *, issue=True, capture=False):
@@ -105,9 +105,10 @@ def owners(root, bin_dir, origin, *, issue=True, capture=False):
     products = delivery.owner_projects(extra, bin_dir)
     specs = read(products / "service.yaml")
     plan = read(products / "dev.yaml")
-    for product in ("render", "documents", "messaging"):
+    for product in ("document-generation", "documents", "notifications"):
         (products / product).rename(source / product)
-        service["products"][product] = specs["products"][product]
+        key = "documentGeneration" if product == "document-generation" else product
+        service["products"][key] = specs["products"][key]
         dev["audiences"][product] = plan["audiences"][product]
         for key, role in specs["roles"].items():
             if key.startswith(product + "-"):

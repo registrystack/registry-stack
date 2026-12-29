@@ -999,7 +999,7 @@ async fn notification_history(cases: &[&str]) {
             case,
             "reported" | "wrong-trace" | "wrong-message" | "bad-window" | "early-mismatch"
         ) {
-            // Messaging may already have a terminal report on the first
+            // Notifications may already have a terminal report on the first
             // successful lookup. It carries the same original acceptance.
             let mut proof = json!({"trace":receipt.binding["trace"],"receipt":{
                 "receipt":receipt.binding["receipt"],"status":"delivered","dispatch":"submitted",

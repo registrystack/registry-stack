@@ -28,9 +28,9 @@ REPRESENTATIVE = "other-reader"
 EMAIL = "member@example.org"
 PIN = "membership_letters"
 ROLE = {
-    "press": ("render", "render.membership", "render-reader", "render"),
+    "press": ("document-generation", "render.membership", "document-generation-reader", "render"),
     "custody": ("documents", "documents.membership", "documents-reader", "custodian-app"),
-    "outbox": ("messaging", "messaging.membership", "messaging-case-system", "case-notices"),
+    "outbox": ("notifications", "messaging.membership", "notifications-case-system", "case-notices"),
 }
 REF = {"type": "reference"}
 WHEN = {"type": "instant"}
@@ -261,7 +261,7 @@ def main():
     parser.add_argument("--project", type=Path, help="empty path for a standalone Flow project")
     parser.add_argument("--case", choices=CASES, default="combined")
     from delivery_outcomes import CASES as OUTCOMES
-    parser.add_argument("--scenario", choices=OUTCOMES, help="drive a live SMS status through Messaging")
+    parser.add_argument("--scenario", choices=OUTCOMES, help="drive a live SMS status through Notifications")
     parser.add_argument("--loss", action="store_true", help="drop successful mutation replies and restart the host")
     parser.add_argument("--bin-dir", type=Path)
     parser.add_argument("--postgres-bin-dir", type=Path)
@@ -289,8 +289,8 @@ def owner_projects(root, bin_dir, scenario=None):
     model = read(documents)
     model["documentPolicies"] = {PIN: model["documentPolicies"]["issued_certificates"]}
     write(documents, model)
-    render = source / "render"
-    model = read(render / "render.yaml")
+    render = source / "document-generation"
+    model = read(render / "document-generation.yaml")
     labels = read(render / "labels/en.yaml")
     labels["labels"]["title"] = "Avis de renouvellement"
     write(render / "labels/fr.yaml", labels)
@@ -312,10 +312,10 @@ def owner_projects(root, bin_dir, scenario=None):
         (render / f"templates/{name}.typ").write_text(
             '#let payload = json(bytes(sys.inputs.data))\n#let d = payload.data\n'
             '#set text(font: "Libertinus Serif")\n' + page + '\n\nMembership · #payload.issuedAt\n')
-    write(render / "render.yaml", model)
-    messaging = source / "messaging"
-    (messaging / "templates").rename(root / "unused-starter-templates")
-    model = read(messaging / "messaging.yaml")
+    write(render / "document-generation.yaml", model)
+    notifications = source / "notifications"
+    (notifications / "templates").rename(root / "unused-starter-templates")
+    model = read(notifications / "notifications.yaml")
     model["senderProfiles"] = dict(mobile=model["senderProfiles"]["counter"],
                                    library=dict(channel="email", provider="sms-gateway",
                                                 sender="notices@example.org"))
@@ -326,11 +326,11 @@ def owner_projects(root, bin_dir, scenario=None):
     model["accessProfiles"]["case-notices"].update(senderProfiles=["mobile", "library"],
                                                    templates=["ready", "reminder", "due"])
     model["templates"] = []
-    starter = PRODUCTS / "messaging/examples/starter/templates"
+    starter = PRODUCTS / "notifications/examples/starter/templates"
     for settings in (SMS_SETTINGS, EMAIL_SETTINGS, READY):
         name, version = settings["template"], settings["version"]
         model["templates"].append(dict(id=name, version=version))
-        dest = messaging / "templates" / name / version
+        dest = notifications / "templates" / name / version
         directory = "appointment-reminder" if settings == EMAIL_SETTINGS else "appointment-reminder-sms"
         shutil.copytree(starter / directory / "1", dest)
         if settings == READY:
@@ -344,7 +344,7 @@ def owner_projects(root, bin_dir, scenario=None):
             text = "Avis" if part.parent.name == "fr" else "Reminder"
             text += " {{ document }}" if settings == READY else " {{ title }} {{ copies }}"
             part.write_text(f"<p>{text}</p>" if part.name == "html.j2" else text)
-    write(messaging / "messaging.yaml", model)
+    write(notifications / "notifications.yaml", model)
     return source
 
 
@@ -357,11 +357,11 @@ def owners(bin_dir, pg, scenario=None, *, prepare=owner_projects):
         state = root / "runs"
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("RSTACK_", "PG", "REGISTRY_STACK_"))}
-        env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_DEV_MESSAGING_MOCK_LATENCY_MS="1500")
+        env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_DEV_NOTIFICATIONS_MOCK_LATENCY_MS="1500")
         for name in ("breg", "bregctl", "casework", "caseworkctl", "documents", "documentsctl",
-                     "messaging", "messagingctl", "render"):
-            env[f"RSTACK_{name.upper()}_BIN"] = str(
-                bin_dir / ("registry-render" if name == "render" else name))
+                     "notifications", "notificationsctl", "document-generation"):
+            env[f"RSTACK_{name.upper().replace('-', '_')}_BIN"] = str(
+                bin_dir / ("registry-document-generation" if name == "document-generation" else name))
         source = prepare(root, bin_dir, scenario)
         with database(root, pg) as db:
             env.update(db)
@@ -380,7 +380,7 @@ def reference_pdf(service, settings):
     if settings == LETTER:
         body["data"]["members"] = ROWS
         expected = ["Avis de renouvellement", "Atlas", "Guide"]
-    _, content, headers = service.request("render", "/v1/render/" + name, "render-reader",
+    _, content, headers = service.request("document-generation", "/v1/render/" + name, "document-generation-reader",
                                           method="POST", body=body)
     assert headers.get_content_type() == "application/pdf"
     assert headers["X-Registry-Document-Version"] == name + " v" + settings["version"]
@@ -420,7 +420,7 @@ def configuration(service, root, env, journey, existing):
         settings = contract["settings"]
         kind = contract["activity"]
         if kind == "render-document":
-            result = service.request("render", "/v1/document-types", "render-reader")[1]
+            result = service.request("document-generation", "/v1/document-types", "document-generation-reader")[1]
             data = {k: k for k in contract["inputs"] if k != "issuedAt"}
             return dict(type="render", packageDigest="sha256:" + result["bundleHash"], data=data)
         if kind == "store-document":

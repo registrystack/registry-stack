@@ -104,7 +104,7 @@ can ask one file question and two site questions together. An
   manual start.
 - Casework decides on the exact findings. Only an explicit
   [formal return](activities.md#return-a-filing-for-correction) policy enables
-  `changes-requested`. Messaging sends public corrections
+  `changes-requested`. Notifications sends public corrections
   to the verified initiator. A corrected filing needs a signed link to its
   predecessor and a new decision.
 - BReg authorizes each Proposal command. Compare the read-only
@@ -160,8 +160,8 @@ The services stop when the command finishes.
 
 Use the [hosted journeys](integration/README.md#hosted-journeys) to try
 signed redelivery, address notifications, certificates and timed permits.
-The certificate exercise starts Casework, Render, Document Store and
-Messaging without a register. Its local HTTP verifier and SMS gateway are
+The certificate exercise starts Casework, Document Generation, Document Store and
+Notifications without a register. Its local HTTP verifier and SMS gateway are
 test endpoints. The timed exercise checks the deadline returned by Casework.
 An elapsed local timer alone cannot establish expiry.
 

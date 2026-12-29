@@ -26,9 +26,9 @@ PINS = {
 GRANTS = {
     "register": ("breg.events", "events", {"read": "permit_review_attendance", "action": "permit_issuer"}),
     "offices": ("casework.municipal", "municipal", {"ask": "producer", "review": "producer"}),
-    "renderer": ("render.certificates", "render", {"render": "render"}),
+    "renderer": ("render.certificates", "document-generation", {"render": "render"}),
     "store": ("documents.municipal", "documents", {"reserve_and_upload": "custodian-app", "grant": "custodian-app"}),
-    "notices": ("messaging.counter", "messaging", {"send": "case-notices"}),
+    "notices": ("messaging.counter", "notifications", {"send": "case-notices"}),
 }
 
 

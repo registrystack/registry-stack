@@ -28,9 +28,11 @@ impl DocumentContacts for Counters {
 }
 
 async fn owner() -> PublicationOwner {
+    use registry_document_generation_client::{
+        DocumentGenerationClient, DocumentGenerationClientConfig,
+    };
     use registry_documents_client::{DocumentsClient, DocumentsClientConfig};
     use registry_platform_httputil::PeerPolicy;
-    use registry_render_client::{RenderClient, RenderClientConfig};
     let peer = PeerPolicy::AcceptDevelopmentPeer;
     let url = || url::Url::parse("http://127.0.0.1:38010/").unwrap();
     let hash = registry_platform_config::sha256_uri(b"template");
@@ -41,10 +43,14 @@ async fn owner() -> PublicationOwner {
                 .unwrap(),
         ),
         institution: "city".into(),
-        render: RenderClient::new(RenderClientConfig::new(url().to_string()), peer).unwrap(),
+        document_generation: DocumentGenerationClient::new(
+            DocumentGenerationClientConfig::new(url().to_string()),
+            peer,
+        )
+        .unwrap(),
         documents: DocumentsClient::new(DocumentsClientConfig::new(url(), peer)).unwrap(),
-        messaging: registry_messaging_client::MessagingClientConfig::new(url(), peer),
-        render_token: Arc::new(NoAuthority),
+        notifications: registry_notifications_client::NotificationsClientConfig::new(url(), peer),
+        document_generation_token: Arc::new(NoAuthority),
         store_token: Arc::new(NoAuthority),
         grant_token: Arc::new(NoAuthority),
         message_token: Arc::new(NoAuthority),

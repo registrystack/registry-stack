@@ -159,7 +159,7 @@ def certificate_loss(args):
     with ExitStack() as stack:
         def configure(*params, **kwargs):
             config, roles, hook = installation(*params, **kwargs)
-            for alias, routes in (("store", delivery_loss.DOCUMENTS), ("notices", delivery_loss.MESSAGING)):
+            for alias, routes in (("store", delivery_loss.DOCUMENTS), ("notices", delivery_loss.NOTIFICATIONS)):
                 provider = config["providers"][alias]
                 provider["endpoint"] = stack.enter_context(delivery_loss.transport(
                     provider["endpoint"], routes, evidence))

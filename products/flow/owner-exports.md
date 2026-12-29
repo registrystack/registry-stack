@@ -196,7 +196,7 @@ For each action, pin its guard at the same revision as its definition.
 Other wire protocols still need a separately reviewed provider document.
 For example, the [delivery exercises](integration/delivery.md) select
 document policies and contact directories in the operator installation.
-The register and office exporter does not issue Render, Documents,
-Messaging or receiver credentials or derive those contracts. Authored
+The register and office exporter does not issue Document Generation, Documents,
+Notifications or receiver credentials or derive those contracts. Authored
 examples of those protocols exercise the adapter but cannot establish
 native export reproducibility for those products.

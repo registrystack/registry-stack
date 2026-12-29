@@ -4,9 +4,9 @@
 //! Flow database. The caller owns the worker reservation, permissions and
 //! attempt limit. Never hold a database transaction over a product exchange.
 use chrono::{DateTime, TimeDelta, Utc};
+use registry_document_generation_client::DocumentGenerationClient;
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::Digest;
-use registry_render_client::RenderClient;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio_postgres::Client;
@@ -136,7 +136,7 @@ impl<'a> Handoff<'a> {
     pub async fn render(
         &self,
         command: &Render<'_>,
-        client: &RenderClient,
+        client: &DocumentGenerationClient,
         token: &BearerToken,
         mode: Mode,
     ) -> Result<ContentRef, Failure> {

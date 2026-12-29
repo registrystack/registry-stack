@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 from admission import check_admission
-from delivery_loss import DOCUMENTS, MESSAGING, Evidence, transport
+from delivery_loss import DOCUMENTS, NOTIFICATIONS, Evidence, transport
 from issuance_owners import PROJECTION
 from receiver import wait_for
 from services import Capture
@@ -66,7 +66,7 @@ class Observations(Evidence):
         self.revoked = []
         stack.callback(self.summary)
         for alias, routes in (("register", REGISTER), ("press", RENDER),
-                              ("custody", DOCUMENTS), ("outbox", MESSAGING)):
+                              ("custody", DOCUMENTS), ("outbox", NOTIFICATIONS)):
             provider = config["providers"][alias]
             provider["endpoint"] = stack.enter_context(transport(provider["endpoint"], routes, self))
 
@@ -152,7 +152,7 @@ class Observations(Evidence):
         if sent:
             before, = self.checked_at_send
             # One owner read confirms the release. Another rechecks the same
-            # applicant grant and exact version before dispatch to Messaging.
+            # applicant grant and exact version before dispatch to Notifications.
             assert before[-2:] == [self.grants[1], self.grants[1]]
         assert len({sha for _, _, sha, _ in self.renders}) == 2
         fields = {"registrationNumber", "holder"}

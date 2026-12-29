@@ -123,9 +123,9 @@ def check_receipts(db, run, places, fire, other):
 
 def check_document(service, output):
     # Independent owner probes using the existing fixture identities. Flow's
-    # two connections do not include Render or document custody.
+    # two connections do not include Document Generation or document custody.
     data = {field: output[field] for field in ("permit", "capacity", "conditions")}
-    _, pdf, headers = service.request("render", "/v1/render/permit", "render-reader", method="POST",
+    _, pdf, headers = service.request("document-generation", "/v1/render/permit", "document-generation-reader", method="POST",
                                       body=dict(locale="en", issuedAt=output["issuedAt"], data=data))
     assert headers["X-Registry-Pdf-Digest"] == digest(pdf)
     check_pdf(pdf, data["permit"], str(data["capacity"]), data["conditions"])

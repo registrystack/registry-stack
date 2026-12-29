@@ -248,13 +248,13 @@ class IssuanceTests(unittest.TestCase):
                     fields["currentExpiry"] = expiry
                 write(root / "fields.json", fields)
                 output, envelope = root / (template + ".pdf"), root / (template + ".json")
-                subprocess.run([BINARY.parent / "registry-render", "compile", "--strict",
-                                "--bundle", source / "render", "--type", template, "--locale", "en",
+                subprocess.run([BINARY.parent / "registry-document-generation", "compile", "--strict",
+                                "--bundle", source / "document-generation", "--type", template, "--locale", "en",
                                 "--issued-at", issued, "--data", root / "fields.json", "--output", output,
                                 "--emit-envelope", envelope], check=True, capture_output=True, timeout=45)
                 payload = read(envelope)
                 self.assertEqual(payload["data"], fields)
-                # Render's template clock has UTC second precision. The live transport
+                # The Document Generation template clock has UTC second precision. The live transport
                 # observer separately checks the original full-precision issue time.
                 displayed = "2026-03-19T13:12:07Z"
                 self.assertEqual(payload["issuedAt"], displayed)

@@ -92,20 +92,20 @@ def owner_project(root, binaries, case, origin):
     (source / "casework/schemas").mkdir()
     shutil.copyfile(generated / pin["path"], source / "casework/schemas/address.schema.json")
 
-    starter = PRODUCTS / "messaging/examples/starter"
-    dev["products"]["messaging"] = dict(path="messaging")
-    messaging = read(starter / "dev.yaml")
-    dev["audiences"].update(messaging["audiences"])
+    starter = PRODUCTS / "notifications/examples/starter"
+    dev["products"]["notifications"] = dict(path="notifications")
+    notifications = read(starter / "dev.yaml")
+    dev["audiences"].update(notifications["audiences"])
     roles.update(read(starter / "service.yaml")["roles"])
-    people.update({"messaging-" + key: value for key, value in messaging["people"].items()})
-    model = read(starter / "messaging.yaml")
+    people.update({"notifications-" + key: value for key, value in notifications["people"].items()})
+    model = read(starter / "notifications.yaml")
     model["providers"].pop("mail-relay")
     model["senderProfiles"] = dict(counter=model["senderProfiles"]["reminders-sms"])
     model["templates"] = [dict(id="address", version="1")]
     model["accessProfiles"]["case-notices"].update(senderProfiles=["counter"], templates=["address"])
-    write(source / "messaging/messaging.yaml", model)
-    shutil.copytree(starter / "providers", source / "messaging/providers")
-    template = source / "messaging/templates/address/1"
+    write(source / "notifications/notifications.yaml", model)
+    shutil.copytree(starter / "providers", source / "notifications/providers")
+    template = source / "notifications/templates/address/1"
     shutil.copytree(starter / "templates/appointment-reminder-sms/1", template)
     write(template / "schema.json", closed(revision=REVISION))
     write(template / "sample.json", dict(revision=5))
@@ -309,7 +309,7 @@ def notice_body(item, key):
 
 
 def verify_notice(service, item, message, key):
-    submitted = service.request("messaging", "/v1/messages/receipt", "messaging-case-system",
+    submitted = service.request("notifications", "/v1/messages/receipt", "notifications-case-system",
                                 method="POST", key=key, body=notice_body(item, key))[1]
     assert submitted["id"] == message
     receipt = wait_for(lambda: r if (r := delivery.message(service, message)).get("report") == "delivered"
@@ -330,7 +330,7 @@ def owner_control(service, case, submitted):
     item = applied(service, submitted, request, ask)
     if case != "automatic":
         assert application is not None and application == item["application"]["applicationId"]
-    receipt = service.request("messaging", "/v1/messages", "messaging-case-system",
+    receipt = service.request("notifications", "/v1/messages", "notifications-case-system",
                               method="POST", key="notify", body=notice_body(item, "notify"),
                               expected=(201, 202))[1]
     verify_notice(service, item, receipt["id"], "notify")
@@ -476,7 +476,7 @@ def installation(service, source, env, submitted):
             profile = "executor" if name in ("eligible", "apply") else "observer"
             person = profile
             if name == "notify":
-                profile, person = "case-notices", "messaging-case-system"
+                profile, person = "case-notices", "notifications-case-system"
             if profile not in profiles[product]:
                 profiles[product].append(profile)
             token = name.upper() + "_TOKEN"

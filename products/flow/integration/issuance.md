@@ -7,8 +7,8 @@ The clerk supplies a holder and a pre-registered mandate reference. Both are par
 | Step | Authority and evidence |
 | --- | --- |
 | Read issued licence | The guarded action sets the previously empty issue time from BReg request time. The mapping declares `requiredOutputs: [issuedAt]` on this projection. Missing time must stop both renders. |
-| Render letter and licence | Both Render requests carry the full confirmed timestamp. Render displays UTC seconds in the PDFs. The licence additionally receives the confirmed expiry. Render uses the lowercase template id `licence-pdf`. The Flow result publishes its stored document as `licencePdf`. |
-| Store both PDFs | Two independent Documents policies limit content to PDFs. Content verification and authorized downloads check each copy against its Render digest. |
+| Render letter and licence | Both Document Generation requests carry the full confirmed timestamp. Document Generation displays UTC seconds in the PDFs. The licence additionally receives the confirmed expiry. Document Generation uses the lowercase template id `licence-pdf`. The Flow result publishes its stored document as `licencePdf`. |
+| Store both PDFs | Two independent Documents policies limit content to PDFs. Content verification and authorized downloads check each copy against its Document Generation digest. |
 | Release the letter | The representative alone receives 12 hours of access. Their entry has no contact details. |
 | Release the licence | The applicant alone receives 48 hours of access. Each recipient must get HTTP 404 when requesting the other's version. |
 | Notify the applicant | The reporting SMS selects the applicant's grant and exact document. A separate contact entry must match the granted recipient and mandate. The test uses a local gateway and never sends an external SMS. |

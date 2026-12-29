@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/document-generation/labels/labels.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/document-generation/labels/v1alpha1
+kind: DocumentGenerationLabels
+labels:
+  certificate: Certificate
+  issued: Issued
+  permit: Event permit
+  capacity: Maximum attendance
+  conditions: Conditions
+  sample: Synthetic example
