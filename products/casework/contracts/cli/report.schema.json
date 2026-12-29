@@ -1550,6 +1550,26 @@
       ],
       "type": "string"
     },
+    "PolicyBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/ContentDigest"
+        },
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
     "ProducerAgreement": {
       "additionalProperties": false,
       "properties": {
@@ -1738,6 +1758,14 @@
       ],
       "type": "string"
     },
+    "ProviderRefreshState": {
+      "enum": [
+        "in-agreement",
+        "refresh-needed",
+        "refreshed"
+      ],
+      "type": "string"
+    },
     "QueuePolicy": {
       "additionalProperties": false,
       "properties": {
@@ -1774,6 +1802,44 @@
         "profile",
         "operation",
         "sourceWrites"
+      ],
+      "type": "object"
+    },
+    "RefreshedPolicy": {
+      "additionalProperties": false,
+      "description": "What one review policy shows its reviewers after the refresh.",
+      "properties": {
+        "fieldsChanged": {
+          "description": "Fields that stay but whose definition differs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fieldsGained": {
+          "description": "Fields reviewers start to see. A nested field is written as a dotted\npath, and `[]` marks a list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fieldsLost": {
+          "description": "Fields reviewers no longer see.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "policy": {
+          "$ref": "#/$defs/PolicyBinding",
+          "description": "The policy binding that the refreshed files compile to."
+        }
+      },
+      "required": [
+        "policy",
+        "fieldsGained",
+        "fieldsLost",
+        "fieldsChanged"
       ],
       "type": "object"
     },
@@ -4355,6 +4421,182 @@
               "type": "null"
             }
           ]
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "ok",
+        "status",
+        "apiVersion",
+        "kind",
+        "version",
+        "diagnostics"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "ok": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "ok"
+                ]
+              },
+              {
+                "required": [
+                  "actionId"
+                ]
+              },
+              {
+                "required": [
+                  "contract"
+                ]
+              },
+              {
+                "required": [
+                  "files"
+                ]
+              },
+              {
+                "required": [
+                  "next"
+                ]
+              },
+              {
+                "required": [
+                  "outcome"
+                ]
+              },
+              {
+                "required": [
+                  "policies"
+                ]
+              },
+              {
+                "required": [
+                  "project"
+                ]
+              },
+              {
+                "required": [
+                  "providerId"
+                ]
+              },
+              {
+                "required": [
+                  "sourceWrites"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "project",
+              "providerId",
+              "actionId",
+              "outcome",
+              "contract",
+              "policies",
+              "files",
+              "sourceWrites",
+              "next"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "actionId": {
+          "type": "string"
+        },
+        "apiVersion": {
+          "const": "id.registrystack.org/formats/casework/report/v1",
+          "type": "string"
+        },
+        "command": {
+          "const": "provider-refresh",
+          "type": "string"
+        },
+        "contract": {
+          "$ref": "#/$defs/ReviewContextContract"
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "Project files that differ, or that this run wrote.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "const": "CaseworkReport",
+          "type": "string"
+        },
+        "next": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ProviderRefreshState"
+        },
+        "policies": {
+          "items": {
+            "$ref": "#/$defs/RefreshedPolicy"
+          },
+          "type": "array"
+        },
+        "posture": {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "enum": [
+                "flag",
+                "environment",
+                "default"
+              ]
+            },
+            "value": {
+              "enum": [
+                "development",
+                "production"
+              ]
+            }
+          },
+          "required": [
+            "value",
+            "source"
+          ],
+          "type": "object"
+        },
+        "project": {
+          "type": "string"
+        },
+        "providerId": {
+          "type": "string"
+        },
+        "sourceWrites": {
+          "description": "The BReg project is never written.",
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ReportStatus"
         },
         "version": {
           "type": "string"

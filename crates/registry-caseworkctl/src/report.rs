@@ -588,7 +588,7 @@ fn serialized_payload_members<T: schemars::JsonSchema>() -> PayloadMembers {
         .collect();
     PayloadMembers { required, present }
 }
-reports!(Init=>"init":InitData,Check=>"check":CheckData,Explain=>"explain":ExplainData,Test=>"test":TestData,Types=>"types":TypesData,GenerateIdentityFacts=>"generate-identity-facts":IdentityFactsData,ProviderAdd=>"provider-add":crate::provider_add::ProviderAddData,ProviderPair=>"provider-pair":ProviderPairData,Lifecycle=>"lifecycle":LifecycleData,Package=>"package":PackageData,Doctor=>"doctor":DoctorData,Plan=>"plan":PlanData,Apply=>"apply":ApplyData,CancelReview=>"review-recovery-cancel-review":CancelReviewData,Status=>"status":StatusData,Usage=>"usage":UsageData,Internal=>"internal":InternalData);
+reports!(Init=>"init":InitData,Check=>"check":CheckData,Explain=>"explain":ExplainData,Test=>"test":TestData,Types=>"types":TypesData,GenerateIdentityFacts=>"generate-identity-facts":IdentityFactsData,ProviderAdd=>"provider-add":crate::provider_add::ProviderAddData,ProviderPair=>"provider-pair":ProviderPairData,ProviderRefresh=>"provider-refresh":crate::provider_refresh::ProviderRefreshData,Lifecycle=>"lifecycle":LifecycleData,Package=>"package":PackageData,Doctor=>"doctor":DoctorData,Plan=>"plan":PlanData,Apply=>"apply":ApplyData,CancelReview=>"review-recovery-cancel-review":CancelReviewData,Status=>"status":StatusData,Usage=>"usage":UsageData,Internal=>"internal":InternalData);
 
 impl CliReport {
     pub(crate) fn from_value(command: &str, value: Value) -> anyhow::Result<Self> {
@@ -802,6 +802,34 @@ mod typed_report_tests {
                         "sourceWrites": false,
                     },
                     "next": "Bind the provider endpoint.",
+                }),
+            ),
+            (
+                "provider-refresh",
+                serde_json::json!({
+                    "ok": true,
+                    "project": "review",
+                    "providerId": "applications",
+                    "actionId": "register-application",
+                    "outcome": "refresh-needed",
+                    "contract": {
+                        "id": "urn:example:review-context",
+                        "revision": format!("sha256:{}", "a".repeat(64)),
+                        "schemaDigest": format!("sha256:{}", "b".repeat(64)),
+                    },
+                    "policies": [{
+                        "policy": {
+                            "id": "application-review",
+                            "version": "1",
+                            "digest": format!("sha256:{}", "c".repeat(64)),
+                        },
+                        "fieldsGained": ["applicant.town"],
+                        "fieldsLost": [],
+                        "fieldsChanged": ["summary"],
+                    }],
+                    "files": ["casework.yaml"],
+                    "sourceWrites": false,
+                    "next": "Decide whether reviewers should see these fields.",
                 }),
             ),
         ];

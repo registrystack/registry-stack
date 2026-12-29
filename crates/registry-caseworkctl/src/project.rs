@@ -786,7 +786,7 @@ pub(crate) fn read_context_export(project: &Path, description: &str) -> Result<B
     decode_context_export(description, &bytes)
 }
 
-fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextExport> {
+pub(crate) fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextExport> {
     let result = BregContextExport::read_current(bytes);
     if matches!(&result, Err(PackageContextExportError::RetiredVersion)) {
         // Keep the positioned replacement guidance for recognized retired JSON envelopes.
@@ -796,7 +796,7 @@ fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextE
     result.map_err(|_| ProjectRefusal::ProviderExportInvalid.into())
 }
 
-fn check_provider_export(
+pub(crate) fn check_provider_export(
     policy: &CaseworkProject,
     provider: &ReviewContextProviderPolicy,
     export: &BregContextExport,
