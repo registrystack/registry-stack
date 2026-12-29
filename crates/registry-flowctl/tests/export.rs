@@ -350,3 +350,94 @@ fn an_immediate_action_offers_only_results_the_host_accepts() {
         refused(export(&changed, &native), STATUS, "committed");
     }
 }
+
+#[test]
+fn a_whole_number_sent_to_an_action_needs_no_stated_range() {
+    let bounds = |quantity: Value, stored: Option<Value>| {
+        let mut report = action_report(quantity);
+        if let Some(range) = stored {
+            report["explanation"]["actions"][0]["inputs"][1]["storedRange"] = range;
+        }
+        let provider = export(&action_mapping(), &report).unwrap();
+        let input = &provider["operations"]["add"][0]["inputs"]["quantity"];
+        assert_eq!(input["type"], "integer");
+        (
+            input["minimum"].as_i64().unwrap(),
+            input["maximum"].as_i64().unwrap(),
+        )
+    };
+    // JSON carries these numbers exactly in every reader.
+    let exact = 9_007_199_254_740_991_i64;
+    let open = json!({"type":"integer","format":"int64"});
+    assert_eq!(bounds(open.clone(), None), (-exact, exact));
+    assert_eq!(bounds(open.clone(), Some(json!({"minimum":0}))), (0, exact));
+    assert_eq!(
+        bounds(open.clone(), Some(json!({"minimum":3,"maximum":40}))),
+        (3, 40)
+    );
+    // The input's own bounds and the stored range both hold.
+    assert_eq!(
+        bounds(
+            json!({"type":"integer","minimum":5,"maximum":90}),
+            Some(json!({"minimum":3,"maximum":40}))
+        ),
+        (5, 40)
+    );
+    for range in [json!({"minimum":9,"maximum":2}), json!({"minimum":"3"})] {
+        let mut report = action_report(open.clone());
+        report["explanation"]["actions"][0]["inputs"][1]["storedRange"] = range;
+        refused(
+            export(&action_mapping(), &report),
+            "/operations/add/0/inputs/quantity",
+            "bounds",
+        );
+    }
+}
+
+#[test]
+fn a_whole_number_read_from_a_register_uses_the_range_of_its_record_type() {
+    const AT: &str = "/operations/read/0/outputs/quantity";
+    let mapping = json!({"apiVersion":"id.registrystack.org/formats/flow/mapping/v1alpha2","kind":"FlowMapping",
+        "provider":"breg.holdings","version":"1","owner":{"product":"breg","project":"holdings"},
+        "operations":{"read":[{"contract":{
+            "activity":"read-record","recipient":"holdings","purpose":"intake",
+            "settings":{"projection":"item"},
+            "inputs":{"subject":{"type":"reference","basis":"confirmed"}},"origins":{},
+            "outputs":{"status":{"type":"code","codes":["found"],"basis":"confirmed"}},
+            "recovery":{"method":"read","protection":"none",
+                "maximumAttempts":3,"retryDelaySeconds":1,"windowSeconds":10,"evidenceSeconds":86400}},
+            "recordType":"item","inputs":{},"outputs":{"quantity":"itemQuantity"}}]}});
+    let report = |constraints: Value| {
+        let mut report = action_report(json!({"type":"integer"}));
+        report["explanation"]["recordTypes"] = json!([{"id":"item","constraints":constraints,"fields":[
+            {"id":"item-quantity","apiName":"itemQuantity","required":true,
+                "schema":{"type":"integer","format":"int64"}}]}]);
+        report
+    };
+    let range = |field: &str, minimum: i64, maximum: Value| json!({"type":"int-range","field":field,"minimum":minimum,"maximum":maximum});
+    let provider = export(
+        &mapping,
+        &report(
+            json!({"a":range("item-quantity",0,json!(50)),"b":range("item-quantity",2,json!(90)),
+            "c":range("other",7,json!(8)),"d":{"type":"unique","fields":["item-quantity"]}}),
+        ),
+    )
+    .unwrap();
+    let read = &provider["operations"]["read"][0]["outputs"]["quantity"];
+    assert_eq!(
+        (&read["minimum"], &read["maximum"]),
+        (&json!(2), &json!(50))
+    );
+    for constraints in [
+        json!({}),
+        json!({"a":range("item-quantity",0,Value::Null)}),
+        json!({"a":range("other",0,json!(50))}),
+    ] {
+        let finding = export(&mapping, &report(constraints)).unwrap_err();
+        assert!(finding["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("int-range constraint with a minimum and a maximum for itemQuantity"));
+        refused(Err(finding), AT, "no minimum and maximum");
+    }
+}

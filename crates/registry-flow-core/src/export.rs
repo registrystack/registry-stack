@@ -2,6 +2,7 @@
 //! Compile a reviewed mapping against the owner's public explanation.
 //! No CLI invocation, live service, secret provider or owner crate is needed.
 use crate::{
+    fields::EXACT,
     native::{
         decode_profiles, project_version, recovery_issue, MAPPING_FORMAT, MAPPING_V2_FORMAT,
         PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
@@ -239,6 +240,27 @@ fn field(schema: &Value, basis: Basis) -> Option<Field> {
     f.well_formed().then_some(f)
 }
 
+/// A whole number that Flow sends. An owner may state one end of the range or
+/// none. Flow then uses the numbers that JSON carries exactly, so the form
+/// decides what a person can enter and the owner still checks every value.
+fn sent_integer(ranges: &[&Value], basis: Basis) -> Option<Field> {
+    let end = |name: &str| {
+        ranges
+            .iter()
+            .filter_map(|range| range.get(name))
+            .map(Value::as_i64)
+            .collect::<Option<Vec<_>>>()
+    };
+    let f = Field {
+        kind: Type::Integer,
+        basis,
+        minimum: end("minimum")?.into_iter().chain([-EXACT]).max(),
+        maximum: end("maximum")?.into_iter().chain([EXACT]).min(),
+        ..Default::default()
+    };
+    f.well_formed().then_some(f)
+}
+
 /// The same owner-approved display contract is checked during export and
 /// installation. Keys and revision metadata are never implicit display fields.
 pub fn display_collection(schema: &Value, basis: Basis) -> Option<Field> {
@@ -346,6 +368,20 @@ fn unsupported(group: &str, key: &str) -> Cause {
         "Select a closed code list, a text with a maximum length, a whole number with \
          a minimum and a maximum, a date, a date and time, a yes or no value or a reference.",
     )
+}
+
+/// A value that Flow receives needs both ends, because a value outside them
+/// would stop the run.
+fn unbounded(group: &str, key: &str, fix: String) -> Cause {
+    cause(
+        member(group, key),
+        "The owner states no minimum and maximum for this whole number, so Flow cannot check a value it receives.",
+        fix,
+    )
+}
+
+fn open_integer(schema: &Value) -> bool {
+    schema["type"] == "integer" && !(schema["minimum"].is_i64() && schema["maximum"].is_i64())
 }
 
 fn duplicate(group: &str, key: &str) -> Cause {
@@ -612,8 +648,34 @@ fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
             Some(_) => return Err(unsupported("outputs", dst)),
             None => schema,
         };
+        // The model lists the rules of a record type beside its fields.
+        let mut schema = schema.clone();
+        if open_integer(&schema) {
+            let rules = record["constraints"].as_object();
+            for rule in rules.into_iter().flat_map(|rules| rules.values()) {
+                if rule["type"] != "int-range" || rule["field"] != source["id"] {
+                    continue;
+                }
+                for (end, tighter) in [
+                    ("minimum", i64::max as fn(i64, i64) -> i64),
+                    ("maximum", i64::min),
+                ] {
+                    if let Some(limit) = rule[end].as_i64() {
+                        let stated = schema[end].as_i64().unwrap_or(limit);
+                        schema[end] = json!(tighter(stated, limit));
+                    }
+                }
+            }
+            if open_integer(&schema) {
+                return Err(unbounded(
+                    "outputs",
+                    dst,
+                    format!("Add an int-range constraint with a minimum and a maximum for {name} to the record type and create the owner report again, or leave the field out of the selection."),
+                ));
+            }
+        }
         let mut f = field(
-            schema,
+            &schema,
             if proposed {
                 Basis::Proposed
             } else {
@@ -717,8 +779,14 @@ fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
         let source =
             find(&action["inputs"], "/apiName", name).ok_or_else(|| unknown("inputs", dst))?;
         let origin = op.origins.get(dst).ok_or_else(|| no_origin(dst))?;
-        let mut f = field(&source["schema"], origin.basis.unwrap_or_default())
-            .ok_or_else(|| unsupported("inputs", dst))?;
+        let (schema, basis) = (&source["schema"], origin.basis.unwrap_or_default());
+        let mut f = if schema["type"] == "integer" {
+            // The register states what its records accept in the author's report.
+            sent_integer(&[schema, &source["storedRange"]], basis)
+        } else {
+            field(schema, basis)
+        }
+        .ok_or_else(|| unsupported("inputs", dst))?;
         f.optional = source["required"] != true;
         if op.inputs.insert(dst.clone(), f).is_some() {
             return Err(duplicate("inputs", dst));
@@ -842,6 +910,9 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
         } else if v2 && schema["type"] == "array" {
             display_collection(schema, origin.basis.unwrap_or_default())
                 .ok_or_else(|| unsupported("inputs", dst))?
+        } else if schema["type"] == "integer" {
+            sent_integer(&[schema], origin.basis.unwrap_or_default())
+                .ok_or_else(|| unsupported("inputs", dst))?
         } else {
             field(schema, origin.basis.unwrap_or_default())
                 .ok_or_else(|| unsupported("inputs", dst))?
@@ -856,6 +927,13 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
         let schema = result["properties"]
             .get(name)
             .ok_or_else(|| unknown("outputs", dst))?;
+        if open_integer(schema) {
+            return Err(unbounded(
+                "outputs",
+                dst,
+                format!("Add a minimum and a maximum to {name} in the result schema of the policy, then create the owner report again."),
+            ));
+        }
         let mut f = field(schema, Basis::Confirmed).ok_or_else(|| unsupported("outputs", dst))?;
         f.on = s.result_on.clone();
         f.optional = !list(&result["required"]).iter().any(|n| n == name);

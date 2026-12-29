@@ -7,7 +7,7 @@ use time::{
     format_description::well_known::Rfc3339, macros::format_description, Date, OffsetDateTime,
 };
 
-const EXACT: i64 = 9_007_199_254_740_991;
+pub(crate) const EXACT: i64 = 9_007_199_254_740_991;
 
 pub(crate) fn field_name(s: &str) -> bool {
     s.len() <= 64
