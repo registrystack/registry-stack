@@ -53,10 +53,10 @@ const TEMPORAL_OTHER_BOUNDARY_RECORD: &str = "33333333-3333-4333-8333-3333333333
 const MISMATCH_RECORD: &str = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const TOMBSTONED_RECORD: &str = "00000000-0000-4000-8000-999999999999";
 
-/// Real router, PostgreSQL RLS, and durable attempt/terminal audit. JWT
-/// verification and network transport are outside this focused measurement.
-/// Run with `cargo test --locked --release -p registry-breg --features postgres-test
-/// --test postgres_read benchmark_audited_record_get -- --ignored --nocapture`.
+/// Real router, PostgreSQL RLS, and keyed in-memory audit capture. This excludes
+/// durable audit I/O, JWT verification, and network transport.
+/// Run with `cargo test --locked --release -p registry-breg --features postgres-test,tooling
+/// --test database_records benchmark_audited_record_get -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "opt-in PostgreSQL performance measurement"]
 async fn benchmark_audited_record_get() {

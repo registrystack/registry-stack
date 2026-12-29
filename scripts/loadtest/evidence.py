@@ -90,7 +90,11 @@ def _git_metadata(repository: Path) -> dict[str, Any]:
     status = _command_output(["git", "-C", str(repository), "status", "--porcelain"])
     if not revision or status is None:
         raise EvidenceError(f"cannot resolve Git revision for {repository}")
-    return {"revision": revision, "dirty": bool(status)}
+    # Resolve the committed tree from that exact revision, even if HEAD moves.
+    tree = _command_output(["git", "-C", str(repository), "rev-parse", f"{revision}^{{tree}}"])
+    if not tree:
+        raise EvidenceError(f"cannot resolve Git tree for {repository}")
+    return {"revision": revision, "tree": tree, "dirty": bool(status)}
 
 
 def _parameters(values: Iterable[str]) -> dict[str, str]:
@@ -216,10 +220,12 @@ def _sample_seconds(value: Any) -> float | None:
 def _sample_summary(path: Path) -> dict[str, Any]:
     latencies: dict[str, list[float]] = defaultdict(list)
     phase_latencies: dict[str, list[float]] = defaultdict(list)
+    iteration_latencies: dict[str, list[float]] = defaultdict(list)
     phase_counts: dict[str, dict[str, int]] = defaultdict(
         lambda: {"operations": 0, "httpRequests": 0, "droppedOperations": 0, "failedRequests": 0, "timeouts504": 0}
     )
     phase_windows: dict[str, list[float]] = {}
+    incomplete_windows: set[str] = set()
     statuses: dict[str, int] = defaultdict(int)
     allowed_tag_violation: str | None = None
     if not path.exists():
@@ -250,6 +256,10 @@ def _sample_summary(path: Path) -> dict[str, Any]:
                 value = float(data["value"])
                 latencies[str(tags.get("name", "unnamed"))].append(value)
                 phase_latencies[phase].append(value)
+            elif metric == "iteration_duration" and "scenario" in tags:
+                # A list with a continuation or a decision flow spans several
+                # requests. Keep the entire client iteration separate from HTTP.
+                iteration_latencies[phase].append(float(data["value"]))
             elif metric == "http_reqs":
                 count = int(float(data.get("value", 0)))
                 status = str(tags.get("status", "unknown"))
@@ -258,29 +268,37 @@ def _sample_summary(path: Path) -> dict[str, Any]:
                 if status == "504":
                     phase_counts[phase]["timeouts504"] += count
             elif metric == "iterations":
-                phase_counts[phase]["operations"] += int(float(data.get("value", 0)))
+                count = int(float(data.get("value", 0)))
+                phase_counts[phase]["operations"] += count
+                if count <= 0:
+                    continue
                 seconds = _sample_seconds(data.get("time"))
-                if seconds is not None:
-                    window = phase_windows.setdefault(phase, [seconds, seconds])
-                    window[0] = min(window[0], seconds)
-                    window[1] = max(window[1], seconds)
+                if seconds is None:
+                    incomplete_windows.add(phase)
+                    continue
+                window = phase_windows.setdefault(phase, [seconds, seconds])
+                window[0] = min(window[0], seconds)
+                window[1] = max(window[1], seconds)
             elif metric == "dropped_iterations":
                 phase_counts[phase]["droppedOperations"] += int(float(data.get("value", 0)))
             elif metric == "http_req_failed":
                 phase_counts[phase]["failedRequests"] += int(float(data.get("value", 0)))
     phases = {}
-    for name in sorted(set(phase_latencies) | set(phase_counts)):
-        # The window runs from the first to the last completed operation, so a
-        # phase with a single operation has no measurable rate.
+    for name in sorted(set(phase_latencies) | set(phase_counts) | set(iteration_latencies)):
+        # The first completion starts the window. N completions span N - 1
+        # intervals. Keep the microsecond precision of the parsed timestamps.
         first, last = phase_windows.get(name, (0.0, 0.0))
-        window_seconds = round(last - first, 3)
+        window_seconds = round(last - first, 6)
+        intervals = phase_counts[name]["operations"] - 1
+        rate = None
+        if intervals > 0 and window_seconds > 0 and name not in incomplete_windows:
+            rate = round(intervals / window_seconds, 3)
         phases[name] = {
             **phase_counts[name],
             "windowSeconds": window_seconds,
-            "operationsPerSecond": (
-                round(phase_counts[name]["operations"] / window_seconds, 3) if window_seconds > 0 else None
-            ),
+            "operationsPerSecond": rate,
             "latency": _latency_summary(phase_latencies[name]),
+            "iterationLatency": _latency_summary(iteration_latencies[name]),
         }
     return {
         "operations": {name: _latency_summary(values) for name, values in sorted(latencies.items())},
@@ -318,7 +336,7 @@ def _db_wait_summary(path: Path | None) -> dict[str, Any]:
     return {"samples": samples, **{f"{name}Peak": value if samples else None for name, value in peaks.items()}}
 
 
-def summarize(arguments: argparse.Namespace) -> None:
+def summarize(arguments: argparse.Namespace) -> bool:
     manifest = _json_object(arguments.manifest)
     summary = _json_object(arguments.k6_summary)
     sample_details = _sample_summary(arguments.samples)
@@ -328,20 +346,24 @@ def summarize(arguments: argparse.Namespace) -> None:
     http_requests = int(_metric_values(summary, "http_reqs").get("count", 0))
     dropped = int(_metric_values(summary, "dropped_iterations").get("count", 0))
     failed_rate = float(_metric_values(summary, "http_req_failed").get("rate", 0))
-    thresholds: dict[str, Any] = {}
+    thresholds: dict[str, dict[str, bool | None]] = {}
+    thresholds_complete = True
     for metric_name, metric in summary.get("metrics", {}).items():
-        if not isinstance(metric, dict) or not isinstance(metric.get("thresholds"), dict):
+        if not isinstance(metric, dict) or "thresholds" not in metric:
             continue
-        thresholds[metric_name] = {
-            expression: bool(detail.get("ok"))
-            for expression, detail in metric["thresholds"].items()
-            if isinstance(detail, dict)
-        }
-    # A run that evaluated no threshold (k6 --no-thresholds, K6_NO_THRESHOLDS, or
-    # a profile without any) has no verdict to report, so it cannot pass.
-    threshold_pass = any(thresholds.values()) and all(
-        all(expressions.values()) for expressions in thresholds.values()
-    )
+        if not isinstance(metric["thresholds"], dict):
+            thresholds_complete = False
+            continue
+        thresholds[metric_name] = {}
+        for expression, detail in metric["thresholds"].items():
+            ok = detail.get("ok") if isinstance(detail, dict) else None
+            thresholds[metric_name][expression] = ok if isinstance(ok, bool) else None
+    # Report a threshold verdict only for actual k6 evaluations. A missing
+    # verdict fails the run without implying that a latency target was missed.
+    outcomes = [ok for expressions in thresholds.values() for ok in expressions.values()]
+    threshold_verdict = None
+    if thresholds_complete and outcomes and None not in outcomes:
+        threshold_verdict = "passed" if all(outcomes) else "failed"
     db_after = _json_object(arguments.db_after) if arguments.db_after and arguments.db_after.exists() else None
     safety = _json_object(arguments.safety) if arguments.safety.exists() else {"safe": False}
     db_waits = _db_wait_summary(arguments.db_waits)
@@ -383,10 +405,11 @@ def summarize(arguments: argparse.Namespace) -> None:
             else None
         ),
         "thresholds": thresholds,
+        "thresholdVerdict": threshold_verdict,
         "pass": (
             arguments.k6_exit_code == 0
             and safety.get("safe") is True
-            and threshold_pass
+            and threshold_verdict == "passed"
             and dropped == 0
             and sample_details["tagViolation"] is None
             and db_sampling_pass
@@ -395,9 +418,10 @@ def summarize(arguments: argparse.Namespace) -> None:
     if sample_details["tagViolation"] is not None:
         result["unsafeSampleTags"] = sample_details["tagViolation"]
     _write_json(arguments.out, result)
+    return result["pass"]
 
 
-def aggregate_sweep(arguments: argparse.Namespace) -> None:
+def aggregate_sweep(arguments: argparse.Namespace) -> bool:
     rows = []
     # Every held rate leaves a directory; one without a result (k6 crashed or
     # summarize failed) is a failed rate, never a silently skipped one.
@@ -442,6 +466,7 @@ def aggregate_sweep(arguments: argparse.Namespace) -> None:
         arguments.out,
         {"schemaVersion": 1, "profile": "sweep", "pass": passed, "firstFailingRate": knee, "rates": rows},
     )
+    return passed
 
 
 def assert_safe(arguments: argparse.Namespace) -> None:
@@ -534,9 +559,9 @@ def main() -> int:
         elif arguments.command == "finish":
             finish_manifest(arguments)
         elif arguments.command == "summarize":
-            summarize(arguments)
+            return 0 if summarize(arguments) else 1
         elif arguments.command == "aggregate-sweep":
-            aggregate_sweep(arguments)
+            return 0 if aggregate_sweep(arguments) else 1
         elif arguments.command == "assert-safe":
             assert_safe(arguments)
     except (EvidenceError, OSError, ValueError, KeyError, json.JSONDecodeError) as error:

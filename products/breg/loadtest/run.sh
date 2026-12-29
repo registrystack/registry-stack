@@ -218,7 +218,7 @@ run_one() {
     --out "$result_dir/safety.json" || status=1
 
   if [[ -f "$result_dir/k6-summary.json" ]]; then
-    python3 "$evidence" summarize \
+    if ! python3 "$evidence" summarize \
       --manifest "$result_dir/manifest.json" \
       --k6-summary "$result_dir/k6-summary.json" \
       --samples "$result_dir/k6-samples.json" \
@@ -227,7 +227,10 @@ run_one() {
       --db-sampler-exit-code "$sampler_status" \
       --safety "$result_dir/safety.json" \
       --k6-exit-code "$k6_status" \
-      --out "$result_dir/result.json" || status=1
+      --out "$result_dir/result.json"; then
+      # Preserve a nonzero k6 exit code when the result also fails.
+      if [[ "$status" -eq 0 ]]; then status=1; fi
+    fi
   else
     printf '%s\n' 'k6 did not produce its summary artifact.' >&2
     status=1
@@ -285,7 +288,7 @@ if [[ "$profile" == sweep ]]; then
       overall_status=1
     fi
   done
-  python3 "$evidence" aggregate-sweep --root "$sweep_root" --out "$sweep_root/sweep-result.json"
+  python3 "$evidence" aggregate-sweep --root "$sweep_root" --out "$sweep_root/sweep-result.json" || overall_status=1
   printf '%s\n' "Sweep evidence: $sweep_root"
   exit "$overall_status"
 fi

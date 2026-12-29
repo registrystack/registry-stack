@@ -138,8 +138,8 @@ async fn field_encryption_catalog_enforces_key_state_and_runtime_authority() {
     database.cleanup().await;
 }
 
-/// Run with `cargo test --locked --release -p registry-breg --features postgres-test
-/// --test postgres_kernel benchmark_record_transaction -- --ignored --nocapture`.
+/// Run with `cargo test --locked --release -p registry-breg --features postgres-test,tooling
+/// --test database_records benchmark_record_transaction -- --ignored --nocapture`.
 /// Requires the same disposable PostgreSQL administrator as the kernel tests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "opt-in PostgreSQL performance measurement"]
