@@ -504,13 +504,15 @@ pub(super) fn bind(
                         "breg" => {
                             projects(kind).is_some_and(|projects| projects.contains_key(product))
                         }
-                        "evidence" => projects(kind).is_some_and(|projects| {
-                            if projects.len() > 1 {
-                                projects.contains_key(product)
-                            } else {
-                                kind.as_str() == product.as_str() && !projects.is_empty()
-                            }
-                        }),
+                        "casework" | "evidence" => {
+                            projects(kind).map_or(kind.as_str() == product.as_str(), |projects| {
+                                if projects.len() > 1 {
+                                    projects.contains_key(product)
+                                } else {
+                                    kind.as_str() == product.as_str() && !projects.is_empty()
+                                }
+                            })
+                        }
                         _ => kind.as_str() == product.as_str(),
                     })
                     .collect();

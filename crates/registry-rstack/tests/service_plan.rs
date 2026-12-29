@@ -1286,6 +1286,76 @@ fn plan_resolves_two_independently_authored_review_services_without_dev_settings
 }
 
 #[test]
+fn one_casework_path_keeps_the_exact_plan() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    let root = fixture.root().canonicalize().unwrap();
+    let plan = String::from_utf8(output.stdout)
+        .unwrap()
+        .replace(root.to_str().unwrap(), "<root>");
+    assert_eq!(
+        plan,
+        include_str!("fixtures/service_review/one-casework-path.plan.json")
+    );
+}
+
+#[test]
+fn a_review_pair_names_the_casework_project_that_declares_its_policy() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    let declaring = fixture.read_json("casework/explanation.json");
+    let mut other = declaring.clone();
+    for list in ["reviewPolicies", "contextProviders", "trustedProducers"] {
+        other[list] = json!([]);
+    }
+    let plan = |fixture: &ReviewFixture| {
+        let output = fixture.run(&[]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    fixture.add_office(&other);
+    assert_eq!(plan(&fixture)["reviewWiring"]["caseworkProject"], "north");
+
+    // The order of the projects decides nothing.
+    fixture.write_json("south/explanation.json", &declaring);
+    fixture.write_json("casework/explanation.json", &other);
+    assert_eq!(plan(&fixture)["reviewWiring"]["caseworkProject"], "south");
+
+    // Two offices that could both take the review are never told apart by order.
+    fixture.write_json("casework/explanation.json", &declaring);
+    let refused = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-policy-ambiguous",
+        "/products/breg/projects/archive/path",
+    );
+    let message = first_error(&refused)["message"].as_str().unwrap();
+    assert!(
+        message.contains("Casework projects north and south both declare"),
+        "{message}"
+    );
+
+    // A policy of the same name for another register's reviews is not a match.
+    let mut elsewhere = declaring.clone();
+    elsewhere["contextProviders"][0]["sourceNamespace"] = json!("another-series");
+    fixture.write_json("casework/explanation.json", &elsewhere);
+    assert_eq!(plan(&fixture)["reviewWiring"]["caseworkProject"], "south");
+}
+
+#[test]
 fn plans_a_breg_casework_pair_with_the_native_owner_tools() {
     let tools = Path::new(env!("CARGO_BIN_EXE_rstack")).parent().unwrap();
     for tool in ["bregctl", "caseworkctl"] {

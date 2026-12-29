@@ -8,7 +8,7 @@ use std::{
 
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
-    Reader, RemovedKey, Report, Severity,
+    NodeValue, Reader, RemovedKey, Report, Severity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -339,8 +339,30 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                 "Use local identifiers for products and profiles.",
             ));
         }
+        if several_casework_projects(document) && role.access_profiles.contains_key("casework") {
+            return Err(document.report_with([document.diagnostic_at_key(
+                Severity::Error,
+                "rstack.service.role-casework-project",
+                &format!("{field}/accessProfiles/casework"),
+                "This service has several Casework projects, and the role does not say which one it means.",
+                "Use the ID of the project under products.casework.projects.",
+            )]));
+        }
     }
     Ok(roles)
+}
+
+/// Whether the document names more than one Casework project. Every reader of
+/// roles refuses the bare product name then, so that a profile for one office
+/// never opens the cases of another.
+fn several_casework_projects(document: &Document) -> bool {
+    document
+        .root()
+        .pointer("/products/casework/projects")
+        .is_some_and(|projects| match &projects.value {
+            NodeValue::Mapping(projects) => projects.len() > 1,
+            _ => false,
+        })
 }
 
 fn holder_claim_name(name: &str) -> bool {

@@ -3736,3 +3736,241 @@ fn service_access_evidence_is_bounded_and_does_not_publish_connection_or_secret_
     assert!(!encoded.contains("private-token"));
     assert!(before.access_evidence(&before, 0).changes.is_empty());
 }
+
+/// A service with two Casework projects, whose roles each name one of them.
+fn two_offices(service: &str) -> Result<ServicePlan, Report> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (project, manifest) in [
+        ("registry", "registry.yaml"),
+        ("north", "casework.yaml"),
+        ("south", "casework.yaml"),
+    ] {
+        fs::create_dir(root.join(project)).unwrap();
+        fs::write(root.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(root.join("manifest.yaml"), "").unwrap();
+    fs::create_dir_all(root.join("functions/inbox")).unwrap();
+    fs::write(root.join("functions/inbox/index.ts"), "").unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!("{SERVICE_HEADER}{service}"),
+    )
+    .unwrap();
+    plan(&root.join("service.yaml"), Options::default())
+}
+
+const TWO_OFFICES: &str = "service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg: {projects: {register: {path: registry}}}
+  casework: {projects: {north-office: {path: north}, south-office: {path: south}}}
+";
+
+#[test]
+fn several_casework_projects_each_have_a_name_a_role_and_a_client_member() {
+    let service = format!(
+        "{TWO_OFFICES}roles:
+  north-clerk: {{actorKind: human, accessProfiles: {{north-office: [staff]}}}}
+  sender: {{actorKind: service, accessProfiles: {{south-office: [requester]}}}}
+functions:
+  inbox:
+    asCaller: [north-office]
+    asService: {{role: sender, products: [south-office]}}
+    callers: {{page: {{roles: [north-clerk]}}}}
+"
+    );
+    let plan = two_offices(&service).unwrap();
+    let projects = plan
+        .products
+        .iter()
+        .map(|product| {
+            (
+                product.id.as_str(),
+                product.product,
+                product.member.as_deref(),
+                product.source_pointer(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        projects,
+        [
+            (
+                "register",
+                "breg",
+                Some("register"),
+                "/products/breg/projects/register/path"
+            ),
+            (
+                "north-office",
+                "casework",
+                Some("northOffice"),
+                "/products/casework/projects/north-office/path"
+            ),
+            (
+                "south-office",
+                "casework",
+                Some("southOffice"),
+                "/products/casework/projects/south-office/path"
+            ),
+        ]
+    );
+    let inbox = compiled(&plan, "inbox");
+    assert_eq!(
+        inbox.as_caller,
+        [product(
+            "north-office",
+            ProductKind::Casework,
+            true,
+            "northOffice"
+        )]
+    );
+    assert_eq!(
+        inbox.as_service.as_ref().unwrap().products,
+        [product(
+            "south-office",
+            ProductKind::Casework,
+            true,
+            "southOffice"
+        )]
+    );
+    assert_eq!(
+        plan.client_arguments.as_ref().unwrap()[2..],
+        [
+            "--casework-project",
+            "northOffice",
+            "--casework-project",
+            "southOffice"
+        ]
+    );
+    let report: Value = serde_json::from_str(
+        &access_report::AccessReport::from(&plan)
+            .into_json(None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        report["functions"][0]["asService"]["accessProfiles"],
+        json!({"south-office": ["requester"]}),
+        "{report}"
+    );
+
+    // The role reaches the other office, so it has nothing for this one.
+    let refused =
+        two_offices(&service.replace("products: [south-office]", "products: [north-office]"));
+    assert_eq!(
+        codes_and_paths(&refused.err().unwrap()),
+        found(&[(
+            "rstack.service.function-role-no-access-profile",
+            "/functions/inbox/asService/products/0"
+        )])
+    );
+    // A function names the office as well.
+    let refused = two_offices(&service.replace("asCaller: [north-office]", "asCaller: [casework]"));
+    assert_eq!(
+        codes_and_paths(&refused.err().unwrap()),
+        found(&[(
+            "rstack.service.function-product-spelling",
+            "/functions/inbox/asCaller/0"
+        )])
+    );
+}
+
+#[test]
+fn a_role_never_reaches_several_casework_projects_through_the_product_name() {
+    for profiles in [
+        "casework: [staff]",
+        "casework: [staff], north-office: [staff]",
+        "casework: [staff], register: [clerk]",
+    ] {
+        let report = two_offices(&format!(
+            "{TWO_OFFICES}roles: {{clerk: {{actorKind: human, accessProfiles: {{{profiles}}}}}}}\n"
+        ))
+        .err()
+        .expect("the role does not say which office it means");
+        let diagnostic = refusal(report);
+        assert_eq!(diagnostic.code, "rstack.service.role-casework-project");
+        assert_eq!(diagnostic.path, "/roles/clerk/accessProfiles/casework");
+        assert!(diagnostic.source.unwrap().line.is_some());
+    }
+}
+
+#[test]
+fn casework_project_names_are_distinct_and_leave_the_product_name_free() {
+    let several = |projects: &str| {
+        refusal(
+            two_offices(&TWO_OFFICES.replace(
+                "{north-office: {path: north}, south-office: {path: south}}",
+                projects,
+            ))
+            .err()
+            .expect("the project names are refused"),
+        )
+    };
+    let diagnostic = several("{register: {path: north}, south-office: {path: south}}");
+    assert_eq!(diagnostic.code, "rstack.service.product-id");
+    let diagnostic = several("{casework: {path: north}, south-office: {path: south}}");
+    assert_eq!(diagnostic.code, "rstack.service.client-member");
+    let diagnostic = several("{south-office: {path: north}, south-office: {path: south}}");
+    assert_eq!(diagnostic.path, "/products/casework/projects/south-office");
+    let diagnostic = several("{}");
+    assert_eq!(diagnostic.code, "rstack.service.projects");
+
+    for casework in [
+        "{path: north, projects: {south-office: {path: south}}}",
+        "{}",
+    ] {
+        let diagnostic = refusal(
+            two_offices(&format!("products: {{casework: {casework}}}\n"))
+                .err()
+                .expect("one form is required"),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.projects");
+        assert_eq!(diagnostic.path, "/products/casework");
+    }
+}
+
+#[test]
+fn one_named_casework_project_keeps_the_product_name() {
+    let plan = two_offices(
+        "service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg: {projects: {register: {path: registry}}}
+  casework: {projects: {north-office: {path: north}}}
+roles:
+  clerk: {actorKind: human, accessProfiles: {casework: [staff]}}
+functions: {inbox: {asCaller: [casework], callers: {page: {roles: [clerk]}}}}
+",
+    )
+    .unwrap();
+    assert_eq!(plan.products[1].id.as_str(), "north-office");
+    assert_eq!(
+        compiled(&plan, "inbox").as_caller,
+        [product(
+            "casework",
+            ProductKind::Casework,
+            false,
+            "casework"
+        )]
+    );
+    assert_eq!(
+        plan.client_arguments.unwrap()[2..],
+        ["--products", "casework"]
+    );
+}
+
+#[test]
+fn a_development_run_names_the_casework_projects_it_cannot_start_together() {
+    let directory = Directory::new("audiences: {}\n").service(
+        "products: {casework: {projects: {north-office: {path: casework}, south-office: {path: casework}}}}\n",
+    );
+    let diagnostic = refusal(directory.plan().err().unwrap());
+    assert_eq!(diagnostic.code, "rstack.service.dev-product");
+    assert!(
+        diagnostic
+            .message
+            .ends_with("The service names north-office, south-office."),
+        "{}",
+        diagnostic.message
+    );
+}

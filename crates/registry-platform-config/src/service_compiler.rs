@@ -447,15 +447,26 @@ pub struct CompiledFunction {
 /// A product of the service, as a function names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProductRef {
-    /// What the author wrote: a BReg project ID, `evidence`
+    /// What the author wrote: a BReg project ID, `evidence` or `casework`
     /// for the one project of that kind, the project ID when the service
     /// has several, or the kind of any other product.
     pub name: LocalId,
     pub kind: ProductKind,
-    /// The project ID, for BReg and Evidence.
+    /// The project ID, for BReg, Evidence and one of several Casework projects.
     pub project: Option<LocalId>,
     /// The member of the generated client that reaches the product.
     pub member: String,
+}
+
+impl ProductRef {
+    /// The key of a role's access profiles for this product. One of several
+    /// Casework projects is never reached through the product kind.
+    pub fn role_key(&self) -> &str {
+        match self.kind {
+            ProductKind::Casework => self.name.as_str(),
+            kind => kind.as_str(),
+        }
+    }
 }
 
 /// A product a function may reach.
@@ -638,7 +649,7 @@ struct ManifestReference {
 struct ProductReferences {
     adapter: Option<ProjectReference>,
     breg: Option<NamedProjects>,
-    casework: Option<ProjectReference>,
+    casework: Option<CaseworkProjects>,
     discovery: Option<ProjectReference>,
     documents: Option<ProjectReference>,
     evidence: Option<NamedProjects>,
@@ -660,6 +671,31 @@ struct NamedProjects {
         schemars(schema_with = "local_index::<ProjectReference>", extend("minProperties" = 1))
     )]
     projects: BTreeMap<LocalId, ProjectReference>,
+}
+
+/// The one Casework project of a service, or several by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseworkProjects {
+    path: Option<PathBuf>,
+    projects: Option<BTreeMap<LocalId, ProjectReference>>,
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for CaseworkProjects {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "CaseworkProjects".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "One project by path, or several by project ID. With several, each role names the project ID in accessProfiles.",
+            "oneOf": [
+                generator.subschema_for::<ProjectReference>(),
+                generator.subschema_for::<NamedProjects>(),
+            ],
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -1380,7 +1416,7 @@ impl FunctionFindings<'_> {
                     &member,
                     "rstack.service.function-product-spelling",
                     &format!("{} names two products of this service.", name.as_str()),
-                    &format!("Rename the Evidence project called {}.", name.as_str()),
+                    &format!("Rename the project called {}.", name.as_str()),
                 );
                 continue;
             }
@@ -1434,7 +1470,8 @@ impl FunctionFindings<'_> {
                 );
                 continue;
             };
-            let named = matches!(kind, ProductKind::Breg | ProductKind::Evidence);
+            let named = matches!(kind, ProductKind::Breg | ProductKind::Evidence)
+                || (kind == ProductKind::Casework && product.member.is_some());
             let client_member = match (&product.member, kind) {
                 (Some(member), _) => member.clone(),
                 (None, ProductKind::Evidence) if name.as_str() != product.product => {
@@ -1889,14 +1926,14 @@ fn resolve_functions(
                     );
                 }
                 if let Some(role) = role {
-                    if !role.access_profiles.contains_key(product.kind.as_str()) {
+                    if !role.access_profiles.contains_key(product.role_key()) {
                         findings.add(
                             &format!("/asService/products/{index}"),
                             "rstack.service.function-role-no-access-profile",
                             &format!(
                                 "The role {} has no access profile for {}.",
                                 identity.role.as_str(),
-                                product.kind.as_str()
+                                product.role_key()
                             ),
                             "Give the role one under accessProfiles, or remove the product.",
                         );
@@ -2257,7 +2294,7 @@ fn product_spelling(product: &Product, products: &[Product]) -> String {
     };
     match product.product {
         "breg" => product.id.as_str().to_owned(),
-        "evidence" | "flow" if several() => product.id.as_str().to_owned(),
+        "casework" | "evidence" | "flow" if several() => product.id.as_str().to_owned(),
         kind => kind.to_owned(),
     }
 }
@@ -2579,13 +2616,37 @@ fn compile_products(
 ) -> Result<Vec<Product>, Report> {
     let mut entries = Vec::new();
     let mut members = BTreeMap::new();
+    let (casework, casework_projects) = match references.casework {
+        Some(CaseworkProjects {
+            path: Some(path),
+            projects: None,
+        }) => (Some(ProjectReference { path }), None),
+        Some(CaseworkProjects {
+            path: None,
+            projects: Some(projects),
+        }) => (None, Some(NamedProjects { projects })),
+        Some(_) => {
+            return Err(problem(
+                doc,
+                "rstack.service.projects",
+                "/products/casework",
+                "Casework takes either one path or named projects.",
+                "Write casework.path for one project, or casework.projects.<id>.path for each of several.",
+            ))
+        }
+        None => (None, None),
+    };
     for (kind, label, manifest, named) in [
         ("breg", "BReg", "registry.yaml", references.breg),
         ("evidence", "Evidence", "evidence.yaml", references.evidence),
         ("flow", "Flow", "flow.yaml", references.flow),
+        ("casework", "Casework", "casework.yaml", casework_projects),
     ] {
         if let Some(named) = named {
             let pointer = format!("/products/{kind}/projects");
+            // One Casework project keeps the product's own client member.
+            // Each of several has one of its own.
+            let has_member = kind == "breg" || (kind == "casework" && named.projects.len() > 1);
             if named.projects.is_empty() {
                 return Err(problem(
                     doc,
@@ -2597,9 +2658,9 @@ fn compile_products(
             }
             for (id, reference) in named.projects {
                 let pointer = format!("{pointer}/{}", id.as_str());
-                let member = if kind != "flow" && (kind == "breg" || id.as_str() != kind) {
+                let member = if kind != "flow" && (has_member || id.as_str() != kind) {
                     let member = client_member(&id, label, doc, &pointer, &mut members)?;
-                    (kind == "breg").then_some(member)
+                    has_member.then_some(member)
                 } else {
                     None
                 };
@@ -2617,7 +2678,7 @@ fn compile_products(
     }
     for (kind, manifest, reference) in [
         ("adapter", "project.yaml", references.adapter),
-        ("casework", "casework.yaml", references.casework),
+        ("casework", "casework.yaml", casework),
         ("discovery", "origins.yaml", references.discovery),
         ("documents", "documents.yaml", references.documents),
         (
@@ -2724,13 +2785,17 @@ fn client_arguments(
 ) -> Result<Vec<String>, Report> {
     let mut arguments = Vec::new();
     for product in products {
-        if let Some(member) = &product.member {
-            arguments.push("--register".into());
-            arguments.push(format!("{member}={}", product.project.display()));
+        match (product.product, &product.member) {
+            ("casework", None) => arguments.extend(["--products".into(), "casework".into()]),
+            ("casework", Some(member)) => {
+                arguments.extend(["--casework-project".into(), member.clone()]);
+            }
+            (_, Some(member)) => {
+                arguments.push("--register".into());
+                arguments.push(format!("{member}={}", product.project.display()));
+            }
+            (_, None) => {}
         }
-    }
-    if products.iter().any(|product| product.product == "casework") {
-        arguments.extend(["--products".into(), "casework".into()]);
     }
     if let Some(file) = checked_routes {
         let file = file.canonicalize().map_err(|_| unreadable(file))?;
@@ -2861,15 +2926,23 @@ fn project_dev(
     let mut native_products = Vec::new();
     let mut sources = Vec::new();
     let mut keys = BTreeSet::new();
-    for product in products {
+    for &product in &products {
         let repeated = kinds[product.product] > 1;
         if repeated && !matches!(product.product, "breg" | "evidence") {
             return Err(problem(
                 inventory,
                 "rstack.service.dev-product",
                 &product.source,
-                "The development runner accepts only one project of this kind.",
-                "Use multiple projects only for BReg or Evidence.",
+                &format!(
+                    "The development runner starts one project of this kind. The service names {}.",
+                    products
+                        .iter()
+                        .filter(|entry| entry.product == product.product)
+                        .map(|entry| entry.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                "Use multiple projects only for BReg or Evidence. To try one of these, name it alone in the service file of a development directory.",
             ));
         }
         let key = if repeated {

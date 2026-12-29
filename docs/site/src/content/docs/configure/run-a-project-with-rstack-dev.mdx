@@ -192,6 +192,9 @@ Declare the roles and product directories in `service.yaml`.
 For BReg and Evidence, use `products.<kind>.projects.<id>.path`.
 You can run several projects of each of these kinds by giving each one a distinct ID in `service.yaml`.
 If you add a second BReg project, both projects of that kind start once with new, empty databases. The earlier data stays under the old name, and you see it again when you go back to the first project alone.
+For Casework, use `products.casework.path` for one project, or `products.casework.projects.<id>.path` to name several.
+Each role must then name the project it means by its ID. A role that says only `casework` is refused.
+`rstack service check` and `rstack service plan` read every Casework project. `rstack dev` starts one, and names the projects when it refuses a service that has several.
 For other products, use a single `products.<kind>.path`.
 For example, the licensing project sets `products.breg.projects.breg.path` to `registry` and `products.casework.path` to `casework`.
 
@@ -219,7 +222,8 @@ Key fields in `dev.yaml`:
 Use matching tool versions: an incompatible owner report refuses startup until the tools match.
 
 {/* Evidence: crates/registry-platform-config/src/service_roles.rs RoleDocument::validate_references(), RoleDocument::validate_development_references();
-    crates/registry-platform-config/src/service_compiler.rs development_inventory, two_inventories, project_dev;
+    crates/registry-platform-config/src/service_compiler.rs development_inventory, two_inventories, project_dev, CaseworkProjects;
+    crates/registry-platform-config/src/service_roles.rs roles_from_document;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-rstack-dev/src/plan.rs journeyFile, schemaTestPeople, person_audience, validate_run_issuer(), a_represented_policy_alone_allows_the_run_issuer;
     crates/registry-rstack-dev/src/dev_facts.rs load_product_facts, validate_offline_report;
