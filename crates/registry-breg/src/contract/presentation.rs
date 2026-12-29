@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use registry_platform_yaml::{Document, Report, Severity};
+use registry_platform_yaml::{Diagnostic, Document, Severity};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -49,19 +49,27 @@ impl LegacyDisplay {
 const CONVERTER_ACTION: &str =
     "Or run `python3 products/breg/scripts/convert-display.py FILE...` (with PyYAML) to preview and add `--write` to convert.";
 
+/// Takes every `display` block out of `root`. A sealed predecessor's block
+/// becomes the flat members, and the answer says whether any did. Every block
+/// that cannot become them is added to `errors`, as is each block an author
+/// wrote.
 pub(super) fn read_display_sites(
     root: &mut Value,
     document: &Document,
     predecessor: bool,
-) -> Result<bool, Report> {
+    errors: &mut Vec<Diagnostic>,
+) -> bool {
     let mut translated = false;
-    let mut errors = Vec::new();
     visit_authored(root, |element, path, layout| {
         if element.get("display").is_none() {
             return;
         }
         let at = format!("{path}/display");
         if !predecessor {
+            element
+                .as_object_mut()
+                .expect("an element with a display member is an object")
+                .remove("display");
             let action = format!("{} {CONVERTER_ACTION}", layout.replacement(path));
             errors.push(document.diagnostic_at_key(
                 Severity::Error,
@@ -83,11 +91,7 @@ pub(super) fn read_display_sites(
             }
         }
     });
-    if errors.is_empty() {
-        Ok(translated)
-    } else {
-        Err(document.report_with(errors))
-    }
+    translated
 }
 
 pub(crate) fn promote_archived_display(

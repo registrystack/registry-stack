@@ -255,10 +255,16 @@ fn an_authored_population_cannot_search_text() {
         .collect::<Vec<_>>();
     assert_eq!(
         refused,
-        [(
-            "config.invalid-value",
-            "project.statisticalDatasets.northern-grants.population"
-        )]
+        [
+            (
+                "config.invalid-value",
+                "project.statisticalDatasets.northern-grants.population"
+            ),
+            (
+                "config.invalid-value",
+                "project.statisticalDatasets.renewed-grants.population"
+            ),
+        ]
     );
 }
 

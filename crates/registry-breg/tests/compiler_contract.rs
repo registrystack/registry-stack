@@ -5499,7 +5499,7 @@ fn project_field_option_diagnostics_agree_for_json_and_yaml_without_values() {
             "inputs":[{{"id":"identifier","type":"uuid","maximumLength":"{FIELD_OPTION_CANARY}","classification":"internal"}}],
             "plan":{{"type":"fixed","effects":[]}}
           }}}},
-          "valueTypes":{{"bounded-text":{{"type":"text","target":"{FIELD_OPTION_CANARY}"}}}}
+          "valueTypes":{{"bounded-text":{{"type":"text","maximumLength":40,"target":"{FIELD_OPTION_CANARY}"}}}}
         }}"#
     );
     let yaml = format!(
@@ -5535,6 +5535,7 @@ actions:
 valueTypes:
   bounded-text:
     type: text
+    maximumLength: 40
     target: {FIELD_OPTION_CANARY}
 "#
     );

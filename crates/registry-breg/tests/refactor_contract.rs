@@ -1955,11 +1955,12 @@ fn retired_authoring_keys_point_to_governed_replacements() {
         "kind": "BRegModule", "recordTypes": {"record": retired.clone()}, "extendRecordTypes": {"record": retired}, "actions": actions});
     let report =
         read_module_yaml("module.json", &serde_json::to_vec(&module).unwrap()).unwrap_err();
+    // The module is a fragment, so the reader also names the members it lacks.
     assert!(
         report
             .diagnostics()
             .iter()
-            .all(|d| d.code == "config.removed-key"),
+            .all(|d| ["config.removed-key", "config.missing-key"].contains(&d.code.as_str())),
         "{}",
         report.render_human()
     );
