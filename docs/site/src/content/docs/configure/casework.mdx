@@ -314,10 +314,15 @@ rstack casework test .
 {"proofBoundary": "offline-synthetic", "productionClosure": false}
 ```
 
+For a new project, `init` and `provider add` can write a calendar, a deadline and an empty holiday
+file for you. Choose `--deadline-working-days`, `--working-week` and `--timezone` yourself, because
+none of them has a default. `--due-time` is optional and otherwise means the end of the day. That
+clock only marks each stage as due.
+
 {/* Evidence: products/casework/examples/multi-stage-routing-clocks/casework.yaml and
     holiday-sets/office-holidays-7.yaml; crates/registry-casework-core/src/policy.rs, ClockPolicy,
     CalendarPolicy, HolidaySetDocument; crates/registry-caseworkctl/src/project.rs,
-    check_holiday_sets(), test(). */}
+    check_holiday_sets(), test(); crates/registry-caseworkctl/src/deadline.rs, DeadlineArgs. */}
 
 ## Generate types and plan the package
 
