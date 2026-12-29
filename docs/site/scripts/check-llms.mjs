@@ -8,7 +8,7 @@
 // Exits non-zero with a descriptive message on any failure.
 
 import { readFile, readdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { isGeneratedApiDir } from '../src/lib/generated-api-bases.mjs';
@@ -20,6 +20,7 @@ import {
   isRegularFile,
   namesDraftPage,
   pageIndexProblems,
+  partProblems,
   sampleMarkdownFiles,
   unreachableCommandPages,
   versionIndexLength,
@@ -317,12 +318,29 @@ for (const dir of pageDirs) {
 }
 console.log(`  ..  ${covered} pages checked for .md coverage (${skipped} redirect/404 stubs skipped)`);
 
-// ---- 8. llms.txt lists the pages of this docset, except the
+// ---- 8. Markdown files without an HTML page are parts of a page ----
+const twins = new Set(pageTwins);
+const mounted = [...rootDirs].filter(Boolean).map((root) => `${root}/`);
+const partFiles = (await readdir(distDir, { recursive: true, withFileTypes: true }))
+  .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+  .map((entry) => relative(distDir, resolve(entry.parentPath, entry.name)).split(sep).join('/'))
+  .filter((file) => !twins.has(file) && !mounted.some((root) => file.startsWith(root)));
+const problemsOfParts = partProblems(await Promise.all(partFiles.map(async (file) => {
+  const page = `${file.split('/').slice(0, -1).join('/')}.md`;
+  return { file, content: await readDist(file), page: twins.has(page) ? await readDist(page) : undefined };
+})));
+assert(
+  `the ${partFiles.length} Markdown files without an HTML page are linked parts of a page`,
+  problemsOfParts.length === 0,
+  problemsOfParts.join('\n        '),
+);
+
+// ---- 9. llms.txt lists the pages of this docset and their parts, except the
 // pages of single commands, which the page of their program leads to ----
 if (corpusPresent[0]) {
   const index = corpusContents.get('llms.txt');
   const commandPages = pageTwins.filter((file) => isCommandPage(file.replace(/\.md$/, '')));
-  const pages = pageTwins.filter((file) => !commandPages.includes(file));
+  const pages = [...pageTwins, ...partFiles].filter((file) => !commandPages.includes(file));
   const commandReference = pageTwins.filter((file) => file.startsWith('reference/cli'));
   const unreachable = unreachableCommandPages(
     new Map(await Promise.all(commandReference.map(async (file) => [file, await readDist(file)]))),

@@ -10,6 +10,7 @@ import {
   isRegularFile,
   namesDraftPage,
   pageIndexProblems,
+  partProblems,
   sampleMarkdownFiles,
   unreachableCommandPages,
   versionIndexLength,
@@ -155,6 +156,18 @@ test('a command page has to be reached by links from the page of its program', (
   assert.deepEqual(unreachableCommandPages(pages), []);
   pages.set('reference/cli/tool/data.md', '# data');
   assert.deepEqual(unreachableCommandPages(pages), ['reference/cli/tool/data/import.md']);
+});
+
+test('a part of a page is linked from that page and fits one request', () => {
+  const page = '- [Actions](./keys/registry-yaml-actions.md): text';
+  const file = 'reference/keys/registry-yaml-actions.md';
+  assert.deepEqual(partProblems([{ file, content: '# Actions', page }]), []);
+  assert.deepEqual(partProblems([{ file, content: '# Actions', page: undefined }]), [
+    `${file} is not linked from the page it is a part of`,
+  ]);
+  assert.deepEqual(partProblems([{ file, content: 'x'.repeat(60_000), page }]), [
+    `${file} has 60000 characters`,
+  ]);
 });
 
 test('the size of an index is counted with the addresses of a version', () => {
