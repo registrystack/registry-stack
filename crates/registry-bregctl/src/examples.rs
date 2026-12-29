@@ -10,6 +10,7 @@ mod recovery_tests;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use registry_breg::literal_text::{LiteralText, WRITE_THE_VALUE};
+use registry_breg::CompiledRegistry;
 use registry_breg_client::*;
 use registry_platform_yaml::{
     display_text, escape_pointer_segment, local_id_collision_diagnostics, ApiVersion, AuthoredId,
@@ -85,7 +86,7 @@ struct RunArgs {
 }
 pub(super) const API_VERSION: &str = "id.registrystack.org/formats/breg/example-scenarios/v1alpha1";
 pub(super) const KIND: &str = "BRegExampleScenarios";
-const CATALOGUE_FILE: &str = "examples/scenarios.json";
+pub(crate) const CATALOGUE_FILE: &str = "examples/scenarios.json";
 
 /// The example scenarios catalogue `bregctl examples` reads from a project's
 /// `examples/scenarios.json`.
@@ -501,10 +502,110 @@ fn catalogue(project: &Path) -> Result<(Catalogue, Vec<u8>)> {
 }
 
 /// Check an example scenarios document `bregctl check --file` read: the
-/// checks `bregctl examples` applies before it runs a scenario.
-pub(crate) fn check(document: &Document) -> std::result::Result<Vec<Diagnostic>, Report> {
+/// checks `bregctl examples` applies before it runs a scenario, and, against a
+/// compiled project, the grants a running registry would refuse a step for.
+pub(crate) fn check(
+    document: &Document,
+    registry: Option<&CompiledRegistry>,
+) -> std::result::Result<Vec<Diagnostic>, Report> {
     let catalogue = document.decode::<Catalogue>()?;
-    Ok(catalogue_problems(&catalogue, document))
+    let mut problems = catalogue_problems(&catalogue, document);
+    let Some(registry) = registry.filter(|_| problems.is_empty()) else {
+        return Ok(problems);
+    };
+    for (index, scenario) in catalogue.scenarios.iter().enumerate() {
+        for (position, step) in scenario.steps.iter().enumerate() {
+            if !granted(step, registry) {
+                problems.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "breg.examples.step-not-granted",
+                    &format!("/scenarios/{index}/steps/{position}"),
+                    "the project does not grant this operation to the step's access profile, or does not return the result the step captures",
+                    "Grant the operation and the result to the access profile, or name a Record type, Action, access profile and result the project declares. A history step, and each Proposal step after start, also needs get.",
+                ));
+            }
+        }
+    }
+    Ok(problems)
+}
+
+/// Whether `registry` lets the step's access profile do what the step does. A
+/// step that expects a refusal needs only what `examples run` asks for before it
+/// sends the request.
+fn granted(step: &Step, registry: &CompiledRegistry) -> bool {
+    use registry_breg::contract::{Operation as Grant, ProposalOperation};
+    use registry_breg::model::{CompiledAction, CompiledActionExecution};
+
+    let record = |operation: Grant| {
+        step.entity
+            .as_ref()
+            .and_then(|entity| registry.entities().get(entity))
+            .and_then(|entity| entity.access_profiles.get(&step.access_profile))
+            .is_some_and(|profile| {
+                profile.operations.contains(&operation)
+                    && (operation != Grant::Revisions || profile.revision_access)
+            })
+    };
+    let mut actions = registry.actions().actions.iter();
+    let action = actions.find(|action| Some(&action.id) == step.action.as_ref());
+    let action_call = |operation: Grant| {
+        let mut captured = step
+            .result
+            .iter()
+            .chain(step.capture_results.iter().flatten().map(|(id, _)| id));
+        action
+            .into_iter()
+            .flat_map(|action| &action.permissions)
+            .find(|grant| grant.profile_id == step.access_profile)
+            .is_some_and(|grant| {
+                grant.operations.contains(&operation)
+                    && captured.all(|result| grant.results.contains(result))
+            })
+    };
+    let proposal_grants =
+        |action: &CompiledAction, operation: ProposalOperation| match &action.execution {
+            CompiledActionExecution::Proposal { proposal } => proposal
+                .permissions
+                .iter()
+                .filter(|grant| grant.profile_id == step.access_profile)
+                .any(|grant| {
+                    grant.operations.contains(&operation)
+                        && grant.operations.contains(&ProposalOperation::Get)
+                }),
+            _ => false,
+        };
+    // Each Proposal step also reads the Proposal it acts on.
+    let proposal = |operation| action.is_some_and(|action| proposal_grants(action, operation));
+    // One route reads every Proposal, so a profile that reads one kind can ask
+    // for another. Only a Proposal step after start may expect a refusal.
+    if step
+        .expect
+        .as_ref()
+        .is_some_and(|expect| expect.status.is_some())
+    {
+        return action.is_some_and(|action| action.execution.is_proposal())
+            && registry
+                .actions()
+                .actions
+                .iter()
+                .any(|action| proposal_grants(action, ProposalOperation::Get));
+    }
+    match step.operation {
+        Operation::Create => record(Grant::Create),
+        Operation::Get => record(Grant::Get),
+        // The history of a Record is read below the route that get opens.
+        Operation::History => record(Grant::Revisions) && record(Grant::Get),
+        Operation::Invoke => action_call(Grant::Invoke),
+        Operation::Start => action_call(Grant::Start),
+        Operation::Inspect => proposal(ProposalOperation::Get),
+        Operation::Submit => proposal(ProposalOperation::Submit),
+        Operation::Apply => proposal(ProposalOperation::Apply),
+        Operation::Edit => proposal(ProposalOperation::Edit),
+        Operation::Revise => proposal(ProposalOperation::Revise),
+        Operation::Rebase => proposal(ProposalOperation::Rebase),
+        Operation::Retry => proposal(ProposalOperation::Retry),
+        Operation::Cancel => proposal(ProposalOperation::Cancel),
+    }
 }
 
 /// The checks the reader's types cannot express, each reported at the

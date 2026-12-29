@@ -174,7 +174,13 @@ const CHECKS: [(FormatSpec<'static>, Option<&str>, Check); 12] = [
     (
         examples::EXAMPLE_SCENARIOS_FORMAT,
         Some(WRITE_THE_VALUE),
-        |input| Ok(examples::check(input.document)?),
+        |input| {
+            let registry = match input.against {
+                Against::Checked(registry) => *registry,
+                _ => None,
+            };
+            Ok(examples::check(input.document, registry)?)
+        },
     ),
 ];
 
