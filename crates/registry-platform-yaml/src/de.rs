@@ -477,6 +477,11 @@ impl Ctx {
         self.sink.into_inner()
     }
 
+    /// How many problems have been found so far.
+    pub(crate) fn found(&self) -> usize {
+        self.sink.borrow().found()
+    }
+
     pub(crate) fn is_clean(&self) -> bool {
         self.sink.borrow().is_empty()
     }

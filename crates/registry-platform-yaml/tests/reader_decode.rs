@@ -2005,8 +2005,46 @@ fn cfg_diag_5_decode_at_reports_every_mistake_below_its_node() {
     );
 }
 
+/// A list that counts how often it is decoded.
+#[derive(Debug)]
+struct CountedPasses(#[allow(dead_code)] Counts);
+
+thread_local! {
+    static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'de> Deserialize<'de> for CountedPasses {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        PASSES.set(PASSES.get() + 1);
+        Counts::deserialize(deserializer).map(CountedPasses)
+    }
+}
+
 #[test]
-fn cfg_diag_5_refused_values_past_the_bound_are_counted() {
+fn cfg_diag_5_a_file_with_many_refused_values_is_not_read_to_its_end() {
+    let passes = |items: usize| {
+        PASSES.set(0);
+        let body = "  - wrong\n".repeat(items);
+        let report = refusal::<CountedPasses>(&format!("counts:\n{body}"));
+        assert_eq!(
+            report.diagnostics().len(),
+            items.min(MAXIMUM_DIAGNOSTICS_PER_FILE + 1)
+        );
+        PASSES.get()
+    };
+    assert_eq!(passes(3), 4);
+    assert_eq!(
+        passes(MAXIMUM_DIAGNOSTICS_PER_FILE),
+        MAXIMUM_DIAGNOSTICS_PER_FILE + 1
+    );
+    assert_eq!(
+        passes(5 * MAXIMUM_DIAGNOSTICS_PER_FILE),
+        MAXIMUM_DIAGNOSTICS_PER_FILE + 1
+    );
+}
+
+#[test]
+fn cfg_diag_5_refused_values_past_the_bound_say_that_more_may_follow() {
     let refused = |items: usize| {
         let body = "  - wrong\n".repeat(items);
         refusal::<Counts>(&format!("counts:\n{body}"))
@@ -2029,7 +2067,10 @@ fn cfg_diag_5_refused_values_past_the_bound_are_counted() {
     let rest = &diagnostics[MAXIMUM_DIAGNOSTICS_PER_FILE];
     assert_eq!(rest.code, "config.too-many-problems");
     assert_eq!(rest.severity, Severity::Error);
-    assert_eq!(rest.message, "50 more problems in this file are not shown");
+    assert_eq!(
+        rest.message,
+        "this file may have more problems than are shown"
+    );
 }
 
 #[test]

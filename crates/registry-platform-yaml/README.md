@@ -181,7 +181,7 @@ Reader codes have two segments; product codes have three.
 | `config.substitution-not-allowed` | a `${...}` expression is written where substitution is not allowed, or an envelope member was substituted |
 | `config.check-acceptance-invalid` | an acceptance needs a valid check code, project-relative scope, and nonblank reason |
 | `config.check-acceptance-duplicate` | the same check code and scope have more than one acceptance |
-| `config.too-many-problems` | the file has more problems than the reader shows; this last diagnostic counts the rest |
+| `config.too-many-problems` | the file has, or may have, more problems than the reader shows; this last diagnostic counts the rest or says that the reader stopped |
 
 A test fails when a code in the source is missing from this table or the
 table holds a code with other than two kebab-case segments.
@@ -189,7 +189,10 @@ table holds a code with other than two kebab-case segments.
 A report holds at most `MAXIMUM_DIAGNOSTICS_PER_FILE` (100) diagnostics for
 one file, the first ones by position, then one `config.too-many-problems`
 diagnostic counting the rest ("50 more problems in this file are not
-shown"). It is an error when any problem it counts is one.
+shown"). It is an error when any problem it counts is one. Decoding stops once
+it has found more than that, so the last diagnostic then says that the file may
+have more, and the diagnostics shown are the first ones by position among those
+found.
 
 ## The subset and the scalar table
 
