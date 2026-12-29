@@ -1094,7 +1094,7 @@ test('preview generation splits page and function bindings and keeps request cre
     .replace(versionComment(version), versionComment('0.55.1'))
     .replace(versionCheck(version), versionCheck('0.55.1'))
   assert.equal(createHash('sha256').update(snapshot).digest('hex'),
-    '5376691fee7d63d3a6a94806698b262cea29b3aa763bdcfd268536742de82f3c')
+    '1d60fbf3c32708d3ca332b49557a6868881975162f164b15b1611a94df7d2956')
   const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /cannot start Proposals/u)
