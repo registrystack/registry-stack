@@ -25,6 +25,43 @@ fn ask(request: &Request, snapshot: &Snapshot) -> Result<Response, Failure> {
 }
 
 #[test]
+fn module_impact_bounds_the_total_path_size_and_reports_the_gap() {
+    let mut files = vec![File::source(
+        "registry.yaml".into(),
+        "kind: BRegProject\n",
+        3,
+    )];
+    for i in 0..80 {
+        files.push(File::source(
+            format!("modules/m{i}/module.yaml"),
+            &format!(
+                "kind: BRegModule\nid: m{i}\ndependencies: [m{}]\n",
+                (i + 1) % 80
+            ),
+            3,
+        ));
+    }
+    let snapshot = Snapshot {
+        selection: "registry.yaml".into(),
+        basis: Basis::Editing,
+        files,
+    };
+    let result = ask(
+        &request(Operation::Impact, "modules/m0/module.yaml", 1, 4),
+        &snapshot,
+    )
+    .unwrap();
+    assert_eq!(result.coverage.status, Status::Partial);
+    assert!(result.coverage.reasons.iter().any(|r| r == "truncated"));
+    let count = result
+        .facts
+        .iter()
+        .map(|f| f["impactPath"].as_array().unwrap().len())
+        .sum::<usize>();
+    assert!(count <= MAX_RESULTS && count + result.facts.len() + 2 > MAX_RESULTS);
+}
+
+#[test]
 fn stale_versions_and_half_surrogate_positions_are_rejected() {
     let entry = "registry.yaml";
     let snapshot = Snapshot {

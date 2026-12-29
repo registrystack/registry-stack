@@ -57,7 +57,9 @@ pub struct Analysis {
 }
 
 mod bindings;
-pub use bindings::{bindings, Binding, BindingError, Declaration};
+pub use bindings::{
+    bindings, bindings_with_assets, module_matches, Binding, BindingError, Declaration,
+};
 
 pub fn analyze(source: &str, context: &Context<'_>) -> Analysis {
     let mut result = Analysis::default();

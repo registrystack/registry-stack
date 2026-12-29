@@ -252,6 +252,64 @@ fn source(path: &str, text: &str) -> Value {
         "version":7,"sha256":Sha256::digest(text.as_bytes()).iter().map(|byte|format!("{byte:02x}")).collect::<String>()})
 }
 
+#[test]
+fn module_impact_follows_shortest_dependency_paths_once_even_in_a_cycle() {
+    let root = tempfile::tempdir().unwrap();
+    let modules = [
+        ("core", "leaf"),
+        ("middle", "core"),
+        ("other", "core, middle"),
+        ("leaf", "middle, other"),
+    ];
+    let mut files = vec![source(
+        "registry.yaml",
+        "kind: BRegProject\nmodules: {core: {}, middle: {}, other: {}, leaf: {}}\n",
+    )];
+    for (name, dependencies) in modules {
+        files.push(source(
+            &format!("modules/{name}/module.yaml"),
+            &format!("kind: BRegModule\nid: {name}\ndependencies: [{dependencies}]\n"),
+        ));
+    }
+    let mut input = json!({
+        "request":{"protocol":PROTOCOL,"scope":"local","operation":"impact",
+            "position":{"file":"modules/core/module.yaml","line":1,"character":5,"version":7}},
+        "snapshot":{"selection":"registry.yaml","basis":"editing","files":files}
+    });
+    let ask = |input: &Value| run(root.path(), &["--authoring-snapshot"], input, true);
+    let result = ask(&input);
+    assert_eq!(result["coverage"]["status"], "partial", "{result}");
+    let paths = result["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fact| {
+            assert_eq!(fact["kind"], "moduleDependency");
+            let path = fact["impactPath"].as_array().unwrap();
+            assert_eq!(path[0], result["target"]);
+            path.iter()
+                .map(|id| id["key"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            vec!["core", "middle"],
+            vec!["core", "other"],
+            vec!["core", "middle", "leaf"]
+        ],
+        "{result}"
+    );
+    let leaf = &result["facts"][2]["impactPath"][2];
+    input["request"] =
+        json!({"protocol":PROTOCOL,"scope":"local","operation":"definition","target":leaf});
+    assert_eq!(
+        ask(&input)["locations"][0]["file"],
+        "modules/leaf/module.yaml"
+    );
+}
+
 fn draft() -> Value {
     json!({
         "request":{"protocol":PROTOCOL,"scope":"edit-01","operation":"schema",

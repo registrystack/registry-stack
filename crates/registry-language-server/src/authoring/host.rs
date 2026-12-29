@@ -3,8 +3,8 @@
 //! from cursor queries, stdio, and disk queries exposed to an agent.
 use super::{service, Basis, Failure, Snapshot, BUILD, PROTOCOL};
 use registry_breg::{
-    access_comparison::compare_profile, compile_project_with_assets, contract, CompileProfile,
-    CompiledRegistry,
+    access_comparison::{compare_profile, AccessChangeDirection},
+    compile_project_with_assets, contract, CompileProfile, CompiledRegistry,
 };
 use registry_platform_config::service_compiler::{
     access_report::{AccessReport, ChangeMember, Declaration, Direction},
@@ -173,7 +173,15 @@ fn affected_queries(before: &CompiledRegistry, after: &CompiledRegistry) -> Vec<
         .into_iter()
         .filter(|(_, (old, new))| old != new)
         .take(MAX_CHANGES + 1)
-        .map(|((profile, record, label), _)| json!({"label":label,"via":[profile,record]}))
+        .map(|((profile, record, id), (old, new))| {
+            // Read-path operation IDs embed the authored grant path.
+            let label = if new.or(old).is_some_and(|op| op.read_path.is_some()) {
+                "Read path"
+            } else {
+                id.as_str()
+            };
+            json!({"label":label,"via":[profile,record]})
+        })
         .collect()
 }
 
@@ -187,7 +195,20 @@ fn register_changes(
     let mut changes = vec![];
     let mut readable = "unchanged";
     let mut possible = affected_queries(before, after);
-    let mut incomplete = possible.len() > MAX_CHANGES;
+    // The record comparison cannot classify grants to invoke an Action
+    // or changes to Proposal policy. Keep those outside the direction list.
+    let mut incomplete = possible.len() > MAX_CHANGES
+        || before
+            .actions()
+            .actions
+            .iter()
+            .map(|a| (&a.id, &a.permissions, &a.execution))
+            .ne(after
+                .actions()
+                .actions
+                .iter()
+                .map(|a| (&a.id, &a.permissions, &a.execution)))
+        || before.access().mandate_checks != after.access().mandate_checks;
     possible.truncate(MAX_CHANGES);
     let profiles = |registry: &CompiledRegistry| {
         registry
@@ -228,6 +249,15 @@ fn register_changes(
                 "operations" => "operation",
                 "requireConsent" => "consent",
                 "rowBoundaries" => "rows",
+                // BReg also guards consent on purpose, lookup, path and other
+                // changes. Preserve its fixed review reason without projecting
+                // the unrecognised field or any of its authored values.
+                _ if detail.direction == AccessChangeDirection::ReviewRequired
+                    && detail.reason.is_some() =>
+                {
+                    incomplete = true;
+                    "consent"
+                }
                 _ => {
                     incomplete = true;
                     continue;
@@ -278,6 +308,90 @@ fn register_changes(
         readable,
         partial: incomplete,
     })
+}
+
+/// The compiler's Function report compares product and caller names, and
+/// the profiles of delegated identities. An unchanged name can still point
+/// to a different project or a different set of caller profiles.
+fn unclassified_routes(pair: &Pair, possible: &mut Vec<Value>) -> Result<bool, Failure> {
+    let read = |s: &Snapshot| service::read(&s.selection, &s.source(&s.selection)?.text()?);
+    let before = read(&pair.before)?;
+    let after = read(&pair.after)?;
+    let changed_roles = before
+        .roles
+        .keys()
+        .chain(after.roles.keys())
+        .filter(|r| before.roles.get(*r) != after.roles.get(*r))
+        .collect::<BTreeSet<_>>();
+    let mut changed = false;
+    for function in &after.functions {
+        let Some(old) = before.functions.iter().find(|f| f.id == function.id) else {
+            continue;
+        };
+        let mut affected = |via: Value| {
+            changed = true;
+            if possible.len() < MAX_CHANGES {
+                possible.push(json!({"label":function.id, "via":via}));
+            }
+        };
+        for (kind, products, prior) in [
+            (
+                "asCaller",
+                function.as_caller.as_slice(),
+                old.as_caller.as_slice(),
+            ),
+            (
+                "asService",
+                function
+                    .as_service
+                    .as_ref()
+                    .map_or(&[][..], |s| &s.products),
+                old.as_service.as_ref().map_or(&[][..], |s| &s.products),
+            ),
+        ] {
+            for product in products {
+                let Some(previous) = prior.iter().find(|p| p.name == product.name) else {
+                    continue;
+                };
+                let project = product.project.as_ref().unwrap_or(&product.name);
+                let rebound = before
+                    .projects
+                    .iter()
+                    .find(|p| p.instance == *project)
+                    .zip(after.projects.iter().find(|p| p.instance == *project))
+                    .is_some_and(|(old, new)| old.entry != new.entry);
+                if previous != product || rebound {
+                    affected(json!([kind, product.name]));
+                }
+                if kind != "asCaller" || changed_roles.is_empty() {
+                    continue;
+                }
+                let Some((page, old_page)) = function.page.as_ref().zip(old.page.as_ref()) else {
+                    continue;
+                };
+                for &role in &changed_roles {
+                    let admits =
+                        |page: &registry_platform_config::service_compiler::PageCallers| {
+                            page.roles.is_empty() || page.roles.iter().any(|id| id.as_str() == role)
+                        };
+                    let profiles = |service: &Declaration| {
+                        service
+                            .roles
+                            .get(role)
+                            .and_then(|p| p.get(product.kind.as_str()))
+                            .into_iter()
+                            .flatten()
+                            .cloned()
+                            .collect::<BTreeSet<_>>()
+                    };
+                    if admits(page) && admits(old_page) && profiles(&before) != profiles(&after) {
+                        affected(json!([kind, product.name, role]));
+                    }
+                }
+            }
+        }
+    }
+    Ok(changed)
 }
 
 fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
@@ -333,6 +447,7 @@ fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
         };
         changes.push(json!({"label":scope.function,"owner":"service","direction":direction,"subject":subject}));
     }
+    incomplete |= unclassified_routes(pair, &mut possible)?;
     Ok(Comparison {
         changes,
         possible,

@@ -67,6 +67,76 @@ fn only_the_reviewed_owner_classifies_a_filter_change() {
     assert!(host(REVIEW, input, false).get("changes").is_none());
 }
 #[test]
+fn purpose_only_consent_guard_survives_without_exposing_purpose_values() {
+    let source = include_str!("../../registry-breg/tests/fixtures/consent-access.yaml");
+    let changed = source.replace(
+        "requiredPurposes: [food-assistance]",
+        "requiredPurposes: [food-assistance, health-referral]",
+    );
+    let result = host(REVIEW, pair("registry.yaml", source, &changed), true);
+    assert_eq!(result["readable"], "unchanged");
+    let guards = result["changes"].as_array().unwrap();
+    for record in ["person", "enrolment"] {
+        let guard = guards
+            .iter()
+            .find(|change| change["label"] == format!("food-targeting / {record}"))
+            .unwrap_or_else(|| panic!("missing consent guard for {record}"));
+        assert_eq!(guard["subject"], "consent");
+        assert_eq!(guard["direction"], "review-required");
+        assert!(guard["reason"]
+            .as_str()
+            .unwrap()
+            .contains("a new profile id is a new scope"));
+        assert!(guard.get("before").is_none() && guard.get("after").is_none());
+    }
+    for value in ["food-assistance", "health-referral"] {
+        assert!(!result.to_string().contains(value));
+    }
+}
+
+#[test]
+fn adding_lookups_or_read_paths_retains_consent_review_without_their_values() {
+    let source = include_str!("../../registry-breg/tests/fixtures/consent-access.yaml");
+    let restricted = source
+        .replacen(
+            "operations: [get, list, lookup, snapshot, revisions]",
+            "operations: [get, list, snapshot, revisions]",
+            1,
+        )
+        .replacen(
+            "        lookups:\n        - selector: given-name\n          valueOrigin: request\n",
+            "",
+            1,
+        )
+        .replacen(
+            "        readPaths:\n        - path: households\n          readableFields: [label]\n",
+            "",
+            1,
+        );
+    let result = host(REVIEW, pair("registry.yaml", &restricted, source), true);
+    let guards = result["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| {
+            change["subject"] == "consent"
+                && change["direction"] == "review-required"
+                && change["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("a new profile id is a new scope"))
+        })
+        .count();
+    assert_eq!(guards, 2);
+    assert!(result["possible"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"label":"Read path","via":["food-targeting","household"]})));
+    assert!(!result.to_string().contains("selector"));
+    assert!(!result.to_string().contains("given-name"));
+    assert!(!result.to_string().contains("households"));
+}
+
+#[test]
 fn preserve_consent_review_and_hide_unrelated_profile_values() {
     let source = include_str!("../../registry-breg/tests/fixtures/consent-access.yaml");
     let changed = source.replace(
@@ -196,6 +266,48 @@ fn prepare_includes_declared_modules_and_excludes_unbound_siblings() {
             "service.yaml"
         ])
     );
+}
+
+#[test]
+fn caller_role_profile_or_binding_changes_require_review_even_with_the_same_caller() {
+    for (after, via) in [
+        (
+            SERVICE.replace("[licence-holder]", "[licence-holder, licence-officer]"),
+            json!(["asCaller", "licences", "holder"]),
+        ),
+        (
+            SERVICE.replace("path: project", "path: archive"),
+            json!(["asCaller", "licences"]),
+        ),
+    ] {
+        let result = host(REVIEW, pair("service.yaml", SERVICE, &after), true);
+        assert_eq!(result["partial"], true, "{result}");
+        assert_eq!(result["changes"], json!([]));
+        assert_eq!(result["possible"], json!([{"label":"renew","via":via}]));
+    }
+}
+
+#[test]
+fn a_changed_action_permission_is_outside_the_record_comparison() {
+    let before = renewal(SERVICE);
+    let before = Snapshot {
+        selection: "project/registry.yaml".into(),
+        basis: Basis::Saved,
+        ..before
+    };
+    let mut after = before.clone();
+    after.basis = Basis::Review;
+    let (start, end) = REGISTRY.rsplit_once("      actions:").unwrap();
+    let (_, rest) = end.split_once("vocabularies:").unwrap();
+    let changed = format!("{start}vocabularies:{rest}");
+    after.files[1] = File::source("project/registry.yaml".into(), &changed, 1);
+    let result = host(
+        REVIEW,
+        json!({"protocol":PROTOCOL, "before":before, "after":after}),
+        true,
+    );
+    assert_eq!(result["partial"], true, "{result}");
+    assert_eq!(result["changes"], json!([]));
 }
 
 #[test]

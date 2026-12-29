@@ -218,8 +218,28 @@ For a register, the target's `key` names the bound instance. Its destination
 is the registry's `project.id`, which can have a different name. An Action
 uses its own key within that instance.
 
-Select the registry to navigate its modules. Selecting `module.yaml` alone
-offers only local schema help. Flow symbols, diagnostics and links describe
+To check both tools together, run this optional offline example from the
+repository root with Node 24, Python 3.11 or later, the matching server and
+the TypeScript client's locked dependencies already installed.
+
+```sh
+npm --prefix clients/typescript run build
+python3 -B crates/registry-language-server/tests/authoring_corpus/renewal.py "$server"
+```
+
+The host copies selected Medical renewal files and a typed JavaScript
+helper to a temporary folder. It prepares declarations from those bytes,
+asks the local Node provider about the saved register and Action in each
+language and follows each returned target through the native disk query.
+It checks the destination tokens and withholds results after a helper or
+caller binding changes. No Function runs.
+
+Select the registry to navigate its modules. For module impact,
+`moduleDependency` facts give one shortest declared `impactPath` per
+dependent module. Cycles do not repeat a module. Coverage stays partial
+because the paths describe declarations. Check for `truncated` before using
+a bounded result. Selecting `module.yaml` alone offers only local schema help.
+Flow symbols, diagnostics and links describe
 declarations. Check eligibility separately with Flow.
 
 ### Supply a trusted capture
