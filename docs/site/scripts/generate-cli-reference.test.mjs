@@ -98,7 +98,7 @@ test('renders the committed catalogue while keeping the job host unreviewed and 
   assert.doesNotMatch(pages.get('index.mdx'), /\(\.\/adapter-job\/\)/u);
 });
 
-test('keeps Flow authoring draft and source-only without listing retired Coordinator commands', async () => {
+test('keeps packaged Flow authoring draft without listing retired Coordinator commands', async () => {
   const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const docsRoot = fileURLToPath(new URL('../', import.meta.url));
   const catalog = validateCatalog(await loadCatalog(repoRoot));
@@ -107,7 +107,7 @@ test('keeps Flow authoring draft and source-only without listing retired Coordin
   for (const path of ['flow.mdx', 'flow/init.mdx', 'flow/test.mdx']) {
     assert.match(pages.get(path), /status: draft\ndraft: true/u);
     assert.match(pages.get(path), /last_reviewed: "unreviewed"/u);
-    assert.match(pages.get(path), /no numbered-release asset/u);
+    assert.doesNotMatch(pages.get(path), /no numbered-release asset/u);
   }
   assert.doesNotMatch(pages.get('index.mdx'), /\.\/(?:flow|coordinator(?:ctl)?)\//u);
   for (const name of ['coordinator', 'coordinatorctl']) {

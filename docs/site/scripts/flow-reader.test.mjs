@@ -44,6 +44,52 @@ test('both upgrade entry points flag Coordinator dependencies before downtime', 
   assert.doesNotMatch(formats, /coordinatorctl|#replace-the-coordinator-database/);
 });
 
+test('managed installations can verify the handoff without a separate flow executable', async () => {
+  const guide = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
+  const handoff = guide.split('## Verify the handoff')[1].split('## Build')[0];
+  assert.ok(handoff.includes('rstack flow verify "$D/package" --digest "$APPROVED"'));
+});
+
+test('operators can find the planned Flow component and shared image from both entry points', async () => {
+  const launcher = await readFile(new URL('../../../crates/registry-rstack/README.md', import.meta.url), 'utf8');
+  const overview = await readFile(new URL('../operate/index.mdx', page), 'utf8');
+  assert.ok(launcher.includes('rstack install flow'));
+  assert.ok(overview.includes('./flow/#deploy-a-reviewed-package'));
+  for (const guide of [launcher, overview]) assert.ok(guide.includes('v0.64.0'));
+});
+
+test('operators can take a checked package to a separate host without reusing the demo ledger', async () => {
+  const guide = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
+  const rollout = guide.split('## Deploy a reviewed package')[1]?.split('\n## ')[0];
+  assert.ok(rollout);
+  assert.doesNotMatch(rollout, /--posture development/);
+  assert.match(rollout, /fresh (PostgreSQL )?database/);
+  assert.match(rollout, /PostgreSQL 17 or later/);
+  assert.match(rollout, /`apply` and `serve`.*same persistent audit/);
+  assert.match(rollout, /operator-controlled-upstream/);
+  assert.match(rollout, /runtimeUrlRef/);
+  assert.match(rollout, /migrationUrlRef/);
+  const runtime = await readFile(new URL('../../../crates/registry-flow/README.md', import.meta.url), 'utf8');
+  const setup = runtime.split('## Prepare a production database')[1].split('\n## ')[0];
+  assert.match(setup, /GRANT CONNECT ON DATABASE flow_db TO flow_owner, flow_worker;/);
+  assert.match(setup, /GRANT CREATE ON DATABASE flow_db TO flow_owner;/);
+  assert.match(setup, /PostgreSQL 17 or later/);
+  const rollback = runtime.split('### If the upgrade fails')[1]?.split('\n## ')[0];
+  assert.ok(rollback);
+  assert.match(rollback, /migration login/);
+  assert.match(rollback, /previous.*image digests/);
+  const backup = runtime.split('## Backup and recovery')[1].split('\n## ')[0];
+  assert.match(backup, /migration login/);
+  assert.match(backup, /--no-acl/);
+  assert.doesNotMatch(setup, /GRANT CREATE[^;]*flow_worker/);
+  assert.match(rollout, /rstack flow runtime --posture production --runtime "\$RUNTIME" check/);
+  const commands = [...rollout.matchAll(/^rstack flow host .*?\s(check|migrate|plan|apply|serve)\b/gm)];
+  assert.deepEqual(commands.map((match) => match[1]), ['check', 'migrate', 'plan', 'apply', 'serve']);
+  assert.match(rollout, /--approved-plan/);
+  assert.match(rollout, /inventory\.incompatible/);
+  assert.match(rollout, /restore/i);
+});
+
 test('operators can tell when a cancellation has taken effect', async () => {
   const guide = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
   const recovery = guide.split('## Recover a run')[1].split('\n## ')[0];

@@ -18,7 +18,7 @@ Booking** (bookable services over anchored supply, with holds and
 appointments decided inside one capacity transaction under a task grant),
 **Registry Notifications** (one message to one destination over one channel for
 an authorized caller, from a reviewed template through an operator-configured
-provider), **Registry Flow** (a single-office development preview for checked
+provider), **Registry Flow** (a single-office runtime for checked
 processes and decisions), **Document Store** (document bytes held
 in custody for an owning system, with an exact, verified version released to
 the recipient a document grant names; released from v0.57.0), **Registry
@@ -41,7 +41,7 @@ not products of their own.
 |---|---|
 | `crates/registry-flow-core`, `crates/registry-flowctl` | Offline process and decision checks, examples, packages and the `flow` CLI |
 | `crates/registry-flow`, `crates/registry-flow-host`, `crates/registry-flow-delivery` | Durable execution, product calls and receipt handling |
-| `products/flow` | Source preview, examples, owner contracts and hosted journeys |
+| `products/flow` | Single-office procedures, examples, owner contracts and hosted journeys |
 | `crates/registry-documents-core` | Source-neutral Document Store project model, problem codes, and wire constants |
 | `crates/registry-documents` | PostgreSQL-backed Document Store runtime and the `documents` binary |
 | `crates/registry-documentsctl` | Document Store operator tooling and the `documentsctl` binary |
@@ -298,8 +298,8 @@ Notifications runtime or `notificationsctl`: products call Notifications over it
 HTTP contract like any external caller. Notifications inherits no authorization
 from a caller product; its own access profile decides.
 
-**Registry Flow** checks a process offline and runs a reviewed package on a
-local development host. Product owners still validate requests and issue the
+**Registry Flow** checks a process offline and runs a reviewed package for one
+office. Production and development use separate ledgers. Product owners validate requests and issue the
 receipts that advance the run. The server and host use a separate Cargo
 workspace rooted at `crates/registry-flow/Cargo.toml`. Test both workspaces
 when a shared contract changes.

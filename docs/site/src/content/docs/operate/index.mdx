@@ -16,16 +16,22 @@ whether it can take traffic and what they can restore.
 
 ## Choose a serving image
 
-Use each product's native image until the verified release includes both service images.
+Use available product images until the verified release includes both service images.
+Registry Flow has no separate image.
+For the planned v0.64.0 images, [deploy a reviewed Flow package](./flow/#deploy-a-reviewed-package) with `flow-host`.
+
+{/* Evidence: release/SERVICE-RUNTIME.md Deploy Flow and release/scripts/rstack_components.py build_component_manifest */}
+
 The [standard image procedure](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#run-separate-containers)
-uses one serving digest for the Base Registry Engine (BReg), Casework, Documents, Evidence, Notifications and Booking.
+uses one serving digest for the Base Registry Engine (BReg), Casework, the Document Store, Evidence, Flow, Notifications and Booking.
 Pin `registry-service-tools` from the same manifest for operator jobs.
 If you need one server, [build a single-product image without Rust](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#build-one-product-without-rust).
 Verify and keep its new digest separately.
 
 ### Use the optional four-product image through v0.63
 
-BReg, Casework, Notifications and Evidence can share one serving image in production.
+The v0.63 candidate shares one serving image across BReg, Casework, Notifications and Evidence.
+On v0.61 and v0.62, select `messaging` in place of `notifications`.
 A fix for one product can then require a rollout to every product using that image.
 
 1. [Authenticate the release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and [verify image bindings](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md#verify-release-identity-and-image-bindings).

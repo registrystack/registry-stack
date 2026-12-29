@@ -60,16 +60,16 @@ Casework checks eligibility and requires a fresh decision.
 
 {/* Evidence: crates/registry-flow/src/worker/execution/returns.rs projection claim, crates/registry-flow/src/retention.rs flow_review_returns, crates/registry-flow-host/src/human/returns.rs PredecessorProof verify_release, crates/registry-flow-host/src/human/dispatch.rs returnPredecessor */}
 
-## What to review before a local run
+## What to review before running Flow
 
-Flow is a single-office development preview built from source.
-The runtime listens only on the local machine.
-Production deployment is unsupported.
-Use synthetic filings and local test services.
-An installed host can change Records.
+An installed host can change Records. Use synthetic filings and local test services for development.
+Select development explicitly and keep its database separate.
+For a [single-office deployment](../../operate/flow/#deploy-a-reviewed-package), Flow defaults to production.
+The migration role owns the schemas. The running service uses a separate login.
+If a proxy handles TLS, restrict the private listener to that proxy.
 Use the [permit simulation](../../start/flow/) to try both decisions offline.
 
-{/* Evidence: products/flow/README.md flow-host, crates/registry-flow/src/runtime.rs Runtime::load, crates/registry-flow/src/runtime/rules.rs is_loopback, crates/registry-flow-host/src/register/action.rs BRegPreparedAction */}
+{/* Evidence: crates/registry-flow/src/runtime.rs Runtime::load, crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow-host/src/register/action.rs BRegPreparedAction */}
 
 - As the **registry owner**, check both the fields the register releases to Flow and the smaller set the officer sees.
   Confirm who can decide and which changes the register permits after approval.

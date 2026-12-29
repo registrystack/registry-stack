@@ -30,7 +30,7 @@ release manifests, and docs.
 | Run a product locally with `rstack` (`rstack dev start`) | [Run a project with rstack dev](https://docs.registrystack.org/dev/configure/run-a-project-with-rstack-dev/) |
 | Get a first minimum-disclosure assertion | [Registry Evidence overview](https://docs.registrystack.org/dev/start/evidence-quickstart/) |
 | Build a writable registry backed by PostgreSQL | [Create and query your first registry](https://docs.registrystack.org/dev/tutorials/first-breg/) |
-| Check a Registry Flow project or try a local permit decision | [Registry Flow from source](products/flow/README.md) |
+| Check a permit decision or deploy a procedure for one office | [Registry Flow](products/flow/README.md) |
 | Read the reference Kubernetes deployment on K3s | [Reference Helm chart](deploy/README.md) |
 | Publish an index of registry providers | [Publish and consume a Registry Discovery index](https://docs.registrystack.org/dev/tutorials/publish-and-consume-discovery-index/) |
 | Explore separate and combined product projects | [Individual and combined examples](#explore-individual-and-combined-examples) |
@@ -101,7 +101,7 @@ Use the product-owned projects to inspect each component separately:
 | Base Registry Engine | [Minimal directory, reviewed change, and facility registry](products/breg/examples/README.md) |
 | Registry Evidence | [Standalone HTTP assertions](products/evidence/examples/standalone/README.md) |
 | Registry Casework | [Standalone snapshot review](products/casework/examples/standalone-decision/casework.yaml) and [current-source review](products/casework/examples/canonical-review/README.md) |
-| Registry Flow (source preview) | [Check a permit decision](products/flow/README.md#check-a-project-offline) or [configure a question for an office](products/flow/owner-exports.md) |
+| Registry Flow | [Check a permit decision](products/flow/README.md#check-a-project-offline) or [configure a question for an office](products/flow/owner-exports.md) |
 | Registry Booking | [Exact-time project](products/booking/examples/standalone-exact-time/) and [arrival-window project](products/booking/examples/standalone-arrival-window/), with [setup instructions](products/booking/README.md#start-from-an-authored-project) |
 | Registry Notifications | [Starter project](products/notifications/examples/starter/) and [local development instructions](products/notifications/README.md) |
 | Document Store | [Starter project](products/documents/examples/starter/) with three document policies and event hooks, in Beta from v0.57.0 ([product notes](products/documents/README.md)) |
@@ -117,8 +117,9 @@ and select `renewal` in place of `permits` in the last command.
 You can also try [BReg and Evidence](products/breg/evidence/README.md) or
 [BReg and Casework review](products/casework/examples/canonical-review/README.md).
 
-[Registry Flow](products/flow/README.md) is a single-office development
-preview built from source. It has no installer in the numbered release.
+[Registry Flow](products/flow/README.md) runs procedures for one office.
+For a release that lists the `flow` component, use `rstack install flow`.
+For earlier releases, use the [source instructions](products/flow/README.md#check-a-project-offline).
 
 ### Publication and Discovery
 

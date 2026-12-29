@@ -23,8 +23,8 @@ Find the [file header, schema and check command for your product](#formats-by-pr
 
 <DocsetProduct product="registry-flow">
 
-For [Registry Flow](../../start/flow/), build the checker from source.
-Run `flow check` in the directory containing `flow.yaml` to check the process files, decision tables and examples together.
+For [Registry Flow](../../start/flow/), run `flow check` in the directory containing `flow.yaml` to check the process files, decision tables and examples together.
+If you [installed the Flow component](../../operate/flow/#deploy-a-reviewed-package), use `rstack flow check`.
 See [Flow activities and configuration](../flow-configuration/) for the files the operator checks separately.
 
 {/* Evidence: crates/registry-flowctl/src/lib.rs Action::Check and crates/registry-flowctl/src/main.rs and crates/registry-flow-core/src/native.rs load_sources. */}
