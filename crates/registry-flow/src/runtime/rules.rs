@@ -6,7 +6,7 @@ use super::RuntimeConfig;
 use crate::Error;
 use registry_platform_config::{
     ConfigBlockError, ConfigBlockErrorKind, DatabaseTransport, DevelopmentWitness, JwksSource,
-    RuntimeFileCheck,
+    RuntimeFileCheck, TlsTermination,
 };
 use registry_platform_yaml::Diagnostic;
 
@@ -126,6 +126,16 @@ pub(super) fn problems(
             "Write type: static, and name the key set with documentRef.",
         )),
     }
+    if development.is_none() && config.database.runtime_url_ref == config.database.migration_url_ref
+    {
+        found.push(Problem::new(
+            Error::Denied,
+            "/database/migrationUrlRef",
+            "flow.runtime.separate-database-roles",
+            "production requires separate runtime and migration roles",
+            "Reference a different login for migration and apply. Give the service only its runtime credential.",
+        ));
+    }
     // Without a witness the loader has already answered for a transport that
     // only development permits.
     match config.database.declared_transport(development) {
@@ -151,23 +161,40 @@ pub(super) fn problems(
         ("/service", &config.service),
         ("/auditFile", &config.audit_file),
     ] {
-        if !path.is_absolute() {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
             found.push(Problem::new(
                 Error::Invalid,
                 pointer,
                 "flow.runtime.relative-path",
                 &format!("{} must be an absolute path", &pointer[1..]),
-                "Write the path as an absolute path.",
+                "Write the absolute path without parent directory segments.",
             ));
         }
     }
-    if !config.listener.is_valid() || !config.listener.bind.ip().is_loopback() {
+    if development.is_none()
+        && config.listener.tls_termination == TlsTermination::DevelopmentLoopback
+    {
+        found.push(Problem::new(
+            Error::Incompatible,
+            "/listener/tlsTermination",
+            "flow.posture.development-loopback",
+            "development-loopback requires development posture",
+            "Use operator-controlled-upstream behind a TLS terminator or loopback-plaintext behind a local proxy.",
+        ));
+    }
+    if !config.listener.is_valid()
+        || (development.is_some() && !config.listener.bind.ip().is_loopback())
+    {
         found.push(Problem::new(
             Error::Invalid,
             "/listener/bind",
-            "flow.runtime.listener-not-loopback",
-            "listener.bind must be a loopback address that its tlsTermination and networkExposure permit",
-            "Bind the listener to a loopback address, such as 127.0.0.1.",
+            if development.is_some() { "flow.runtime.listener-not-loopback" } else { "flow.runtime.invalid-listener" },
+            "listener.bind is incompatible with the posture, TLS termination or network exposure",
+            "Use loopback in development. In production, bind to loopback or use a private listener behind operator-controlled upstream TLS.",
         ));
     }
     if config.maximum_delay_seconds.get() <= config.sweep_seconds.get() {
@@ -189,6 +216,15 @@ pub(super) fn problems(
         ));
     }
     for (client, grant) in &config.clients {
+        if !registry_platform_config::identity_facts::valid_client_id(client.as_str()) {
+            found.push(Problem::new(
+                Error::Denied,
+                "/clients",
+                "flow.runtime.invalid-client",
+                "a client identifier is invalid or unrestricted",
+                "Name the exact client identifier accepted from the issuer.",
+            ));
+        }
         if grant.scopes.is_empty() {
             found.push(Problem::new(
                 Error::Denied,
@@ -196,6 +232,18 @@ pub(super) fn problems(
                 "flow.runtime.no-scope",
                 "a client's scopes must hold at least one scope",
                 "Give the client a scope and the permission it carries, or remove the client.",
+            ));
+        } else if grant
+            .scopes
+            .keys()
+            .any(|scope| !registry_platform_config::identity_facts::valid_scope(scope.as_str()))
+        {
+            found.push(Problem::new(
+                Error::Denied,
+                format!("/clients/{}/scopes", key(client.as_str())),
+                "flow.runtime.invalid-scope",
+                "a permission requires one exact OAuth scope",
+                "Write each scope separately without whitespace or wildcards.",
             ));
         }
     }

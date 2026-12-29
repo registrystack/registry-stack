@@ -780,7 +780,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Use HTTPS for product calls or HTTP on numeric loopback. Omit credentials,\nquery strings and fragments. Where available, Evidence and Adapter require\nHTTPS in production, Functions require a local gateway and external reads\nand direct HTTP have separate network policies."
         },
         "expectedDigest": {
           "$ref": "#/$defs/Digest"

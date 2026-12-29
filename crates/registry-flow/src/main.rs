@@ -7,6 +7,15 @@ use registry_flow::{
 use serde_json::json;
 use std::process::ExitCode;
 
+#[cfg(test)]
+#[path = "../tests/support/cli_reference.rs"]
+mod cli_reference;
+
+#[test]
+fn native_cli_reference() {
+    cli_reference::check::<Cli<Command>>();
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Check the runtime file's shape offline without loading secrets or a package.

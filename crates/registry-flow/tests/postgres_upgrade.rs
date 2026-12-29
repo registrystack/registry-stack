@@ -160,7 +160,56 @@ async fn reviewed_upgrade_isolates_the_exact_open_work_set() {
     project(root);
     let candidate = runtime(root);
     let db = candidate.database(true).await.unwrap();
+    // A ledger from the development preview has no posture marker. Even an
+    // empty activation history cannot turn that ledger into production.
+    let url = std::env::var("FLOW_TEST_DATABASE_URL").unwrap();
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    let driver = tokio::spawn(connection);
+    client
+        .batch_execute(concat!(
+            "CREATE SCHEMA registry_flow; SET search_path=registry_flow,pg_catalog;",
+            include_str!("../migrations/001.sql")
+        ))
+        .await
+        .unwrap();
+    let jobs = registry_platform_dispatch::postgres::JobTable::new(
+        "registry_flow",
+        "flow_outbox",
+        "run_id",
+        "intent",
+    )
+    .unwrap();
+    for ddl in jobs.create_statements() {
+        client.batch_execute(&ddl).await.unwrap();
+    }
+    drop(client);
+    driver.await.unwrap().unwrap();
+    let production = db
+        .clone()
+        .with_posture(
+            registry_platform_posture::Posture::Production,
+            "other_worker",
+            true,
+        )
+        .unwrap();
+    assert!(matches!(
+        production.migrate().await,
+        Err(Error::Incompatible)
+    ));
+    drop(production);
     db.migrate().await.unwrap();
+    assert_eq!(
+        db.protected_session()
+            .await
+            .unwrap()
+            .query_one("SELECT posture FROM flow_ledger", &[])
+            .await
+            .unwrap()
+            .get::<_, String>(0),
+        "development"
+    );
     let initial = candidate.activation_plan(&db).await.unwrap().1;
     candidate
         .apply(&db, initial["planDigest"].as_str().unwrap(), "operator")

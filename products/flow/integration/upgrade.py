@@ -122,7 +122,10 @@ def waiting(host, admission):
 def refuse(host, operation, code, *options):
     result = subprocess.run(host.command + [operation, *options], env=host.env,
                             capture_output=True, timeout=30, check=False)
-    assert result.returncode == 1 and json.loads(result.stderr) == {"code": code}
+    assert result.returncode == 1 and not result.stdout
+    # A refused host must not announce a successful startup before its error.
+    assert len(result.stderr.splitlines()) == 1, (operation, "expected one refusal record")
+    assert json.loads(result.stderr) == {"code": code}
     print("Without prior", operation, code, flush=True)
 
 

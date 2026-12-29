@@ -4,6 +4,12 @@
 members = ["../registry-flow-host"]
 resolver = "2"
 
+# This separate workspace ships alongside the root workspace's release binaries.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"
+
 [package]
 name = "registry-flow"
 version = "0.63.0"
@@ -45,6 +51,7 @@ sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-toki
 registry-platform-activation = { path = "../registry-platform-activation" }
 registry-platform-audit = { path = "../registry-platform-audit" }
 registry-platform-authcommon = { path = "../registry-platform-authcommon" }
+registry-platform-buildinfo = { path = "../registry-platform-buildinfo" }
 registry-platform-canonical-json = { path = "../registry-platform-canonical-json" }
 registry-platform-config = { path = "../registry-platform-config" }
 registry-platform-dispatch = { path = "../registry-platform-dispatch", features = ["postgres"] }
@@ -65,7 +72,13 @@ url = { version = "2" }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
 
+# Duroxide's PostgreSQL provider uses native-tls. The Linux service and
+# tools images ship without a system libssl. Keep native TLS on macOS.
+[target.'cfg(target_os = "linux")'.dependencies]
+native-tls = { version = "0.2.18", features = ["vendored"] }
+
 [dev-dependencies]
+registry-cli-reference = { path = "../registry-cli-reference" }
 registry-platform-testing = { path = "../registry-platform-testing", features = ["test-utils"] }
 tower = { version = "0.5" }
 
@@ -83,6 +96,10 @@ required-features = ["postgres-test"]
 
 [[test]]
 name = "postgres_recovery"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_posture"
 required-features = ["postgres-test"]
 
 [[test]]

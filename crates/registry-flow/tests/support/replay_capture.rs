@@ -37,13 +37,26 @@ struct Record {
 
 async fn read(db: &Database, run: Uuid, capture_projections: bool) -> Record {
     let mut conn = db.protected_session().await.unwrap();
-    let tx = conn
-        .build_transaction()
+    let tx = snapshot(&mut conn).await;
+    let record = read_record(&tx, run, capture_projections).await;
+    tx.commit().await.unwrap();
+    record
+}
+
+async fn snapshot(conn: &mut deadpool_postgres::Client) -> deadpool_postgres::Transaction<'_> {
+    conn.build_transaction()
         .read_only(true)
         .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
         .start()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn read_record(
+    tx: &tokio_postgres::Transaction<'_>,
+    run: Uuid,
+    capture_projections: bool,
+) -> Record {
     let row = tx
         .query_one(
             "SELECT p.*,a.package_digest,
@@ -115,7 +128,6 @@ async fn read(db: &Database, run: Uuid, capture_projections: bool) -> Record {
     } else {
         vec![]
     };
-    tx.commit().await.unwrap();
     Record {
         package,
         events,
@@ -487,10 +499,12 @@ async fn previous_writer() {
     let upgraded_url = std::env::var("FLOW_TEST_DATABASE_URL").unwrap();
     let reference = Database::local(&reference_url).await.unwrap();
     let upgraded = Database::local(&upgraded_url).await.unwrap();
-    let original_name: String = reference
-        .protected_session()
-        .await
-        .unwrap()
+    // The old reader's disposable copy must stay on its original schema.
+    // Inspect only its recorded results in one read-only snapshot. The
+    // upgraded reader still has to pass every current serving check.
+    let mut previous = reference.client().await.unwrap();
+    let original_snapshot = snapshot(&mut previous).await;
+    let original_name: String = original_snapshot
         .query_one("SELECT current_database()", &[])
         .await
         .unwrap()
@@ -515,7 +529,7 @@ async fn previous_writer() {
     ] {
         let start = &checkpoint["runs"][role];
         let run = serde_json::from_value(start["run"].clone()).unwrap();
-        let original = read(&reference, run, false).await;
+        let original = read_record(&original_snapshot, run, false).await;
         let new = read(&upgraded, run, false).await;
         let archive = &checkpoint["deployment"];
         let prior = start["history"].as_array().unwrap();
@@ -573,6 +587,7 @@ async fn previous_writer() {
         assert!(schedules(&original) == schedules(&new));
         records.push((capability, original, new, start));
     }
+    original_snapshot.commit().await.unwrap();
     let cases: Vec<_> = records
         .iter()
         .map(|(capability, reference, reader, original)| Case {

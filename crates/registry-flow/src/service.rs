@@ -79,6 +79,25 @@ impl Flow {
     pub fn package(&self) -> &Package {
         self.plans[&self.active].package()
     }
+
+    /// The HTTP readiness probe observes the worker's own authority and
+    /// active package without admitting work or contacting an owner.
+    pub(crate) async fn ready(&self) -> Result<()> {
+        if !self.journal.ready().await {
+            return Err(Error::Unavailable);
+        }
+        let client = self.db.protected_session().await?;
+        client
+            .query_one(
+                "SELECT 1 FROM flow_packages JOIN flow_activations USING (activation_id)
+                 WHERE activation_id=$1 AND NOT closed AND package_digest=$2
+                   AND NOT current_setting('transaction_read_only')::boolean",
+                &[&self.active, &self.package().package_digest],
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(crate) fn interpreter_version(&self) -> &'static str {
         self.plans[&self.active].interpreter_version()
     }

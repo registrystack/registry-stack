@@ -55,6 +55,10 @@ For the signed BReg `application_submitted` version 1 contract, the protected pr
 
 Give the client a short-lived access token through an enabled secret provider. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
 
+The local `call` command uses loopback. A wildcard listener resolves to
+loopback inside its own network namespace. For a service bound to a specific
+private address, send requests over HTTPS through the configured proxy.
+
 ```sh
 printf '%s' '{"level":3}' | flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN start quote --key "$REQUEST_KEY"
 flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN status "$RUN_ID"
@@ -125,9 +129,41 @@ A verified delivery can arrive after the document grant has expired or been revo
 
 The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
 
+## Prepare a production database
+
+Start with a fresh database on PostgreSQL 17 or later. Use two ordinary login roles, one for
+migrations and activation and one for the worker. Neither role needs superuser,
+role management, database creation, replication or row security bypass privileges.
+The worker must have no role memberships and no permission to create objects in
+the database or either schema.
+
+Have the administrator grant the migration login permission to create schemas
+in this database. Flow and Duroxide each create their own schema during
+migration. Creating the schemas ahead of time does not remove this requirement.
+Replace `flow_db`, `flow_owner` and `flow_worker` with the database, migration
+login and serving login you provisioned.
+
+```sql
+GRANT CONNECT ON DATABASE flow_db TO flow_owner, flow_worker;
+GRANT CREATE ON DATABASE flow_db TO flow_owner;
+```
+
+Set `runtimeUrlRef` and `migrationUrlRef` to separate secret references for the
+same database. Run `migrate` with both available. It installs the tables and
+grants the serving role its access. Run `plan` with the serving credential.
+Review the digest before running `apply` with both credentials. Give `serve`
+only the serving credential. Mount the same persistent audit destination for
+`apply` and `serve`. The approval must survive the end of the activation job.
+Stop the worker before applying a new plan. Only one writer can hold the
+audit file. A production worker cannot serve a development
+ledger, and a development worker cannot serve a production ledger.
+
+The [deployment guide](https://docs.registrystack.org/dev/operate/flow/#deploy-a-reviewed-package)
+shows the private listener settings and the command sequence for a project with owners.
+
 ## Upgrading an installation
 
-First check the [source preview changes](../../products/flow/CHANGELOG.md#unreleased).
+First check the [Flow changes](../../products/flow/CHANGELOG.md#unreleased).
 In a separate directory, check the candidate installation and verify every
 package the new host will need, including each prior package, with its approved
 digest. A prior package with the old collection map layout fails verification.
@@ -139,7 +175,7 @@ Rebuild and approve the replacement package for new work separately.
 
 Pause admissions and automatic restarts. Stop **every** worker and writer
 for the ledger and wait for shutdown. Take a consistent backup as described
-below. Keep the prior packages, installations, credentials, policy revisions,
+below. Keep the previous binaries or image digests, packages, installations, credentials, policy revisions,
 audit keys and recovery windows available. Never migrate with an older
 worker still serving. A worker holding a prior claim could send during the
 change, even when the recipient deduplicates the business effect.
@@ -166,6 +202,20 @@ even if the selected fields are unchanged. Generated owner artifacts can
 change the model revision. Retain the prior definitions or finish dependent
 work before changing an incompatible binding. For interrupted uploads, see
 the [handoff recovery guide](../registry-flow-delivery/README.md).
+
+### If the upgrade fails
+
+Keep both versions stopped. After a migration, the previous binaries cannot
+serve the upgraded ledger. Restore the pre-upgrade snapshot to a fresh database
+with the same login names and grants. Use the migration login to restore both
+schemas together, including the grants to the serving login.
+
+Point the previous binaries or image digests at that database with the matching
+package, settings and audit keys. Use the serving login to check `plan`.
+Compare the active installation and original receipts with the backup record.
+Keep the upgraded database offline. If the office acknowledged requests or an
+owner acted after the snapshot, recover that interval before starting a worker.
+Restoring Flow cannot reverse an owner's action.
 
 ## Retention
 
@@ -196,7 +246,17 @@ Only exported audit intents are eligible for expiry. Configure the audit destina
 
 ## Backup and recovery
 
-Stop incoming work and fence all writers before a consistent snapshot of both PostgreSQL schemas. Retain the matching packages, approved bindings, role versions and audit keys. Restore both schemas in a single transaction to an empty database. Verify the ledger identity and compatible histories with `plan` before restarting. Never run two writable restored copies. A snapshot older than acknowledged commands or product effects requires separate recovery of the missing interval from retained evidence before enabling any dispatch.
+Stop incoming work and all writers. Use the migration login to take a
+consistent snapshot of both PostgreSQL schemas together. Keep the grants
+when dumping and restoring. Either `--no-acl` or `--no-privileges` would
+remove access the serving login needs. Retain the matching packages,
+approved bindings, role versions and audit keys.
+
+Restore both schemas in a single transaction to an empty database using
+the migration login. Verify the ledger identity and compatible histories
+with `plan` before restarting. Never run two writable restored copies.
+If the snapshot predates acknowledged commands or product effects, recover
+the missing interval from retained evidence before enabling dispatch.
 
 ## Contract and test checks
 
@@ -217,7 +277,22 @@ On a fresh database with `default_transaction_isolation` set to `repeatable read
 
 To exercise the full worker at the same isolation level, repeat `open_runs_require_the_original_installation` on another fresh repeatable-read database. Concurrent worker polling can produce PostgreSQL serialization warnings during this run.
 
-For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. To exercise TLS and restore in the HTTP test, also set `FLOW_TEST_CA` and `FLOW_TEST_RESTORE_URL` to the CA file and another empty database respectively. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test. Set `FLOW_TEST_RETENTION=1` on the notification test to exercise two real 60-second retention periods.
+For each integration test, set `FLOW_TEST_DATABASE_URL` to a separate fresh disposable PostgreSQL database on numeric loopback. The fault test intentionally damages an isolated engine history and observes the provider's terminal failure. Use no other database. For local capacity measurements enable `FLOW_TEST_PILOT=1` on the recovery test. Set `FLOW_TEST_RETENTION=1` on the notification test to exercise two real 60-second retention periods.
+
+The production HTTP test needs two empty databases on one server, with the
+same login names and grants as above. Set `FLOW_TEST_DATABASE_URL` and
+`FLOW_TEST_RESTORE_URL` to the serving login's URLs for the first and second
+databases. Set `FLOW_TEST_MIGRATION_URL` to the migration login's URL for the
+first. Put compatible `pg_dump` and `pg_restore` on your path. For TLS,
+set `FLOW_TEST_CA` to the CA file. Run the production test on its own
+before using fresh databases for the other tests.
+
+```sh
+cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test http_runtime production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact
+```
+
+For the development tests, unset `FLOW_TEST_MIGRATION_URL` and
+`FLOW_TEST_RESTORE_URL` unless testing a separate development restore.
 
 ```sh
 cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test --test postgres_recovery -- --nocapture
@@ -229,6 +304,9 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 
 | Boundary | Invariant | Verification |
 | --- | --- | --- |
+| Process posture | Production is the default. Only explicit development admits a development listener. The operator controls the private listener and terminates TLS upstream. A production caller refuses a marked development peer. | `offline_check` checks listener placement and trusted roles. `http_runtime` checks response marks, issuer, audience, client, actor kind, scopes and restart. |
+| Database authority | Migration fixes the ledger posture. Older ledgers remain development only. In production the owner migrates and activates the approved plan. The worker verifies both schemas, uses a separate login and cannot change the approved package, activation or migration history. | `postgres_posture` checks both drivers, grants, delivery and role drift. `postgres_upgrade` checks the legacy ledger. `production_quote_serves_and_recovers_without_migration_authority` exercises the binary without the owner login. |
+| Installed providers | The host checks trusted installation paths, secret providers and the transport allowed for each operation. Product bearers require HTTPS or numeric loopback. Evidence and Adapter require HTTPS in production. Prior installations remain subject to current grants. | The host's `installed_posture` tests cover offline checks, catalogue export, file permissions, destination restrictions and prior bindings. |
 | Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
 | Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |

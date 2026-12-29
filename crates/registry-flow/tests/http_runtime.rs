@@ -6,23 +6,76 @@ mod machine;
 use machine::{access, start};
 use registry_flow::{Admission, Status};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_BODY, READY_PATH};
 use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
+use sqlx::{postgres::PgSslMode, Connection, PgConnection};
 use std::{
-    process::Command,
+    fs::File,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+async fn probe(client: &reqwest::Client, root: &str, path: &str, body: &str, development: bool) {
+    let response = client.get(format!("{root}{path}")).send().await.unwrap();
+    assert_eq!(response.status(), 200, "{path}");
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(
+        response.headers().contains_key("registry-posture"),
+        development
+    );
+    assert_eq!(response.text().await.unwrap(), body);
+}
+
+async fn unavailable(client: &reqwest::Client, root: &str, development: bool) {
+    let response = client
+        .get(format!("{root}{READY_PATH}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let problem = response.json::<Value>().await.unwrap();
+    assert_eq!(
+        problem["code"],
+        registry_flow::Error::Unavailable.to_string()
+    );
+    probe(client, root, HEALTH_PATH, HEALTH_BODY, development).await;
+}
+
+async fn fixture_connection(url: &str, ca: Option<&str>) -> PgConnection {
+    let options = url.parse::<sqlx::postgres::PgConnectOptions>().unwrap();
+    let options = match ca {
+        Some(path) => options.ssl_mode(PgSslMode::VerifyFull).ssl_root_cert(path),
+        None => options.ssl_mode(PgSslMode::Disable),
+    };
+    PgConnection::connect_with(&options).await.unwrap()
+}
 
 #[tokio::test]
 async fn standalone_quote_via_machine_http_after_restart() {
     registry_platform_crypto::tls::install_default_provider().unwrap();
     // Finish each activation before starting another on this test's ledger.
     // Keep the optional database restore on the original quote case.
-    run_quote(true).await;
-    run_quote(false).await;
+    run_quote(true, None, None).await;
+    let restore = std::env::var("FLOW_TEST_RESTORE_URL").ok();
+    run_quote(false, None, restore.as_deref()).await;
 }
 
-async fn run_quote(versioned: bool) {
+#[tokio::test]
+#[ignore = "fresh split-role FLOW_TEST_DATABASE_URL, FLOW_TEST_MIGRATION_URL and FLOW_TEST_RESTORE_URL"]
+async fn production_quote_serves_and_recovers_without_migration_authority() {
+    let restore = std::env::var("FLOW_TEST_RESTORE_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .expect("FLOW_TEST_RESTORE_URL is required for the production recovery test");
+    registry_platform_crypto::tls::install_default_provider().unwrap();
+    let migration = std::env::var("FLOW_TEST_MIGRATION_URL").unwrap();
+    run_quote(true, Some(&migration), Some(&restore)).await;
+}
+
+async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&str>) {
     let database =
         std::env::var("FLOW_TEST_DATABASE_URL").expect("dedicated PostgreSQL 17 database");
     let dir = tempfile::tempdir().unwrap();
@@ -61,6 +114,10 @@ async fn run_quote(versioned: bool) {
         "retention":{"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400}
     });
     let ca = std::env::var("FLOW_TEST_CA").ok();
+    if migration.is_some() {
+        config["listener"]["tlsTermination"] = json!("operator-controlled-upstream");
+        config["database"]["migrationUrlRef"] = json!("secret:env/MIGRATION");
+    }
     if ca.is_some() {
         config["database"]["transport"] = json!("verified-tls");
         config["database"]["caBundleRef"] = json!("secret:env/CA");
@@ -68,7 +125,15 @@ async fn run_quote(versioned: bool) {
     std::fs::write(&path, config.to_string()).unwrap();
     let command = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_flow-runtime"));
-        c.args(["--posture", "development", "--runtime"])
+        c.env_remove("REGISTRY_STACK_POSTURE")
+            .env_remove("MIGRATION")
+            .env_remove("FLOW_TEST_MIGRATION_URL")
+            .env_remove("FLOW_TEST_PG_CONTAINER")
+            .env_remove("FLOW_TEST_RESTORE_URL");
+        if migration.is_none() {
+            c.args(["--posture", "development"]);
+        }
+        c.arg("--runtime")
             .arg(&path)
             .env("DATABASE", &database)
             .env("JWKS", json!({"keys":[key.public()]}).to_string())
@@ -79,14 +144,37 @@ async fn run_quote(versioned: bool) {
         c
     };
     let run = |args: &[&str]| {
-        let out = command().args(args).output().unwrap();
+        let mut cmd = command();
+        if let Some(url) = migration.filter(|_| matches!(args[0], "migrate" | "apply")) {
+            cmd.env("MIGRATION", url);
+        }
+        let out = cmd.args(args).output().unwrap();
         assert!(
             out.status.success(),
-            "{}",
+            "{}: {}",
+            args[0],
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
+    if migration.is_some() {
+        assert_eq!(run(&["capabilities"])["posture"], "production");
+        for refused in [
+            None,
+            Some(database.as_str()),
+            Some("postgres://unused@192.0.2.1/other"),
+        ] {
+            let mut cmd = command();
+            if let Some(url) = refused {
+                cmd.env("MIGRATION", url);
+            }
+            let output = cmd.arg("migrate").output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            let reason: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert!(reason["code"].is_string());
+            assert!(!reason.to_string().contains("unused"));
+        }
+    }
     run(&["migrate"]);
     let plan = run(&["plan"]);
     assert_eq!(plan["inventory"]["open"], json!([]));
@@ -106,7 +194,7 @@ async fn run_quote(versioned: bool) {
         .unwrap()
         .status
         .success());
-    run(&[
+    let activated = run(&[
         "apply",
         "--approved-plan",
         plan["planDigest"].as_str().unwrap(),
@@ -120,7 +208,75 @@ async fn run_quote(versioned: bool) {
         .unwrap();
     let root = port.origin();
     let capability = format!("{root}/v1/capabilities");
-    let service = start(command(), &capability, &client).await;
+    let startup = dir.path().join("startup.jsonl");
+    let mut serve = command();
+    serve.stderr(File::create(&startup).unwrap());
+    let service = start(serve, &capability, &client).await;
+    let log = std::fs::read_to_string(startup).unwrap();
+    let declaration: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(declaration["fields"]["message"], "posture declared");
+    assert_eq!(declaration["fields"]["posture"], plan["posture"]);
+    probe(
+        &client,
+        &root,
+        HEALTH_PATH,
+        HEALTH_BODY,
+        migration.is_none(),
+    )
+    .await;
+    probe(&client, &root, READY_PATH, READY_BODY, migration.is_none()).await;
+    assert_eq!(
+        client
+            .get(format!("{root}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    // The test owns this empty ledger and the operator's audit destination.
+    // Neither an unavailable journal nor a blocked ledger should kill liveness.
+    if let Some(owner) = migration {
+        let audit = dir.path().join("audit.jsonl");
+        let moved = dir.path().join("moved.jsonl");
+        std::fs::rename(&audit, &moved).unwrap();
+        unavailable(&client, &root, false).await;
+        std::fs::rename(&moved, &audit).unwrap();
+        probe(&client, &root, READY_PATH, READY_BODY, false).await;
+        let mut admin = fixture_connection(owner, ca.as_deref()).await;
+        let mut lock = admin.begin().await.unwrap();
+        sqlx::query("LOCK TABLE registry_flow.flow_packages IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        unavailable(&client, &root, false).await;
+        lock.rollback().await.unwrap();
+        probe(&client, &root, READY_PATH, READY_BODY, false).await;
+    }
+    let response = client.get(&capability).send().await.unwrap();
+    assert_eq!(
+        response.headers().contains_key("registry-posture"),
+        migration.is_none()
+    );
+    for (claims, code) in [
+        (json!({"iss":"https://other.example/flow"}), 401),
+        (json!({"aud":"another"}), 401),
+        (json!({"client_id":"not-approved"}), 401),
+        (json!({"registry_actor_kind":"human"}), 403),
+        (json!({"scope":"unassigned"}), 403),
+        (
+            json!({(registry_platform_oidc::POSTURE_CLAIM): "development"}),
+            if migration.is_some() { 401 } else { 200 },
+        ),
+    ] {
+        let response = client
+            .get(&capability)
+            .bearer_auth(machine::access_with(&key, "operator", claims.clone()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), code, "{claims}");
+    }
     let request = |scope: &str, input: Value| {
         client
             .post(format!("{root}/v1/flows/quote/runs"))
@@ -138,7 +294,11 @@ async fn run_quote(versioned: bool) {
     };
     let caller = registry_flow::client::FlowClient::new(
         root.parse().unwrap(),
-        registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+        if migration.is_some() {
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer
+        } else {
+            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer
+        },
     )
     .unwrap();
     let forbidden =
@@ -184,44 +344,56 @@ async fn run_quote(versioned: bool) {
     let admission = response.json::<Admission>().await.unwrap();
     // Abrupt termination immediately after the HTTP ack. No graceful drain.
     drop(service);
-    let (inspect, connection) = tokio_postgres::connect(&database, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    let saved = inspect
-        .query_one(
-            "SELECT producer FROM registry_flow.flow_runs WHERE run_id=$1",
-            &[&admission.run],
-        )
-        .await
-        .unwrap()
-        .get::<_, Value>(0);
+    let mut inspect = fixture_connection(&database, ca.as_deref()).await;
+    let saved: String = sqlx::query_scalar(
+        "SELECT producer::text FROM registry_flow.flow_runs WHERE run_id=$1::text::uuid",
+    )
+    .bind(admission.run.to_string())
+    .fetch_one(&mut inspect)
+    .await
+    .unwrap();
+    inspect.close().await.unwrap();
     assert_eq!(
-        saved,
+        serde_json::from_str::<Value>(&saved).unwrap(),
         json!({"kind":"machine","caller":{"issuer":"https://issuer.example/flow","subject":"counter"}})
     );
     let mut resume = command();
-    if let Some(target) = std::env::var("FLOW_TEST_RESTORE_URL")
-        .ok()
-        .filter(|_| !versioned)
-    {
-        // Explicit, empty test database. Snapshot both schemas together
-        // after the old process has stopped. No SQL repair in recovery.
-        assert_ne!(target, database);
+    if let Some(target) = restore {
+        // Snapshot both schemas together after the old process has stopped.
+        // Restore with the same owner, preserving grants without SQL repair.
         let dump = dir.path().join("snapshot.dump");
-        let pg = |tool: &str, dsn: &str| {
-            let parsed = url::Url::parse(dsn).unwrap();
-            assert_eq!(parsed.host_str(), Some("127.0.0.1"));
-            let db = parsed.path().strip_prefix('/').unwrap();
-            assert!(db.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-            let mut action = Command::new(tool);
+        let (source, destination) = snapshot_logins(&database, migration, target, ca.is_some());
+        let container = std::env::var_os("FLOW_TEST_PG_CONTAINER").filter(|_| migration.is_some());
+        let pg = |tool: &str, config: &tokio_postgres::Config| {
+            let mut port = config.get_ports().first().copied().unwrap_or(5432);
+            let mut action = if let Some(id) = &container {
+                // Only the disposable CI server uses this path. Its published
+                // port belongs to the host. Inside it, use the local listener.
+                assert!(ca.is_none(), "Use local PostgreSQL tools for verified TLS");
+                assert!(id.len() == 64 && id.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit));
+                port = 5432;
+                let mut docker = Command::new("docker");
+                docker.args(["exec", "-i"]);
+                for name in ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"] {
+                    docker.args(["--env", name]);
+                }
+                docker.arg(id).arg(tool);
+                docker
+            } else {
+                let mut local = Command::new(tool);
+                local
+                    .env_clear()
+                    .env("PATH", std::env::var_os("PATH").unwrap());
+                local
+            };
             action
+                .env_remove("PGPASSWORD")
                 .env("PGHOST", "127.0.0.1")
-                .env("PGPORT", parsed.port().unwrap_or(5432).to_string())
-                .env("PGUSER", parsed.username())
-                .args(["--dbname", db]);
-            if let Some(pw) = parsed.password() {
-                action.env("PGPASSWORD", pw);
+                .env("PGPORT", port.to_string())
+                .env("PGUSER", config.get_user().unwrap())
+                .args(["--dbname", config.get_dbname().unwrap()]);
+            if let Some(pw) = config.get_password() {
+                action.env("PGPASSWORD", std::str::from_utf8(pw).unwrap());
             }
             if let Some(path) = &ca {
                 action
@@ -230,21 +402,32 @@ async fn run_quote(versioned: bool) {
             }
             action
         };
-        let status = pg("pg_dump", &database)
-            .args(["--format=custom", "--no-owner", "--file"])
-            .arg(&dump)
+        let status = pg("pg_dump", &source)
+            .args(["--format=custom", "--no-owner"])
+            .stdin(Stdio::null())
+            .stdout(File::create(&dump).unwrap())
             .status()
             .unwrap();
         assert!(status.success());
-        let status = pg("pg_restore", &target)
+        let status = pg("pg_restore", &destination)
             .args(["--single-transaction", "--no-owner", "--exit-on-error"])
-            .arg(&dump)
+            .stdin(File::open(&dump).unwrap())
             .status()
             .unwrap();
         assert!(status.success());
         resume.env("DATABASE", target);
+        let out = command()
+            .env("DATABASE", target)
+            .arg("plan")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "restored serving login cannot plan");
+        let restored: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(restored["inventory"]["ledger"], plan["inventory"]["ledger"]);
+        assert_eq!(restored["inventory"]["active"], activated["activation"]);
     }
     let _resumed = start(resume, &capability, &client).await;
+    probe(&client, &root, READY_PATH, READY_BODY, migration.is_none()).await;
     let replay = request("start", level.clone())
         .await
         .unwrap()
@@ -301,4 +484,64 @@ async fn run_quote(versioned: bool) {
         assert!(now.elapsed() < Duration::from_secs(35), "{status:?}");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+#[test]
+fn restore_keeps_the_owner_and_verified_endpoint() {
+    let (dump, restore) = snapshot_logins(
+        "postgres://worker@127.0.0.1:5533/office?sslmode=verify-full",
+        Some("postgres://owner@127.0.0.1:5533/office?sslmode=verify-full"),
+        "postgres://worker@127.0.0.1:5533/recovered?sslmode=verify-full",
+        true,
+    );
+    assert_eq!(dump.get_dbname(), Some("office"));
+    assert_eq!(restore.get_dbname(), Some("recovered"));
+    for login in [dump, restore] {
+        assert_eq!(login.get_user(), Some("owner"));
+        assert_eq!(login.get_ports(), &[5533]);
+    }
+}
+
+// Build pg_restore's connection from the authenticated owner DSN and only
+// the second database name. Never put a credential-bearing URL in argv.
+fn snapshot_logins(
+    runtime: &str,
+    migration: Option<&str>,
+    restore: &str,
+    verified_tls: bool,
+) -> (tokio_postgres::Config, tokio_postgres::Config) {
+    let parse = |dsn: &str| {
+        let url = url::Url::parse(dsn).unwrap();
+        assert!(matches!(url.scheme(), "postgres" | "postgresql"));
+        assert!(url.host_str() == Some("127.0.0.1") && url.fragment().is_none());
+        assert!(matches!(
+            (verified_tls, url.query()),
+            (_, None)
+                | (false, Some("sslmode=disable"))
+                | (true, Some("sslmode=require" | "sslmode=verify-full"))
+        ));
+        let name = url.path().strip_prefix('/').unwrap();
+        assert!(
+            !name.is_empty()
+                && name.len() <= 63
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        );
+        let cfg = registry_platform_postgres::parse_database_url(dsn, verified_tls).unwrap();
+        assert!(cfg.get_dbname() == Some(name) && cfg.get_user().is_some());
+        cfg
+    };
+    let source = parse(runtime);
+    let target = parse(restore);
+    assert!(source.get_dbname() != target.get_dbname());
+    let Some(owner) = migration else {
+        return (source, target);
+    };
+    let owner = parse(owner);
+    let port = |c: &tokio_postgres::Config| c.get_ports().first().copied().unwrap_or(5432);
+    assert!(source.get_user() == target.get_user() && owner.get_user() != source.get_user());
+    assert!(port(&source) == port(&target) && port(&owner) == port(&source));
+    assert!(source.get_dbname() == owner.get_dbname());
+    let mut destination = owner.clone();
+    destination.dbname(target.get_dbname().unwrap());
+    (owner, destination)
 }

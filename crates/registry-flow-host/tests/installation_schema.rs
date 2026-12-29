@@ -8,6 +8,18 @@ fn profile() -> Value {
 }
 
 #[test]
+fn both_installation_schemas_explain_the_bearer_transport_boundary() {
+    let legacy: Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+    for doc in [legacy, profile()] {
+        let endpoint = &doc["$defs"]["Provider"]["properties"]["endpoint"];
+        let description = endpoint["description"].as_str().unwrap();
+        assert!(description.contains("HTTPS"));
+        assert!(description.contains("numeric loopback"));
+    }
+}
+
+#[test]
 fn component_maps_preserve_the_readers_identifier_types() {
     let doc = profile();
     let defs = &doc["$defs"];

@@ -1,9 +1,10 @@
-# Registry Flow from source
+# Registry Flow
 
 Registry Flow checks process files and decision tables, packages the reviewed
-sources, and runs a checked package against installed products. This single-office preview
-uses a local development host. It does not include production deployment or
-release artifacts.
+sources, and runs a checked package against installed products in one office.
+Its formats and APIs are experimental. A release must list the `flow` component
+before you can use `rstack install flow`. The examples below use a source checkout.
+For a separate host, [deploy a reviewed package](https://docs.registrystack.org/dev/operate/flow/#deploy-a-reviewed-package).
 
 Start with the [permit tutorial](https://docs.registrystack.org/dev/start/flow/) to check both approval and refusal and fix a missing proof of approval.
 

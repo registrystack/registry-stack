@@ -11,10 +11,12 @@ mod check;
 pub use check::Check;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(name = "flow-runtime", version = registry_platform_buildinfo::DISPLAY_VERSION, about)]
 pub struct Cli<C: Subcommand = Operation> {
+    /// Select production or development for this invocation.
     #[arg(long)]
     pub posture: Option<String>,
+    /// Path to the operator's runtime configuration.
     #[arg(long)]
     pub runtime: PathBuf,
     #[command(subcommand)]
@@ -25,6 +27,7 @@ pub struct Cli<C: Subcommand = Operation> {
 pub enum Operation {
     /// Use a machine access token from the configured secret providers.
     Call {
+        /// Secret reference for the caller's machine access token.
         #[arg(long)]
         token_ref: String,
         #[command(subcommand)]
@@ -43,8 +46,10 @@ pub enum Operation {
         /// Supply the same prior runtimes as for plan and serve.
         #[arg(long)]
         prior: Vec<PathBuf>,
+        /// Exact planDigest approved after reviewing the installation plan.
         #[arg(long)]
         approved_plan: String,
+        /// Operator identifier to record with the approval in the audit log.
         #[arg(long)]
         operator: String,
     },
@@ -74,14 +79,20 @@ impl Operation {
 pub enum Request {
     /// Read the process input from standard input.
     Start {
+        /// Process identifier in the active package.
         process: String,
+        /// Idempotency key to reuse when retrying this start.
         #[arg(long)]
         key: String,
     },
     /// Retrieve the allowed status of one run.
-    Status { run: uuid::Uuid },
+    Status {
+        /// Run identifier returned at admission.
+        run: uuid::Uuid,
+    },
     /// Read one page of settled schedule dates. Requires permission to read all runs.
     ScheduleHistory {
+        /// Schedule identifier in the active package.
         schedule: String,
         /// Return slots strictly before this local date (YYYY-MM-DD).
         #[arg(long)]
@@ -91,7 +102,10 @@ pub enum Request {
     /// Continue with "page": {"cursor":"<nextCursor>"}. Use status RUN for a result.
     Lookup,
     /// Read one revision-checked command from standard input.
-    Command { run: uuid::Uuid },
+    Command {
+        /// Run identifier returned at admission.
+        run: uuid::Uuid,
+    },
 }
 
 fn body() -> Result<Value> {
@@ -159,8 +173,14 @@ pub async fn run_loaded(
         return runtime.capabilities();
     }
     for path in command.take_prior() {
-        previous
-            .push(Runtime::load(&path, runtime.posture.as_deref(), Providers::standalone())?.plan);
+        previous.push(
+            Runtime::load(
+                &path,
+                Some(runtime.posture().as_str()),
+                Providers::standalone(),
+            )?
+            .plan,
+        );
     }
     let db = runtime
         .database(matches!(command, Operation::Migrate))

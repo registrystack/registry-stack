@@ -28,7 +28,7 @@ pub(crate) fn accepts(pin: &Config, op: &Operation) -> bool {
     pin.accepts(op)
 }
 
-fn gateway(origin: Url, pin: &Config) -> Result<Url> {
+pub(crate) fn gateway(origin: Url, pin: &Config) -> Result<Url> {
     let base = ServiceBaseUrl::new(origin).map_err(|_invalid_gateway_origin| Error::Denied)?;
     // Use the host's supported local product listener. No resolution, route
     // suffix, query, credential or port may come from the process.

@@ -24,6 +24,7 @@ registry-review-protocol = { path = "../registry-review-protocol" }
 registry-platform-canonical-json = { path = "../registry-platform-canonical-json" }
 registry-platform-config = { path = "../registry-platform-config" }
 registry-platform-httputil = { path = "../registry-platform-httputil" }
+registry-platform-buildinfo = { path = "../registry-platform-buildinfo" }
 registry-platform-posture = { path = "../registry-platform-posture" }
 registry-platform-yaml = { path = "../registry-platform-yaml" }
 async-trait = "0.1"
@@ -44,6 +45,7 @@ tokio-postgres = "=0.7.18"
 schemars = { version = "1", optional = true }
 
 [dev-dependencies]
+registry-cli-reference = { path = "../registry-cli-reference" }
 tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false }
 

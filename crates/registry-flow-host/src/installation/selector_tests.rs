@@ -320,6 +320,80 @@ fn direct_http(ranges: Value) -> Value {
 }
 
 #[test]
+fn installed_posture_requires_nonlocal_evidence_in_production() {
+    let mut evidence = crate::evidence::installation_fixture();
+    evidence["jwksRef"] = json!("secret:env/DECLARED");
+    let text = single_variant(ENVELOPE_V2, json!({"evidence":evidence}));
+    let mut doc: Value = serde_json::from_str(&text).unwrap();
+    doc["providers"]["test"]["endpoint"] = json!("https://evidence.example.org");
+    let production = registry_platform_posture::declared_from(None, None).unwrap();
+    let read = |doc: &Value| {
+        super::check::read_bytes(
+            Path::new("installation.yaml"),
+            &serde_json::to_vec(doc).unwrap(),
+            production,
+            false,
+        )
+    };
+    check(&doc.to_string(), false).unwrap();
+    let (_, report) = read(&doc).unwrap_err();
+    let path = "/providers/test/operations/work/variants/0/evidence/assuranceProfile";
+    assert_eq!(report.diagnostics()[0].path, path);
+    *doc.pointer_mut(path).unwrap() = json!("production");
+    read(&doc).unwrap();
+}
+
+#[test]
+fn installed_posture_keeps_each_handlers_stricter_transport() {
+    let digest = cfg::sha256_uri(b"adapter");
+    let adapter = json!({"adapter":{"contractDigest":digest,"nativeBindingDigest":digest,
+        "guaranteeSeconds":600}});
+    let function =
+        json!({"function":{"service":"fees","handler":"estimate","bundleDigest":digest}});
+    let direct = direct_http(json!(["10.20.30.0/24"]));
+    for (variant, endpoint, development_only) in [
+        (adapter, "http://127.0.0.1:8809", true),
+        (function, "https://gateway.example.org", false),
+        (direct, "http://10.20.30.1", false),
+    ] {
+        let mut doc: Value = serde_json::from_str(&single_variant(ENVELOPE_V2, variant)).unwrap();
+        doc["providers"]["test"]["endpoint"] = json!(endpoint);
+        let text = serde_json::to_string_pretty(&doc).unwrap();
+        for flag in [None, Some("development")] {
+            let posture = registry_platform_posture::declared_from(flag, None).unwrap();
+            for environment in [false, true] {
+                let result = super::check::read_bytes(
+                    Path::new("installation.yaml"),
+                    text.as_bytes(),
+                    posture,
+                    environment,
+                );
+                if flag.is_some() && development_only {
+                    result.unwrap();
+                    continue;
+                }
+                let (_, report) = result.unwrap_err();
+                let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
+                assert_eq!(problem.code, "flow.runtime.insecure-url");
+                assert_eq!(problem.path, "/providers/test/endpoint");
+                assert!(!report.render_human().contains(endpoint));
+            }
+        }
+    }
+}
+
+#[test]
+fn installed_posture_checks_literal_http_even_with_a_deferred_network() {
+    let direct = direct_http(json!(["${FLOW_FIXTURE_RANGE}"]));
+    let mut doc: Value = serde_json::from_str(&single_variant(ENVELOPE_V2, direct)).unwrap();
+    doc["providers"]["test"]["endpoint"] = json!("http://10.20.30.1");
+    let report = check(&doc.to_string(), false).unwrap_err();
+    let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
+    assert_eq!(problem.code, "flow.runtime.insecure-url");
+    assert_eq!(problem.path, "/providers/test/endpoint");
+}
+
+#[test]
 fn direct_http_trust_bundles_require_a_declared_provider() {
     nested_reference(
         ENVELOPE_V2,

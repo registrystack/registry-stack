@@ -4,8 +4,17 @@ use registry_flow::cli::{Check, Cli, Operation};
 use registry_flow_host::installation::{Installation, ENVELOPE};
 use std::{path::PathBuf, process::ExitCode};
 
+#[cfg(test)]
+#[path = "../../registry-flow/tests/support/cli_reference.rs"]
+mod cli_reference;
+
+#[test]
+fn native_cli_reference() {
+    cli_reference::check::<Arguments>();
+}
+
 #[derive(Parser)]
-#[command(about, version)]
+#[command(name = "flow-host", version = registry_platform_buildinfo::DISPLAY_VERSION, about)]
 struct Arguments {
     /// Absolute path to the operator's trusted installation.
     #[arg(long)]
@@ -13,8 +22,10 @@ struct Arguments {
     /// Earlier approved installation for each --prior runtime, in order.
     #[arg(long, value_name = "FILE")]
     prior_installation: Vec<PathBuf>,
+    /// Select production or development for this invocation.
     #[arg(long)]
     posture: Option<String>,
+    /// Path to the runtime configuration for worker operations.
     #[arg(long)]
     runtime: Option<PathBuf>,
     #[command(subcommand)]
@@ -27,6 +38,7 @@ enum Command {
     Check(Check),
     /// Export approved authoring choices before creating a process.
     Catalogue {
+        /// Path to the service definition to inspect.
         #[arg(long)]
         service: PathBuf,
         /// Write a limited, offline service snapshot to a new file.

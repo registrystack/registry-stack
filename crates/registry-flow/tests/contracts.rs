@@ -2,6 +2,35 @@
 #![cfg(feature = "schema")]
 
 #[test]
+fn only_operational_probes_allow_anonymous_access() {
+    use registry_platform_httputil::probe::{HEALTH_PATH, READY_PATH};
+    use serde_json::{json, Value};
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: Value = serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    assert_eq!(api["security"], json!([{"machine":[]}]));
+    for (path, status) in [(HEALTH_PATH, "ok"), (READY_PATH, "ready")] {
+        let operation = &api["paths"][path]["get"];
+        assert_eq!(operation["security"], json!([]), "{path}");
+        let schema = &operation["responses"]["200"]["content"]["application/json"]["schema"];
+        assert_eq!(schema["properties"]["status"]["const"], status);
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(
+            operation["responses"].get("503").is_some(),
+            path == READY_PATH
+        );
+    }
+    for (path, methods) in api["paths"].as_object().unwrap() {
+        for operation in methods.as_object().unwrap().values() {
+            assert_eq!(
+                operation["security"] == json!([]),
+                matches!(path.as_str(), HEALTH_PATH | READY_PATH),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
 fn contracts_match_the_served_routes_and_shared_blocks() {
     let docs = registry_flow::schema::documents().unwrap();
     let folder = std::path::Path::new("../../products/flow/generated");
@@ -18,6 +47,14 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
     let runtime: serde_json::Value =
         serde_json::from_slice(&docs["runtime/runtime.v1alpha1.schema.json"]).unwrap();
     assert!(runtime["properties"].get("issuer").is_none());
+    assert!(runtime["properties"]["listener"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("operator-controlled-upstream"));
+    assert!(runtime["properties"]["database"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("separate"));
     for key in ["database", "authentication"] {
         assert_eq!(runtime["properties"][key]["unevaluatedProperties"], false);
     }

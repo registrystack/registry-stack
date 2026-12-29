@@ -14,6 +14,7 @@ use registry_platform_hooks::{
     receiver::DeliveryFreshness, verify_hook_delivery, DeliveryKeys, EventSubject, HookDelivery,
 };
 use registry_platform_httpsec as http;
+use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_BODY, READY_PATH};
 use registry_platform_metrics::{Exposition, MetricKind, CONTENT_TYPE};
 use registry_platform_oidc::{caller_kind, ActorKind, ClaimNames, DeclaredKinds, TokenVerifier};
 use registry_platform_posture::Posture;
@@ -284,7 +285,10 @@ impl Api {
             .map_err(|_invalid_token_shape| Error::Unauthenticated)?;
         let token = self
             .verifier
-            .verify(bearer)
+            .verify_with_peer_policy(
+                bearer,
+                registry_platform_httputil::PeerPolicy::from_posture(self.flow.db.posture()),
+            )
             .await
             .map_err(|_private_verification_detail| Error::Unauthenticated)?;
         let id = token
@@ -337,6 +341,8 @@ impl Api {
 
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
+            .route(HEALTH_PATH, get(health))
+            .route(READY_PATH, get(ready))
             .route(LOOKUP, post(lookup))
             .route(STATUS, get(status))
             .route_layer(axum::middleware::map_response(no_store))
@@ -351,7 +357,7 @@ impl Api {
             .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
             .layer(http::security_headers(
                 http::CspBuilder::deny_by_default(),
-                Posture::Development,
+                self.flow.db.posture(),
             ))
             .with_state(self)
     }
@@ -364,13 +370,30 @@ impl Api {
         interval: Duration,
         margin: Duration,
     ) -> Result<()> {
-        if interval.is_zero()
-            || !listener
-                .local_addr()
-                .map_err(|_loopback_not_verified| Error::Invalid)?
-                .ip()
-                .is_loopback()
-        {
+        self.serve_configured(listener, interval, margin, None)
+            .await
+    }
+
+    pub(crate) async fn serve_configured(
+        self: Arc<Self>,
+        listener: tokio::net::TcpListener,
+        interval: Duration,
+        margin: Duration,
+        placement: Option<registry_platform_config::PrivateListenerConfig>,
+    ) -> Result<()> {
+        let bound = listener
+            .local_addr()
+            .map_err(|_private_listener_address| Error::Invalid)?;
+        // Embedded callers without an operator declaration stay loopback-only.
+        let permitted = match placement {
+            None => bound.ip().is_loopback(),
+            Some(config) => {
+                config.bind.socket_addr() == bound
+                    && config.is_valid()
+                    && (self.flow.db.posture() == Posture::Production || bound.ip().is_loopback())
+            }
+        };
+        if interval.is_zero() || !permitted {
             return Err(Error::Invalid);
         }
         let stop = http::shutdown_signal().map_err(Error::io_unavailable)?;
@@ -404,6 +427,19 @@ pub const SCHEDULE_HISTORY: &str = "/v1/schedules/history";
 pub const WAKE: &str = "/v1/runs/{run}/wake";
 pub const METRICS: &str = "/metrics";
 pub const CAPABILITIES: &str = "/v1/capabilities";
+
+async fn health() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/json")], HEALTH_BODY)
+}
+
+async fn ready(State(api): State<Arc<Api>>) -> Result<impl IntoResponse> {
+    // Keep probes bounded even when every connection is busy. Expose no
+    // database, audit destination or package details on this public route.
+    match tokio::time::timeout(Duration::from_secs(1), api.flow.ready()).await {
+        Ok(Ok(())) => Ok(([(header::CONTENT_TYPE, "application/json")], READY_BODY)),
+        _ => Err(Error::Unavailable),
+    }
+}
 
 async fn start(
     State(api): State<Arc<Api>>,

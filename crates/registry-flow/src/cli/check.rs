@@ -23,6 +23,7 @@ pub struct Check {
     /// Refuse a file with any active warning.
     #[arg(long)]
     deny_warnings: bool,
+    /// Print a text report or a machine-readable JSON report.
     #[arg(long, value_enum, default_value_t = Format::Text)]
     format: Format,
 }
@@ -70,7 +71,7 @@ impl Check {
             binary,
             api_version: "id.registrystack.org/formats/flow/report/v1alpha1",
             kind: "FlowReport",
-            version: env!("CARGO_PKG_VERSION"),
+            version: registry_platform_buildinfo::DISPLAY_VERSION,
         };
         install_panic_hook(id, matches!(self.format, Format::Json));
         let posture = match declared(posture) {

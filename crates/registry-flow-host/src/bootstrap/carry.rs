@@ -8,6 +8,174 @@ use std::{fs, time::Duration};
 use tokio::time::{sleep, timeout};
 
 #[test]
+fn installed_posture_uses_the_declared_policy_for_operator_endpoints() {
+    let path = Path::new("installation.yaml");
+    let example = include_str!("../../../../products/flow/examples/installation/installation.yaml");
+    for flag in [None, Some("production"), Some("development")] {
+        let posture = registry_platform_posture::declared_from(flag, None).unwrap();
+        let check = |endpoint, environment| {
+            let text = example.replace("http://127.0.0.1:8809", endpoint);
+            crate::installation::read_bytes(path, text.as_bytes(), posture, environment)
+        };
+        for endpoint in [
+            "https://office.example.org/",
+            "http://127.0.0.1:8809/",
+            "http://[::1]:8809/",
+        ] {
+            let (_, offline, _) = check(endpoint, false).unwrap();
+            let site = Site::from_config(path, posture, check(endpoint, true), &mut None).unwrap();
+            assert_eq!(site.revision, offline.effective_digest);
+            assert_eq!(site.endpoint("receiver").unwrap().as_str(), endpoint);
+        }
+        for endpoint in [
+            "http://office.example.org",
+            "http://localhost:8809",
+            "http://10.1.1.1:8809",
+            "https://office.example.org?item=private",
+        ] {
+            let (error, offline) = check(endpoint, false).unwrap_err();
+            assert_eq!(error, Error::Denied);
+            let mut diagnostic = None;
+            let result = Site::from_config(path, posture, check(endpoint, true), &mut diagnostic);
+            assert!(matches!(result, Err(Error::Denied)));
+            assert_eq!(
+                diagnostic.as_ref(),
+                cfg::deciding_diagnostic(offline.diagnostics())
+            );
+            let problem = diagnostic.unwrap();
+            assert_eq!(problem.code, "flow.runtime.insecure-url");
+            assert_eq!(problem.path, "/providers/receiver/endpoint");
+            assert!(problem.suggested_action.contains("HTTPS"));
+            assert!(!problem.message.contains(endpoint));
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn installed_posture_enforces_production_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let (_, installation) = deployment(&root, "1", false);
+    let key = root.join("hook");
+    let production = registry_platform_posture::declared_from(None, None).unwrap();
+    fs::set_permissions(&installation, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(matches!(
+        Site::load(&installation, production, &mut None),
+        Err(Error::Invalid)
+    ));
+    fs::set_permissions(&installation, fs::Permissions::from_mode(0o600)).unwrap();
+    let other = root.join("other");
+    fs::create_dir(&other).unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o770)).unwrap();
+    let unsafe_root = change(
+        &installation,
+        "/secretProviders/file/root",
+        other.to_str().unwrap(),
+    );
+    let mut diagnostic = None;
+    assert!(matches!(
+        Site::load(&unsafe_root, production, &mut diagnostic),
+        Err(Error::Invalid)
+    ));
+    assert_eq!(diagnostic.unwrap().path, "/secretProviders/file/root");
+    let site = Site::load(&installation, production, &mut None).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(
+        site.providers(Arc::new(Standalone)),
+        Err(Error::Unavailable)
+    ));
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    site.providers(Arc::new(Standalone)).unwrap();
+    dir.close().unwrap();
+}
+
+#[cfg(unix)]
+fn production_deployment(root: &Path, version: &str) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    for name in ["audit", "hook"] {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (runtime, installation) = deployment(root, version, false);
+    let mut document: Value = serde_json::from_slice(&fs::read(&runtime).unwrap()).unwrap();
+    document["listener"]["tlsTermination"] = json!("operator-controlled-upstream");
+    document["database"]["migrationUrlRef"] = json!("secret:env/FLOW_TEST_MIGRATION_URL");
+    fs::write(&runtime, document.to_string()).unwrap();
+    (runtime, installation)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "fresh split-role FLOW_TEST_DATABASE_URL and FLOW_TEST_MIGRATION_URL"]
+async fn installed_activation_uses_separate_authority_and_keeps_its_posture() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let paths = production_deployment(&root, "1");
+    let execute = |command| {
+        run(
+            Cli {
+                posture: Some("production".into()),
+                runtime: paths.0.clone(),
+                command,
+            },
+            &paths.1,
+        )
+    };
+    execute(Operation::Migrate).await.unwrap();
+    let report = execute(plan(&[])).await.unwrap();
+    assert_eq!(report["posture"], "production");
+    let activated = execute(apply(&report, &[])).await.unwrap();
+    assert!(matches!(
+        execute(apply(&report, &[])).await,
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        host(&paths, plan(&[])).await,
+        Err(Error::Incompatible)
+    ));
+    let current = execute(plan(&[])).await.unwrap();
+    assert_eq!(current["inventory"]["active"], activated["activation"]);
+    dir.close().unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn installed_posture_carries_only_the_approved_production_route() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let production = registry_platform_posture::declared_from(Some("production"), None).unwrap();
+    let load = |version, mode| {
+        let (runtime, installation) = production_deployment(&root, version);
+        let site = Site::load(&installation, production, &mut None).unwrap();
+        let runtime = Runtime::load(
+            &runtime,
+            Some("production"),
+            site.providers(Arc::new(Standalone)).unwrap(),
+        )
+        .unwrap();
+        site.bind(&runtime, None, mode).unwrap();
+        (site, runtime)
+    };
+    let (active, current) = load("2", Deployment::Proposed);
+    let (old, prior) = load("1", Deployment::Prior);
+    check_prior(&active, &old, &current, &prior).unwrap();
+    let changed = change(
+        &active.path,
+        "/providers/receiver/endpoint",
+        "https://other.example.org",
+    );
+    let active = Site::load(&changed, production, &mut None).unwrap();
+    assert_eq!(
+        check_prior(&active, &old, &current, &prior),
+        Err(Error::Denied)
+    );
+    dir.close().unwrap();
+}
+
+#[test]
 fn startup_keeps_the_checked_installation_and_its_diagnostics() {
     let path = Path::new("installation.yaml");
     let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();

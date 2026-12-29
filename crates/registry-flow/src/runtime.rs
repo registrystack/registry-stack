@@ -117,7 +117,7 @@ impl Providers {
 
 pub struct Runtime {
     loaded: cfg::LoadedRuntimeConfig<RuntimeConfig>,
-    pub(crate) posture: Option<String>,
+    installation_posture: Option<cfg::PostureReport>,
     pub plan: Arc<InstalledPlan>,
     roles: cfg::service_roles::ServiceRoles,
     activation_priors: Vec<Arc<dyn Plan>>,
@@ -134,20 +134,15 @@ fn invalid<T>(_: T) -> Error {
 
 impl Runtime {
     pub fn load(path: &Path, posture: Option<&str>, providers: Providers) -> Result<Self> {
-        let loaded = load_config(path, posture)?;
-        let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
+        let (loaded, roles) = load_config(path, posture)?;
         let c = &loaded.config;
-        if let Some(problem) = rules::problems(c, Some(witness)).into_iter().next() {
-            return Err(problem.error);
-        }
         c.retention.check(&providers.bindings)?;
-        cfg::require_trusted_runtime_path(&c.service, Posture::Development).map_err(invalid)?;
         if providers.revision.is_empty() {
             return Err(Error::Invalid);
         }
         let resolver = c
             .secret_providers
-            .resolver(Some(witness))
+            .resolver(loaded.development.as_ref())
             .map_err(invalid)?;
         let raw = resolver
             .resolve_reference(&c.audit.hash_key_ref)
@@ -157,20 +152,8 @@ impl Runtime {
         ))
         .map_err(invalid)?
         .key_hasher();
-        let roles = cfg::service_roles::read_service_roles(&c.service).map_err(invalid)?;
         let mut machines = BTreeMap::new();
         for (client, grant) in &c.clients {
-            let assignment = cfg::service_roles::assign_roles(&roles, &[grant.role.to_string()])
-                .map_err(invalid)?;
-            if assignment.actor_kind != cfg::identity_facts::ActorKind::Service
-                || !assignment.profiles.contains_key("flow")
-                || grant
-                    .scopes
-                    .keys()
-                    .any(|scope| scope.as_str().chars().any(char::is_whitespace))
-            {
-                return Err(Error::Denied);
-            }
             machines.insert(
                 client.to_string(),
                 Machine {
@@ -232,7 +215,7 @@ impl Runtime {
         )?;
         Ok(Self {
             loaded,
-            posture: posture.map(str::to_owned),
+            installation_posture: None,
             plan: Arc::new(plan),
             roles,
             activation_priors: Vec::new(),
@@ -242,6 +225,17 @@ impl Runtime {
             owner: providers.owner,
             hooks: providers.hooks,
         })
+    }
+
+    pub fn posture(&self) -> Posture {
+        self.loaded.posture.posture()
+    }
+
+    /// Include the installed host's transport and secret settings in the
+    /// startup declaration, without disclosing operator filesystem paths.
+    pub fn with_installation_posture(mut self, report: cfg::PostureReport) -> Self {
+        self.installation_posture = Some(report);
+        self
     }
 
     /// Supply the verified prior plans that the worker will use at startup.
@@ -264,6 +258,19 @@ impl Runtime {
         registry_platform_httputil::client::BearerToken,
     )> {
         let cfg = &self.loaded.config;
+        // A bind address is not a public client URL. Never send a bearer
+        // over plaintext to the private interface behind a TLS terminator.
+        let mut address = cfg.listener.bind.socket_addr();
+        if address.ip().is_unspecified() {
+            address.set_ip(if address.is_ipv4() {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            });
+        }
+        if !address.ip().is_loopback() {
+            return Err(Error::Denied);
+        }
         let resolver = cfg
             .secret_providers
             .resolver(self.loaded.development.as_ref())
@@ -273,13 +280,11 @@ impl Runtime {
             std::str::from_utf8(secret.expose_secret()).map_err(invalid)?,
         )
         .map_err(invalid)?;
-        let endpoint = format!("http://{}", cfg.listener.bind.socket_addr())
-            .parse()
-            .map_err(invalid)?;
+        let endpoint = format!("http://{address}").parse().map_err(invalid)?;
         Ok((
             crate::client::FlowClient::new(
                 endpoint,
-                registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+                registry_platform_httputil::PeerPolicy::from_posture(self.posture()),
             )?,
             token,
         ))
@@ -293,13 +298,19 @@ impl Runtime {
         Ok(database)
     }
 
+    /// Bind adapters before migration without reopening the runtime file or
+    /// passing them the migration credential. Sessions check the ledger on use.
+    pub async fn provider_database(&self) -> Result<Database> {
+        Database::load_connection(&self.loaded, false).await
+    }
+
     pub fn migrations(&self) -> &'static [Migration] {
         self.owner.migrations()
     }
 
     pub fn capabilities(&self) -> Result<Value> {
         let p = self.plan.package();
-        let mut report = json!({"project":p.project,"version":p.version,"packageDigest":p.package_digest,
+        let mut report = json!({"posture":self.posture().as_str(),"project":p.project,"version":p.version,"packageDigest":p.package_digest,
             "bindingRevision":p.binding_revision()?,"engineVersion":ENGINE_VERSION,
             "interpreterVersion":self.plan.interpreter_version(),"operations":p.bindings.keys().collect::<Vec<_>>(),
             "eventTriggers":self.hooks.keys().collect::<Vec<_>>() });
@@ -367,13 +378,16 @@ impl Runtime {
             AuditDestination::File(
                 FileDestination::new(&self.loaded.config.audit_file).map_err(invalid)?,
             ),
-            Posture::Development,
+            self.posture(),
         )
         .await
         .map_err(|_may_include_audit_path| Error::Unavailable)
     }
 
     pub async fn activation_plan(&self, db: &Database) -> Result<(Inventory, Value)> {
+        if self.posture() != db.posture() {
+            return Err(Error::Incompatible);
+        }
         let inventory = db
             .inspect_for(Some(self.plan.clone()), &self.activation_priors)
             .await?;
@@ -451,6 +465,15 @@ impl Runtime {
         if report["planDigest"] != approved || !inventory.incompatible.is_empty() {
             return Err(Error::Conflict);
         }
+        // Plan against the serving role's inventory. Only the owner may
+        // append an activation, and it must lock and recheck that same ledger.
+        let migration;
+        let db = if self.posture() == Posture::Production {
+            migration = self.database(true).await?;
+            &migration
+        } else {
+            db
+        };
         let c = &self.loaded.config;
         let actor = self
             .hasher
@@ -474,6 +497,7 @@ impl Runtime {
                 inventory.active,
                 &actor,
                 db::upgrade::Approval {
+                    expected_ledger: Some(inventory.ledger),
                     priors: &self.activation_priors,
                     blocked: &inventory.blocked,
                 },
@@ -483,6 +507,9 @@ impl Runtime {
     }
 
     pub async fn api(self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<Arc<Api>> {
+        if self.posture() != db.posture() {
+            return Err(Error::Incompatible);
+        }
         let journal = self.journal().await?;
         let flow = Flow::open(
             db,
@@ -502,7 +529,7 @@ impl Runtime {
         }))
     }
 
-    pub async fn serve(self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<()> {
+    pub async fn serve(mut self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<()> {
         // Duroxide installs a stdout logger if the application has none.
         // Keep stdout exclusively for the machine-readable shutdown report.
         use tracing_subscriber::{
@@ -513,6 +540,7 @@ impl Runtime {
                 tracing_subscriber::filter::Targets::new()
                     .with_target("duroxide", LevelFilter::WARN)
                     .with_target("registry_flow", LevelFilter::WARN)
+                    .with_target(cfg::logging::POSTURE_LOG_TARGET, LevelFilter::INFO)
                     .with_target(
                         registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
                         LevelFilter::WARN,
@@ -528,15 +556,33 @@ impl Runtime {
             )
             .try_init();
 
+        let installation = self.installation_posture.take();
+        if installation
+            .as_ref()
+            .is_some_and(|report| report.posture() != self.posture())
+        {
+            return Err(Error::Incompatible);
+        }
         let c = &self.loaded.config;
-        let listener = tokio::net::TcpListener::bind(c.listener.bind.socket_addr())
+        let placement = c.listener;
+        let listener = tokio::net::TcpListener::bind(placement.bind.socket_addr())
             .await
             .map_err(Error::io_unavailable)?;
         let interval = Duration::from_secs(c.sweep_seconds.get().into());
         let margin = Duration::from_secs(c.maximum_delay_seconds.get().into());
-        self.api(db, prior)
-            .await?
-            .serve(listener, interval, margin)
+        // A rejected activation must leave just the CLI refusal on stderr.
+        // Declare posture after verifying open runs and before starting workers.
+        let posture = self.loaded.posture.clone();
+        let api = self.api(db, prior).await?;
+        if let Some(report) = installation {
+            posture.log_startup_with_files(
+                Path::new("runtime"),
+                &[(&report, Path::new("installation"))],
+            );
+        } else {
+            posture.log_startup();
+        }
+        api.serve_configured(listener, interval, margin, Some(placement))
             .await
     }
 }
@@ -544,25 +590,51 @@ impl Runtime {
 fn load_config(
     path: &Path,
     posture: Option<&str>,
-) -> Result<cfg::LoadedRuntimeConfig<RuntimeConfig>> {
+) -> Result<(
+    cfg::LoadedRuntimeConfig<RuntimeConfig>,
+    cfg::service_roles::ServiceRoles,
+)> {
     registry_platform_crypto::tls::install_default_provider().map_err(invalid)?;
     let posture = declared(posture).map_err(invalid)?;
     let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
         .require_trusted_ownership()
         .load::<RuntimeConfig>(path)
         .map_err(invalid)?;
-    if loaded.development.is_none() {
-        return Err(Error::Incompatible);
+    let c = &loaded.config;
+    if let Some(problem) = rules::problems(c, loaded.development.as_ref())
+        .into_iter()
+        .next()
+    {
+        return Err(problem.error);
     }
-    Ok(loaded)
+    cfg::require_trusted_runtime_path(&c.service, posture.posture).map_err(invalid)?;
+    if posture.posture == Posture::Production {
+        cfg::require_trusted_runtime_path(&c.package.root, posture.posture).map_err(invalid)?;
+        if let Some(file) = &c.secret_providers.file {
+            cfg::validate_secret_root(&file.root).map_err(invalid)?;
+        }
+    }
+    let roles = cfg::service_roles::read_service_roles(&c.service).map_err(invalid)?;
+    for grant in c.clients.values() {
+        let assignment = cfg::service_roles::assign_roles(&roles, &[grant.role.to_string()])
+            .map_err(|_unverified_client_role| Error::Denied)?;
+        if assignment.actor_kind != cfg::identity_facts::ActorKind::Service
+            || assignment
+                .profiles
+                .get("flow")
+                .is_none_or(|profiles| profiles.is_empty())
+        {
+            return Err(Error::Denied);
+        }
+    }
+    Ok((loaded, roles))
 }
 
 impl Database {
     /// For provider initialization before composing a Runtime. The same
     /// secret-provider and database transport rules apply to both pools.
     pub async fn from_runtime(path: &Path, posture: Option<&str>, migration: bool) -> Result<Self> {
-        let loaded = load_config(path, posture)?;
-        loaded.config.secret_providers.check().map_err(invalid)?;
+        let (loaded, _) = load_config(path, posture)?;
         Self::load_connection(&loaded, migration).await
     }
 
@@ -573,14 +645,37 @@ impl Database {
         let c = &loaded.config;
         let witness = loaded.development.as_ref();
         let resolver = c.secret_providers.resolver(witness).map_err(invalid)?;
-        let reference = if migration {
-            &c.database.migration_url_ref
+        let transport = c.database.declared_transport(witness).map_err(invalid)?;
+        let runtime = resolver
+            .resolve(&c.database.runtime_url_ref)
+            .map_err(invalid)?;
+        let runtime_url = std::str::from_utf8(runtime.expose_secret()).map_err(invalid)?;
+        let verified = transport == cfg::DatabaseTransport::VerifiedTls;
+        let runtime_endpoint = Self::transport_endpoint(runtime_url, verified)?;
+        let runtime_config =
+            registry_platform_postgres::parse_database_url(runtime_endpoint.as_str(), verified)
+                .map_err(invalid)?;
+        let role = runtime_config.get_user().ok_or(Error::Invalid)?;
+        // Never resolve the owner credential on the serving path. Both URLs
+        // must agree on the destination before either driver makes a call.
+        let owner;
+        let url = if migration {
+            owner = resolver
+                .resolve(&c.database.migration_url_ref)
+                .map_err(invalid)?;
+            let url = std::str::from_utf8(owner.expose_secret()).map_err(invalid)?;
+            let endpoint = Self::transport_endpoint(url, verified)?;
+            if runtime_endpoint.host() != endpoint.host()
+                || runtime_endpoint.port().unwrap_or(5432) != endpoint.port().unwrap_or(5432)
+                || runtime_endpoint.path() != endpoint.path()
+            {
+                return Err(Error::Incompatible);
+            }
+            url
         } else {
-            &c.database.runtime_url_ref
+            runtime_url
         };
-        let raw = resolver.resolve(reference).map_err(invalid)?;
-        let url = std::str::from_utf8(raw.expose_secret()).map_err(invalid)?;
-        let db = match c.database.declared_transport(witness).map_err(invalid)? {
+        let db = match transport {
             cfg::DatabaseTransport::LoopbackPlaintext if c.database.ca_bundle_ref.is_none() => {
                 Database::local(url).await
             }
@@ -596,6 +691,8 @@ impl Database {
             }
             _ => Err(Error::Incompatible),
         }?;
-        Ok(db.with_retention(c.retention.clone()))
+        Ok(db
+            .with_posture(loaded.posture.posture(), role, migration)?
+            .with_retention(c.retention.clone()))
     }
 }

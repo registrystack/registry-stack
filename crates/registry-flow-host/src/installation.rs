@@ -83,6 +83,10 @@ pub struct Provider {
     pub provider: ExternalId,
     pub contract_ref: cfg::SecretReference,
     pub expected_digest: Digest,
+    /// Use HTTPS for product calls or HTTP on numeric loopback. Omit credentials,
+    /// query strings and fragments. Where available, Evidence and Adapter require
+    /// HTTPS in production, Functions require a local gateway and external reads
+    /// and direct HTTP have separate network policies.
     pub endpoint: Option<Url>,
     pub audience: Option<ExternalId>,
     #[serde(default, deserialize_with = "operations")]
@@ -243,6 +247,22 @@ impl Installation {
 }
 
 impl Provider {
+    /// Product clients share the platform credential boundary. Flow further
+    /// limits cleartext connections to numeric loopback in either posture.
+    pub(crate) fn service_endpoint(&self) -> Result<url::Url> {
+        let url = self.endpoint.as_ref().ok_or(Error::Incompatible)?.to_url();
+        let base = registry_platform_httputil::ServiceBaseUrl::new(url)
+            .map_err(|_invalid_service_endpoint| Error::Denied)?;
+        if base.port() == Some(0)
+            || (base.scheme() != "https"
+                && !matches!(base.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+                && !matches!(base.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()))
+        {
+            return Err(Error::Denied);
+        }
+        Ok(base.as_url().clone())
+    }
+
     pub(crate) fn binding(&self, name: &str, export: &FlowProvider) -> Result<Binding> {
         let grant = self
             .operations

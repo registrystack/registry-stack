@@ -38,6 +38,44 @@ run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior
 run_case original bootstrap::carry::open_runs_require_the_original_installation
 run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
 
+# Production uses two ordinary logins. A superuser fixture would hide missing
+# grants and would not exercise the refusal to serve with migration authority.
+owner_password="$(openssl rand -hex 24)"
+worker_password="$(openssl rand -hex 24)"
+FLOW_OWNER="$owner_password" FLOW_WORKER="$worker_password" \
+	docker exec -i --env FLOW_OWNER --env FLOW_WORKER "$container" \
+	psql -X -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+\getenv owner_password FLOW_OWNER
+\getenv worker_password FLOW_WORKER
+CREATE ROLE flow_owner LOGIN PASSWORD :'owner_password';
+CREATE ROLE flow_worker LOGIN PASSWORD :'worker_password';
+CREATE DATABASE installed;
+CREATE DATABASE posture;
+CREATE DATABASE production;
+CREATE DATABASE restored;
+GRANT CONNECT ON DATABASE installed, posture, production, restored TO flow_owner, flow_worker;
+GRANT CREATE ON DATABASE installed, posture, production, restored TO flow_owner;
+SQL
+
+FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/installed" \
+	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/installed" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	-p registry-flow-host --features schema --lib bootstrap::carry::installed_activation_uses_separate_authority_and_keeps_its_posture -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/posture" \
+	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/posture" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --test postgres_posture migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+# Use the server's own dump and restore tools even on runners with older clients.
+FLOW_TEST_PG_CONTAINER="$container" \
+	FLOW_TEST_RESTORE_URL="postgresql://flow_worker:$worker_password@$endpoint/restored" \
+	FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/production" \
+	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/production" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --test http_runtime production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+
 # The runtime tests restart the worker and expect an empty run history.
 docker exec "$container" createdb -U postgres http_runtime
 FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/http_runtime" \

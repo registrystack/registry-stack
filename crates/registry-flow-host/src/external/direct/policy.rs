@@ -152,6 +152,12 @@ impl Config {
         Ok(roots)
     }
 
+    pub(crate) fn check_origin(&self, url: &Url) -> Result<()> {
+        require(url.path() == "/" && url.query().is_none())?;
+        self.select(url)?;
+        Ok(())
+    }
+
     pub(crate) fn check(
         &self,
         m: &HttpMapping,
@@ -203,8 +209,7 @@ impl Config {
                     .all(destination::is_script_visible_response_header_name),
         )?;
         if let Some(url) = origin {
-            require(url.path() == "/" && url.query().is_none())?;
-            self.select(url)?;
+            self.check_origin(url)?;
         }
         if let Some(p) = &self.protocol {
             let code = p.committed_status.get();

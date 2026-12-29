@@ -1,0 +1,503 @@
+{
+  "name": "flow-host",
+  "invocation": "flow-host",
+  "about": "Installed product bindings for the Registry Flow worker.",
+  "long_about": null,
+  "usage": "flow-host [OPTIONS] --installation <INSTALLATION> <COMMAND>",
+  "arguments": [],
+  "options": [
+    {
+      "display": "--installation <INSTALLATION>",
+      "description": "Absolute path to the operator's trusted installation",
+      "always_required": true,
+      "repeatable": false,
+      "default_values": [],
+      "possible_values": [],
+      "environment": null
+    },
+    {
+      "display": "--prior-installation <FILE>",
+      "description": "Earlier approved installation for each --prior runtime, in order",
+      "always_required": false,
+      "repeatable": true,
+      "default_values": [],
+      "possible_values": [],
+      "environment": null
+    },
+    {
+      "display": "--posture <POSTURE>",
+      "description": "Select production or development for this invocation",
+      "always_required": false,
+      "repeatable": false,
+      "default_values": [],
+      "possible_values": [],
+      "environment": null
+    },
+    {
+      "display": "--runtime <RUNTIME>",
+      "description": "Path to the runtime configuration for worker operations",
+      "always_required": false,
+      "repeatable": false,
+      "default_values": [],
+      "possible_values": [],
+      "environment": null
+    },
+    {
+      "display": "-h, --help",
+      "description": "Print help",
+      "always_required": false,
+      "repeatable": false,
+      "default_values": [],
+      "possible_values": [],
+      "environment": null
+    },
+    {
+      "display": "-V, --version",
+      "description": "Print version",
+      "always_required": false,
+      "repeatable": false,
+      "default_values": [],
+      "possible_values": [],
+      "environment": null
+    }
+  ],
+  "constraints": [],
+  "subcommands": [
+    {
+      "name": "check",
+      "invocation": "flow-host check",
+      "about": "Check the installation file's shape offline without a runtime or credentials",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> check [OPTIONS]",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--environment",
+          "description": "Use the process environment to fill substitutions in the file",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "--deny-warnings",
+          "description": "Refuse a file with any active warning",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "--format <FORMAT>",
+          "description": "Print a text report or a machine-readable JSON report",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [
+            "text"
+          ],
+          "possible_values": [
+            "text",
+            "json"
+          ],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "catalogue",
+      "invocation": "flow-host catalogue",
+      "about": "Export approved authoring choices before creating a process",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> catalogue [OPTIONS] --service <SERVICE>",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--service <SERVICE>",
+          "description": "Path to the service definition to inspect",
+          "always_required": true,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "--for-check <FILE>",
+          "description": "Write a limited, offline service snapshot to a new file",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "call",
+      "invocation": "flow-host call",
+      "about": "Use a machine access token from the configured secret providers",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> call --token-ref <TOKEN_REF> <COMMAND>",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--token-ref <TOKEN_REF>",
+          "description": "Secret reference for the caller's machine access token",
+          "always_required": true,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": [
+        {
+          "name": "start",
+          "invocation": "flow-host call start",
+          "about": "Read the process input from standard input",
+          "long_about": null,
+          "usage": "flow-host call --token-ref <TOKEN_REF> start --key <KEY> <PROCESS>",
+          "arguments": [
+            {
+              "display": "<PROCESS>",
+              "description": "Process identifier in the active package",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--key <KEY>",
+              "description": "Idempotency key to reuse when retrying this start",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "status",
+          "invocation": "flow-host call status",
+          "about": "Retrieve the allowed status of one run",
+          "long_about": null,
+          "usage": "flow-host call --token-ref <TOKEN_REF> status <RUN>",
+          "arguments": [
+            {
+              "display": "<RUN>",
+              "description": "Run identifier returned at admission",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "schedule-history",
+          "invocation": "flow-host call schedule-history",
+          "about": "Read one page of settled schedule dates. Requires permission to read all runs",
+          "long_about": null,
+          "usage": "flow-host call --token-ref <TOKEN_REF> schedule-history [OPTIONS] <SCHEDULE>",
+          "arguments": [
+            {
+              "display": "<SCHEDULE>",
+              "description": "Schedule identifier in the active package",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "--before <BEFORE>",
+              "description": "Return slots strictly before this local date (YYYY-MM-DD)",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "lookup",
+          "invocation": "flow-host call lookup",
+          "about": "Read a reference as JSON from standard input. Add \"page\": {} for status links. Continue with \"page\": {\"cursor\":\"<nextCursor>\"}. Use status RUN for a result",
+          "long_about": null,
+          "usage": "flow-host call --token-ref <TOKEN_REF> lookup",
+          "arguments": [],
+          "options": [
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "command",
+          "invocation": "flow-host call command",
+          "about": "Read one revision-checked command from standard input",
+          "long_about": null,
+          "usage": "flow-host call --token-ref <TOKEN_REF> command <RUN>",
+          "arguments": [
+            {
+              "display": "<RUN>",
+              "description": "Run identifier returned at admission",
+              "always_required": true,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "options": [
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "name": "migrate",
+      "invocation": "flow-host migrate",
+      "about": "Install or verify the two independent PostgreSQL schemas",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> migrate",
+      "arguments": [],
+      "options": [
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "plan",
+      "invocation": "flow-host plan",
+      "about": "Inspect engine versions, installed capabilities and activation identity",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> plan [OPTIONS]",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--prior <PRIOR>",
+          "description": "Earlier runtime needed by open runs or cancelled deliveries awaiting reconciliation. Repeat for each",
+          "always_required": false,
+          "repeatable": true,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "apply",
+      "invocation": "flow-host apply",
+      "about": "Compare the approved plan and activate using its predecessor",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> apply [OPTIONS] --approved-plan <APPROVED_PLAN> --operator <OPERATOR>",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--prior <PRIOR>",
+          "description": "Supply the same prior runtimes as for plan and serve",
+          "always_required": false,
+          "repeatable": true,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "--approved-plan <APPROVED_PLAN>",
+          "description": "Exact planDigest approved after reviewing the installation plan",
+          "always_required": true,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "--operator <OPERATOR>",
+          "description": "Operator identifier to record with the approval in the audit log",
+          "always_required": true,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "capabilities",
+      "invocation": "flow-host capabilities",
+      "about": "Report installed bindings without running a worker",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> capabilities",
+      "arguments": [],
+      "options": [
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "serve",
+      "invocation": "flow-host serve",
+      "about": "Run the private HTTP API and embedded worker",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> serve [OPTIONS]",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--prior <PRIOR>",
+          "description": "Supply the same prior runtimes as for plan and apply",
+          "always_required": false,
+          "repeatable": true,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    }
+  ]
+}

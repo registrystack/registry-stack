@@ -1,6 +1,132 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::{path::Path, process::Command};
 
+#[cfg(unix)]
+#[tokio::test]
+async fn production_bootstrap_checks_role_and_path_before_returning_a_pool() {
+    use registry_flow::{Database, Error};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let runtime = root.join("runtime.yaml");
+    let service = root.join("service.yaml");
+    let example = include_str!("../../../products/flow/examples/runtime/runtime.yaml");
+    let text: String = example
+        .lines()
+        .map(|line| match line.split_once("\"${") {
+            Some((before, rest)) if rest.starts_with("FLOW_APPROVED_DIGEST") => {
+                format!("{before}\"sha256:{}\"\n", "0".repeat(64))
+            }
+            Some((before, rest)) if rest.starts_with("FLOW_SERVICE_FILE") => {
+                format!("{before}{}\n", service.display())
+            }
+            Some((before, rest)) if rest.starts_with("FLOW_AUDIT_FILE") => {
+                format!("{before}{}\n", root.join("audit.jsonl").display())
+            }
+            Some((before, _)) => format!("{before}{}\n", root.display()),
+            None => format!("{line}\n"),
+        })
+        .collect();
+    let config = text
+        .replace("development-loopback", "loopback-plaintext")
+        .replace(
+            "  environment: {}",
+            &format!("  file: {{root: {}}}", root.display()),
+        )
+        .replace("secret:env/FLOW_DATABASE_URL", "secret:file/runtime")
+        .replace("secret:env/FLOW_MIGRATION_URL", "secret:file/migration")
+        .replace("secret:env/FLOW_JWKS", "secret:file/jwks")
+        .replace("secret:env/FLOW_AUDIT_KEY", "secret:file/audit");
+    fs::write(&runtime, config).unwrap();
+    let connection = root.join("runtime");
+    fs::write(&connection, "postgres://flow_runtime@127.0.0.1/unused").unwrap();
+    fs::set_permissions(&connection, fs::Permissions::from_mode(0o600)).unwrap();
+    let roles = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter-intake: {actorKind: service, accessProfiles: {flow: [intake]}}
+  flow-operator: {actorKind: service, accessProfiles: {flow: [operations]}}
+";
+    let load = || Database::from_runtime(&runtime, Some("production"), false);
+    fs::write(&service, roles).unwrap();
+    assert!(load().await.is_ok());
+    fs::set_permissions(&service, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(matches!(load().await, Err(Error::Invalid)));
+    fs::set_permissions(&service, fs::Permissions::from_mode(0o600)).unwrap();
+    for bad in [
+        roles.replace("actorKind: service", "actorKind: human"),
+        roles.replace("flow: [operations]", "breg: [operations]"),
+    ] {
+        fs::write(&service, bad).unwrap();
+        assert!(matches!(load().await, Err(Error::Denied)));
+    }
+}
+
+#[test]
+fn production_is_the_default_and_checks_listener_roles_and_scopes_offline() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("runtime.yaml");
+    let example = include_str!("../../../products/flow/examples/runtime/runtime.yaml");
+    let production = example.replace("development-loopback", "operator-controlled-upstream");
+    let inspect = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_flow-runtime"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .arg("--runtime")
+            .arg(&file)
+            .args(["check", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(out.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.success(), report["ok"].as_bool().unwrap());
+        report
+    };
+    for valid in [
+        production.clone(),
+        production.replace("127.0.0.1", "10.0.0.4"),
+        production.replace("operator-controlled-upstream", "loopback-plaintext"),
+        production.replace("127.0.0.1", "0.0.0.0").replace(
+            "  tlsTermination:",
+            "  networkExposure: container-private\n  tlsTermination:",
+        ),
+    ] {
+        let report = inspect(&valid);
+        assert_eq!(report["ok"], true, "{report}");
+    }
+    for (text, pointer) in [
+        (example.to_string(), "/listener/tlsTermination"),
+        (production.replace("127.0.0.1", "0.0.0.0"), "/listener/bind"),
+        (
+            production.replace("FLOW_MIGRATION_URL", "FLOW_DATABASE_URL"),
+            "/database/migrationUrlRef",
+        ),
+        (
+            production.replace("quote:start", "quote start"),
+            "/clients/counter/scopes",
+        ),
+        (
+            production.replace("https://issuer.example", "http://issuer.example"),
+            "/authentication/issuer",
+        ),
+    ] {
+        let report = inspect(&text);
+        assert_eq!(report["ok"], false, "{pointer} {report}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["path"] == pointer && d["severity"] == "error"),
+            "{report}"
+        );
+    }
+}
+
 fn check(path: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_flow-runtime"));
     command
