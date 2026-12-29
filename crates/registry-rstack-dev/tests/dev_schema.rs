@@ -189,6 +189,38 @@ fn dev_schema_accepts_only_the_evidence_connection_and_identity() {
 }
 
 #[test]
+fn dev_schema_takes_a_review_binding_for_each_named_pair() {
+    let schema = compile(&documents().unwrap()["dev.v1alpha1.schema.json"]);
+    let mut project = example("products/breg/acceptance/reviewed-evidence-journey/dev.yaml");
+    assert!(schema.is_valid(&project));
+    project["bindings"] = json!({
+        "bregReviewAuthorities": {"casework": {"producer": "registry", "identity": "producer"}},
+        "caseworkContextProviders": {
+            "registry": {"identity": "context-status"},
+            "labels": {"identity": "label-status"},
+        },
+    });
+    assert!(schema.is_valid(&project));
+    // The key names the pair, and the service supplies its Action.
+    for (map, entry, member) in [
+        ("bregReviewAuthorities", "casework", "id"),
+        ("caseworkContextProviders", "labels", "id"),
+        ("caseworkContextProviders", "labels", "action"),
+        ("caseworkContextProviders", "labels", "reviewAuthority"),
+    ] {
+        let mut changed = project.clone();
+        changed["bindings"][map][entry][member] = json!("casework");
+        assert!(!schema.is_valid(&changed), "{map} {member}");
+    }
+    let mut changed = project.clone();
+    changed["bindings"]["caseworkContextProviders"]["labels"] = json!({});
+    assert!(!schema.is_valid(&changed));
+    project["bindings"]["caseworkContextProviders"] =
+        json!({"Bad Key": {"identity": "label-status"}});
+    assert!(!schema.is_valid(&project));
+}
+
+#[test]
 fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["service.v1alpha1.schema.json"]);
@@ -292,10 +324,15 @@ fn the_dev_schema_takes_the_service_inventory_and_requires_audiences() {
         "a development plan may still supply the inventory"
     );
 
+    let mut named = plan.clone();
+    named["products"] = json!({"casework": {"projects": {"north": {"path": "north"}}}});
+    assert!(schema.is_valid(&named), "Casework projects can have names");
+
     for products in [
         json!([{"product": "breg", "project": "registry", "audience": "urn:example:licences"}]),
         json!({"unknown": {"path": "registry"}}),
-        json!({"casework": {"projects": {"casework": {"path": "casework"}}}}),
+        json!({"casework": {"path": "casework", "projects": {"north": {"path": "north"}}}}),
+        json!({"booking": {"projects": {"booking": {"path": "booking"}}}}),
     ] {
         let mut changed = plan.clone();
         changed["products"] = products;
