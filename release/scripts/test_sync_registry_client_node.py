@@ -20,7 +20,7 @@ PLATFORM_TRIPLES = {
     "linux-arm64-gnu": "aarch64-unknown-linux-gnu",
     "linux-x64-gnu": "x86_64-unknown-linux-gnu",
 }
-PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling")
+PRODUCTS = ("discovery", "evidence", "breg", "casework", "notifications", "booking")
 COMPATIBILITY = ROOT / "crates" / "registry-stack-client" / "compatibility.json"
 
 
@@ -143,13 +143,13 @@ class SyncRegistryClientNodeCompatibilityTest(unittest.TestCase):
 
 
 CASEWORK_PYTHON_LICENCE = "crates/registry-casework-client-py/LICENSE"
-MESSAGING_LICENCES = (
-    "crates/registry-messaging-client-node/LICENSE",
-    "crates/registry-messaging-client-py/LICENSE",
+NOTIFICATIONS_LICENCES = (
+    "crates/registry-notifications-client-node/LICENSE",
+    "crates/registry-notifications-client-py/LICENSE",
 )
-SCHEDULING_LICENCES = (
-    "crates/registry-scheduling-client-node/LICENSE",
-    "crates/registry-scheduling-client-py/LICENSE",
+BOOKING_LICENCES = (
+    "crates/registry-booking-client-node/LICENSE",
+    "crates/registry-booking-client-py/LICENSE",
 )
 COORDINATOR_LICENCES = (
     "crates/registry-coordinator-client-node/LICENSE",
@@ -166,10 +166,10 @@ class SyncRegistryClientNodeLicenceTest(unittest.TestCase):
         self.assertIn(b"load('documents')", self.files[TARGET / "documents/index.js"])
         self.assertNotIn(b"__napiBindingTarget", self.files[TARGET / "documents/index.d.ts"])
 
-    def test_render_binding_licenses_are_owned_by_the_sync_generator(self) -> None:
+    def test_document_generation_binding_licenses_are_owned_by_the_sync_generator(self) -> None:
         generated = load_module().expected_files()
         for language in ("node", "py"):
-            self.assertEqual(generated[ROOT / "crates" / f"registry-render-client-{language}" / "LICENSE"], (ROOT / "LICENSE").read_bytes())
+            self.assertEqual(generated[ROOT / "crates" / f"registry-document-generation-client-{language}" / "LICENSE"], (ROOT / "LICENSE").read_bytes())
 
     def setUp(self) -> None:
         self.module = load_module()
@@ -202,17 +202,17 @@ class SyncRegistryClientNodeLicenceTest(unittest.TestCase):
         )
         self.assertTrue(shipped == self.licence, CASEWORK_PYTHON_LICENCE)
 
-    def test_the_messaging_binding_licences_are_gated(self) -> None:
+    def test_the_notifications_binding_licences_are_gated(self) -> None:
         # Both Messaging bindings compare their licence copies with the root
         # LICENSE in their own checks, so the same gate holds them.
-        for licence in MESSAGING_LICENCES:
+        for licence in NOTIFICATIONS_LICENCES:
             with self.subTest(licence=licence):
                 self.assertIn(licence, self.gated)
 
-    def test_the_scheduling_binding_licences_are_gated(self) -> None:
+    def test_the_booking_binding_licences_are_gated(self) -> None:
         # Both Scheduling bindings compare their licence copies with the root
         # LICENSE in their own checks, so the same gate holds them.
-        for licence in SCHEDULING_LICENCES:
+        for licence in BOOKING_LICENCES:
             with self.subTest(licence=licence):
                 self.assertIn(licence, self.gated)
 

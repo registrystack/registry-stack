@@ -215,6 +215,24 @@ class ClientRegistryTest(unittest.TestCase):
                 any(name.startswith("registry_client/casework/") for name in archive.namelist())
             )
 
+    def test_current_and_historical_native_rosters_use_their_own_spellings(self):
+        for version, send, reserve, document in (
+            ("0.62.0", "messaging", "scheduling", "render"),
+            ("0.63.0", "notifications", "booking", "document-generation"),
+        ):
+            with self.subTest(version=version):
+                for reader, namespace in (
+                    (self.module.stack_node_namespaces, "documentGeneration"),
+                    (self.module.stack_python_namespaces, "document_generation"),
+                ):
+                    names = set(reader(version))
+                    self.assertTrue({send, reserve} <= names)
+                    self.assertEqual(names & {"render", "documentGeneration", "document_generation"}, set())
+                    self.assertEqual(set(reader(version, include_render=True)) - names,
+                                     {"render" if document == "render" else namespace})
+                self.assertIn(f"{document}-client", self.module.native_binary_stems(
+                    "stack", version, include_render=True))
+
     def test_node_facade_staging_tracks_the_selected_product_roster(self) -> None:
         source = SCRIPT.parents[2] / "crates/registry-stack-client-node"
         for include_render in (False, True):
@@ -228,17 +246,19 @@ class ClientRegistryTest(unittest.TestCase):
                 self.module.bind_optional_dependencies(package_json, version, "stack", include_render=include_render)
                 self.assertEqual(before, {path.relative_to(staged): path.read_bytes() for path in staged.rglob("*") if path.is_file()})
                 manifest = json.loads(package_json.read_text())
-                self.assertEqual("render" in manifest["files"], include_render)
-                self.assertEqual("./render" in manifest["exports"], include_render)
-                self.assertEqual("exports.render" in (staged / "index.js").read_text(), include_render)
-                self.assertEqual("import * as render" in (staged / "index.d.ts").read_text(), include_render)
+                self.assertEqual("document-generation" in manifest["files"], include_render)
+                self.assertEqual("./document-generation" in manifest["exports"], include_render)
+                self.assertEqual("exports.documentGeneration" in (staged / "index.js").read_text(), include_render)
+                self.assertEqual("documentGeneration" in (staged / "index.d.ts").read_text(), include_render)
+                self.assertEqual("document-generation" in (staged / "native.js").read_text().splitlines()[3], include_render)
                 for platform in self.module.NPM_PLATFORM_NAMES:
                     index = (staged / "npm" / platform / "index.js").read_text()
-                    self.assertEqual("render:" in index, include_render)
+                    self.assertEqual("documentGeneration:" in index, include_render)
+                    self.assertEqual("document-generation-client." in index, include_render)
                     files = json.loads((staged / "npm" / platform / "package.json").read_text())["files"]
                     self.assertNotIn("*.node", files)
-                    self.assertEqual(f"render-client.{platform}.node" in files, include_render)
-        self.assertIn("exports.render", (source / "index.js").read_text())
+                    self.assertEqual(f"document-generation-client.{platform}.node" in files, include_render)
+        self.assertIn("exports.documentGeneration", (source / "index.js").read_text())
 
     def test_documents_is_a_node_only_candidate_until_its_own_release(self) -> None:
         self.version = "0.61.0"
@@ -332,7 +352,7 @@ class ClientRegistryTest(unittest.TestCase):
         for reader in (self.module.stack_node_namespaces, self.module.stack_python_namespaces):
             self.assertIn("coordinator", reader("0.62.0"))
             self.assertEqual(set(reader("0.63.0")), {
-                "breg", "casework", "discovery", "evidence", "messaging", "scheduling",
+                "breg", "casework", "discovery", "evidence", "notifications", "booking",
             })
             with self.assertRaisesRegex(self.module.ClientRegistryError, "retired"):
                 reader("0.63.0", include_coordinator=True)
