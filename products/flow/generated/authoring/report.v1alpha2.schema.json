@@ -1464,6 +1464,19 @@
           "minimum": 0,
           "type": "integer"
         },
+        "step": {
+          "description": "Legal numeric integers are congruent to origin modulo step.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "stepOrigin": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
         "type": {
           "$ref": "#/$defs/Type"
         }
@@ -1581,6 +1594,12 @@
           "default": false,
           "type": "boolean"
         },
+        "origin": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
         "publish": {
           "default": false,
           "type": "boolean"
@@ -1592,6 +1611,13 @@
           "format": "uint32",
           "maximum": 18,
           "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "description": "Legal numeric integers are congruent to origin modulo step.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
           "type": "integer"
         },
         "type": {
@@ -4262,6 +4288,12 @@
           "default": false,
           "type": "boolean"
         },
+        "origin": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
         "publish": {
           "default": false,
           "type": "boolean"
@@ -4273,6 +4305,13 @@
           "format": "uint32",
           "maximum": 18,
           "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "description": "Legal numeric integers are congruent to origin modulo step.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
           "type": "integer"
         },
         "type": {

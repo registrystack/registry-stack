@@ -57,7 +57,58 @@ impl Basis {
     }
 }
 
+// Omission uses the legacy domain. Explicit null is an invalid constraint.
+pub(crate) fn integer_option<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(d).map(Some)
+}
+
+/// The endpoints here are actual members, even when the field bounds are
+/// between members. Widen before subtraction, including for text-encoded i64.
+pub(crate) struct IntegerDomain {
+    pub first: i64,
+    last: i64,
+    step: i64,
+}
+
+impl IntegerDomain {
+    pub fn at_or_after(&self, n: i64) -> Option<i64> {
+        let n = i128::from(n.max(self.first));
+        let next = n + (i128::from(self.first) - n).rem_euclid(i128::from(self.step));
+        i64::try_from(next).ok().filter(|&value| value <= self.last)
+    }
+
+    fn includes(&self, source: &Self) -> bool {
+        self.at_or_after(source.first) == Some(source.first)
+            && source.last <= self.last
+            && (source.first == source.last || source.step % self.step == 0)
+    }
+}
+
 impl Field {
+    pub(crate) fn integer_domain(&self) -> Option<IntegerDomain> {
+        let (lo, hi) = self.bounds()?;
+        match (self.step, self.origin) {
+            (None, None) => Some(IntegerDomain {
+                first: lo,
+                last: hi,
+                step: 1,
+            }),
+            (Some(step), origin) if self.minimum_text.is_none() && (1..=EXACT).contains(&step) => {
+                let origin = origin.unwrap_or(0);
+                if !(-EXACT..=EXACT).contains(&origin) {
+                    return None;
+                }
+                // Safe JSON integers differ by at most 2 * EXACT, within i64.
+                let first = lo + (origin - lo).rem_euclid(step);
+                let last = hi - (hi - origin).rem_euclid(step);
+                (first <= last).then_some(IntegerDomain { first, last, step })
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn bounds(&self) -> Option<(i64, i64)> {
         match (
             self.minimum,
@@ -104,7 +155,9 @@ impl Field {
         let numeric = self.minimum.is_some()
             || self.maximum.is_some()
             || self.minimum_text.is_some()
-            || self.maximum_text.is_some();
+            || self.maximum_text.is_some()
+            || self.step.is_some()
+            || self.origin.is_some();
         let k = self.kind;
         let collection = k == Type::Collection;
         (collection == self.items.is_some())
@@ -116,7 +169,7 @@ impl Field {
             })
             && (!collection || !self.publish && !self.constant)
             && (k == Type::Integer) == numeric
-            && (!numeric || self.bounds().is_some())
+            && (!numeric || self.integer_domain().is_some())
             && (k == Type::String) == self.maximum_length.is_some()
             && (k == Type::String
                 || !(self.allow_empty
@@ -189,9 +242,9 @@ impl Field {
                 })
             }
             Type::Integer => self
-                .bounds()
+                .integer_domain()
                 .zip(self.number(v))
-                .is_some_and(|((a, b), i)| (a..=b).contains(&i)),
+                .is_some_and(|(domain, i)| domain.at_or_after(i) == Some(i)),
             Type::Boolean => v.is_boolean(),
             Type::Reference => {
                 !string.trim().is_empty()
@@ -218,6 +271,24 @@ impl Field {
                 string.ends_with('Z') && OffsetDateTime::parse(string, &Rfc3339).is_ok()
             }
         }
+    }
+
+    /// A plain integer range can return any interior value, even if both
+    /// endpoints are on the receiving field's step.
+    pub fn accepts_integer_range(&self, minimum: &Value, maximum: &Value) -> bool {
+        let (Some(first), Some(last)) = (minimum.as_i64(), maximum.as_i64()) else {
+            return false;
+        };
+        self.kind == Type::Integer
+            && self.minimum_text.is_none()
+            && first <= last
+            && self.integer_domain().is_some_and(|domain| {
+                domain.includes(&IntegerDomain {
+                    first,
+                    last,
+                    step: 1,
+                })
+            })
     }
 
     pub(crate) fn accepts_type(&self, source: &Field) -> bool {
@@ -251,9 +322,9 @@ impl Field {
                 Type::Integer => {
                     self.minimum_text.is_some() == source.minimum_text.is_some()
                         && self
-                            .bounds()
-                            .zip(source.bounds())
-                            .is_some_and(|((a, b), (x, y))| a <= x && y <= b)
+                            .integer_domain()
+                            .zip(source.integer_domain())
+                            .is_some_and(|(target, source)| target.includes(&source))
                 }
                 Type::Decimal => self.scale == source.scale,
                 Type::Code => source.codes.iter().all(|code| self.codes.contains(code)),
@@ -324,6 +395,12 @@ struct Property {
     kind: String,
     minimum: Option<i64>,
     maximum: Option<i64>,
+    #[serde(default, deserialize_with = "integer_option")]
+    multiple_of: Option<i64>,
+    #[serde(default, deserialize_with = "integer_option")]
+    step: Option<i64>,
+    #[serde(default, deserialize_with = "integer_option")]
+    origin: Option<i64>,
     min_length: Option<BoundedU32<0, 65536>>,
     max_length: Option<BoundedU32<1, 65536>>,
     format: Option<String>,
@@ -378,8 +455,28 @@ impl RequestSchema {
                     }
                 }
             }
+            // JSON Schema multipleOf always starts at zero. Never shift its
+            // meaning by accepting a second, conflicting declaration.
+            let step = v.multiple_of.or(v.step);
+            let invalid_step = || {
+                problem(
+                    "request.schema",
+                    &format!("properties.{k}"),
+                    "The integer step or origin does not describe a nonempty exact domain.",
+                    "Use a positive integer multipleOf, or step with an optional integer origin. \
+                     Include a legal value between the bounds.",
+                )
+            };
+            if (v.multiple_of.is_some() && (v.step.is_some() || v.origin.is_some()))
+                || (v.origin.is_some() && v.step.is_none())
+                || (step.is_some() && kind != Type::Integer)
+            {
+                return Err(invalid_step());
+            }
             let field = Field {
                 kind,
+                step,
+                origin: step.map(|_| v.origin.unwrap_or(0)),
                 minimum: v.minimum,
                 maximum: v.maximum,
                 maximum_length: v.max_length,
@@ -392,11 +489,84 @@ impl RequestSchema {
                 codes: v.codes,
                 ..Default::default()
             };
+            if step.is_some() && field.integer_domain().is_none() {
+                return Err(invalid_step());
+            }
             if !field.well_formed() || kind != Type::String && v.min_length.is_some() {
                 return Err(invalid());
             }
             fields.insert(k, field);
         }
         Ok(fields)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn integer_domains_match_enumeration_over_small_signed_bounds() {
+        let mut ranges = Vec::new();
+        for lo in -2..=3 {
+            for hi in lo..=3 {
+                for step in 1..=4 {
+                    for origin in -2..=2 {
+                        let field = Field {
+                            kind: Type::Integer,
+                            minimum: Some(lo),
+                            maximum: Some(hi),
+                            step: Some(step),
+                            origin: Some(origin),
+                            ..Field::default()
+                        };
+                        let expected: Vec<i64> =
+                            (lo..=hi).filter(|n| (n - origin) % step == 0).collect();
+                        assert_eq!(field.well_formed(), !expected.is_empty());
+                        if let Some(domain) = field.integer_domain() {
+                            for cut in -4..=5 {
+                                assert_eq!(
+                                    domain.at_or_after(cut),
+                                    expected.iter().copied().find(|&n| n >= cut)
+                                );
+                            }
+                            ranges.push((domain, expected));
+                        }
+                    }
+                }
+            }
+        }
+        for (target, allowed) in &ranges {
+            for (source, values) in &ranges {
+                assert_eq!(
+                    target.includes(source),
+                    values.iter().all(|n| allowed.contains(n))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_mapping_checks_the_entire_set_of_legal_values() {
+        let field = |lo: i64, hi: i64, step: i64, origin: i64| -> Field {
+            serde_json::from_value(json!({"type":"integer","minimum":lo,"maximum":hi,
+                "step":step,"origin":origin}))
+            .unwrap()
+        };
+        let slots = field(-10, 65, 15, 5);
+        assert!(slots.accepts_type(&field(-11, 69, 30, 20)));
+        assert!(slots.accepts_type(&field(18, 23, 11, 20)));
+        assert!(!slots.accepts_type(&field(5, 65, 1, 0)));
+        assert!(!slots.accepts_type(&field(5, 65, 10, 5)));
+        assert!(!slots.accepts_type(&field(5, 65, 15, 6)));
+        assert!(!slots.accepts_type(&field(5, 80, 15, 5)));
+        assert!(!slots.accepts_type(&field(6, 18, 15, 5)));
+        assert!(field(-10, 65, 1, 0).accepts_type(&slots));
+        let wide = field(-EXACT, EXACT, EXACT, -EXACT);
+        for n in [-EXACT, 0, EXACT] {
+            assert!(wide.accepts(&json!(n)));
+        }
+        assert!(!wide.accepts(&json!(EXACT - 1)));
     }
 }

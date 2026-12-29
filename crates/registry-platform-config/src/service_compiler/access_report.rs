@@ -271,16 +271,21 @@ impl Declaration {
     }
 }
 
-struct ResolvedDeclaration {
-    document: Document,
-    products: Vec<super::Product>,
-    roles: ServiceRoles,
-    functions: Vec<CompiledFunction>,
+/// Compiler results for authorized authoring inputs, before any filesystem resolution.
+/// Native entries are still relative to the declaring file. The host must admit
+/// each referenced source separately within its selected inventory.
+pub struct ResolvedDeclaration {
+    pub document: Document,
+    pub service_id: Option<LocalId>,
+    pub products: Vec<super::Product>,
+    pub roles: ServiceRoles,
+    pub functions: Vec<CompiledFunction>,
     connections: BTreeMap<LocalId, CompiledConnection>,
 }
 
 impl ResolvedDeclaration {
-    fn read(source: &str, bytes: &[u8]) -> Result<Self, Report> {
+    /// Use the same service, product, role and function checks as the access report.
+    pub fn read(source: &str, bytes: &[u8]) -> Result<Self, Report> {
         let (decoded, roles) = decode_service(source, bytes)?;
         let document = &decoded.document;
         let declaration = decoded.value;
@@ -305,6 +310,7 @@ impl ResolvedDeclaration {
         )?;
         Ok(Self {
             document: decoded.document,
+            service_id: declaration.service.map(|service| service.public_service),
             products,
             roles,
             functions,

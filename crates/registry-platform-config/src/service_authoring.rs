@@ -531,6 +531,35 @@ fn breg_explanation(
     serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
 }
 
+/// A validated BReg explanation and the identity of the compiler input that produced it.
+/// Authoring readers must check the selected profiles before projecting grants.
+pub struct BregAccessEvidence {
+    pub version: String,
+    pub revision: Digest,
+    pub explanation: Value,
+}
+
+/// Inspect an isolated authored project through the selected offline owner tool.
+pub fn breg_access_evidence(
+    project: &Path,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<BregAccessEvidence, ReviewToolFailure> {
+    let mut report = breg_access_report(project, false, run)?;
+    let invalid = || ReviewToolFailure::Failed;
+    let revision =
+        Digest::new(report["revision"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    let version = report["version"].as_str().ok_or_else(invalid)?.to_owned();
+    let explanation = report
+        .as_object_mut()
+        .and_then(|r| r.remove("explanation"))
+        .ok_or_else(invalid)?;
+    Ok(BregAccessEvidence {
+        version,
+        revision,
+        explanation,
+    })
+}
+
 /// Retrieve the owning BReg access explanation for public function checks.
 pub fn breg_access_explanation(
     product: &Product,
@@ -547,11 +576,7 @@ pub fn breg_access_explanation_at(
     revision: Option<&str>,
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Value, ReviewToolFailure> {
-    let mut args = vec!["explain".as_ref(), "access".as_ref(), project.as_os_str()];
-    if production {
-        args.push("--production".as_ref());
-    }
-    let mut report = owner_report(run, "breg", &args)?;
+    let mut report = breg_access_report(project, production, run)?;
     if revision.is_some_and(|revision| report["revision"] != revision) {
         return Err(ReviewToolFailure::Failed);
     }
@@ -559,6 +584,18 @@ pub fn breg_access_explanation_at(
         .as_object_mut()
         .and_then(|report| report.remove("explanation"))
         .ok_or(ReviewToolFailure::Failed)
+}
+
+fn breg_access_report(
+    project: &Path,
+    production: bool,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Value, ReviewToolFailure> {
+    let mut args = vec!["explain".as_ref(), "access".as_ref(), project.as_os_str()];
+    if production {
+        args.push("--production".as_ref());
+    }
+    owner_report(run, "breg", &args)
 }
 
 fn breg_contracts(

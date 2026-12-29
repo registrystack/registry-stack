@@ -91,3 +91,37 @@ fn direct_http_preserves_protocol_keys_and_only_accepts_comparable_scalars() {
         assert_eq!(choices[2]["maxLength"], 65536);
     }
 }
+
+#[test]
+fn integer_steps_in_the_authoring_contract_are_positive_and_exact() {
+    let defs = definitions("provider");
+    let field = &defs["Field"]["properties"];
+    assert_eq!(field["step"]["minimum"], 1);
+    assert_eq!(field["step"]["maximum"], 9007199254740991i64);
+    assert_eq!(field["origin"]["minimum"], -9007199254740991i64);
+}
+
+#[test]
+fn a_mapping_diagnostic_preserves_the_numeric_origin_and_the_source() {
+    let advice = registry_flow_core::authoring::ExpectedInput {
+        field: serde_json::from_value(json!({
+            "type":"integer","minimum":0,"maximum":95,"step":15,"origin":5
+        }))
+        .unwrap(),
+        origin: Some(
+            serde_json::from_value(json!({
+                "field":"minutes","group":"timer","start":true
+            }))
+            .unwrap(),
+        ),
+    };
+    let encoded = serde_json::to_string(&advice).unwrap();
+    assert_eq!(encoded.matches("\"origin\":").count(), 1, "{encoded}");
+    let report: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(report["origin"]["field"], "minutes");
+    assert_eq!(report["stepOrigin"], 5);
+    let defs = definitions("report");
+    let expected = &defs["ExpectedInput"]["properties"];
+    assert_eq!(expected["origin"]["$ref"], "#/$defs/Origin");
+    assert_eq!(expected["stepOrigin"]["minimum"], -9007199254740991i64);
+}
