@@ -98,7 +98,7 @@ class CandidateHostSmokeTest(TestCase):
                            {**proof, "images": {"casework": candidate_ref("casework")}},
                            *({**proof, "service_images": {**lifecycle, flag: False}} for flag in lifecycle)):
                 receipt.write_text(json.dumps(sample))
-                result = subprocess.run(["bash", "-eu", "-c", script], capture_output=True,
+                result = subprocess.run(["bash", "-eu", "-c", script], capture_output=True, check=False,
                                         env={**os.environ, "STAGE": stage, "RECEIPT": str(receipt)})
                 self.assertEqual(result.returncode == 0, sample == proof, result.stderr)
 

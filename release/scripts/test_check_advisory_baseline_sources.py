@@ -96,11 +96,13 @@ class AdvisoryBaselineSourceTests(unittest.TestCase):
         self.assertEqual(1, len(findings))
         self.assertIn("not in this checkout's history", findings[0])
 
-    def test_every_onboarded_image_recipe_is_an_input(self) -> None:
+    def test_every_selected_image_recipe_is_an_input(self) -> None:
         root = SCRIPT.parents[2]
         workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
         version = workspace["workspace"]["package"]["version"]
-        images = self.module.release_candidate.check_image_onboarding(root, version)
+        # Source coverage includes selected recipes even before their baselines
+        # are reviewed. ReleaseCandidateTest checks strict onboarding separately.
+        images = self.module.release_candidate._candidate_image_names(version)
         self.assertIn("functions-host", images)
         self.assertIn("registry-service-runtime", images)
         for spec in self.module.INPUTS:
