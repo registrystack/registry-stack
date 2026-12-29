@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 const BREG_ACCESS_EXPLANATION: &str = "id.registrystack.org/formats/breg/access-explanation/v2";
-pub const SCHEDULING_AVAILABILITY_PROFILE: &str = "availability";
+pub const BOOKING_AVAILABILITY_PROFILE: &str = "availability";
 const MAX_REQUIRED_FILTER_ALTERNATIVES: usize = 8;
 const MAX_REQUIRED_FILTER_FIELDS: usize = 32;
 const MAX_REQUIRED_FILTER_MINIMUM_LENGTH: u32 = 1024;
@@ -91,12 +91,12 @@ pub enum PublicAuthorityError {
     BregMandateChecks(LocalId),
     #[error("BReg profile {0} accepts a stated actor")]
     BregStatedActor(LocalId),
-    #[error("the public service role must name exactly Scheduling's availability profile")]
-    SchedulingProfile,
-    #[error("Scheduling identity facts do not declare a distinct availability-only scope")]
-    SchedulingScope,
-    #[error("Scheduling identity facts do not admit the dedicated public service client")]
-    SchedulingClient,
+    #[error("the public service role must name exactly Booking's availability profile")]
+    BookingProfile,
+    #[error("Booking identity facts do not declare a distinct availability-only scope")]
+    BookingScope,
+    #[error("Booking identity facts do not admit the dedicated public service client")]
+    BookingClient,
 }
 
 #[derive(Deserialize)]
@@ -613,24 +613,24 @@ pub fn check_public_browse(
     }
 }
 
-/// Return the only scope allowed for the selected Scheduling profile. Both
+/// Return the only scope allowed for the selected Booking profile. Both
 /// service composition and local development use the product's identity facts.
-pub fn scheduling_availability_scope<'a>(
+pub fn booking_availability_scope<'a>(
     facts: &'a IdentityFacts,
     profiles: &[String],
     client_id: &str,
 ) -> Result<&'a str, PublicAuthorityError> {
     use PublicAuthorityError as Error;
-    if facts.product != "scheduling" || profiles != [SCHEDULING_AVAILABILITY_PROFILE] {
-        return Err(Error::SchedulingProfile);
+    if facts.product != "booking" || profiles != [BOOKING_AVAILABILITY_PROFILE] {
+        return Err(Error::BookingProfile);
     }
     let mut profiles = facts
         .access_profiles
         .iter()
-        .filter(|profile| profile.id == SCHEDULING_AVAILABILITY_PROFILE);
-    let profile = profiles.next().ok_or(Error::SchedulingScope)?;
+        .filter(|profile| profile.id == BOOKING_AVAILABILITY_PROFILE);
+    let profile = profiles.next().ok_or(Error::BookingScope)?;
     let [scope] = profile.scopes.as_slice() else {
-        return Err(Error::SchedulingScope);
+        return Err(Error::BookingScope);
     };
     if profiles.next().is_some()
         || !valid_scope(scope)
@@ -640,7 +640,7 @@ pub fn scheduling_availability_scope<'a>(
             .iter()
             .any(|other| other.id != profile.id && other.scopes.contains(scope))
     {
-        return Err(Error::SchedulingScope);
+        return Err(Error::BookingScope);
     }
     if !facts.allowed_clients.admits(client_id)
         || profile
@@ -653,7 +653,7 @@ pub fn scheduling_availability_scope<'a>(
         || (!profile.admitted_actor_kinds.is_empty()
             && !profile.admitted_actor_kinds.contains(&ActorKind::Service))
     {
-        return Err(Error::SchedulingClient);
+        return Err(Error::BookingClient);
     }
     Ok(scope)
 }

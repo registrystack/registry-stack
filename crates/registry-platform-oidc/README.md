@@ -130,18 +130,18 @@ async fn build_verifier() -> Result<TokenVerifier, Box<dyn std::error::Error>> {
   present. Once present, every core member, the configured approver claim, and
   both token and grant deadlines are required. Product runtimes still own
   trusted source-issuer mappings and the supported operation vocabulary.
-- Grant bounds are a closed tagged union: `evidence`, `breg`, or `scheduling`.
+- Grant bounds are a closed tagged union: `evidence`, `breg`, or `booking`.
   A verifier built before a variant existed rejects the unknown tag as a
   malformed claim, so a grant minted for one product can never be interpreted
-  by another product's runtime. `SchedulingPermission` values are scoped to
+  by another product's runtime. `BookingPermission` values are scoped to
   one service and location pair, carry at most 64 permissions of 32 actions,
   and never admit wildcards; their `Debug` output redacts every claim value.
 - Store replay state, authorization decisions, and tenant boundaries in the
   consuming service.
 
-### Task-grant `scheduling` bounds
+### Task-grant `booking` bounds
 
-The `scheduling` variant of the closed `GrantBounds` union carries the
+The `booking` variant of the closed `GrantBounds` union carries the
 permissions a registry booking surface needs. Its bounds mirror the BReg
 bounds:
 
@@ -154,16 +154,16 @@ bounds:
   permission.
 - Empty permission or action lists are refused.
 
-Wire format: the claim serializes as `"scheduling": {"permissions":
+Wire format: the claim serializes as `{"type": "booking", "permissions":
 [{"service": ..., "location": ..., "actions": [...]}]}` with
 `deny_unknown_fields` at every level; unknown members are refused, not
-ignored. `SchedulingPermission` is exported from the crate root beside
+ignored. `BookingPermission` is exported from the crate root beside
 `BregPermission`.
 
 Compatibility: a verifier built before this variant rejects the whole grant
-as malformed (fail-closed). Issuers mint the `scheduling` tag only once every
+as malformed (fail-closed). Issuers mint the `booking` tag only once every
 verifier they target understands it, and rolling a verifier back to a build
-without the variant hard-fails scheduling grants.
+without the variant hard-fails booking grants.
 
 ## Fresh task authorization status
 

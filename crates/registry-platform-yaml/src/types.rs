@@ -502,7 +502,7 @@ text_newtype!(Url);
 /// `id` and `version` are required. `label` and `description` are optional
 /// display text for people. Neither changes a product's behavior or stable
 /// identity. A product whose digest covers the whole authored document, such
-/// as Scheduling, still sees them, so a relabel changes that digest. An absent
+/// as Booking, still sees them, so a relabel changes that digest. An absent
 /// member is omitted when the block is serialized, so a project that sets
 /// neither compiles to the same bytes.
 /// Schema name `ProjectIdentity`.

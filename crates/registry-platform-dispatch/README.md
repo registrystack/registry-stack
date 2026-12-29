@@ -151,11 +151,11 @@ time as its expiry, quarantine of rows a claim cannot take, and attempt
 timeouts from 100 milliseconds to 30 seconds. See
 `crates/registry-casework/src/runtime/completion.rs`.
 
-Registry Scheduling delivers confirmation, change, cancellation, and reminder
+Registry Booking delivers confirmation, change, cancellation, and reminder
 intents on this core over its `scheduling_outbox` table, with a frozen
 doubling schedule from 30 seconds, eight attempts, `Retry` on an uncertain
 outcome, no expiry, quarantine of rows a claim cannot take, and a fixed
-5-second attempt timeout. See `crates/registry-scheduling/src/runtime/intents.rs`.
+5-second attempt timeout. See `crates/registry-booking/src/runtime/intents.rs`.
 
 Base Registry Engine verifies uploaded attachments on this core over its
 `registry_internal.registry_attachment_verification_jobs` table, one job per
@@ -179,13 +179,13 @@ Registry Document Store erases due content on this core over its
 backoff, attempt count, uncertain-outcome policy, expiry, replay and attempt
 timeout as its verification jobs. See `crates/registry-documents/src/erasure.rs`.
 
-Registry Messaging dispatches accepted messages on this core over its
+Registry Notifications dispatches accepted messages on this core over its
 `messaging_dispatch_jobs` table, with each message's policy captured at
 acceptance: its attempt count and its backoff bounds doubling under equal
 jitter, `Hold` or retry-then-hold on an uncertain outcome, the message's
 `expiresAt` as its expiry, quarantine of rows a claim cannot take, operator
 replay of dead-lettered and unknown jobs, and the provider's timeout as the
-attempt timeout, from 1 to 60 seconds. See `crates/registry-messaging/src/dispatch.rs`.
+attempt timeout, from 1 to 60 seconds. See `crates/registry-notifications/src/dispatch.rs`.
 
 The `postgres-test` feature enables the PostgreSQL test consumer in
 `tests/postgres_dispatch.rs`. Its tests require `DISPATCH_TEST_DATABASE_URL`,
@@ -204,5 +204,5 @@ It returns only deleted keys, leaving dependent cleanup, parent-record retention
 replay policy, and audit retention with the consumer. The caller must roll back
 on any error. A failure is a `RetentionError` naming a value-free cause: the
 refused bound or the server's SQLSTATE, never a row value or server message. Hooks uses this primitive after locking eligible deliveries and
-shared events; Messaging retains its existing parent-record cascade so reads
+shared events; Notifications retains its existing parent-record cascade so reads
 and spent-key guarantees remain intact.

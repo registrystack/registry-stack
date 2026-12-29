@@ -12,8 +12,8 @@ use crate::{
 };
 use registry_platform_yaml::{
     ApiVersion, BoundedU32, Decoded, Diagnostic, Digest, Document, EnvelopeRule, Expect,
-    ExternalId, FormatSpec, LocalId, Reader, Related, Report, Severity, Source, UniqueList, Url,
-    MAXIMUM_DOCUMENT_BYTES,
+    ExternalId, FormatSpec, LocalId, Reader, Related, RemovedKey, Report, Severity, Source,
+    UniqueList, Url, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -68,7 +68,21 @@ const DEV_FORMAT: FormatSpec = FormatSpec {
         )],
         retired_api_versions: &[],
     },
-    removed_keys: &[],
+    removed_keys: &[
+        RemovedKey {
+            pointer: "/products/scheduling",
+            replacement: "Use products.booking and the booking.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/products/messaging",
+            replacement: "Use products.notifications and the notifications.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/products/render",
+            replacement:
+                "Use products.documentGeneration and the document-generation.yaml project file.",
+        },
+    ],
 };
 
 const CONNECTION_NAME_MAXIMUM: usize = 30;
@@ -82,11 +96,11 @@ const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "evidence",
     "hasOwnProperty",
     "isPrototypeOf",
-    "messaging",
+    "notifications",
     "oid4vci",
     "propertyIsEnumerable",
-    "render",
-    "scheduling",
+    "documentGeneration",
+    "booking",
     "then",
     "toLocaleString",
     "toString",
@@ -260,7 +274,7 @@ pub struct ManifestConnection {
 struct CallersDeclaration {
     /// A signed-in person on a page of this service.
     page: Option<PageCallersDeclaration>,
-    /// Anyone, without sign-in. Write `{}` for search-only BReg lists or Scheduling availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role.
+    /// Anyone, without sign-in. Write `{}` for search-only BReg lists or Booking availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role.
     public: Option<PublicCallersDeclaration>,
     /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call.
     machine: Option<MachineCallersDeclaration>,
@@ -452,14 +466,13 @@ pub enum ProductKind {
     Casework,
     Documents,
     Evidence,
-    Messaging,
-    Render,
-    Scheduling,
+    Notifications,
+    DocumentGeneration,
+    Booking,
 }
 
 impl ProductKind {
-    /// The product's key under `products` in `service.yaml`, which is also
-    /// the key of a role's access profiles for it.
+    /// The product ID used in function references and role access profiles.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Adapter => "adapter",
@@ -467,9 +480,9 @@ impl ProductKind {
             Self::Casework => "casework",
             Self::Documents => "documents",
             Self::Evidence => "evidence",
-            Self::Messaging => "messaging",
-            Self::Render => "render",
-            Self::Scheduling => "scheduling",
+            Self::Notifications => "notifications",
+            Self::DocumentGeneration => "document-generation",
+            Self::Booking => "booking",
         }
     }
 
@@ -481,9 +494,9 @@ impl ProductKind {
             "casework" => Self::Casework,
             "documents" => Self::Documents,
             "evidence" => Self::Evidence,
-            "messaging" => Self::Messaging,
-            "render" => Self::Render,
-            "scheduling" => Self::Scheduling,
+            "notifications" => Self::Notifications,
+            "document-generation" => Self::DocumentGeneration,
+            "booking" => Self::Booking,
             _ => return None,
         })
     }
@@ -631,9 +644,10 @@ struct ProductReferences {
     evidence: Option<NamedProjects>,
     /// Named Flow project directories. Each contains its own flow.yaml.
     flow: Option<NamedProjects>,
-    messaging: Option<ProjectReference>,
-    render: Option<ProjectReference>,
-    scheduling: Option<ProjectReference>,
+    notifications: Option<ProjectReference>,
+    #[serde(rename = "documentGeneration")]
+    document_generation: Option<ProjectReference>,
+    booking: Option<ProjectReference>,
 }
 
 #[derive(Deserialize)]
@@ -1426,7 +1440,7 @@ impl FunctionFindings<'_> {
                 (None, ProductKind::Evidence) if name.as_str() != product.product => {
                     camel_case(name.as_str())
                 }
-                (None, kind) => kind.as_str().to_owned(),
+                (None, kind) => camel_case(kind.as_str()),
             };
             resolved.push((
                 index,
@@ -1865,12 +1879,12 @@ fn resolve_functions(
             let mut products_as_service = Vec::new();
             for (index, product) in findings.products("/asService/products", &names, products) {
                 if callers.public
-                    && !matches!(product.kind, ProductKind::Breg | ProductKind::Scheduling)
+                    && !matches!(product.kind, ProductKind::Breg | ProductKind::Booking)
                 {
                     findings.add(
                         &format!("/asService/products/{index}"),
                         "rstack.service.function-public-product",
-                        "Only BReg and Scheduling support public reads.",
+                        "Only BReg and Booking support public reads.",
                         "Remove the product from the public function's authority.",
                     );
                 }
@@ -2584,12 +2598,20 @@ fn compile_products(
         ("casework", "casework.yaml", references.casework),
         ("discovery", "origins.yaml", references.discovery),
         ("documents", "documents.yaml", references.documents),
-        ("messaging", "messaging.yaml", references.messaging),
-        ("render", "render.yaml", references.render),
-        ("scheduling", "scheduling.yaml", references.scheduling),
+        (
+            "notifications",
+            "notifications.yaml",
+            references.notifications,
+        ),
+        (
+            "document-generation",
+            "document-generation.yaml",
+            references.document_generation,
+        ),
+        ("booking", "booking.yaml", references.booking),
     ] {
         if let Some(reference) = reference {
-            let source = format!("/products/{kind}/path");
+            let source = format!("/products/{}/path", camel_case(kind));
             let project = resolve_project(&reference.path, &source, manifest)?;
             entries.push(Product {
                 id: LocalId::new(kind).expect("product kind is a local identifier"),

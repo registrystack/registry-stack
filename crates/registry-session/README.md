@@ -809,7 +809,7 @@ any browser session cookie or caller authority. It cannot declare `page`,
 `machine` callers or `asCaller`, and its `timeoutSeconds` is 1
 to 60. Instead it declares its own `asService` role with a dedicated issuer
 client reserved exclusively for public functions, reaching only declared BReg
-and Scheduling modules. Modules used only by a public function's service
+and Booking modules. Modules used only by a public function's service
 authority may declare `signIns: []`.
 
 Browser and non-browser clients call the public function at
@@ -865,7 +865,7 @@ attaches no `traceparent` on a public pass swap. When Session acquires a new
 distinct token from the issuer for the public service role and audience, it
 writes one non-awaited `service-token` record (`registry-session-audit/v1`)
 naming `serviceRole`, `audience` and `expiresAt`; cache hits and byte-identical
-reissues add no entry. BReg and Scheduling retain their own read audits under
+reissues add no entry. BReg and Booking retain their own read audits under
 the public service identity.
 
 In memory, Session retains at most two UTC minute windows (the current minute

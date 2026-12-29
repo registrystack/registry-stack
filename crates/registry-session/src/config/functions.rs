@@ -744,13 +744,13 @@ fn public_findings(
             module.id == pair.module
                 && matches!(
                     module.product,
-                    Some(ModuleProduct::Breg | ModuleProduct::Scheduling)
+                    Some(ModuleProduct::Breg | ModuleProduct::Booking)
                 )
         }) {
             findings.push(Finding::new(
                 "platform.session-runtime.function-public-product",
                 &format!("{base}/asService/products/{index}"),
-                "only BReg and Scheduling support public reads",
+                "only BReg and Booking support public reads",
                 "Remove the product from the public function's authority.",
             ));
         }
@@ -1750,19 +1750,19 @@ pub(crate) mod tests {
         assert!(config.functions()[0].as_caller.is_empty());
     }
 
-    pub(crate) fn hosted_public_scheduling_runtime() -> String {
+    pub(crate) fn hosted_public_booking_runtime() -> String {
         with_public_function()
             .replace(
                 "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [staff]",
-                "  - id: slots\n    product: scheduling\n    prefix: /api/scheduling/\n    audience: https://scheduling.example/api\n    signIns: []",
+                "  - id: slots\n    product: booking\n    prefix: /api/booking/\n    audience: https://booking.example/api\n    signIns: []",
             )
-            .replace("{permits: [records:lookup]}", "{appointments: [scheduling:public-availability]}")
+            .replace("{permits: [records:lookup]}", "{appointments: [booking:public-availability]}")
             .replace("[{product: permits, module: breg}]", "[{product: appointments, module: slots}]")
     }
 
     #[test]
-    fn a_hosted_public_function_can_use_scheduling_without_giving_staff_its_audience() {
-        let runtime = hosted_public_scheduling_runtime();
+    fn a_hosted_public_function_can_use_booking_without_giving_staff_its_audience() {
+        let runtime = hosted_public_booking_runtime();
         let loaded = load(&runtime).expect("the hosted service-only module loads");
         assert_eq!(loaded.modules[2].id.as_str(), "slots");
         assert!(!loaded.modules[2].admits("citizen"));
@@ -2605,9 +2605,19 @@ pub(crate) mod tests {
             ("casework", "casework", "casework.yaml", "casework"),
             ("documents", "documents", "documents.yaml", "documents"),
             ("evidence", "evidence", "evidence.yaml", "evidence"),
-            ("messaging", "messaging", "messaging.yaml", "messaging"),
-            ("render", "render", "render.yaml", "render"),
-            ("scheduling", "scheduling", "scheduling.yaml", "scheduling"),
+            (
+                "notifications",
+                "notifications",
+                "notifications.yaml",
+                "notifications",
+            ),
+            (
+                "document-generation",
+                "document-generation",
+                "document-generation.yaml",
+                "document-generation",
+            ),
+            ("booking", "booking", "booking.yaml", "booking"),
         ];
 
         // 1. Real service compiler validator accepts all callable products under
@@ -2648,9 +2658,9 @@ products:
   evidence:
     projects:
       checks: {{path: evidence}}
-  messaging: {{path: messaging}}
-  render: {{path: render}}
-  scheduling: {{path: scheduling}}
+  notifications: {{path: notifications}}
+  documentGeneration: {{path: document-generation}}
+  booking: {{path: booking}}
 roles:
   worker:
     actorKind: service

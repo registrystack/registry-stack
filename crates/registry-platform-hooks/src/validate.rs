@@ -310,7 +310,7 @@ mod tests {
         for abi in [
             "registry.action-handler/v1",
             "registry.hook-handler/v2",
-            "registry.scheduling-hook/v1",
+            "registry.booking-hook/v1",
         ] {
             let hooks = [declaration(
                 "followup",

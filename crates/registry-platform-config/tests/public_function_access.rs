@@ -2,8 +2,8 @@
 
 use registry_platform_config::identity_facts;
 use registry_platform_config::public_function_access::{
-    check_breg_profiles, scheduling_availability_scope, BregPublicListMode,
-    CheckedBregPublicAccess, PublicAuthorityError as Error,
+    booking_availability_scope, check_breg_profiles, BregPublicListMode, CheckedBregPublicAccess,
+    PublicAuthorityError as Error,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -637,12 +637,12 @@ fn stated_actor_grants_are_refused_while_own_membership_reads_stay_allowed() {
 }
 
 #[test]
-fn scheduling_requires_one_profile_and_one_scope_not_reused_by_another_profile() {
+fn booking_requires_one_profile_and_one_scope_not_reused_by_another_profile() {
     let input = b"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
-product: scheduling
+product: booking
 issuer: https://identity.example.test
-audience: urn:scheduling:public
+audience: urn:booking:public
 allowedClients: [portal-functions-reader]
 accessProfiles:
   - id: availability
@@ -650,28 +650,28 @@ accessProfiles:
   - id: reads
     scopes: [calendar:read]
 ";
-    let mut facts = identity_facts::read("scheduling-facts.yaml", input).unwrap();
+    let mut facts = identity_facts::read("booking-facts.yaml", input).unwrap();
     let availability = ["availability".into()];
     assert_eq!(
-        scheduling_availability_scope(&facts, &availability, CLIENT),
+        booking_availability_scope(&facts, &availability, CLIENT),
         Ok("calendar:availability")
     );
     assert_eq!(
-        scheduling_availability_scope(&facts, &["availability".into(), "reads".into()], CLIENT),
-        Err(Error::SchedulingProfile)
+        booking_availability_scope(&facts, &["availability".into(), "reads".into()], CLIENT),
+        Err(Error::BookingProfile)
     );
     assert_eq!(
-        scheduling_availability_scope(&facts, &availability, "different-client"),
-        Err(Error::SchedulingClient)
+        booking_availability_scope(&facts, &availability, "different-client"),
+        Err(Error::BookingClient)
     );
     facts.access_profiles[1].scopes = vec!["calendar:availability".into()];
     assert_eq!(
-        scheduling_availability_scope(&facts, &availability, CLIENT),
-        Err(Error::SchedulingScope)
+        booking_availability_scope(&facts, &availability, CLIENT),
+        Err(Error::BookingScope)
     );
     facts.access_profiles[0].scopes.push("calendar:read".into());
     assert_eq!(
-        scheduling_availability_scope(&facts, &availability, CLIENT),
-        Err(Error::SchedulingScope)
+        booking_availability_scope(&facts, &availability, CLIENT),
+        Err(Error::BookingScope)
     );
 }

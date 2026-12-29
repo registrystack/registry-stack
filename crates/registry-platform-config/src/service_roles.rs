@@ -26,6 +26,18 @@ pub const FORMAT: FormatSpec<'static> = FormatSpec {
     },
     removed_keys: &[
         RemovedKey {
+            pointer: "/products/scheduling",
+            replacement: "Use products.booking and the booking.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/products/messaging",
+            replacement: "Use products.notifications and the notifications.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/products/render",
+            replacement: "Use products.documentGeneration and the document-generation.yaml project file.",
+        },
+        RemovedKey {
             pointer: "/products/coordinator",
             replacement: "Coordinator is retired. Remove this product from the service.",
         },
@@ -259,9 +271,9 @@ fn known_role_product(product: &str) -> bool {
             | "documents"
             | "evidence"
             | "flow"
-            | "messaging"
-            | "render"
-            | "scheduling"
+            | "notifications"
+            | "document-generation"
+            | "booking"
     )
 }
 

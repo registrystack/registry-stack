@@ -869,9 +869,9 @@
         "documents",
         "evidence",
         "evidence-oid4vp",
-        "messaging",
-        "render",
-        "scheduling"
+        "notifications",
+        "document-generation",
+        "booking"
       ],
       "type": "string"
     },

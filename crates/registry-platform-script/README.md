@@ -60,7 +60,7 @@ advisory exception for it.
 
 The upgrade does not raise any product's operation limit. Rhai 1.27 now counts
 script callbacks invoked by native functions instead of discarding their
-operations. The Evidence, BReg, and Messaging hosts reviewed for
+operations. The Evidence, BReg, and Notifications hosts reviewed for
 this update register no native helper that invokes a script callback, and the
 maintained Rhai files use no callback-based collection method. A separately
 governed script that does use one may reach its existing limit sooner and

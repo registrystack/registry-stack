@@ -415,14 +415,14 @@ bindings:
 #[test]
 fn single_project_runner_products_take_a_path() {
     let directory = Directory::new(
-        "products:\n  scheduling: {path: scheduling}\naudiences: {scheduling: urn:example:scheduling}\n",
+        "products:\n  booking: {path: booking}\naudiences: {booking: urn:example:booking}\n",
     );
-    fs::create_dir(directory.root.join("scheduling")).unwrap();
-    fs::write(directory.root.join("scheduling/scheduling.yaml"), "").unwrap();
-    let plan = directory.plan().expect("a scheduling project");
+    fs::create_dir(directory.root.join("booking")).unwrap();
+    fs::write(directory.root.join("booking/booking.yaml"), "").unwrap();
+    let plan = directory.plan().expect("a booking project");
     assert_eq!(
         plan.native["products"],
-        json!([{"product": "scheduling", "project": "scheduling", "audience": "urn:example:scheduling"}])
+        json!([{"product": "booking", "project": "booking", "audience": "urn:example:booking"}])
     );
 }
 
@@ -488,6 +488,9 @@ fn function_plan_with(service: &str, functions: &str) -> Result<ServicePlan, Rep
         ("registry", "registry.yaml"),
         ("casework", "casework.yaml"),
         ("coordinator", "workflow.yaml"),
+        ("letters", "document-generation.yaml"),
+        ("appointments", "booking.yaml"),
+        ("notices", "notifications.yaml"),
         ("evidence", "evidence.yaml"),
         ("flow", "flow.yaml"),
     ] {
@@ -1617,9 +1620,69 @@ fn a_product_reference_names_the_client_member_that_reaches_it() {
 }
 
 #[test]
+fn product_names_keep_service_keys_distinct_from_ids_and_client_members() {
+    let service = FUNCTION_SERVICE.replace(
+        "  casework: {path: casework}\n",
+        "  casework: {path: casework}\n  documentGeneration: {path: letters}\n  booking: {path: appointments}\n  notifications: {path: notices}\n",
+    );
+    let plan = function_plan_with(
+        &service,
+        "functions:\n  review-inbox:\n    asCaller: [document-generation, booking, notifications]\n",
+    ).expect("the product IDs resolve to their service keys");
+    let references = &compiled(&plan, "review-inbox").as_caller;
+    let actual = references
+        .iter()
+        .map(|p| (p.name.as_str(), p.kind.as_str(), p.member.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            (
+                "document-generation",
+                "document-generation",
+                "documentGeneration"
+            ),
+            ("booking", "booking", "booking"),
+            ("notifications", "notifications", "notifications"),
+        ]
+    );
+    for key in ["document-generation", "documentgeneration", "render"] {
+        assert!(function_plan_with(
+            &service.replace("documentGeneration:", &format!("{key}:")),
+            ""
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn product_names_reserve_register_client_members() {
+    for name in ["booking", "notifications", "document-generation"] {
+        let service = FUNCTION_SERVICE.replace(
+            "permits: {path: registry}",
+            &format!("{name}: {{path: registry}}"),
+        );
+        let report = function_plan_with(&service, "")
+            .err()
+            .expect("reserved project name");
+        let diagnostic = refusal(report);
+        assert_eq!(diagnostic.code, "rstack.service.client-member");
+        assert_eq!(diagnostic.path, format!("/products/breg/projects/{name}"));
+    }
+}
+
+#[test]
 fn evidence_projects_cannot_use_reserved_client_members() {
     let (kind, label, fixture) = ("evidence", "Evidence", evidence_service());
-    for name in ["to-string", "then", "casework", "adapter", "render"] {
+    for name in [
+        "to-string",
+        "then",
+        "casework",
+        "adapter",
+        "document-generation",
+        "booking",
+        "notifications",
+    ] {
         let service = fixture.replace("permit-flow", name);
         let diagnostic = refusal(
             function_plan_with(&service, "")

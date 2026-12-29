@@ -89,8 +89,8 @@ pub fn malformed_access_token_fixtures() -> Vec<String> {
 const OTHER_RESOURCE_AUDIENCES: [&str; 4] = [
     "urn:canary:breg",
     "urn:canary:casework",
-    "urn:canary:scheduling",
-    "urn:canary:messaging",
+    "urn:canary:booking",
+    "urn:canary:notifications",
 ];
 
 /// Drive the audience and token-type rules every resource server shares:
