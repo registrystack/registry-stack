@@ -257,6 +257,7 @@ class EvidenceTests(unittest.TestCase):
                             "--k6-exit-code", "0",
                             "--out", out,
                         ],
+                        check=False,
                         capture_output=True,
                         text=True,
                     )
@@ -465,6 +466,7 @@ class EvidenceTests(unittest.TestCase):
             out = root / "sweep-result.json"
             run = subprocess.run(
                 [sys.executable, MODULE_PATH, "aggregate-sweep", "--root", root, "--out", out],
+                check=False,
                 capture_output=True,
                 text=True,
             )
