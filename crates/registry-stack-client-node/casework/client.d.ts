@@ -26,9 +26,9 @@ export interface CaseworkClientConfig {
 
 export type PageStatus = 'complete' | 'budget-exhausted' | 'source-unavailable'
 export interface IssuerPrincipal { issuer: string; subject: string }
-export type TaskGrantBounds = { type: 'evidence'; requirement: string } | { type: 'breg'; permissions: ReadonlyArray<TaskPermission> } | { type: 'scheduling'; permissions: ReadonlyArray<SchedulingTaskPermission> }
+export type TaskGrantBounds = { type: 'evidence'; requirement: string } | { type: 'breg'; permissions: ReadonlyArray<TaskPermission> } | { type: 'booking'; permissions: ReadonlyArray<BookingTaskPermission> }
 export interface TaskPermission { collection: string; operations: ReadonlyArray<string> }
-export interface SchedulingTaskPermission { service: string; location: string; actions: ReadonlyArray<string> }
+export interface BookingTaskPermission { service: string; location: string; actions: ReadonlyArray<string> }
 export interface EvidenceRequesterContext { requesterTags: ReadonlyArray<string>; audience: string }
 export interface TaskApprovalRequest { templateId: string; templateVersion: string }
 /** Deferred authority keeps its approved deadline; execution credentials stay short-lived. */
@@ -43,7 +43,7 @@ export interface TaskTemplatePreviews { taskRevision: SafeInteger; templates: Re
 /** Grant metadata deliberately excludes stored subject values. */
 export interface TaskGrantView {
   id: string; templateId: string; templateVersion: string; agent: IssuerPrincipal; client: string; resource: string; scopes: ReadonlyArray<string>; purpose: string
-  evidenceContext?: EvidenceRequesterContext; bounds: TaskGrantBounds; expiresAt: SafeInteger; invalidated: boolean
+  evidenceContext?: EvidenceRequesterContext; bounds: TaskGrantBounds | { type: 'scheduling'; permissions: ReadonlyArray<BookingTaskPermission> }; expiresAt: SafeInteger; invalidated: boolean
   /** Omitted for the existing immediate mode. */
   authorizationMode?: TaskAuthorizationMode
 }
