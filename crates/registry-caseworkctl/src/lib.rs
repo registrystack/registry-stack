@@ -7,6 +7,7 @@ mod project;
 mod project_types;
 mod provider_add;
 mod provider_pair;
+mod provider_refresh;
 mod provision;
 mod report;
 #[cfg(feature = "schema")]
@@ -276,6 +277,30 @@ enum ProviderCommand {
         #[arg(long, value_name = "BINARY")]
         bregctl_bin: Option<PathBuf>,
         /// Write the verified provider export and description reference after validation.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Show what reviewers gain and lose after a Base Registry Engine (BReg) Action changed its review context, then optionally copy the change.
+    Refresh {
+        /// Declared posture: development or production. Unset means production.
+        #[arg(long, value_name = "POSTURE")]
+        posture: Option<String>,
+        /// Existing Casework project whose context pins, display schema and retained export may change.
+        #[arg(value_name = "PROJECT")]
+        project: PathBuf,
+        /// Declared Casework context provider to refresh.
+        #[arg(long)]
+        provider_id: String,
+        /// Authored BReg project that holds the changed Action; it is only read.
+        #[arg(long, value_name = "PROJECT")]
+        breg_project: PathBuf,
+        /// BReg Action that this provider already serves.
+        #[arg(long)]
+        action_id: String,
+        /// Matching bregctl executable used to read the BReg project; otherwise use the rstack-selected helper or bregctl on PATH.
+        #[arg(long, value_name = "BINARY")]
+        bregctl_bin: Option<PathBuf>,
+        /// Write the changed pins, display schema and retained export. Stages, outcomes, queues, producers and people are never changed.
         #[arg(long)]
         apply: bool,
     },
@@ -710,6 +735,16 @@ fn classify_failure(kind: CommandKind, error: &anyhow::Error) -> (u8, Value) {
     }
     if let Some(failure) = error
         .chain()
+        .find_map(|cause| cause.downcast_ref::<provider_refresh::ProviderRefreshFailure>())
+    {
+        let (code, path, message, action) = failure.diagnostic();
+        return (
+            DOMAIN_REFUSAL_EXIT,
+            json!({"severity":"error","code":code,"path":path,"message":message,"suggestedAction":action}),
+        );
+    }
+    if let Some(failure) = error
+        .chain()
         .find_map(|cause| cause.downcast_ref::<provider_pair::PairingFailure>())
     {
         let (code, path, message, action) = failure.diagnostic();
@@ -904,7 +939,9 @@ impl Command {
             | Self::Connection { posture, .. }
             | Self::Provider {
                 command:
-                    ProviderCommand::Add { posture, .. } | ProviderCommand::Pair { posture, .. },
+                    ProviderCommand::Add { posture, .. }
+                    | ProviderCommand::Pair { posture, .. }
+                    | ProviderCommand::Refresh { posture, .. },
             }
             | Self::ReviewRecovery {
                 command: ReviewRecoveryCommand::CancelReview { posture, .. },
@@ -946,6 +983,7 @@ impl Command {
             Self::Provider { command } => match command {
                 ProviderCommand::Add { .. } => "provider-add",
                 ProviderCommand::Pair { .. } => "provider-pair",
+                ProviderCommand::Refresh { .. } => "provider-refresh",
             },
             Self::Lifecycle { .. } => "lifecycle",
             Self::Package { .. } => "package",
@@ -1070,6 +1108,28 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                 &project,
                 &provider_id,
                 &breg_package,
+                &action_id,
+                &bregctl,
+                apply,
+            )
+        }
+        Command::Provider {
+            command:
+                ProviderCommand::Refresh {
+                    project,
+                    provider_id,
+                    breg_project,
+                    action_id,
+                    bregctl_bin,
+                    apply,
+                    ..
+                },
+        } => {
+            let bregctl = bregctl_binary(bregctl_bin.as_deref())?;
+            provider_refresh::refresh(
+                &project,
+                &provider_id,
+                &breg_project,
                 &action_id,
                 &bregctl,
                 apply,

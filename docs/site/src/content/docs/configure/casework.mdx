@@ -748,8 +748,7 @@ Pairing writes under `context-providers/` and updates `casework.yaml` without to
 `provider pair` and `check --against-breg-package` (or `--runtime-config`) verify exact source,
 action, contract, schema bytes, and that the selected human profile can read every required context
 field (`casework.provider-pair.contract-mismatch`, `unserved-capability`, `version-mismatch`, or
-`required-context-fields-unreadable`). Rebuild BReg and re-pair whenever the producer contract
-changes.
+`required-context-fields-unreadable`).
 
 Bind the provider's `deploymentRef` under `contextProviders` in `runtime.yaml` with a distinct
 `humanSourceAuthentication.audience`, BReg URL, token endpoint, `statusProfile` (matching
@@ -763,6 +762,43 @@ local pairing in one `rstack dev` run, see `products/platform/examples/licensing
     crates/registry-caseworkctl/src/lib.rs, against_breg_package;
     crates/registry-caseworkctl/tests/provider_projection.rs;
     products/platform/examples/licensing/dev.yaml; crates/registry-rstack-dev/src/bindings.rs. */}
+
+### Refresh the review after its Action changes
+
+A policy pins the exact context that its reviewers see. When someone changes the Action's
+`reviewContext`, or a field that it shows, `provider add` refuses the project with
+`casework.provider-add.existing-project-mismatch` and pairing refuses it with
+`contract-mismatch`. First look at the difference:
+
+```sh test-skip="needs a BReg project with a Proposal-mode Action"
+caseworkctl provider refresh ./review --provider-id correct-address-context \
+  --breg-project ./facility --action-id correct-address
+```
+
+For each policy, the report lists `fieldsGained`, `fieldsLost` and `fieldsChanged`, and `files` names
+what would change. Nothing is written. If reviewers should see these fields, run the command again
+with `--apply`. It writes the three pins under `context.contract`, the display schema file and the
+retained export, all of them or none. It keeps comments and every other value in `casework.yaml`, and
+it never changes stages, outcomes, queues, producers or people. A second run reports `in-agreement`.
+
+- `casework.provider-refresh.version-unchanged` (warning): the policy keeps its `version` while its
+  digest changes. Write a new version if an activated package already used this one.
+- `casework.provider-refresh.register-selection` (warning): the Action selects the policy by an exact
+  version and digest. Write the new pair in the BReg project too, after you settle the version.
+- `casework.provider-refresh.required-context-fields-unreadable` (warning): no reviewer profile in the
+  BReg project can read the fields that are named.
+- `casework.provider-refresh.inline-display-schema`: the command does not rewrite a schema inside
+  `casework.yaml`. Move it to a file and name the file with `$ref`.
+- A task template whose `subjects` read a lost field stops the refresh with
+  `casework.task-template.unknown-subject-field`. Change the template first.
+
+Reviews that were already accepted keep the policy they started with. Then rebuild the BReg package,
+pair again if you deploy from it, and package the Casework project.
+
+{/* Evidence: crates/registry-caseworkctl/src/provider_refresh.rs, refresh;
+    crates/registry-caseworkctl/tests/provider_refresh.rs;
+    crates/registry-caseworkctl/tests/provider_add.rs,
+    a_changed_review_context_is_repaired_by_the_printed_advice. */}
 
 ### Human reads and live source disclosure
 

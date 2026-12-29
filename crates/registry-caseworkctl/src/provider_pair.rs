@@ -31,7 +31,7 @@ impl PairingFailure {
             Self::ContractMismatch { path } => (
                 "casework.provider-pair.contract-mismatch", path,
                 "policy context contract does not match the native export",
-                "Vendor the native schema and pin its ID, revision and exact file digest at this path, then pair and recompile the review policy.",
+                "Run caseworkctl provider refresh for this provider with the BReg project that built this package. It shows what reviewers gain and lose, and --apply copies the changed contract into the project. Then pair again.",
             ),
             Self::UnservedCapability { path } => (
                 "casework.provider-pair.unserved-capability", path,

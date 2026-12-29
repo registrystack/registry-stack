@@ -207,7 +207,7 @@ impl ProviderAddFailure {
                 "casework.provider-add.version-mismatch",
                 "--bregctl-bin".into(),
                 "bregctl must be the same Registry Stack release as caseworkctl",
-                "Select a bregctl executable from the same Registry Stack release with --bregctl-bin, then run provider add again.",
+                "Select a bregctl executable from the same Registry Stack release with --bregctl-bin, then run the same command again.",
             ),
             Self::BregctlRefused { command } => (
                 "casework.provider-add.bregctl-refused",
@@ -360,7 +360,7 @@ struct AddPlan {
     human_principal_claim: String,
 }
 
-fn bregctl_version(bregctl: &Path) -> Result<()> {
+pub(crate) fn bregctl_version(bregctl: &Path) -> Result<()> {
     let output = Command::new(bregctl)
         .arg("--version")
         .output()
@@ -368,7 +368,7 @@ fn bregctl_version(bregctl: &Path) -> Result<()> {
     if !output.status.success() {
         return Err(ProviderAddFailure::BregctlRefused {
             command:
-                "Run bregctl --version by hand, correct that failure, and run provider add again.",
+                "Run bregctl --version by hand, correct that failure, and run the same command again.",
         }
         .into());
     }
@@ -381,17 +381,17 @@ fn bregctl_version(bregctl: &Path) -> Result<()> {
     Ok(())
 }
 
-fn explain(bregctl: &Path, project: &Path, subject: &'static str) -> Result<Value> {
+pub(crate) fn explain(bregctl: &Path, project: &Path, subject: &'static str) -> Result<Value> {
     let output = Command::new(bregctl)
         .args(["--format", "json", "explain", subject])
         .arg(project)
         .output()
         .with_context(|| format!("starting bregctl explain {subject}"))?;
     let command = match subject {
-        "proposals" => "Run bregctl --format json explain proposals BREG_PROJECT by hand, correct the named BReg project, and run provider add again.",
-        "actions" => "Run bregctl --format json explain actions BREG_PROJECT by hand, correct the named BReg project, and run provider add again.",
-        "access" => "Run bregctl --format json explain access BREG_PROJECT by hand, correct the named BReg project, and run provider add again.",
-        _ => "Run the refused bregctl explain command by hand, correct the named BReg project, and run provider add again.",
+        "proposals" => "Run bregctl --format json explain proposals BREG_PROJECT by hand, correct the named BReg project, and run the same command again.",
+        "actions" => "Run bregctl --format json explain actions BREG_PROJECT by hand, correct the named BReg project, and run the same command again.",
+        "access" => "Run bregctl --format json explain access BREG_PROJECT by hand, correct the named BReg project, and run the same command again.",
+        _ => "Run the refused bregctl explain command by hand, correct the named BReg project, and run the same command again.",
     };
     if !output.status.success() {
         return Err(crate::child_report_failure(
@@ -464,7 +464,7 @@ fn breg_package_agrees_with_project(bregctl: &Path, project: &Path, package: &Pa
     Ok(())
 }
 
-fn generated_export(
+pub(crate) fn generated_export(
     generated: &Path,
     action: &str,
     source_namespace: &str,
@@ -515,7 +515,7 @@ fn generated_export(
     Ok((export, schema_path))
 }
 
-fn generate_schemas(bregctl: &Path, project: &Path, output: &Path) -> Result<()> {
+pub(crate) fn generate_schemas(bregctl: &Path, project: &Path, output: &Path) -> Result<()> {
     let generated = Command::new(bregctl)
         .args(["--format", "json", "generate", "schemas"])
         .arg(project)
@@ -525,7 +525,7 @@ fn generate_schemas(bregctl: &Path, project: &Path, output: &Path) -> Result<()>
         .context("starting bregctl generate schemas")?;
     if !generated.status.success() {
         return Err(ProviderAddFailure::BregctlRefused {
-            command: "Run bregctl --format json generate schemas BREG_PROJECT --output DIRECTORY by hand, correct the named BReg project, and run provider add again.",
+            command: "Run bregctl --format json generate schemas BREG_PROJECT --output DIRECTORY by hand, correct the named BReg project, and run the same command again.",
         }
         .into());
     }
@@ -1876,7 +1876,8 @@ fn existing_agreement(
     plan: &AddPlan,
     export: &BregContextExport,
 ) -> Result<String> {
-    const PAIR_REMEDY: &str = "Run caseworkctl provider pair --apply when the native context contract changed; provider add never rewrites an existing project.";
+    const PAIR_REMEDY: &str = "Run caseworkctl provider pair --apply to retain the native context export; provider add never rewrites an existing project.";
+    const REFRESH_REMEDY: &str = "The BReg Action changed what reviewers see. Run `caseworkctl provider refresh PROJECT --provider-id PROVIDER_ID --breg-project BREG_PROJECT --action-id ACTION_ID` to see which fields they gain and lose, with the provider that this policy names under context. Add --apply to copy the change; provider add never rewrites an existing project.";
     const PATTERN_REMEDY: &str = "Inspect the authored approval pattern at the reported path and reconcile it explicitly; provider add never rewrites an existing project.";
     const RUNTIME_REMEDY: &str = "Update runtime.example.yaml so this provider's status binding names the current BReg status profile and requests every scope that profile requires, then run provider add again. Existing runtime files are never rewritten.";
     let project_path = project.join("casework.yaml");
@@ -1902,7 +1903,7 @@ fn existing_agreement(
     if policy["context"]["contract"] != serde_json::to_value(&export.contract)? {
         return Err(ProviderAddFailure::ExistingMismatch {
             path: format!("/reviewPolicies/{}/context/contract", plan.policy_id),
-            remedy: PAIR_REMEDY,
+            remedy: REFRESH_REMEDY,
         }
         .into());
     }
@@ -2028,7 +2029,7 @@ fn existing_agreement(
     {
         return Err(ProviderAddFailure::ExistingMismatch {
             path: format!("/contextProviders/{provider_id}/description"),
-            remedy: PAIR_REMEDY,
+            remedy: REFRESH_REMEDY,
         }
         .into());
     }
@@ -4165,6 +4166,77 @@ exit 1
         let version = bregctl_version(&bregctl);
         sibling.join().unwrap();
         version.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_review_context_leads_to_a_refresh_that_settles_it() {
+        let temporary = crate::canonical_tempdir();
+        let fake_root = temporary.path().join("fake");
+        fs::create_dir(&fake_root).unwrap();
+        let (proposals, actions, access) = facility_explanations();
+        let bregctl = fake_bregctl(&fake_root, &proposals, &actions, &access, true, None);
+        let project = temporary.path().join("review");
+        let breg_project = temporary.path().join("breg-project");
+        fs::create_dir(&breg_project).unwrap();
+        let compose = || {
+            add(
+                &project,
+                &breg_project,
+                "correct-address",
+                "two-peer-approval",
+                None,
+                None,
+                &bregctl,
+                DEVELOPMENT_POSTURE,
+            )
+        };
+        let provider = compose().unwrap()["providerId"].clone();
+
+        let mut schema: Value =
+            serde_json::from_slice(&fs::read(fake_root.join("schema.json")).unwrap()).unwrap();
+        schema["properties"]["currentAddressLine"]["maxLength"] = json!(480);
+        // BReg derives the revision from everything else in the schema.
+        schema
+            .as_object_mut()
+            .unwrap()
+            .remove("x-registry-definition-revision");
+        let revision = registry_platform_config::sha256_uri(
+            &registry_platform_canonical_json::canonicalize_json(&schema).unwrap(),
+        );
+        schema["x-registry-definition-revision"] = json!(revision);
+        let schema = serde_json::to_vec(&schema).unwrap();
+        let mut index: Value =
+            serde_json::from_slice(&fs::read(fake_root.join("index.json")).unwrap()).unwrap();
+        index["correct-address"]["revision"] = json!(revision);
+        index["correct-address"]["digest"] = json!(registry_platform_config::sha256_uri(&schema));
+        fs::write(fake_root.join("schema.json"), schema).unwrap();
+        fs::write(fake_root.join("index.json"), index.to_string()).unwrap();
+
+        let refused = compose().unwrap_err();
+        let (code, path, _, advice) = refused
+            .downcast_ref::<ProviderAddFailure>()
+            .unwrap()
+            .diagnostic();
+        assert_eq!(code, "casework.provider-add.existing-project-mismatch");
+        assert!(path.ends_with("/context/contract"), "{path}");
+        assert!(advice.contains("caseworkctl provider refresh"), "{advice}");
+        assert!(!advice.contains("provider pair"), "{advice}");
+        let refreshed = crate::provider_refresh::refresh(
+            &project,
+            provider.as_str().unwrap(),
+            &breg_project,
+            "correct-address",
+            &bregctl,
+            true,
+        )
+        .unwrap();
+        assert_eq!(refreshed["outcome"], "refreshed");
+        assert_eq!(
+            refreshed["policies"][0]["fieldsChanged"],
+            json!(["currentAddressLine"])
+        );
+        assert_eq!(compose().unwrap()["outcome"], "in-agreement");
     }
 
     #[cfg(unix)]
