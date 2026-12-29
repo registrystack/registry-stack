@@ -3606,8 +3606,8 @@
           "$ref": "#/$defs/Callers"
         },
         "file": {
-          "description": "Relative BPMN file in the project's processes directory.",
-          "pattern": "^processes/[a-z][a-z0-9_-]{0,63}\\.bpmn$",
+          "description": "BPMN source path, qualified by its imported packages.",
+          "pattern": "^(?:vendor/[a-z][a-z0-9_-]{0,63}\\.flowpkg#){0,16}processes/[a-z][a-z0-9_-]{0,63}\\.bpmn$",
           "type": "string"
         }
       },
