@@ -3715,8 +3715,14 @@ fn deny_warnings_refuses_on_the_warnings_that_refused_it() {
     // The default equality boundary itself has no warning.
     let registry = destination.join("registry.yaml");
     let mut source: Value = serde_norway::from_slice(&fs::read(&registry).unwrap()).unwrap();
-    source["accessProfiles"]["directory-editor"]["permissions"]["records"][0]["rowBoundaries"][0]
-        ["operator"] = json!("in");
+    // Every boundary changes together, because one claim is one kind of value.
+    let permissions = &mut source["accessProfiles"]["directory-editor"]["permissions"];
+    permissions["records"][0]["rowBoundaries"][0]["operator"] = json!("in");
+    for list in ["actions", "proposals"] {
+        for grant in permissions[list].as_array_mut().unwrap() {
+            grant["targets"][0]["rowBoundaries"][0]["operator"] = json!("in");
+        }
+    }
     fs::write(&registry, serde_json::to_vec_pretty(&source).unwrap()).unwrap();
 
     let passed = bregctl(&["check", path(&destination)]);

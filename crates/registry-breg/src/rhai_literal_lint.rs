@@ -9,7 +9,7 @@
 //! time still fails when the call runs.
 
 use rhai::{ASTNode, Engine, Expr, FnPtr, Stmt};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct LiteralFault {
     pub code: &'static str,
@@ -17,11 +17,12 @@ pub(crate) struct LiteralFault {
     pub position: rhai::Position,
 }
 
+/// `effects` holds the fields each declared write slot takes, by its id.
 pub(crate) fn inspect(
     script: &str,
     entrypoint: &str,
     refusals: &BTreeSet<&str>,
-    effects: &BTreeSet<&str>,
+    effects: &BTreeMap<&str, &BTreeSet<String>>,
 ) -> Vec<LiteralFault> {
     // Keep authored computed expressions computed. Optimizing first would
     // turn constant propagation into an accidental, broader lint contract.
@@ -70,9 +71,19 @@ pub(crate) fn inspect(
         } else if keys == ["effects"] {
             if let Some(array) = member(&outcome, "effects").and_then(|array| array_items(&array)) {
                 for effect in array {
-                    if let Some(id) = member(&effect, "id") {
-                        if literal_string(&id).is_some_and(|id| !effects.contains(id.as_str())) {
-                            faults.push(LiteralFault {code:"breg.action.plan-literal-effect-undeclared", message:"Direct returned effects[].id is undeclared; correct the literal or declare the slot in plan.writes.", position:id.position()});
+                    let Some(id) = member(&effect, "id") else {
+                        continue;
+                    };
+                    let Some(literal) = literal_string(&id) else {
+                        continue;
+                    };
+                    let Some(fields) = effects.get(literal.as_str()) else {
+                        faults.push(LiteralFault {code:"breg.action.plan-literal-effect-undeclared", message:"Direct returned effects[].id is undeclared; correct the literal or declare the slot in plan.writes.", position:id.position()});
+                        continue;
+                    };
+                    for (field, position) in literal_fields(&effect) {
+                        if !fields.contains(&field) {
+                            faults.push(LiteralFault {code:"breg.action.plan-literal-field-undeclared", message:"Direct returned effects[] sets or clears a field its slot does not declare; correct the name or add the field to the slot's fields in plan.writes.", position});
                         }
                     }
                 }
@@ -181,6 +192,34 @@ fn member(value: &Expr, key: &str) -> Option<Expr> {
     let mut map = value.get_literal_value(None)?.try_cast::<rhai::Map>()?;
     map.remove(key)
         .map(|member| Expr::DynamicConstant(Box::new(member), value.position()))
+}
+
+/// The field names an effect writes literally: the keys of its `set` and the
+/// strings in its `clear`.
+fn literal_fields(effect: &Expr) -> Vec<(String, rhai::Position)> {
+    let mut fields = Vec::new();
+    match member(effect, "set") {
+        Some(Expr::Map(set, _)) => fields.extend(
+            set.0
+                .iter()
+                .map(|(field, _)| (field.name.to_string(), field.pos)),
+        ),
+        Some(set) => fields.extend(
+            map_keys(&set)
+                .into_iter()
+                .flatten()
+                .map(|field| (field, set.position())),
+        ),
+        None => {}
+    }
+    let clear = member(effect, "clear").and_then(|clear| array_items(&clear));
+    fields.extend(
+        clear
+            .into_iter()
+            .flatten()
+            .filter_map(|field| Some((literal_string(&field)?, field.position()))),
+    );
+    fields
 }
 
 fn map_keys(value: &Expr) -> Option<Vec<String>> {

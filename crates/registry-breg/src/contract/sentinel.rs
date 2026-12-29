@@ -867,7 +867,7 @@ pub(super) struct AuthoredModuleProfile {
     #[serde(default, skip_serializing_if = "super::is_false")]
     allow_count: bool,
     /// Let the caller read earlier revisions, including values that were changed since.
-    /// Defaults to false.
+    /// Refused without the `revisions` operation. Defaults to false.
     #[serde(default)]
     revision_access: bool,
     /// What the caller sees about how each revision came about, such as its reason and
@@ -1131,7 +1131,8 @@ pub(super) struct AuthoredEntityPermission {
     #[cfg_attr(feature = "schema", schemars(extend("default" = false)))]
     allow_count: bool,
     /// Let the caller read earlier revisions, including values that were changed since.
-    /// The `revisions` operation and `provenanceFields` need it. Defaults to false.
+    /// The `revisions` operation and `provenanceFields` need it. Refused without the
+    /// `revisions` operation. Defaults to false.
     #[serde(default)]
     revision_access: bool,
     /// What the caller sees about how each revision came about, such as its reason and

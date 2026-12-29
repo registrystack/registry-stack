@@ -2599,10 +2599,20 @@ async fn principal_reuse_refuses_incompatible_or_colliding_authority_mappings() 
         )
         .replace("id: tenant, type: string", "id: tenant, type: text");
     let project = parse_project_yaml(source.as_bytes()).unwrap();
-    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
-    assert_eq!(
-        authenticator(&registry, &idp, authority_claims()).unwrap_err(),
-        AuthenticationConfigError::ConflictingClaimExpectation
+    assert_claim_shape_conflict(
+        &compile_project(&project, &[], CompileProfile::Authoring).unwrap_err(),
+    );
+}
+
+/// The compiler refuses a project whose uses of one claim disagree, so the
+/// refusal comes before the authenticator is built.
+fn assert_claim_shape_conflict(failure: &registry_breg::CompileFailure) {
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "breg.access.claim-shape-conflict"),
+        "{failure:?}"
     );
 }
 
@@ -3447,10 +3457,11 @@ async fn action_only_principal_purpose_and_claim_shape_conflicts_are_checked() {
     conflicting["accessProfiles"].as_object_mut().unwrap().insert("reader".to_owned(), json!({"principalClaim": "registry_principal", "requiredScopes": ["registry:parent:process"],
         "permissions": {"records": [{"recordType": "parent", "operations": ["get"], "readableFields": ["status"], "rowBoundaries": [{"field": "zone", "claim": "allowed_owners", "operator": "equals"}]}]}
     }));
-    let registry = compile_action_claim_source(&conflicting);
-    assert_eq!(
-        authenticator(&registry, &idp, authority_claims()).unwrap_err(),
-        AuthenticationConfigError::ConflictingClaimExpectation
+    let project =
+        registry_breg::contract::parse_project_json(&serde_json::to_vec(&conflicting).unwrap())
+            .unwrap();
+    assert_claim_shape_conflict(
+        &compile_project(&project, &[], CompileProfile::Authoring).unwrap_err(),
     );
 }
 
@@ -3575,7 +3586,7 @@ async fn compiled_authority_refusals_name_the_check_that_failed_without_values()
 
     let conflicting_source = PROJECT.replace(
         "          - {field: tenant, claim: tenant, operator: equals}",
-        "          - {field: tenant, claim: jurisdictions, operator: equals}",
+        "          - {field: tenant, claim: registry_principal, operator: in}",
     );
     let conflicting_project =
         parse_project_yaml(conflicting_source.as_bytes()).expect("conflicting project parses");
@@ -3583,7 +3594,7 @@ async fn compiled_authority_refusals_name_the_check_that_failed_without_values()
         compile_project(&conflicting_project, &[], CompileProfile::Authoring)
             .expect("conflicting project compiles");
     let conflicting = authenticator(&conflicting_registry, &harness.idp, authority_claims())
-        .expect_err("one claim cannot carry two compiled value shapes");
+        .expect_err("the principal claim cannot carry a set of values");
 
     assert_eq!(principal, AuthenticationConfigError::PrincipalClaimMismatch);
     assert_eq!(purpose, AuthenticationConfigError::PurposeClaimMismatch);

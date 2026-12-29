@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use registry_breg::{compile_project, parse_project_json, CompileProfile, CompiledRegistry};
+use registry_breg::{
+    compile_project, parse_project_json, CompileProfile, CompiledRegistry, DiagnosticSeverity,
+};
 use serde_json::{json, Value};
 
 fn source() -> Value {
@@ -1723,4 +1725,209 @@ fn explain_access_reports_unreadable_lookup_selector_fields_without_inventing_so
             "unreadableFields": ["code", "district"]
         }])
     );
+}
+
+/// The list route refuses every request whose permission names no readable
+/// field, so the permission is refused where it is written.
+#[test]
+fn a_list_permission_without_a_readable_field_is_refused() {
+    let mut value = source();
+    let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
+    grant["readableFields"] = json!([]);
+    grant["filterableFields"] = json!([]);
+    let failure = compile(&value).unwrap_err();
+    let refusals = failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refusals,
+        [(
+            "breg.access-profile.list-readable-fields-empty",
+            "recordTypes[id=entry].accessProfiles[id=reader].readableFields"
+        )]
+    );
+
+    let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
+    grant["readableFields"] = json!(["code"]);
+    compile(&value).expect("one readable field is enough");
+}
+
+/// The profile a Manifest is projected for decides which Record types it names.
+/// A list grant names one without telling any of its fields.
+#[test]
+fn a_list_permission_that_names_a_record_type_in_the_manifest_needs_no_readable_field() {
+    let mut value = source();
+    value["manifestProjection"] = json!({
+        "accessProfile": "reader", "classificationCeiling": "internal",
+        "catalog": {"baseUrl": "https://access-example.example.test", "title": "Entries",
+            "publisher": {"id": "publisher", "name": "Publisher"}},
+        "authorities": [{"id": "publisher", "name": "Publisher"}],
+        "publicServices": [{"id": "entry-service", "title": "Entries",
+            "competentAuthority": "publisher"}],
+        "datasets": [{"id": "test-dataset", "title": "Entries", "status": "active"}],
+        "dataServices": [{"id": "entry-api", "title": "Entry API",
+            "endpointUrl": "https://access-example.example.test/v1",
+            "servesDatasets": ["test-dataset"]}]
+    });
+    let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
+    grant["readableFields"] = json!([]);
+    grant["filterableFields"] = json!([]);
+    let compiled = compile(&value).expect("the Manifest names the Record type");
+    let manifest: Value = serde_json::from_slice(
+        &compiled
+            .artifacts()
+            .get("generated/manifest/registry-manifest.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    assert_eq!(
+        manifest["datasets"][0]["entities"][0]["name"], "entry",
+        "{manifest}"
+    );
+
+    // A dataset may name its own profile. The grant then names nothing here.
+    value["accessProfiles"]["publisher"] = value["accessProfiles"]["reader"].clone();
+    value["accessProfiles"]["publisher"]
+        .as_object_mut()
+        .unwrap()
+        .remove("default");
+    value["manifestProjection"]["datasets"][0]["accessProfile"] = json!("publisher");
+    let failure = compile(&value).expect_err("the Manifest reads another profile");
+    assert_eq!(
+        failure
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code.starts_with("breg.access-profile."))
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "breg.access-profile.list-readable-fields-empty",
+            "recordTypes[id=entry].accessProfiles[id=reader].readableFields"
+        )]
+    );
+}
+
+/// A move in a hierarchy answers how many Records of a referencing type it
+/// touched, to a profile whose list grant counts every one of them. That grant
+/// needs no readable field.
+#[test]
+fn a_list_permission_that_counts_a_hierarchy_move_needs_no_readable_field() {
+    let mut counting = source();
+    counting["recordTypes"]["area"] = json!({
+        "primaryDataset": "test-dataset", "route": "areas", "mutationMode": "mutable",
+        "classification": "internal",
+        "fields": [
+            {"id": "name", "type": "string", "maximumLength": 32, "classification": "internal"},
+            {"id": "parent", "type": "reference", "target": "area", "classification": "internal"}
+        ],
+        "hierarchy": {"parent": "parent"}
+    });
+    let entry = counting["recordTypes"]["entry"].as_object_mut().unwrap();
+    entry.remove("accessRequirements");
+    entry["fields"].as_array_mut().unwrap().push(json!({
+        "id": "area", "type": "reference", "target": "area", "classification": "internal"
+    }));
+    counting["accessProfiles"]["reader"]["permissions"]["records"][0] = json!({
+        "recordType": "entry", "operations": ["list"], "allowCount": true,
+        "rowBoundaries": "unrestricted"
+    });
+    compile(&counting).expect("the grant counts the Records a move touches");
+
+    let grant = "/accessProfiles/reader/permissions/records/0";
+    for (member, value) in [
+        ("allowCount", json!(false)),
+        (
+            "rowBoundaries",
+            json!([{"field": "district", "claim": "districts", "operator": "in"}]),
+        ),
+    ] {
+        let mut bounded = counting.clone();
+        bounded.pointer_mut(grant).unwrap()[member] = value;
+        assert_refused(&bounded, "breg.access-profile.list-readable-fields-empty");
+    }
+    let mut flat = counting.clone();
+    flat["recordTypes"]["area"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hierarchy");
+    assert_refused(&flat, "breg.access-profile.list-readable-fields-empty");
+}
+
+/// `revisionAccess` opens the history routes only beside the `revisions`
+/// operation. Alone it grants nothing, so the author's intent is unmet.
+#[test]
+fn revision_access_without_the_revisions_operation_is_refused() {
+    let mut value = source();
+    value["accessProfiles"]["reader"]["permissions"]["records"][0]["revisionAccess"] = json!(true);
+    let failure = compile(&value).unwrap_err();
+    let refusals = failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refusals,
+        [(
+            "breg.access-profile.revision-access-without-revisions",
+            "recordTypes[id=entry].accessProfiles[id=reader].revisionAccess"
+        )]
+    );
+
+    value["accessProfiles"]["reader"]["permissions"]["records"][0]["operations"] =
+        json!(["get", "list", "revisions"]);
+    compile(&value).expect("the operation and the opt-in together grant the history");
+}
+
+/// The runtime reads each claim as one kind of value and refuses to start when
+/// two uses disagree, so the compiler refuses the project with the same rule.
+#[test]
+fn one_claim_that_two_fields_read_differently_is_refused() {
+    let mut value = source();
+    let mut other = value["recordTypes"]["entry"].clone();
+    other["route"] = json!("sites");
+    other["fields"][1]["maximumLength"] = json!(64);
+    value["recordTypes"]["site"] = other;
+    let mut grant = value["accessProfiles"]["reader"]["permissions"]["records"][0].clone();
+    grant["recordType"] = json!("site");
+    value["accessProfiles"]["reader"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(grant);
+    value["accessProfiles"]["other-reader"] = value["accessProfiles"]["reader"].clone();
+
+    let failure = compile(&value).unwrap_err();
+    let refusals = failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .collect::<Vec<_>>();
+    let [refusal] = refusals[..] else {
+        panic!("the conflict is refused once: {failure:?}");
+    };
+    assert_eq!(refusal.code, "breg.access.claim-shape-conflict");
+    for named in [
+        "claim `",
+        "recordTypes/entry/profiles/other-reader",
+        "recordTypes/site/profiles/other-reader",
+    ] {
+        assert!(refusal.message.contains(named), "{}", refusal.message);
+    }
+
+    value["recordTypes"]["site"]["fields"][1]["maximumLength"] = json!(32);
+    let compiled = compile(&value).expect("the same length limit is one kind of value");
+    registry_breg::authority::authority_inventory(&compiled).expect("the runtime rule agrees");
+
+    // Another operator makes a different kind of value too.
+    let boundary = &mut value["accessProfiles"]["reader"]["permissions"]["records"][1];
+    boundary["rowBoundaries"][0]["operator"] = json!("equals");
+    value["recordTypes"]["site"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accessRequirements");
+    assert_refused(&value, "breg.access.claim-shape-conflict");
 }

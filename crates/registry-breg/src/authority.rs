@@ -18,6 +18,9 @@ pub struct AuthorityInventory {
     /// profiles, statistical datasets, mandate checks, Action and Proposal permissions.
     pub requester_clients: BTreeSet<String>,
     pub direct_claims: BTreeMap<String, DirectClaimExpectation>,
+    /// The two uses behind [`AuthorityInventoryError::ConflictingClaimExpectation`].
+    #[serde(skip)]
+    conflict: Option<String>,
 }
 
 /// An absent direct claim is allowed at token admission. The selected operation
@@ -65,6 +68,22 @@ pub fn authority_inventory(
     registry: &CompiledRegistry,
 ) -> Result<AuthorityInventory, AuthorityInventoryError> {
     let mut inventory = AuthorityInventory::default();
+    walk(registry, &mut inventory)?;
+    Ok(inventory)
+}
+
+/// The claim [`authority_inventory`] refuses because two uses expect different
+/// value shapes, with both uses.
+pub(crate) fn claim_conflict(registry: &CompiledRegistry) -> Option<String> {
+    let mut inventory = AuthorityInventory::default();
+    walk(registry, &mut inventory).err()?;
+    inventory.conflict
+}
+
+fn walk(
+    registry: &CompiledRegistry,
+    inventory: &mut AuthorityInventory,
+) -> Result<(), AuthorityInventoryError> {
     for entity in registry.entities().values() {
         for profile in entity.access_profiles.values() {
             inventory.profile(
@@ -157,7 +176,7 @@ pub fn authority_inventory(
             }
         }
     }
-    Ok(inventory)
+    Ok(())
 }
 
 fn target_entity<'a>(
@@ -231,6 +250,11 @@ impl AuthorityInventory {
     ) -> Result<(), AuthorityInventoryError> {
         if let Some(prior) = self.direct_claims.get_mut(name) {
             if prior.field_type != field_type || prior.multi_value != multi_value {
+                let first = &prior.uses[0];
+                self.conflict = Some(format!(
+                    "claim `{name}` is expected in different value shapes: it is compared with field `{}` in {} and with field `{}` in {}, whose types, limits or operators differ; BReg reads a claim as one kind of value and would not start",
+                    first.field_id, first.surface, usage.field_id, usage.surface
+                ));
                 return Err(AuthorityInventoryError::ConflictingClaimExpectation);
             }
             prior.uses.push(usage);
