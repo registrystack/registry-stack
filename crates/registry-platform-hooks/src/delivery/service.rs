@@ -1226,17 +1226,15 @@ impl<S: DeliverySeams> DeliveryService<S> {
         {
             return Err(MaterialLoadError::BindingRefused);
         }
-        // Resolve from the captured binding before parsing the untrusted body.
-        let source = self
-            .seams()
-            .delivery_source_for_schema(&self.delivery_source, &material.data_schema)
-            .ok_or(MaterialLoadError::PayloadRefused)?;
         accept_stored_envelope(
             &material.body,
             &StoredEnvelope {
                 event_id: claim.event_id,
                 event_type: &material.event_type,
-                source: &source,
+                // Select the expected source from the captured binding, never from the body.
+                source: self
+                    .seams()
+                    .expected_delivery_source(&self.delivery_source, &material.data_schema),
                 data_schema: &material.data_schema,
                 event_time: material.event_time,
                 maximum_payload_bytes: binding.maximum_payload_bytes,
@@ -3494,15 +3492,14 @@ pub(super) mod tests {
         type Destination = UnusedDestination;
         type Handler = RealHandler;
 
-        fn delivery_source_for_schema(
-            &self,
-            configured: &str,
+        fn expected_delivery_source<'a>(
+            &'a self,
+            configured: &'a str,
             data_schema: &str,
-        ) -> Option<String> {
+        ) -> &'a str {
             match (configured, data_schema) {
-                (NEW_SOURCE, STORED_DATA_SCHEMA) => Some(STORED_SOURCE.to_owned()),
-                (NEW_SOURCE, _) => None,
-                _ => Some(configured.to_owned()),
+                (NEW_SOURCE, STORED_DATA_SCHEMA) => STORED_SOURCE,
+                _ => configured,
             }
         }
 
