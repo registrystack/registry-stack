@@ -1,5 +1,7 @@
 import { stat } from 'node:fs/promises';
 
+import { isCommandPage } from '../src/lib/llms-index.mjs';
+
 const productCorpusRequirements = Object.freeze({
   'registry-manifest': Object.freeze({
     label: 'Registry Manifest',
@@ -58,7 +60,8 @@ export function corpusRequirements(docset) {
  * @param {{ status: string, products?: Record<string, unknown> }} docset
  */
 export function sampleMarkdownFiles(docset) {
-  const files = ['explanation/architecture.md', 'index.md'];
+  // The AGENTS.md of a new registry project sends its reader to configure/breg.md.
+  const files = ['configure/breg.md', 'explanation/architecture.md', 'index.md'];
   if (docset.products?.['registry-manifest']) files.push('products/registry-manifest.md');
   if (docset.products?.['registry-evidence']) files.push('products/registry-evidence.md');
   if (docset.products?.['registry-relay']) {
@@ -68,6 +71,83 @@ export function sampleMarkdownFiles(docset) {
     files.push('tutorials/first-breg.md');
   }
   return files;
+}
+
+/**
+ * Problems of the page index in llms.txt, compared with the built files. Every
+ * link must stay below `root`, so the index of one version never sends a
+ * reader to another one.
+ *
+ * @param {string} index
+ * @param {{ root: string, pages: string[], corpora: string[] }} built
+ */
+export function pageIndexProblems(index, { root, pages, corpora }) {
+  const problems = [];
+  const listed = new Map();
+  for (const [, target] of index.matchAll(/^- \[.*?\]\((\S+?)\)/gm)) {
+    if (!target.startsWith(root)) {
+      problems.push(`${target} leaves ${root}`);
+      continue;
+    }
+    const file = target.slice(root.length);
+    listed.set(file, (listed.get(file) ?? 0) + 1);
+  }
+  const known = new Set([...pages, ...corpora]);
+  for (const [file, count] of listed) {
+    if (count > 1) problems.push(`${file} is listed ${count} times`);
+    if (!known.has(file)) problems.push(`${file} is listed but was not built`);
+  }
+  for (const page of pages) {
+    if (!listed.has(page)) problems.push(`${page} was built but is not listed`);
+  }
+  return problems;
+}
+
+/** Web tools for AI agents cut a file at about 100,000 characters. */
+export const INDEX_CHARACTERS = 100_000;
+
+/**
+ * Command pages that no chain of links from the page of their program reaches.
+ * The index leaves them out, so these links are the only way to them.
+ *
+ * @param {Map<string, string>} pages Markdown of all pages below reference/cli/, by file
+ */
+export function unreachableCommandPages(pages) {
+  const reached = new Set();
+  const waiting = [...pages.keys()].filter((file) => !isCommandPage(file.replace(/\.md$/, '')));
+  while (waiting.length > 0) {
+    const file = waiting.pop();
+    if (reached.has(file)) continue;
+    reached.add(file);
+    for (const [, target] of pages.get(file).matchAll(/\]\((\.[^)#\s]*)/g)) {
+      const linked = new URL(target, `https://docs.invalid/${file}`).pathname.slice(1).replace(/\/$/, '.md');
+      if (pages.has(linked) && linked.startsWith(file.replace(/\.md$/, '/'))) waiting.push(linked);
+    }
+  }
+  return [...pages.keys()].filter((file) => !reached.has(file));
+}
+
+/**
+ * Size of an index with the longer addresses of a version, so that a pull
+ * request finds an index that would be too long in the next release.
+ *
+ * @param {string} index
+ * @param {string} root
+ */
+export function versionIndexLength(index, root) {
+  return index.replaceAll(`](${root}`, '](https://docs.registrystack.org/v/00.00.00/').length;
+}
+
+/**
+ * The full and small corpora open each page with an H1. The index in llms.txt
+ * links the Markdown twin of a page.
+ *
+ * @param {string} content
+ * @param {{ title: string, mdRel: string }} page
+ * @param {string} root
+ */
+export function namesDraftPage(content, page, root) {
+  return content.split('\n').includes(`# ${page.title}`) || content.includes(`](${root}${page.mdRel})`);
 }
 
 /** @param {string} path */

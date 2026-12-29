@@ -374,7 +374,7 @@ test('bootstrap isolates a dirty generated public archive and restores local fil
     buildArchive,
   });
 
-  assert.equal(buildCommands, 5);
+  assert.equal(buildCommands, 7);
   assert.equal(await readFile(starterPath, 'utf8'), 'generated from current source');
 
   const neighborPath = resolve(docsRoot, 'public/examples/operator-notes.txt');

@@ -3,6 +3,13 @@ import { publicDir } from 'astro:config/server';
 import { buildPageMarkdown } from '../../../lib/page-markdown';
 import { loadIssuedSpecimens } from '../../../lib/population-extract/verification-data.mjs';
 
+// This page is no content entry, so src/routes/llms.txt.ts takes its line from here.
+export const page = {
+  id: 'examples/population-extract/verify',
+  title: 'Verify a Population register extract',
+  description: 'Check a fictional Population register extract by its public test reference.',
+};
+
 export async function GET() {
   const issued = new URL('examples/population-extract/issued/', publicDir);
   const records = await loadIssuedSpecimens(fileURLToPath(issued));
@@ -15,7 +22,7 @@ export async function GET() {
     '## Published fictional extracts',
     links.join('\n'),
   ].join('\n\n');
-  return new Response(buildPageMarkdown('Verify a Population register extract', undefined, body, import.meta.env.BASE_URL), {
+  return new Response(buildPageMarkdown(page.title, page.description, body, import.meta.env.BASE_URL), {
     headers: { 'content-type': 'text/markdown; charset=utf-8' },
   });
 }

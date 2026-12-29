@@ -8,17 +8,23 @@ Index of all pages: https://docs.registrystack.org/llms.txt
 Full corpus: https://docs.registrystack.org/llms-full.txt`;
 
 /**
+ * Public address of the docset this build serves, with a trailing slash.
+ *
+ * @param publicBase - Astro base path, such as "/" or "/dev/".
+ */
+export function publicRoot(publicBase: string | undefined = '/'): string {
+  const normalizedBase = `/${String(publicBase)
+    .replace(/^\/+|\/+$/g, '')}/`.replace(/^\/\/$/, '/');
+  return `https://docs.registrystack.org${normalizedBase}`;
+}
+
+/**
  * Bind discovery URLs to the public base used by this build.
  *
  * @param publicBase - Astro base path, such as "/" or "/dev/".
  */
 export function discoveryHeaderForBase(publicBase: string | undefined = '/'): string {
-  const normalizedBase = `/${String(publicBase)
-    .replace(/^\/+|\/+$/g, '')}/`.replace(/^\/\/$/, '/');
-  return DISCOVERY_HEADER.replaceAll(
-    'https://docs.registrystack.org/',
-    `https://docs.registrystack.org${normalizedBase}`,
-  );
+  return DISCOVERY_HEADER.replaceAll('https://docs.registrystack.org/', publicRoot(publicBase));
 }
 
 /**

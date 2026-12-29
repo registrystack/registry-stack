@@ -16,7 +16,8 @@ import { resolve, dirname } from 'node:path';
 // Mirrors the loader in md-href.test.mjs.
 const here = dirname(fileURLToPath(import.meta.url));
 const srcPath = resolve(here, '../src/lib/page-markdown.ts');
-const routePath = resolve(here, '../src/pages/[...slug].md.ts');
+const publishedPagesPath = resolve(here, '../src/lib/published-pages.ts');
+const routePaths = ['../src/pages/[...slug].md.ts', '../src/routes/llms.txt.ts'].map((path) => resolve(here, path));
 const jsSource = readFileSync(srcPath, 'utf8')
   .replace(/^\/\*\*[\s\S]*?\*\//gm, '')       // remove JSDoc block comments
   .replace(/:\s*string\s*\|\s*undefined/g, '') // ": string | undefined" annotations
@@ -31,10 +32,12 @@ const {
   buildPageMarkdown,
 } = await import(dataUrl);
 
-test('per-page Markdown route excludes Starlight draft entries', () => {
-  const routeSource = readFileSync(routePath, 'utf8');
+test('Markdown pages and the page index exclude Starlight draft entries', () => {
+  for (const path of routePaths) {
+    assert.match(readFileSync(path, 'utf8'), /await publishedPages\(\)/, path);
+  }
   assert.match(
-    routeSource,
+    readFileSync(publishedPagesPath, 'utf8'),
     /getCollection\('docs', \(\{ data \}\) => !data\.draft\)/,
     'expected the docs collection query to reject data.draft entries',
   );

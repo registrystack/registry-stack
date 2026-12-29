@@ -12,6 +12,7 @@ import remarkGfm from 'remark-gfm';
 // .md endpoint prepends (src/pages/[...slug].md.ts).
 import { discoveryHeaderForBase } from './src/lib/page-markdown.ts';
 import { cliReferenceSidebar } from './src/lib/cli-reference-sidebar.mjs';
+import { withPageIndexRoute } from './src/lib/llms-index.mjs';
 import { flattenSidebarGroups } from './src/lib/sidebar.mjs';
 import { productNameRedirects } from './src/lib/product-name-redirects.mjs';
 import { coordinatorRetirementRedirects } from './src/lib/coordinator-retirement-redirects.mjs';
@@ -121,7 +122,6 @@ export function resolveDocsetBuildContext(docsets, env = process.env) {
 const docsetsManifest = loadDocsetsManifest();
 const {
   base,
-  isHistoricalArchiveBuild,
   isSearchExcludedBuild,
   hasCasework,
   hasBooking,
@@ -681,15 +681,17 @@ export default defineConfig({
         // API reference pages (reference/apis/*) are Redoc HTML embeds with
         // minimal prose; they are excluded from llms-small.txt to keep the
         // compact version useful, but remain in llms-full.txt.
-        // Released archives carry their machine-readable corpus into the
-        // canonical root. Historical archives retain their sealed output.
-        ...(isHistoricalArchiveBuild ? [] : [starlightLlmsTxt({
+        // src/routes/llms.txt.ts writes /llms.txt, which also lists all pages.
+        // Every build has these files, also the /v/<version>/ tree of a
+        // release, because the header of each Markdown page links them below
+        // its own base. Published archives retain their sealed output.
+        withPageIndexRoute(starlightLlmsTxt({
           description: 'Documentation for Registry Stack tutorials, product docs, explanations, and API references.',
           details: discoveryHeaderForBase(base),
           exclude: ['reference/apis/**'],
           promote: ['index*', 'explanation/**'],
           demote: ['reference/**', 'decisions/**'],
-        })]),
+        }), new URL('./src/routes/llms.txt.ts', import.meta.url)),
         // Renders the pinned OpenAPI documents as native Starlight pages, so the
         // API reference follows the light/dark theme and is indexed by Pagefind
         // search (the old Redoc HTML embeds were light-only and unsearchable).

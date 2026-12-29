@@ -8,6 +8,7 @@ const productionOrigin = 'https://docs.registrystack.org';
 const propagationWindowMs = 10 * 60_000;
 const maxLiveAttemptMs = 30_000;
 const maxRetryDelayMs = 30_000;
+const parallelRequests = 16;
 
 function canonicalFromHtml(html) {
   return html.match(
@@ -30,8 +31,9 @@ async function localReader(root, pathname) {
   };
 }
 
-async function liveReader(origin, pathname, signal) {
+async function liveReader(origin, pathname, signal, method = 'GET') {
   const response = await fetch(new URL(pathname, origin), {
+    method,
     redirect: 'manual',
     signal,
     headers: { 'user-agent': 'registry-docs-deployment-smoke/1' },
@@ -43,10 +45,10 @@ async function liveReader(origin, pathname, signal) {
   };
 }
 
-async function requireRoute(read, pathname) {
+async function requireRoute(read, pathname, method = 'GET') {
   let response;
   try {
-    response = await read(pathname);
+    response = await read(pathname, method);
   } catch (error) {
     throw new Error(`${pathname} is missing: ${error.message}`);
   }
@@ -56,8 +58,30 @@ async function requireRoute(read, pathname) {
         (response.location ? ` with Location ${response.location}` : ''),
     );
   }
-  if (response.body.length === 0) throw new Error(`${pathname} returned an empty body`);
+  if (method === 'GET' && response.body.length === 0) throw new Error(`${pathname} returned an empty body`);
   return response.body;
+}
+
+function indexedRoutes(index) {
+  return [...index.matchAll(/^- \[.*?\]\((\S+?)\)/gm)].map(([, address]) => {
+    const url = new URL(address);
+    if (url.origin !== productionOrigin) throw new Error(`/llms.txt names ${address}, outside ${productionOrigin}`);
+    return url.pathname;
+  });
+}
+
+// One request without a body for each address keeps several hundred of them
+// within the time limit of one attempt.
+async function requireAll(read, pathnames) {
+  const waiting = [...pathnames];
+  await Promise.all(Array.from({ length: parallelRequests }, async () => {
+    try {
+      while (waiting.length > 0) await requireRoute(read, waiting.shift(), 'HEAD');
+    } catch (error) {
+      waiting.length = 0;
+      throw error;
+    }
+  }));
 }
 
 function checkedVersionPath(releasedTag, deepRoute) {
@@ -117,13 +141,21 @@ export async function smokeDocsDeployment({
     '/pagefind/pagefind.js',
     '/pagefind/pagefind-entry.json',
     '/sitemap-index.xml',
-    '/llms.txt',
     '/index.md',
     '/dev/llms.txt',
     '/dev/index.md',
+    // The AGENTS.md of a new registry project names this page in each tree.
+    '/configure/breg.md',
+    '/dev/configure/breg.md',
+    `${versionPath}configure/breg.md`,
   ]) {
     await requireRoute(read, route);
   }
+  const routes = indexedRoutes((await requireRoute(read, '/llms.txt')).toString('utf8'));
+  // The root and the version tree come from one release. A release whose
+  // /llms.txt lists no pages was built before its version tree had the file.
+  if (routes.some((route) => route.endsWith('.md'))) await requireRoute(read, `${versionPath}llms.txt`);
+  await requireAll(read, routes);
   return { deepRoute, releasedTag, versionPath };
 }
 
@@ -174,7 +206,7 @@ export async function runSmokeDeployment(args, {
       ? AbortSignal.timeout(Math.ceil(Math.min(remaining, maxLiveAttemptMs)))
       : undefined;
     const read = origin
-      ? (pathname) => liveReader(origin, pathname, signal)
+      ? (pathname, method) => liveReader(origin, pathname, signal, method)
       : (pathname) => localReader(parsed.root, pathname);
     try {
       const result = await smokeDocsDeployment({ ...parsed, read });
@@ -194,7 +226,7 @@ async function main(args) {
   const result = await runSmokeDeployment(args);
   console.log(
     `Docs smoke passed for /, ${result.deepRoute}, /dev/, ${result.versionPath}, ` +
-      'Pagefind, sitemap, llms.txt, and machine-readable docs. ' +
+      'Pagefind, sitemap, llms.txt with every address it names, and machine-readable docs. ' +
       `First success after ${(result.elapsedMs / 1_000).toFixed(1)} seconds.`,
   );
 }

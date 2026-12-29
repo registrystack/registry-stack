@@ -8,7 +8,11 @@ import {
   checkedDocset,
   corpusRequirements,
   isRegularFile,
+  namesDraftPage,
+  pageIndexProblems,
   sampleMarkdownFiles,
+  unreachableCommandPages,
+  versionIndexLength,
 } from './check-llms-contract.mjs';
 
 const manifest = {
@@ -55,6 +59,7 @@ test('current corpus contract samples retained products', () => {
     ['Registry Manifest', 'Registry Evidence'],
   );
   assert.deepEqual(sampleMarkdownFiles(docset), [
+    'configure/breg.md',
     'explanation/architecture.md',
     'index.md',
     'products/registry-manifest.md',
@@ -90,4 +95,79 @@ test('regular-file check rejects redirect directories', async (t) => {
   assert.equal(await isRegularFile(resolve(root, 'page.md')), true);
   assert.equal(await isRegularFile(resolve(root, 'redirect.md')), false);
   assert.equal(await isRegularFile(resolve(root, 'missing.md')), false);
+});
+
+const versionRoot = 'https://docs.registrystack.org/v/0.99.0/';
+const pageIndex = (...targets) => [
+  '# Registry stack docs',
+  '',
+  '## Documentation Sets',
+  '',
+  `- [Complete documentation](${versionRoot}llms-full.txt): everything`,
+  '',
+  '## Start',
+  '',
+  ...targets.map((target) => `- [Page](${target}): text`),
+].join('\n');
+const builtFiles = {
+  root: versionRoot,
+  pages: ['index.md', 'start/adopt.md'],
+  corpora: ['llms-full.txt'],
+};
+
+test('an index that names each page once has no problems', () => {
+  const index = pageIndex(`${versionRoot}index.md`, `${versionRoot}start/adopt.md`);
+  assert.deepEqual(pageIndexProblems(index, builtFiles), []);
+});
+
+test('the index check names a page that is missing, unknown or listed twice', () => {
+  const index = pageIndex(
+    `${versionRoot}index.md`,
+    `${versionRoot}index.md`,
+    `${versionRoot}start/gone.md`,
+  );
+  assert.deepEqual(pageIndexProblems(index, builtFiles), [
+    'index.md is listed 2 times',
+    'start/gone.md is listed but was not built',
+    'start/adopt.md was built but is not listed',
+  ]);
+});
+
+test('the index check refuses a link that leaves the version', () => {
+  const index = pageIndex(
+    `${versionRoot}index.md`,
+    `${versionRoot}start/adopt.md`,
+    'https://docs.registrystack.org/start/adopt.md',
+  );
+  assert.deepEqual(pageIndexProblems(index, builtFiles), [
+    'https://docs.registrystack.org/start/adopt.md leaves https://docs.registrystack.org/v/0.99.0/',
+  ]);
+});
+
+test('a command page has to be reached by links from the page of its program', () => {
+  const pages = new Map([
+    ['reference/cli.md', '[`tool`](./cli/tool/) [`other`](./cli/other/)'],
+    ['reference/cli/tool.md', '| [`data`](./tool/data/) | text |'],
+    ['reference/cli/tool/data.md', '| [`import`](./data/import/) | text |'],
+    ['reference/cli/tool/data/import.md', '# import'],
+    ['reference/cli/other.md', '[`import`](./tool/data/import/)'],
+  ]);
+  assert.deepEqual(unreachableCommandPages(pages), []);
+  pages.set('reference/cli/tool/data.md', '# data');
+  assert.deepEqual(unreachableCommandPages(pages), ['reference/cli/tool/data/import.md']);
+});
+
+test('the size of an index is counted with the addresses of a version', () => {
+  const line = (root) => `- [Page](${root}index.md)`;
+  assert.equal(
+    versionIndexLength(line('https://docs.registrystack.org/dev/'), 'https://docs.registrystack.org/dev/'),
+    line('https://docs.registrystack.org/v/00.00.00/').length,
+  );
+});
+
+test('a draft page is found in each machine-readable file by the form that file uses', () => {
+  const draft = { title: 'Not yet', mdRel: 'start/not-yet.md' };
+  assert.equal(namesDraftPage(pageIndex(`${versionRoot}start/not-yet.md`), draft, versionRoot), true);
+  assert.equal(namesDraftPage('# Not yet\n\nBody.', draft, versionRoot), true);
+  assert.equal(namesDraftPage(pageIndex(`${versionRoot}start/adopt.md`), draft, versionRoot), false);
 });
