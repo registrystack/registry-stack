@@ -1,0 +1,156 @@
+---
+title: Configure a Registry Flow procedure
+description: Change how a licensing office records a refusal, test every decision route offline and prepare the same project for a local run.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: how-to
+locale: en
+standards_referenced: []
+---
+
+Your licensing office wants a refused renewal to end at `renewal_refused`.
+Only approval should lead to a new expiry date.
+Change the ending in a copy of the procedure, check all four ways a review can end and give the operator a package to try.
+
+Use the [Flow checker built from source](../../start/flow/#install-the-checker-from-source), Bash and a text editor.
+Start at the root of the same Registry Stack checkout.
+The checker simulates the register and office replies using invented data.
+You can do this part without a database.
+
+## Copy the renewal project
+
+Keep this shell open.
+Save the directory printed by the last command so you can return to your work.
+
+```bash
+D="$(mktemp -d "$HOME/flow-renewal.XXXXXXXX")"
+cp -R products/flow/owners/licensing "$D/owners"
+cp -R products/flow/mappings/renewal "$D/mappings"
+cp -R products/flow/examples/renewal "$D/project"
+printf '%s\n' "$D"
+```
+
+Edit only `$D/project` for this change.
+Its `contracts/providers` directory already describes what the register and office offer.
+Keep `owners` and `mappings` beside the project.
+The local exercise uses them to regenerate those descriptions and check that they match.
+
+```bash
+flow test "$D/project"
+```
+
+Look for `done` and `review_rejected`.
+Both examples pass, but `Untested` flags routes for a cancelled review and a review replaced by a newer one.
+
+{/* Evidence: products/flow/integration/licensing.py authored and products/flow/examples/renewal/examples/{success,declined}.json and products/flow/examples/renewal/processes/service.bpmn review_route */}
+
+## Follow the proposed date
+
+Open `$D/project/flow.yaml`.
+It connects the name `register` to `breg.licensing` and `offices` to `casework.licensing`.
+Follow those names in `processes/service.bpmn`.
+The process starts when the register reports a filing.
+
+| Step | What goes in | What to check in `examples/success.json` |
+| --- | --- | --- |
+| `register.read` | Record ID and revision from the filing event | `responses.read` gives licence `L-121`, current expiry `2027-01-31` and proposed expiry `2028-01-31`. |
+| `offices.review` | The filing, registration number and both dates | `responses.review` supplies the officer's decision. Only approval supplies a receipt. |
+| `register.action` | The licence, filing, approval receipt and proposed date | `expect.calls` includes the `renew` step. The simulated register confirms revision 3. |
+
+The proposed date appears twice in the process.
+The officer reviews it and the register receives that same date as `newExpiry`.
+Find these two inputs inside the `renew` task.
+
+```xml
+<flow:input name="approval" from="review.receipt"/>
+<flow:input name="newExpiry" from="read.proposedExpiry"/>
+```
+
+Compare `examples/declined.json`.
+The input and proposed date are the same.
+The officer rejects the request, so `expect.calls` ends at `review`.
+An office that only reports a visit can use [`offices.ask`](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md) instead.
+Its answer cannot authorise a write.
+
+{/* Evidence: products/flow/examples/renewal/flow.yaml connections and products/flow/examples/renewal/processes/service.bpmn renew_licence and products/flow/examples/renewal/examples/{success,declined}.json and products/flow/examples/enquiry/processes/service.bpmn */}
+
+## Change the refusal route
+
+In `$D/project/processes/service.bpmn`, replace both occurrences of `review_rejected` with `renewal_refused`.
+One is the end event's `id` and the other is the `targetRef` on `path4`.
+Keep the condition `review.status = "rejected"`.
+The office still returns the same decision.
+
+```bash
+flow test "$D/project"
+```
+
+Expect this check to fail for `examples/declined.json` at `/end`.
+
+```text
+Expected review_rejected, received renewal_refused
+```
+
+Check that `path4` goes straight to the renamed end and that only `path7` leads to `renew`.
+Then change `expect.end` in `examples/declined.json` to `renewal_refused`.
+Leave `expect.calls` unchanged.
+Adding a write to make a refusal test pass would hide an error in the process.
+
+{/* Evidence: products/flow/examples/renewal/processes/service.bpmn path4 path7 and products/flow/examples/renewal/examples/declined.json and crates/registry-flow-core/src/execute.rs */}
+
+## Test the other ways a review can end
+
+In `$D/project/examples`, make two copies of the edited `declined.json`.
+In each copy, replace the **whole** `responses.review` object and set `expect.end` as shown.
+Keep the original read and the two expected calls.
+These reviews have no decision outcome or completion date to pass on.
+
+| New file | `responses.review` | `expect.end` |
+| --- | --- | --- |
+| `cancelled.json` | `{"status":"cancelled"}` | `review_cancelled` |
+| `superseded.json` | `{"status":"superseded"}` | `review_superseded` |
+
+```bash
+flow test "$D/project"
+flow review "$D/project" --against products/flow/examples/renewal
+```
+
+Expect four passing examples, zero external calls and no untested routes.
+In the comparison, find the new destination for `path4`.
+Check that only `success.json` requests a register update.
+If anything else changed, inspect that difference before accepting the new results.
+
+{/* Evidence: products/flow/examples/renewal/contracts/providers/casework.licensing.json outputs and products/flow/examples/renewal/processes/service.bpmn path5 path6 and products/flow/authoring.md */}
+
+## Prepare the reviewed package
+
+Record the full `sha256:` value beside `Proposed procedure` in the comparison.
+It identifies the version you reviewed, including the examples.
+Keep that value separately from the package.
+
+```bash
+flow build "$D/project" --output "$D/package"
+```
+
+Compare the printed digest with the one you recorded.
+If they differ, review the source again.
+If the destination exists, build to a fresh path and give the operator that path for verification.
+[Run the reviewed copy with connected products](../../operate/flow/) using the same shell and directory.
+
+{/* Evidence: products/flow/owner-exports.md and crates/registry-flowctl/src/lib.rs Action and products/flow/integration/hosted.py expected_digest */}
+
+## Adapt a different service
+
+Start with the [operations your providers offer](../../reference/flow-configuration/).
+Choose the event, the fields each step needs and the action, if any, that the register permits.
+Agree the service role, office, policy version and review fields with their owners.
+Changing a connection name alone does not create a policy or grant permission.
+
+For a new project, [connect a blank starter to your service](https://github.com/registrystack/registry-stack/blob/main/products/flow/authoring.md#connect-the-blank-project-to-your-own-service).
+For a question the office does not yet offer, [change the Casework policy and export the revised question](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md).
+Test a successful call and each way it can stop before you ask the operator to run it.
+
+{/* Evidence: products/flow/authoring.md Connect the blank project to your own service and products/flow/owner-exports.md */}

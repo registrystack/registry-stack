@@ -32,6 +32,7 @@ export async function GET({ props }: { props: { entry: Awaited<ReturnType<typeof
     // Drop the <DocsetProduct> regions the rendered page omits for this docset.
     resolveDocsetProductRegions(entry.body ?? '', selectedDocset(docsetsManifest, process.env)),
     import.meta.env.BASE_URL,
+    entry.id,
   );
   return new Response(body, {
     headers: { 'content-type': 'text/markdown; charset=utf-8' },

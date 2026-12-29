@@ -1,0 +1,254 @@
+---
+title: Registry Flow configuration and activities
+description: Choose a BPMN task, map its inputs and look up which results you can use on each route through a Registry Flow process.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: reference
+locale: en
+standards_referenced: []
+---
+
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
+
+To decide whether a licence can be renewed, first distinguish a finding from an approval.
+An office can confirm that a file is complete without approving the change.
+In the single-office development preview, the provider file tells you which operation can supply each result.
+
+## Choose a register or office task
+
+These names come from the [licence renewal](../../configure/flow/) and the [renewal with two findings](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/renewal-findings).
+Use the operation names and settings in your own provider files.
+
+| You need | BPMN task and example reference | Activity in the provider file |
+| --- | --- | --- |
+| Fields from a particular filing revision | `serviceTask` with `register.read` | `read-record` |
+| An officer's answer to a question | `userTask` with `offices.ask` | `ask-an-office` |
+| A decision that can authorise a change | `userTask` with `offices.review` | `request-decision` |
+| A change to the register | `serviceTask` with `register.action` | `run-registry-action` |
+
+{/* Evidence: crates/registry-flow-core/src/model.rs AskAnOffice RequestDecision and crates/registry-flow-core/src/check.rs check_call and products/flow/examples/renewal-findings/processes/service.bpmn */}
+
+### Match a call to a provider
+
+In `flow.yaml`, `connections` maps each local name to the `provider` in an export under `contracts/providers/`.
+Include the local names the process needs in `asService.products`.
+The [renewal project](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/renewal) uses these connections.
+
+```yaml
+connections:
+  register: breg.licensing
+  offices: casework.licensing
+```
+
+In `processes/service.bpmn`, put the call inside the task's `extensionElements`.
+Here `register.read` selects `operations.read` in `breg.licensing.json`.
+The `projection` selects one set of settings.
+Each `name` belongs to the receiving operation and each `from` names a producing step and field.
+
+```xml
+<flow:call ref="register.read" projection="renewal">
+  <flow:input name="recordId" from="start.recordId"/>
+  <flow:input name="revision" from="start.revision"/>
+</flow:call>
+```
+
+Both inputs must come from the same filing event.
+On `current`, the step named `read` supplies the registered `read.currentExpiry` and the applicant's `read.proposedExpiry`.
+The read confirms what the applicant requested. It cannot make that date the registered expiry.
+
+{/* Evidence: products/flow/examples/renewal/flow.yaml asService and products/flow/examples/renewal/processes/service.bpmn and products/flow/examples/renewal/contracts/providers/breg.licensing.json renewal_filed proposedExpiry and crates/registry-flow-core/src/check.rs check_call */}
+
+### Read a Proposal or several Records
+
+A procedure can use several reads.
+The [Proposal enquiry](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/proposal-enquiry/processes/enquire.bpmn) uses `v1alpha1` with `capabilityVersion: 2`.
+It passes the Proposal ID, revision and submission version to `register.detail`.
+It then reads the retained submission and the exact licence revision the filing concerns.
+
+To follow a single link, the next task takes `licence.business` as the business Record ID.
+To check a collection, the `visits` task selects the `linked` projection with the licence ID.
+This projection reads at most three inspections.
+Check the provider's limit before relying on a list.
+
+{/* Evidence: products/flow/examples/proposal-enquiry/flow.yaml capabilityVersion and products/flow/examples/proposal-enquiry/processes/enquire.bpmn visits and products/flow/examples/proposal-enquiry/contracts/providers/breg.licensing.json read-record */}
+
+### Ask for a finding
+
+The [filing check](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/renewal-findings/processes/service.bpmn) adds a task named `verify`.
+It needs an export that offers `ask` with this office, policy and version.
+
+```xml
+<flow:call ref="offices.ask" office="licensing" policy="filing_check" version="1">
+  <flow:input name="subject" from="read.subject"/>
+  <flow:input name="registrationNumber" from="read.registrationNumber"/>
+</flow:call>
+```
+
+Only `verify.status = "answered"` supplies `verify.check`, either `complete` or `incomplete`.
+On `unable`, `superseded` or `cancelled`, there is no finding.
+Route a confirmed expiry separately through the attached timer.
+The provider requires `PT172800S` (two days) for this question.
+
+{/* Evidence: products/flow/examples/renewal-findings/contracts/providers/casework.licensing.json filing_check and products/flow/examples/renewal-findings/processes/service.bpmn verify_timer and crates/registry-flow-core/src/check.rs permitted_deadline_seconds */}
+
+### Request a decision and use the receipt
+
+In the basic renewal, the `review` task selects `office="licensing"`, `policy="licence_renewal"` and `version="1"`.
+Map `subject`, `registrationNumber` and `currentExpiry` from the same names on `read`.
+Map `newExpiry` from `read.proposedExpiry`.
+
+| `review.status` | Other fields available from `review` | Next step in this process |
+| --- | --- | --- |
+| `approved` | `outcome`, `completedAt`, `receipt` | Request the change |
+| `rejected` | `outcome`, `completedAt` | End at `review_rejected` |
+| `superseded` or `cancelled` | None | End without a write |
+
+On approval, pass the receipt and the same proposed date the officer saw.
+
+```xml
+<flow:call ref="register.action" action="renew_licence">
+  <flow:input name="licence" from="read.licence"/>
+  <flow:input name="subject" from="read.subject"/>
+  <flow:input name="approval" from="review.receipt"/>
+  <flow:input name="newExpiry" from="read.proposedExpiry"/>
+</flow:call>
+```
+
+Only the register can confirm the change.
+On `committed`, this Action supplies `renew.licence` and `renew.revision`.
+The process ends at `done` without publishing those fields to the caller.
+
+{/* Evidence: products/flow/examples/renewal/contracts/providers/casework.licensing.json completedAt and products/flow/examples/renewal/contracts/providers/breg.licensing.json renew_licence and products/flow/examples/renewal/processes/service.bpmn review_rejected and products/flow/examples/renewal/examples/success.json */}
+
+## Check which fields a route can use
+
+Read the provider's `outputs` alongside the process.
+An empty `on` list places no status restriction on a field.
+For a non-empty list, every possible status at the point of use must appear in that list.
+A field marked `optional` can still be absent.
+After a merge, you can rely only on fields guaranteed on every incoming route.
+
+From the checkout root, use the [offline checker](../../start/flow/) to compare the approval and rejection routes.
+
+```sh
+flow inspect products/flow/examples/renewal --at renewal path7 --format json
+flow inspect products/flow/examples/renewal --at renewal path4 --format json
+```
+
+Look for `review.receipt` in `authoring.at.references` on the approval route (`path7`).
+The rejection route (`path4`) cannot supply it.
+If a required reference disappears after a merge, move the consuming task onto the route that supplies it.
+
+{/* Evidence: crates/registry-flow-core/src/check.rs available intersect branches and products/flow/examples/renewal/processes/service.bpmn and crates/registry-flowctl/tests/guided.rs inquiry_uses_edge_scope_without_affecting_the_package */}
+
+## Select a project format
+
+Match the project, provider and example formats.
+Use `apiVersion` in `flow.yaml` to identify the source format.
+The version of the CLI report can differ.
+
+| Project format | Provider and example files |
+| --- | --- |
+| `v1alpha1` | Use `v1alpha1` exports and simulated `responses` keyed by step. If the export declares `capabilityVersion: 2`, set it at the top of the project too. |
+| `v1alpha2` | Use `v1alpha2` exports. The project already includes those capabilities. Supply an ordered `events` list, with a step and response or an `advanceSeconds` value per entry. |
+
+{/* Evidence: products/flow/authoring.md capabilityVersion and products/flow/examples/renewal/examples/success.json and products/flow/examples/waiting-room/examples/clear.json advanceSeconds and crates/registry-flow-core/tests/procedures.rs return_shape_and_example_forms_are_closed */}
+
+## Choose a local task or procedure
+
+| Task | Inputs and limits | Result to use |
+| --- | --- | --- |
+| `task` with `flow:prepare` | Name the inputs, then project a field, count, test with `any` or filter rows. | A named value or selected rows. Filtering proposed data keeps it proposed. |
+| `task` with `flow:each` | Set `items`, `item`, `output`, `maxItems` and `maxBytes`. Use one local projection or decision per row. | One complete list. Empty input gives an empty list. |
+| `businessRuleTask` with `flow:decision` | Supply the decision's typed inputs. Cover each case exactly once. | The matched rule's outputs. Missing, zero and false are distinct. |
+| `scriptTask` with `scriptFormat="rhai"` | Map inputs to a declared local script file. The operator can disable scripts. | Declared outputs of a bounded calculation. Scripts cannot call a service. |
+| `callActivity` | Select the procedure with `calledElement` and supply its declared inputs. | Branch on `outcome` before using fields specific to a return. |
+
+Compare the list limits in [classify](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/classify) with the actual rows in its examples.
+For `v1alpha2`, try the [local script](https://github.com/registrystack/registry-stack/tree/main/crates/registry-flow-core/tests/script_task) or the [waiting room](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/waiting-room).
+In the waiting room, only `pass` returns `assess.acceptedFinding`.
+The 14-day wait starts on that route.
+
+{/* Evidence: products/flow/examples/classify/processes/service.bpmn maxItems and crates/registry-flow-core/tests/local_replay.rs enforce_both_declared_and_observed_list_limits and crates/registry-flow-core/tests/script_task.rs checked_calculation_is_local_bounded_and_survives_a_wait and products/flow/examples/waiting-room/processes/accept.bpmn objection_period and products/flow/examples/waiting-room/flow.yaml acceptedFinding */}
+
+### Start and repeat work in `v1alpha2`
+
+For a weekly check, use a `schedule` with weekdays, local time, time zone and a late start limit.
+The [calendar example](https://github.com/registrystack/registry-stack/tree/main/crates/registry-flow-core/tests/fixtures/calendar-start) lets an application with the `clerk` role start the same procedure on request.
+
+To call a procedure for each site, use `flow:items` on a multi-instance `callActivity`.
+The [site renewal](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/renewal-sites) runs up to two site checks alongside one file check.
+Allow for all three simultaneous questions when checking the office grant.
+The parallel gateway `join_checks` waits for the file check and the site summary.
+
+In [the site procedure](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/renewal-sites/processes/inspect_site.bpmn), `flow:repeat` waits two days after a `revisit` outcome.
+The limit of three visits includes the first visit.
+Compare `revisit.json`, which eventually reaches `done`, with `exhausted.json`, which ends at `refer`.
+
+{/* Evidence: crates/registry-flow-core/tests/fixtures/calendar-start/flow.yaml lateStartMinutes and crates/registry-flow-core/tests/calendar_start.rs the_clock_supplies_only_two_derived_fields_and_grants_no_machine_access and products/flow/examples/renewal-sites/processes/service.bpmn multiInstanceLoopCharacteristics join_checks and products/flow/examples/renewal-sites/processes/inspect_site.bpmn loopMaximum and products/flow/examples/renewal-sites/examples/{revisit,exhausted}.json and products/flow/README.md maximumConcurrent */}
+
+## Choose another service call
+
+[Check the operation against the installation](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md#review-a-selection) before relying on a simulation.
+The operator must enable the operation and the [service owner controls access](../../security/flow/).
+
+Use `v1alpha2` for `await-proposal`, `proposal-operation`, Evidence operations, `call-external` and `http-request`.
+Adding `capabilityVersion: 2` to a `v1alpha1` project does not enable them.
+
+{/* Evidence: crates/registry-flow-core/src/native.rs per_item and products/flow/activities.md Review a selection */}
+
+### Proposals, evidence and credentials
+
+The [address change](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/proposal_address) and [credential exercise](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/evidence_journey) include the owner settings for these calls.
+For Evidence, select the reviewed `evidence` profile.
+It binds the applicant and filing to a confirmed read.
+The task takes no direct inputs.
+
+| Activity | Selection | What the result establishes |
+| --- | --- | --- |
+| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. |
+| `proposal-operation` | For manual application, select `command: apply` with a separate Apply grant. | Check settlement again after the command. |
+| `check-evidence` | Bind the question to the verified applicant and filing. | Only `verified` supplies the Boolean answer and validity interval. A false answer differs from `not-established`. |
+| `request-presentation` | Check the holder, audience and purpose in the profile. | Distinguish `verified` from `declined`, `not-verified` and `presentation-expired`. |
+| `offer-credential` | Choose `until: issued` to wait for issuance. | Branch on `issued` or `offer-expired`. |
+| `check-credential-status` | Use a protected credential reference and `statusPolicy: required`. | Returns `current`, `suspended` or `revoked`. A policy of `not-checked` returns only `not-checked`. |
+
+{/* Evidence: crates/registry-flow-core/tests/proposal.rs settlement_and_automatic_modes_do_not_export_ready_or_invent_approval and products/flow/integration/proposal_address/README.md and products/flow/integration/evidence_journey/project.py usableUntil and crates/registry-flow-core/src/evidence.rs StatusPolicy and crates/registry-flow-core/tests/evidence.rs no_credential_status_without_a_protected_source_and_explicit_policy */}
+
+### HTTP requests and notifications
+
+| Activity | What to configure | Example result |
+| --- | --- | --- |
+| `call-external` | Select a named operation. [District hours](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/district-hours) takes a district and period. | Only `found` supplies `open`. An `absent` listing differs from an exhausted read (`not-checked`). |
+| `http-request` | Define the request in `httpRequests`. The [directory search](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/http_requests/search) maps an item and limits the response to 256 bytes. | `listed` supplies a proposed note. `not-checked` supplies no note. |
+| `notify-a-system` | Map `eventRef` and `record` from the signed start. The [two receivers](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/notify-pair) take separate calls. | Each receiver must return `acknowledged` with the original event reference in `ack`. |
+
+{/* Evidence: products/flow/examples/district-hours/contracts/providers/partner.hours.json afterBudget and products/flow/integration/http_requests/search/flow.yaml maximumResponseBytes and crates/registry-flow-core/tests/external_direct.rs bounded_fields_and_key_protection_are_checked_per_outcome and products/flow/activities.md eventRef */}
+
+### Documents and messages
+
+The [issuance project](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/issuance) grants access to two different people.
+Follow the applicant's document and version through the grant and notice.
+
+| Activity | What to supply | Result to use |
+| --- | --- | --- |
+| `render-document` | Document type, matching template, version, locale, confirmed `issuedAt` and template fields | `rendered` supplies a content reference, digest, length and media type. |
+| `store-document` | Policy, custodian, application and content reference | Only `ready` supplies a document and version for a grant. |
+| `grant-document-access` | Policy, recipient selector, `granteeKind="human"`, expiry in whole hours, application, document and version | `active` supplies the grant and expiry. |
+| `send-message` | Sender, template, version, locale, selector, evidence level, application and template fields | `accepted` confirms submission. For proof of delivery, use reporting SMS and wait for `delivered`. |
+
+Set `expiryHours` from 1 to 8760 for a grant, within the custody policy.
+A document notice requires reporting SMS and `evidence="delivered"`.
+Match the recipient selector to the grant and the grant duration to `access.expiryHours`.
+Keep it within the message retention period, with a maximum of 720 hours.
+
+{/* Evidence: products/flow/examples/issuance/processes/service.bpmn expiryHours and products/flow/examples/issuance/examples/delivered.json mediaType and products/flow/activities.md payloadRetentionDays and crates/registry-flow-host/src/delivery/install.rs grant_hours_use_the_document_store_year_and_canonical_decimal document_notice_expiry_must_fit_the_longest_messaging_payload_retention and crates/registry-flow-delivery/src/notices.rs Transport::SmsReports */}
+
+## Configuration files and checks
+
+<ConfigurationFormatChecks product="flow" />
+
+{/* Evidence: products/platform/config-formats.yaml and products/flow/README.md */}

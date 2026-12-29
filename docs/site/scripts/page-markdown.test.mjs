@@ -86,6 +86,31 @@ test('no description blockquote when description is empty string', () => {
   assert.ok(!out.includes('\n> '), 'unexpected blockquote when description is empty');
 });
 
+test('links from a Flow Markdown page stay in the same docset as the HTML journey', () => {
+  const code = '`[check](../other/)`\n\n```md\n[example](./sample/)\n```';
+  const source = '[edit](../../configure/flow/#test) [next](../next/) ![plan](./plan.svg)\n'
+    + '[here](#this) [external](https://example.org/docs)\n\n' + code;
+  for (const base of ['/', '/dev/', '/v/0.62.0/']) {
+    const out = buildPageMarkdown('Flow', undefined, source, base, 'start/flow');
+    const html = new URL(base + 'start/flow/', 'https://docs.example');
+    const file = new URL(base + 'start/flow.md', html);
+    for (const ref of ['edit', 'next', 'plan', 'external']) {
+      const target = (text) => text.split('[' + ref + '](')[1].split(')')[0];
+      assert.equal(new URL(target(out), file).href, new URL(target(source), html).href);
+    }
+    assert.ok(out.includes('[here](#this)'));
+    assert.ok(out.endsWith(code));
+  }
+});
+
+test('links keep their directory for root and nested index Markdown files', () => {
+  const link = '[guide](./guide/)';
+  assert.ok(buildPageMarkdown('Title', undefined, link, '/dev/', 'index').endsWith(link));
+  const section = buildPageMarkdown('Title', undefined, link, '/dev/', 'start/index');
+  assert.ok(section.endsWith('[guide](./start/guide/)'));
+  assert.ok(buildPageMarkdown('Title', undefined, link, '/dev/').endsWith(link));
+});
+
 test('raw body content is included verbatim', () => {
   const body = 'Some **markdown** content.\n\n## Sub-heading\n\nMore text.';
   const out = buildPageMarkdown('Title', 'Desc.', body);

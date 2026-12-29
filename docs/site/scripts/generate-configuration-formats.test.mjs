@@ -120,7 +120,7 @@ test('lists experimental Registry Flow files for operators and authors without g
   const flow = products.find((product) => product.id === 'flow');
   assert.equal(flow.title, 'Registry Flow');
   assert.equal(flow.docsetProduct, 'registry-flow');
-  assert.equal(flow.checkPage, 'start/flow');
+  assert.equal(flow.checkPage, 'reference/flow-configuration');
   assert.ok(flow.references.some((link) => link.page === 'start/flow'));
   assert.deepEqual(flow.formats.map(({ id, audience, stability }) => [id, audience, stability]), [
     ['flow/installation', 'operator', 'experimental'],
