@@ -183,8 +183,9 @@ stage() {
     # These programs do not link the release's AWS-LC FIPS dylib. Keep the list
     # explicit so a missing FIPS load on any required consumer still fails in
     # the strict FIPS packager instead of silently becoming plain.
-    if [[ "${binary}" == rstack || "${binary}" == discovery ||
-      "${binary}" == registry-language-server || "${binary}" == flow ]]; then
+    # The language server links the BReg compiler from v0.63.
+    if [[ "${binary}" == rstack || "${binary}" == discovery || "${binary}" == flow ]] ||
+      { [[ "${binary}" == registry-language-server ]] && ((version_major == 0 && version_minor < 63)); }; then
       python3 "${packager}" archive-plain \
         --binary "${source}" \
         --asset-name "${destination}" \
