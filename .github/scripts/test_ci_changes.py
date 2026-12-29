@@ -983,27 +983,31 @@ class RustGateInventoryTest(unittest.TestCase):
                 f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
             )
         runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
-        expected.extend([
-            "installed;", "posture;", "production;", "restored;",
+        expected.extend(["installed;", "posture;", "production;", "restored;"])
+        expected.append(
             "installed test --locked --manifest-path crates/registry-flow/Cargo.toml "
             "-p registry-flow-host --features schema --lib "
-            "bootstrap::carry::installed_activation_uses_separate_authority_and_keeps_its_posture -- --ignored --exact",
+            "bootstrap::carry::installed_activation_uses_separate_authority_and_keeps_its_posture -- --ignored --exact"
+        )
+        expected.append(
             f"posture {runtime} --test postgres_posture "
-            "migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact",
+            "migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact"
+        )
+        expected.append(
             f"production {runtime} --test http_runtime "
-            "production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact",
-        ])
+            "production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact"
+        )
         for target in ("http_runtime", "notification", "postgres_recovery"):
             expected.append(f"createdb -U postgres {target}")
             expected.append(
                 f"{target} test --locked --manifest-path crates/registry-flow/Cargo.toml "
                 f"--features postgres-test --test {target}"
             )
-        expected.extend([
-            "createdb -U postgres delivery",
+        expected.append("createdb -U postgres delivery")
+        expected.append(
             "delivery test --locked -p registry-flow-delivery --features postgres-test "
-            "--test owner_delivery --test postgres_handoff",
-        ])
+            "--test owner_delivery --test postgres_handoff"
+        )
         # Check each PostgreSQL unit test against its source name and a
         # distinct ledger, independently of the list in the shell runner.
         from rust_tests import read_crate
