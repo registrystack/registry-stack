@@ -1,6 +1,13 @@
 import './casework-review-policy.test-d'
 import { booking, breg, casework, discovery, documentGeneration, documents, evidence, notifications } from '..'
 
+const visitPermissions: casework.BookingTaskPermission[] = [{ service: 'clinic', location: 'north', actions: ['read'] }]
+const bookingBounds = { type: 'booking', permissions: visitPermissions } satisfies casework.TaskGrantBounds
+const historicalBounds = { type: 'scheduling', permissions: visitPermissions } satisfies casework.TaskGrantView['bounds']
+bookingBounds satisfies casework.TaskTemplatePreview['bounds']
+// @ts-expect-error Only retained grant views may carry the historical discriminator.
+historicalBounds satisfies casework.TaskTemplatePreview['bounds']
+
 const generator = new documentGeneration.DocumentGenerationClient({ baseUrl: 'https://generation.example.invalid/' })
 void generator.render('fixture-token', 'receipt', { issuedAt: '2026-02-01T00:00:00Z', data: {} })
 // @ts-expect-error custody belongs to Document Store

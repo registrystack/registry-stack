@@ -1,10 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Transport } from '../core.ts'
-import { Client, type Operations } from '../generated/casework.ts'
+import { Client, type Operations, type Schema_TaskGrantBounds, type Schema_TaskGrantView } from '../generated/casework.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
 const request = { requestId: id }
+
+test('grant history keeps its original discriminator while new templates use Booking', async () => {
+  const permissions = [{ service: 'clinic', location: 'north', actions: ['read'] }]
+  const current = { type: 'booking', permissions } satisfies Schema_TaskGrantBounds
+  const historical = { type: 'scheduling', permissions } satisfies Schema_TaskGrantView['bounds']
+  // @ts-expect-error Historical grant bounds cannot be used for new templates.
+  historical satisfies Schema_TaskGrantBounds
+  const grant = {
+    templateId: 'visits', templateVersion: '1', agent: { issuer: 'https://issuer.example', subject: 'agent' },
+    client: 'office', resource: 'urn:example:visits', purpose: 'review', expiresAt: 1_800_000_000,
+  }
+  const grants = [
+    { ...grant, id, scopes: ['booking:read'], bounds: current, invalidated: false },
+    { ...grant, id: '00000000-0000-4000-8000-000000000002', scopes: ['scheduling:read'], bounds: historical, invalidated: true },
+  ]
+  const client = new Client(new Transport({
+    baseUrl: 'https://casework.example.test', token: () => 'fixture',
+    fetch: async () => Response.json({ grants }),
+  }))
+  const result = await client.call('listReviewTaskGrants', { path: { taskId: id } })
+  assert.deepEqual(result.data.grants, grants)
+})
+
 test('acceptance recovery reads with the original submission key and digest', async () => {
   const digest = 'sha256:' + 'a'.repeat(64)
   const headers = { 'Registry-Review-Submission-Digest': digest }
