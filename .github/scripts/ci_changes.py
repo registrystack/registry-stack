@@ -1201,6 +1201,14 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     ),
     (RUST_POLICY_INPUTS, RUST_POLICY_CARRIER_PACKAGES),
     (("products/platform/config-formats.yaml",), frozenset({"registry-bregctl"})),
+    # The language server embeds these schemas for offline navigation.
+    (
+        (
+            "products/platform/generated/dev/service.v1alpha1.schema.json",
+            "products/render/schemas/project.schema.json",
+        ),
+        frozenset({"registry-language-server"}),
+    ),
     # Generated schemas, each held to its generator by the crate that owns it.
     (
         (
@@ -1331,6 +1339,8 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         frozenset({"registry-breg"}),
     ),
     ((f"{PREVIEWS}business-registration/project/*",), frozenset({"registry-breg"})),
+    # The native disk-query tests and the paired Node client read this service tree.
+    ((f"{PREVIEWS}medical-renewal/*",), frozenset({"registry-language-server"})),
     (
         tuple(
             f"{PREVIEWS}{name}/{file}.yaml"

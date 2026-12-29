@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("check_dependency_direction.py")
@@ -33,6 +34,7 @@ NAMES = {
     "platform-script": "registry-platform-script",
     "serde": "serde",
     "breg": "registry-breg",
+    "server": "registry-language-server",
     "breg-client": "registry-breg-client",
     "bregctl": "registry-bregctl",
     "breg-mcp": "registry-breg-mcp",
@@ -463,6 +465,56 @@ class ConnectorTests(unittest.TestCase):
             "registry-casework",
             failures(connectors=[*INTENDED["connectors"], ("casework", "dev")]),
         )
+
+
+class LanguageServerTests(unittest.TestCase):
+    def graph(self, *extra, **options):
+        graph = metadata(server=["breg", *extra])
+        server = next(p for p in graph["packages"] if p["id"] == "server")
+        server["dependencies"] = [{
+            "name": NAMES["breg"], "kind": None, "optional": False,
+            "uses_default_features": False, "features": [], **options,
+        }]
+        return graph
+
+    def test_workspace_feature_unification_is_allowed_only_through_the_compiler(self):
+        self.assertEqual(MODULE.violations(self.graph()), [])
+        for edge in ("core", "shared-engine", "transform", ("core", "dev"),
+                     ("evidence", "build"), "bregctl"):
+            with self.subTest(edge=edge):
+                found = MODULE.violations(self.graph(edge))
+                self.assertTrue(any(f.startswith(NAMES["server"]) for f in found), found)
+
+    def test_compiler_dependency_cannot_request_features_or_defaults(self):
+        for options in (
+            {"uses_default_features": True}, {"features": ["runtime"]},
+            {"features": ["tooling"]}, {"kind": "dev"}, {"kind": "build"},
+            {"optional": True}, {"rename": "compiler"}, {"target": "cfg(unix)"},
+        ):
+            with self.subTest(options=options):
+                self.assertTrue(MODULE.violations(self.graph(**options)))
+        graph = self.graph()
+        server = next(p for p in graph["packages"] if p["id"] == "server")
+        server["features"] = {"serve": ["registry-breg/runtime"]}
+        self.assertTrue(MODULE.violations(graph))
+
+    def test_featureless_declaration_requires_a_linked_compiler_edge(self):
+        graph = self.graph()
+        server = next(n for n in graph["resolve"]["nodes"] if n["id"] == "server")
+        server["deps"] = [dependency(("breg", "dev"))]
+        self.assertTrue(MODULE.violations(graph))
+
+    def test_isolated_server_never_builds_adapter_or_activates_breg_features(self):
+        with patch.object(MODULE.subprocess, "run") as run:
+            run.return_value.stdout = (
+                "\tregistry-language-server v1\n"
+                "runtime,tooling\tregistry-breg v1\n"
+                "\tregistry-adapter-engine v1\n"
+            )
+            self.assertEqual(MODULE.language_server_violations(SCRIPT.parent), [
+                "registry-language-server builds registry-adapter-engine in isolation",
+                "registry-language-server enables registry-breg features: runtime,tooling",
+            ])
 
 
 class DependentTests(unittest.TestCase):
