@@ -1,0 +1,8 @@
+apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+kind: PlatformCheckAcceptances
+acceptances:
+  - code: breg.proposal.initiator-not-excluded
+    scope:
+      file: registry.yaml
+      path: /actions/issue-application/execution/proposal/review
+    reason: This test project shows when identifiers are issued. The issuing clerk submits and applies the application.

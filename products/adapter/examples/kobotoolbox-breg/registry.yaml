@@ -62,6 +62,9 @@ recordTypes:
         type: int64
         required: true
         classification: internal
+    constraints:
+      - type: unique
+        fields: [source-submission-id]
     lookups:
       - id: by-source-submission
         fields: [source-submission-id]

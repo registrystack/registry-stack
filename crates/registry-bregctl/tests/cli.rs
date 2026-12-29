@@ -1974,6 +1974,15 @@ fn explain_access_accepts_a_verified_package_and_matches_the_project_report() {
         .expect("package report is an object")
         .remove("packageDigest");
     let package_source = package.join("source/registry.yaml").display().to_string();
+    // A package does not carry the project's acceptances, and an accepted
+    // finding is listed apart from the others.
+    for report in [&mut project_report, &mut package_report] {
+        let diagnostics = report["diagnostics"].as_array_mut().unwrap();
+        for diagnostic in &mut *diagnostics {
+            diagnostic.as_object_mut().unwrap().remove("acceptedReason");
+        }
+        diagnostics.sort_by_key(|diagnostic| diagnostic["path"].to_string());
+    }
     for diagnostic in project_report["diagnostics"]
         .as_array_mut()
         .expect("project diagnostics are an array")
@@ -3226,10 +3235,8 @@ fn facility_starter_checks_clean_with_warnings_denied() {
         "--deny-warnings",
     ]);
     assert!(checked.status.success(), "{checked:?}");
-    assert!(json_stdout(&checked)["diagnostics"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    let report = json_stdout(&checked);
+    assert_eq!(unaccepted(&report), [], "{report}");
 
     let registrar = &mut registry["accessProfiles"]["facility-registrar"];
     let facility_target = registrar["permissions"]["actions"]
@@ -3259,27 +3266,26 @@ fn facility_starter_checks_clean_with_warnings_denied() {
     ]);
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let refused_report = json_stdout(&refused);
-    let findings = refused_report["diagnostics"].as_array().unwrap();
-    assert_eq!(findings.len(), 1, "{refused_report}");
-    let warning = &findings[0];
-    assert_eq!(warning["code"], "breg.access.target-unrestricted-rows");
+    let [(code, _)] = unaccepted(&refused_report)[..] else {
+        panic!("one finding is not accepted: {refused_report}");
+    };
+    assert_eq!(code, "breg.access.target-unrestricted-rows");
+    let warning = &refused_report["diagnostics"][0];
+    assert_eq!(warning["code"], code);
     assert_eq!(warning["severity"], "warning");
     assert_eq!(warning["rank"], "widens-access");
 
-    fs::write(
-        destination.join("check-acceptances.yaml"),
-        serde_json::to_vec_pretty(&json!({
-            "apiVersion": registry_platform_yaml::CHECK_ACCEPTANCES_API_VERSION,
-            "kind": registry_platform_yaml::CHECK_ACCEPTANCES_KIND,
-            "acceptances": [{
-                "code": warning["code"],
-                "scope": warning["scope"],
-                "reason": "The facility registrar intentionally has registry-wide create authority."
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let acceptances = destination.join("check-acceptances.yaml");
+    let mut accepting: Value = serde_norway::from_slice(&fs::read(&acceptances).unwrap()).unwrap();
+    accepting["acceptances"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "code": warning["code"],
+            "scope": warning["scope"],
+            "reason": "The facility registrar intentionally has registry-wide create authority."
+        }));
+    fs::write(&acceptances, serde_json::to_vec_pretty(&accepting).unwrap()).unwrap();
     let accepted = bregctl(&[
         "--format",
         "json",
@@ -3289,7 +3295,7 @@ fn facility_starter_checks_clean_with_warnings_denied() {
     ]);
     assert!(accepted.status.success(), "{accepted:?}");
     let accepted_report = json_stdout(&accepted);
-    assert_eq!(accepted_report["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(unaccepted(&accepted_report), []);
     assert_eq!(
         accepted_report["diagnostics"][0]["acceptedReason"],
         "The facility registrar intentionally has registry-wide create authority."
@@ -13625,6 +13631,7 @@ recordTypes:
     fields:
       - {{id: code, type: string, maximumLength: 32, classification: internal}}
       - {{id: district, type: string, maximumLength: 32, classification: internal}}
+    constraints: [{{type: unique, fields: [code]}}]
     lookups:
       - {{id: by-code, fields: [code]}}
       - {{id: by-code-and-district, fields: [code, district]}}
@@ -13928,6 +13935,7 @@ recordTypes:
     fields:
       - {id: code, type: string, maximumLength: 32, classification: internal}
       - {id: district, type: string, maximumLength: 32, classification: internal}
+    constraints: [{type: unique, fields: [code]}, {type: unique, fields: [district]}]
     lookups:
       - {id: by-code, fields: [code]}
       - {id: by-district, fields: [district]}
@@ -13979,6 +13987,7 @@ recordTypes:
     fields:
       - {{id: code, type: string, maximumLength: 32, classification: internal}}
       - {{id: district, type: string, maximumLength: 32, classification: internal}}
+    constraints: [{{type: unique, fields: [code]}}, {{type: unique, fields: [district]}}]
     lookups:
       - {{id: by-code, fields: [code]}}
       - {{id: by-district, fields: [district]}}
@@ -14554,6 +14563,47 @@ fn a_project_check_holds_a_history_step_to_get_as_well() {
         fs::write(file, serde_json::to_vec_pretty(&catalogue).unwrap()).unwrap();
         let report = json_stdout(&bregctl(&["--format", "json", "check", path(&project)]));
         assert_eq!(not_granted(&report), expected, "{report}");
+    }
+}
+
+#[test]
+fn a_starter_accepts_that_its_requester_may_apply_a_proposal() {
+    let scratch = TestProject::asset_fixture();
+    let project = edited_facility_starter(&scratch, &[]);
+    let check = || {
+        bregctl(&[
+            "--format",
+            "json",
+            "check",
+            path(&project),
+            "--deny-warnings",
+        ])
+    };
+    let accepted = check();
+    assert!(accepted.status.success(), "{accepted:?}");
+    let report = json_stdout(&accepted);
+    let expected = [(
+        "breg.proposal.initiator-not-excluded",
+        "/actions/deactivate-facility/execution/proposal/review",
+    )];
+    assert_eq!(codes_and_paths(&report), expected, "{report}");
+    assert!(report["diagnostics"][0]["acceptedReason"].is_string());
+
+    fs::remove_file(project.join("check-acceptances.yaml")).unwrap();
+    let warned = check();
+    assert_eq!(warned.status.code(), Some(1), "{warned:?}");
+    let report = json_stdout(&warned);
+    assert_eq!(codes_and_paths(&report), expected, "{report}");
+    assert_eq!(report["diagnostics"][0]["severity"], "warning");
+    let action = report["diagnostics"][0]["suggestedAction"]
+        .as_str()
+        .unwrap();
+    for named in [
+        "excludeInitiator: true",
+        "sign-in must state a person",
+        "check-acceptances.yaml",
+    ] {
+        assert!(action.contains(named), "{action}");
     }
 }
 

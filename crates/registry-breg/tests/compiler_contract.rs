@@ -10765,6 +10765,104 @@ fn a_proposal_action_nobody_can_start_compiles_with_a_finding() {
     );
 }
 
+/// BReg compares the person who applies a Proposal with nobody, so only an
+/// outside review can keep the requester from approving the own change.
+#[test]
+fn a_proposal_its_requester_can_apply_without_review_is_a_finding() {
+    let findings = |project: &Value| {
+        let project = parse_project_json(&serde_json::to_vec(project).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the project compiles")
+            .findings()
+            .iter()
+            .filter(|finding| finding.code == "breg.proposal.initiator-not-excluded")
+            .map(|finding| finding.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let path = "actions[id=correct-name].execution.proposal.review";
+    let warned = proposal_recovery_project(json!(["get", "submit", "apply", "cancel"]));
+    assert_eq!(findings(&warned), [path]);
+
+    // One person may hold two profiles.
+    let mut separated = proposal_recovery_project(json!(["get", "submit", "cancel"]));
+    assert!(findings(&separated).is_empty(), "no profile can apply");
+    let mut applier = separated["accessProfiles"]["clerk"].clone();
+    applier["default"] = json!(false);
+    applier["permissions"]["proposals"][0]["operations"] = json!(["get", "apply"]);
+    separated["accessProfiles"]["applier"] = applier;
+    assert_eq!(findings(&separated), [path]);
+
+    let mut reviewed = warned.clone();
+    reviewed["reviewAuthorities"] =
+        json!({"casework":{"protocol":"id.registrystack.org/protocols/review/v1"}});
+    reviewed["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({
+        "type":"required","authority":"casework","source":"targets","policy":{"id":"names"}
+    });
+    assert!(findings(&reviewed).is_empty(), "an outside review decides");
+
+    // The system applies the exact submission, so no second person is claimed.
+    let mut automatic = proposal_recovery_project(json!(["get", "submit", "cancel"]));
+    automatic["actions"]["correct-name"]["execution"]["proposal"]["application"] =
+        json!({"mode":"automatic"});
+    assert!(findings(&automatic).is_empty(), "Submit applies it");
+}
+
+/// Submit compares the changed Record with the row boundary again, so an Action
+/// that writes the bounded field cannot move a Record out of the caller's rows.
+#[test]
+fn a_submit_grant_bounded_by_the_field_its_action_changes_is_a_finding() {
+    let findings = |project: &Value| {
+        let project = parse_project_json(&serde_json::to_vec(project).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the project compiles")
+            .findings()
+            .iter()
+            .filter(|finding| finding.code == "breg.proposal.submit-boundary-field-changed")
+            .map(|finding| finding.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let path = "accessProfiles[id=clerk].permissions.proposals[action=correct-name].targets[recordType=target].rowBoundaries[field=jurisdiction]";
+    let operations = json!(["get", "submit", "cancel"]);
+    let named = proposal_recovery_project(operations.clone());
+    assert!(findings(&named).is_empty(), "the change is another field");
+
+    let mut moved = named.clone();
+    moved["actions"]["correct-name"]["plan"]["effects"][0]["set"] =
+        json!({"jurisdiction":{"fromInput":"value"}});
+    assert_eq!(findings(&moved), [path]);
+
+    let mut fixed = moved.clone();
+    fixed["actions"]["correct-name"]["plan"]["effects"][0]["set"] =
+        json!({"name":{"fromInput":"value"},"jurisdiction":{"value":"north"}});
+    assert_eq!(findings(&fixed), [path], "a fixed value is not the claim");
+
+    let mut unbounded = moved.clone();
+    unbounded["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"][0]
+        ["rowBoundaries"] = json!([{"field":"name","claim":"name","operator":"equals"}]);
+    assert!(findings(&unbounded).is_empty(), "another field bounds it");
+
+    let mut other = moved.clone();
+    other["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] =
+        json!(["get", "cancel"]);
+    assert!(findings(&other).is_empty(), "this grant cannot submit");
+
+    let mut held = fixed.clone();
+    let boundary = &mut held["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"]
+        [0]["rowBoundaries"];
+    *boundary = json!([{"field":"jurisdiction","value":"north","operator":"equals"}]);
+    assert!(
+        findings(&held).is_empty(),
+        "the Action writes the value that bounds the grant"
+    );
+    for set in [
+        json!({"jurisdiction":{"value":"south"}}),
+        json!({"jurisdiction":{"fromInput":"value"}}),
+    ] {
+        held["actions"]["correct-name"]["plan"]["effects"][0]["set"] = set.clone();
+        assert_eq!(findings(&held), [path], "{set}");
+    }
+}
+
 fn recovery_findings(operations: Value) -> Vec<String> {
     let project =
         parse_project_json(&serde_json::to_vec(&proposal_recovery_project(operations)).unwrap())

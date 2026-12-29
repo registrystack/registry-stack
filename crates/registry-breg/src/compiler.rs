@@ -12,19 +12,20 @@ use sha2::{Digest, Sha256};
 use crate::artifacts::{event_data_schema_binding, generate_artifacts};
 use crate::contract::{
     parsed_bbox, valid_decimal_bounds, valid_structured_schema, AccessProfileSource,
-    ActionExecutionSource, ActionSource, Classification, ConstraintSource, DerivedFieldSource,
-    DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource, EventTrigger,
-    FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource, HookAuthenticationProfile,
-    HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
+    ActionExecutionSource, ActionSource, BoundaryOperator, Classification, ConstraintSource,
+    DerivedFieldSource, DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource,
+    EventTrigger, FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource,
+    HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
     ManifestProjectionTextSource, ModuleAssetSource, MutationMode, Operation, PresentationSource,
     ProjectAccessProfileSource, ReadPathPermissionSource, RegistryModule, RegistryProject,
-    SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource, TimerSource,
-    TimerValueSource, ValidTimeRole, DECIMAL_BOUNDS_REQUIREMENTS, MAX_ACCESS_LOG_EXEMPTIONS,
-    MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES, MAX_ACCESS_LOG_RETENTION_DAYS,
-    MAX_ACCESS_LOG_SUBJECT_CHARACTERS, MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES,
-    MAX_ENCRYPTED_FIELD_PLAINTEXT_BYTES, MAX_ENCRYPTED_FIELD_STRING_CHARACTERS,
-    MAX_FIELD_LOOKUP_NORMALIZATION_STEPS, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH,
-    MAX_GENERATED_IDENTIFIER_SCOPE_FIELDS, MAX_STRUCTURED_VALUE_BYTES,
+    RowBoundaryOperand, SpatialBboxPermissionSource, SpatialQueryPermissionSource,
+    TimerInputSource, TimerSource, TimerValueSource, ValidTimeRole, DECIMAL_BOUNDS_REQUIREMENTS,
+    MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES,
+    MAX_ACCESS_LOG_RETENTION_DAYS, MAX_ACCESS_LOG_SUBJECT_CHARACTERS,
+    MAX_ACCESS_LOG_TRUSTED_INTERMEDIARIES, MAX_ENCRYPTED_FIELD_PLAINTEXT_BYTES,
+    MAX_ENCRYPTED_FIELD_STRING_CHARACTERS, MAX_FIELD_LOOKUP_NORMALIZATION_STEPS,
+    MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH, MAX_GENERATED_IDENTIFIER_SCOPE_FIELDS,
+    MAX_STRUCTURED_VALUE_BYTES,
 };
 use crate::derived_sql::{derived_sql_dependencies, validate_derived_sql};
 use crate::diagnostics::{CompileFailure, Diagnostic};
@@ -421,6 +422,7 @@ fn compile_with_source_rules(
         &module_profiles,
     ));
     findings.extend(create_required_field_findings(&sources));
+    findings.extend(lookup_uniqueness_findings(&sources));
     findings.extend(disclosure::withheld_field_probe_findings(&sources));
     validate_derived_assets(
         &sources,
@@ -638,6 +640,8 @@ fn compile_with_source_rules(
     );
     findings.extend(proposal_recovery_findings(&action_inventory));
     findings.extend(closed_proposal_action_findings(&action_inventory));
+    findings.extend(proposal_initiator_findings(&action_inventory));
+    findings.extend(submit_boundary_findings(&action_inventory));
     findings.extend(crate::record_rule_coverage::unclearable_field_findings(
         &action_inventory,
         &entities,
@@ -7105,6 +7109,67 @@ fn counts_hierarchy_moves(
         })
 }
 
+/// A lookup answers only when exactly one Record matches, so a selector whose
+/// values several Records may share can stop answering as Records are added.
+/// Only the author knows whether another rule keeps the values distinct. A field
+/// the grant holds to one value counts as one the selector names.
+fn lookup_uniqueness_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<Diagnostic> {
+    let mut findings = Vec::new();
+    for entity in entities.values() {
+        for selector in &entity.selector_profiles {
+            let ambiguous = entity
+                .access_profiles
+                .iter()
+                .filter(|access| {
+                    access
+                        .lookups
+                        .iter()
+                        .any(|lookup| lookup.selector == selector.id)
+                })
+                .any(|access| {
+                    let mut fields = selector.fields.clone();
+                    fields.extend(
+                        access
+                            .row_boundaries
+                            .iter()
+                            .filter(|boundary| boundary.operator == BoundaryOperator::Equals)
+                            .map(|boundary| boundary.field.clone()),
+                    );
+                    !selects_one_record(entity, &fields)
+                });
+            if ambiguous {
+                findings.push(Diagnostic::finding(
+                    "breg.record-type.lookup-not-unique",
+                    format!(
+                        "recordTypes[id={}].lookups[id={}].fields",
+                        entity.id, selector.id
+                    ),
+                    "no unique constraint covers these fields together with the row boundaries of each grant, so several Records can hold the same values, and a lookup that matches several Records finds none",
+                ));
+            }
+        }
+    }
+    findings
+}
+
+/// Whether storage keeps the values of `fields` distinct across Records.
+fn selects_one_record(entity: &EntitySource, fields: &[String]) -> bool {
+    let selected = |field: &String| fields.contains(field);
+    if fields.iter().any(|field| field == "id") {
+        return true;
+    }
+    entity.constraints.iter().any(|constraint| {
+        matches!(constraint, ConstraintSource::Unique { fields, when: None, .. } if fields.iter().all(selected))
+    }) || entity.fields.iter().any(|field| {
+        selected(&field.id)
+            && (field.lookup.as_ref().is_some_and(|lookup| lookup.unique)
+                || field.generate.as_ref().is_some_and(|generate| match generate {
+                    FieldGenerationSource::Sequence { scope, .. } => scope.iter().all(selected),
+                    FieldGenerationSource::Random { .. } => true,
+                }))
+    })
+}
+
 fn stored_field_fillability_findings(
     entities: &BTreeMap<String, CompiledEntity>,
     actions: &crate::model::CompiledActionInventory,
@@ -9699,6 +9764,111 @@ fn proposal_recovery_findings(actions: &crate::model::CompiledActionInventory) -
             _ => None,
         })
         .collect()
+}
+
+/// Apply compares the caller with nobody, so only an outside review can keep
+/// the person who submits a Proposal from approving it. A Proposal the system
+/// applies on Submit claims no second person.
+fn proposal_initiator_findings(actions: &crate::model::CompiledActionInventory) -> Vec<Diagnostic> {
+    use crate::model::{CompiledProposalApplication, CompiledProposalReview, ProposalOperation};
+    actions
+        .actions
+        .iter()
+        .filter(|action| match &action.execution {
+            crate::model::CompiledActionExecution::Proposal { proposal } => {
+                proposal.review == CompiledProposalReview::None
+                    && proposal.application == CompiledProposalApplication::Manual
+                    && proposal
+                        .permissions
+                        .iter()
+                        .any(|grant| grant.operations.contains(&ProposalOperation::Apply))
+            }
+            _ => false,
+        })
+        .map(|action| {
+            Diagnostic::finding(
+                "breg.proposal.initiator-not-excluded",
+                format!("actions[id={}].execution.proposal.review", action.id),
+                "this Proposal needs no outside review, so a person who may submit and apply it, through one access profile or two, can apply their own Proposal",
+            )
+        })
+        .collect()
+}
+
+/// Submit compares the Record with the grant's row boundaries before and after
+/// the change, and answers a general `412` for both. A grant bounded by a field
+/// the Action writes therefore never submits a move out of the caller's rows,
+/// or away from a fixed value. An immediate Action names that refusal, and a
+/// create has to write the field.
+fn submit_boundary_findings(actions: &crate::model::CompiledActionInventory) -> Vec<Diagnostic> {
+    use crate::model::{CompiledActionExecution, CompiledPlanMutation, CompiledPlanValue};
+    let mut findings = Vec::new();
+    for action in &actions.actions {
+        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            continue;
+        };
+        // Each changed field with the value it is set to, when that is fixed.
+        let changes = action
+            .effects
+            .iter()
+            .filter(|effect| effect.operation == Operation::Patch)
+            .flat_map(|effect| {
+                effect
+                    .mutations
+                    .iter()
+                    .filter_map(|mutation| match mutation {
+                        CompiledPlanMutation::Set {
+                            value: CompiledPlanValue::FromSystem { .. },
+                            ..
+                        } => None,
+                        CompiledPlanMutation::Set {
+                            field,
+                            value: CompiledPlanValue::Literal { value },
+                        } => Some((field, Some(value))),
+                        CompiledPlanMutation::Set { field, .. }
+                        | CompiledPlanMutation::Clear { field } => Some((field, None)),
+                    })
+                    .map(|(field, value)| (&effect.target.entity_id, field, value))
+            })
+            .collect::<Vec<_>>();
+        for grant in &proposal.permissions {
+            if !grant
+                .operations
+                .contains(&crate::model::ProposalOperation::Submit)
+            {
+                continue;
+            }
+            for target in &grant.targets {
+                for boundary in &target.row_boundaries {
+                    let held = match &boundary.operand {
+                        RowBoundaryOperand::Claim { .. } => None,
+                        RowBoundaryOperand::Fixed { value } => Some(
+                            serde_json::to_value(value).expect("a row boundary scalar serializes"),
+                        ),
+                    };
+                    if changes.iter().any(|(entity_id, field, value)| {
+                        **entity_id == target.entity_id
+                            && **field == boundary.field
+                            && (held.is_none() || *value != held.as_ref())
+                    }) {
+                        findings.push(Diagnostic::finding(
+                            "breg.proposal.submit-boundary-field-changed",
+                            format!(
+                                "accessProfiles[id={}].permissions.proposals[action={}].targets[recordType={}].rowBoundaries[field={}]",
+                                grant.profile_id, action.id, target.entity_id, boundary.field
+                            ),
+                            if held.is_some() {
+                                "this Action changes the field that bounds this grant, and the Record must hold the fixed value of the boundary after the change too, so Submit answers 412 precondition.failed for every other value"
+                            } else {
+                                "this Action changes the field that bounds this grant, and the Record must match the caller's claim after the change too, so Submit answers 412 precondition.failed for every other value"
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    findings
 }
 
 /// A Proposal Action nobody can start takes no new work. That is how an

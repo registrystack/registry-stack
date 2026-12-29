@@ -1,0 +1,8 @@
+apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+kind: PlatformCheckAcceptances
+acceptances:
+  - code: breg.proposal.initiator-not-excluded
+    scope:
+      file: registry.yaml
+      path: /actions/apply-licence/execution/proposal/review
+    reason: This example shows required documents. The clerk who submits a licence application may apply it.
