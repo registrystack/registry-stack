@@ -1,0 +1,157 @@
+---
+title: Run a renewal with connected products
+description: Verify a reviewed Flow project, run it locally with Registry Casework and Base Registry Engine, then check which licences changed.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: how-to
+persona:
+  - operator
+locale: en
+standards_referenced: []
+---
+
+Did the register change only the licences the officer approved?
+Run your [edited renewal procedure](../../configure/flow/) against local copies of Registry Casework and Base Registry Engine (BReg).
+The exercise files three invented renewals and checks the stored licences.
+It makes real writes in temporary databases and stops the services when it finishes.
+
+This is a single-office development exercise.
+Use the local test services and synthetic data only.
+Read [who can approve and change a licence](../../security/flow/) before granting access on a separate host.
+
+{/* Evidence: products/flow/integration/hosted.py main and products/flow/integration/licensing.py exercise and products/flow/integration/README.md */}
+
+## Verify the handoff
+
+Start at the same checkout root with `flow` on your path.
+Use the Bash session from the configuration guide or set `D` to the absolute directory it printed.
+You need `$D/project`, `$D/owners`, `$D/mappings`, the built package and the digest recorded during review.
+If the author built to a different directory, use that path in place of `$D/package` below.
+
+Run this command, then paste the full reviewed value beginning with `sha256:` and press Enter.
+
+```bash
+read -r -p 'Reviewed package digest: ' APPROVED
+```
+
+```bash
+flow verify "$D/package" --digest "$APPROVED"
+```
+
+Expect the reviewed digest and zero errors.
+If you see `flow.package.invalid`, stop.
+Check which package and review you received.
+Ask the author to rebuild from the reviewed source if necessary.
+Changing even an example changes the package digest.
+
+The package digest covers the project sources and compiled plan.
+The runner starts the services with separate owner settings before checking the rebuilt package.
+For this exercise the author changed only the project.
+Compare the other two directories with your trusted checkout.
+
+```bash
+diff -qr products/flow/owners/licensing "$D/owners"
+diff -qr products/flow/mappings/renewal "$D/mappings"
+```
+
+Expect no output and a successful exit from each command.
+Stop if either comparison reports a difference or a missing file.
+
+{/* Evidence: crates/registry-flow-core/src/package.rs Project::files and products/flow/integration/services.py stage_definitions and products/flow/integration/licensing.py authored and products/flow/integration/hosted.py expected_digest */}
+
+## Build the local services
+
+Use a regular account with Rust from the checkout and the [local integration prerequisites](https://github.com/registrystack/registry-stack/blob/main/products/flow/integration/README.md).
+The reference setup uses PostgreSQL 17 with PostGIS, OpenSSL and Python 3.12 with PyYAML, `PyJWT[crypto]` and psycopg 3.
+Check that `python3` uses that environment and `pg_config` belongs to the intended PostgreSQL installation.
+If you set `CARGO_TARGET_DIR`, use an absolute path.
+
+```bash
+export FLOW_PG_BIN="$(pg_config --bindir)"
+export PATH="$FLOW_PG_BIN:$PATH"
+products/flow/integration/build.sh
+BIN="${CARGO_TARGET_DIR:-$PWD/target}/debug"
+```
+
+The build supplies the checker, `flow-host` and the product tools in `$BIN`.
+If the exercise cannot start PostgreSQL, check that `$FLOW_PG_BIN` contains `initdb` and `pg_ctl` and that you are running as a regular user.
+
+{/* Evidence: products/flow/integration/build.sh and products/flow/integration/README.md and products/flow/owner-exports.md */}
+
+## Run the reviewed copy
+
+Keep Python assertions enabled.
+The runner uses them to check the records.
+Keep both `--candidate` and `--expected-digest` in the command.
+Omitting both runs the checkout's original example.
+A candidate requires its reviewed digest.
+
+```bash
+python3 -u products/flow/integration/hosted.py renewal --bin-dir "$BIN" --candidate "$D" --expected-digest "$APPROVED"
+```
+
+The runner builds a fresh package from `$D/project`.
+It regenerates the provider files from the owner configurations and mappings and compares them with the copies in the project.
+It checks the rebuilt package against `APPROVED` before activation.
+It does not install the directory you verified earlier.
+
+Check the `Package` line against your reviewed digest.
+The message `Offline target and host plan agree on missing action` is expected.
+The exercise deliberately removes a permission and checks that the installation fails.
+The working plan lists `offices.review`, `register.action` and `register.read`.
+The separate `Plan` digest identifies the proposed installation.
+
+If the provider files differ or the rebuilt digest fails to match, stop.
+Check the three source directories against the reviewed versions.
+Ask for a new review if the owner settings or procedure changed.
+
+{/* Evidence: products/flow/integration/licensing.py authored renewal_route and products/flow/integration/hosted.py compare_target check_renewal_plan expected_digest */}
+
+## Check all three licences
+
+Wait for the command to finish successfully.
+Look for a terminal receipt for each filing.
+The local exercise uses different filings from the offline examples.
+It approves `R-104` and `P-302` in that order, then refuses `D-410`.
+Both approvals should end at `done`.
+The refusal should end at `renewal_refused`, the name you chose in the edited procedure.
+
+| Look for this line | How often | What the runner checks in BReg |
+| --- | --- | --- |
+| `Owner proof renewal renew requests=1 signatures=1 writes=1` | Twice | Revision 3, status `renewed`, the proposed expiry and the matching Casework request and result identifiers |
+| `Owner proof renewal decline requests=1 signatures=1 writes=0` | Once | Revision 2, status `filed`, the original expiry and no approval identifiers |
+
+The runner reads the licences back and checks them again after the last filing.
+It prints counts. It checks the dates and identifiers internally.
+Cancellation and replacement are covered by your offline examples only.
+
+Your working directory and package remain available after the run.
+You can repeat the command with the same review to start with fresh local services.
+The runner expects the licensing office, its version 1 renewal policy and these particular operations.
+Use the [development host guide](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#operate-a-development-host) for a different installation.
+
+{/* Evidence: products/flow/integration/register_runs.py CASES and products/flow/integration/licensing.py exercise renewal_route and products/flow/integration/hosted.py observe_renewal and products/flow/owner-exports.md */}
+
+## Recover a run
+
+On a separate development host, [check the run status](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#investigate-uncertainty-and-stop-work) before retrying anything.
+Keep the original request identifier and the connection settings for that run.
+If a reply is missing, check the original request with the owner.
+A timeout alone cannot tell you whether a licence changed.
+
+After requesting cancellation, check status again for a terminal receipt.
+If the run stays blocked, reconcile outstanding requests with their owners.
+Cancellation cannot undo a confirmed write or recall a sent notice.
+
+For a procedure that also sends a document notice, check the reason on the run.
+
+- `delivery-unknown` means the delivery still needs confirmation. Keep the original connection available for a late receipt, even after cancellation.
+- `delivered-access-inactive` means the notice arrived but access ended. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document.
+
+Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
+If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.
+
+{/* Evidence: products/flow/README.md Operate a development host and crates/registry-flow/README.md Call the service and Delivery after document access ended */}

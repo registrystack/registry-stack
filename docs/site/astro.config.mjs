@@ -1019,6 +1019,10 @@ export default defineConfig({
           collapsed: true,
           items: [
             { label: 'Simulate a permit decision', slug: 'start/flow' },
+            { label: 'Configure a procedure', slug: 'configure/flow' },
+            { label: 'Run a renewal with connected products', slug: 'operate/flow' },
+            { label: 'Activities and configuration', slug: 'reference/flow-configuration' },
+            { label: 'Security and limits', slug: 'security/flow' },
           ],
         }] : []),
         ...(hasDocuments ? [{

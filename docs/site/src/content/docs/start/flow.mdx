@@ -11,10 +11,9 @@ locale: en
 standards_referenced: []
 ---
 
-import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
-
 Can the register issue a permit after an officer refuses it?
-Use [Registry Flow](../../reference/glossary/#registry-flow) to follow both decisions through the same procedure.
+[Registry Flow](../../reference/glossary/#registry-flow) runs a procedure that connects a filing, an office decision and a register action.
+Try both approval and refusal on the same application.
 Then break one connection to see how Flow stops an application reference from passing for proof of approval.
 
 Flow is a single-office development preview built from source.
@@ -138,69 +137,15 @@ Only the approved example asks the register to change the expiry date.
 
 {/* Evidence: products/flow/examples/renewal/examples/{success,declined}.json and products/flow/examples/renewal/processes/service.bpmn */}
 
-## Choose what the office can decide
+## Try your own change
 
-For a licence renewal, does an officer report a finding or authorise a change?
+[Configure a procedure](../../configure/flow/) by changing the refusal route in a copy of the renewal project.
+Then [run that copy with Casework and the register](../../operate/flow/) to see which licence changed.
 
-| Office task | What to check |
-| --- | --- |
-| Report a visit | In `products/flow/examples/enquiry`, `offices.ask` returns an answer or reports that no visit took place. Neither result changes the licence. |
-| Decide a renewal | Only approval from `offices.review` supplies the receipt for `register.action` to run `renew_licence`. The register checks the request before changing the expiry date. |
+If you want to follow a permit into the register instead, the [local permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision) uses its own project.
+It leaves your `permits` directory alone.
 
-To change a service, [edit the inspection question](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md) in a copy of the licensing project.
-Start with the prerequisites at the top of that guide.
-The hosted exercise uses the native office and register projects in the checkout.
-Change the policy version, export the revised question and check both answers with the same executables.
-The operator runs the exact package you reviewed and checks that both filings keep their original expiry dates.
-
-{/* Evidence: products/flow/examples/enquiry/examples/{success,unavailable}.json and products/flow/integration/licensing.py enquiry_ends and products/flow/owner-exports.md */}
-
-## Verify a write
-
-In the same exercise, [check a renewal decision](https://github.com/registrystack/registry-stack/blob/main/products/flow/owner-exports.md#check-a-decision-that-can-change-the-register) with the same tools.
-The operator checks that the register changed only the approved licence and recorded the officer's decision identifiers.
-
-If you want to check permit issuance instead, use the [local permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision).
-It uses its own copy of the procedure and leaves `permits` alone.
-It reads back permits from Base Registry Engine after the officer decides in Registry Casework.
-
-The author supplies the process, decision tables and examples.
-The reviewed provider files describe [the operations each owner allows](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md).
-The operator verifies the package against the approved digest.
-They supply the runtime file and the installation with endpoints, profiles and credential references.
-Keep credentials and raw owner reports outside the project.
-Each product still decides whether to authorise a call.
-
-{/* Evidence: products/flow/integration/licensing.py exercise and products/flow/integration/permit_runs.py exercise_permits and check_issued and products/flow/activities.md and products/flow/owner-exports.md */}
-
-## Check the files for your service
-
-The checker uses local copies of provider descriptions.
-The operator checks the runtime, the installation and the permissions at the target.
-Before activation, compare the package digest and database identity in the plan with the approved installation.
-If either differs, stop and check the package and configuration before requesting a new approval.
-The standalone `flow-runtime` runs procedures without external calls.
-Use `flow-host` for the installed products in the permit and renewal exercises.
-
-<ConfigurationFormatChecks product="flow" />
-
-{/* Evidence: crates/registry-flow/README.md Run a standalone project and products/flow/README.md Operate a development host and products/platform/config-formats.yaml */}
-
-## Recover a run
-
-Check the [development host plan](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#operate-a-development-host) before replacing a Flow package.
-If you cannot reproduce the original permissions and connections for open runs, pause new submissions and finish the work on the running version.
-
-If the register may have received a write, check the original receipt with its owner before trying again.
-Keep the run blocked while the outcome is uncertain.
-After you request cancellation, check the run status for a terminal receipt.
-If the run stays blocked, reconcile outstanding requests with their owners.
-A confirmed register write or sent notice still stands.
-For `delivery-unknown`, keep the original binding and reconcile the receipt with the owner.
-For `delivered-access-inactive`, the notice arrived but access ended. Ask the document owner to check the original grant.
-See the [Flow operator guide](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#delivery-after-document-access-ended).
-
-{/* Evidence: crates/registry-flow/README.md Call the service and Upgrading an installation and Delivery after document access ended and products/flow/integration/README.md Hosted journeys. */}
+{/* Evidence: products/flow/README.md Run a local permit decision and products/flow/integration/licensing.py renewal_route */}
 
 ## Existing Coordinator cases
 

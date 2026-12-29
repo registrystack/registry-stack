@@ -1,0 +1,84 @@
+---
+title: Who can approve and change a licence in Registry Flow?
+description: Follow a licence renewal to see what Registry Flow shares with Casework, who can approve it and how the register checks the change.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+A licensing officer approves a renewal.
+Has the expiry date changed?
+Only the register can confirm that.
+In the renewal example, Registry Casework records the officer's decision.
+Registry Flow uses that decision to request a change from the Base Registry Engine (BReg).
+BReg checks the request before it changes the licence.
+
+{/* Evidence: products/flow/examples/renewal/processes/service.bpmn renew_licence, products/flow/owners/licensing/breg/registry.yaml commitGuards, crates/registry-breg/src/mutation/action/approval.rs expected_approval */}
+
+## What the officer sees
+
+The filing event identifies a Record and its revision.
+Flow asks BReg for the fields selected for renewal.
+These include the licence category, registration number, current expiry date and proposed expiry date.
+The register confirms the current expiry date.
+The proposed date is what the filing requests.
+
+Flow sends Casework the subject of the review and identifies who filed it.
+The officer sees the registration number and both dates in the review.
+The licence category stays out of that display.
+The office policy requires one licensing reviewer and excludes the person who filed the request.
+
+{/* Evidence: products/flow/examples/renewal/contracts/providers/breg.licensing.json proposedExpiry, products/flow/examples/renewal/examples/success.json registrationNumber, products/flow/owners/licensing/casework/casework.yaml displaySchema excludeInitiator requiredApprovals */}
+
+## What counts as approval
+
+The register's contract specifies where each input to the `renew_licence` Action must come from.
+Flow checks that the proposed date and the details sent for review come from the same filing.
+A reference from the read or an answer to an office enquiry cannot replace the approval receipt.
+
+{/* Evidence: products/flow/examples/renewal/contracts/providers/breg.licensing.json licence_renewal proposedExpiry, crates/registry-flow-core/src/check.rs origin_error, crates/registry-flow-host/src/human/projection.rs ReviewResultStatus::Approved */}
+
+- If the officer declines, the original project ends at `review_rejected` without requesting a change.
+- If the officer approves, Flow takes `review.receipt` from the Casework decision and requests the Action with the proposed date.
+  BReg checks the approval against the filing and requires the licence to still have status `filed`.
+  On success, BReg updates the expiry date and records the approval request and result identifiers.
+
+{/* Evidence: products/flow/examples/renewal/examples/declined.json review_rejected, products/flow/examples/renewal/processes/service.bpmn renew_licence, crates/registry-flow-host/src/register/approval.rs ReviewResultStatus::Approved, products/flow/owners/licensing/breg/registry.yaml approvalResultId, crates/registry-breg/src/mutation/action/approval.rs acquire_action_approval expected_approval */}
+
+## What to review before a local run
+
+Flow is a single-office development preview built from source.
+The runtime listens only on the local machine.
+Production deployment is unsupported.
+Use synthetic filings and local test services.
+An installed host can change Records.
+Use the [permit simulation](../../start/flow/) to try both decisions offline.
+
+{/* Evidence: products/flow/README.md flow-host, crates/registry-flow/src/runtime.rs Runtime::load is_loopback, crates/registry-flow-host/src/register/action.rs BRegPreparedAction */}
+
+- As the **registry owner**, check both the fields the register releases to Flow and the smaller set the officer sees.
+  Confirm who can decide and which changes the register permits after approval.
+- As the **developer**, [check the process](../../configure/flow/) against the exported contracts.
+  Compare the calls for approval and refusal.
+  Keep credentials and service addresses out of the portable package, which includes the project sources and compiled plan.
+- As the **operator**, check the package digest, service roles and grants for each operation against the [permissions on the host](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md#review-a-selection).
+  Supply endpoints and credential references separately on the host.
+  An offline check grants no access.
+  A caller who can inspect run status needs separate `read-result` permission to see the output.
+
+{/* Evidence: crates/registry-flow-core/src/package.rs Project::files approved_digest, crates/registry-flow-host/src/installation.rs validate_plan, crates/registry-flow-host/src/installation/target.rs ServiceRoles, crates/registry-flow/src/runtime.rs secret_providers, crates/registry-flow/src/service.rs visible_status ReadResult */}
+
+## If the register's reply is missing
+
+After a timeout, Flow looks for the original receipt while the renewal waits.
+If recovery expires, the run can become blocked.
+[Check the original request with the register](../../operate/flow/#recover-a-run) before arranging any correction.
+Do not submit a second renewal.
+Cancelling the run cannot undo a committed change or recall information already shared with the office.
+
+{/* Evidence: crates/registry-flow-host/src/register/action.rs ActionReceiptAbsent Observation::NoReceipt, crates/registry-flow/src/worker.rs recovery_until, crates/registry-flow/README.md cancellation, products/flow/README.md abandoned */}
