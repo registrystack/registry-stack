@@ -144,6 +144,52 @@
   or loopback http, and two review authorities with one
   `completion.recipientBinding`. Before, only `breg` refused them, and it did
   not name the first two. It now names the member too.
+- BREAKING: `bregctl check` refuses more settings that nothing reads or that can
+  never work. Run `bregctl check PROJECT` of the new release and correct what it
+  reports. The active package of an earlier release stays valid as the starting
+  point of the migration.
+
+  - `breg.title-field.unused`: `titleField` on the project, a dataset, a review
+    authority, a stored or derived field, or an input of an Action or of an
+    additional form. Nothing reads it there. Remove it.
+  - `breg.action.title-field-invalid` and
+    `breg.external-view.title-field-invalid`: the `titleField` of an Action names
+    none of its inputs, or that of an external Record type none of its fields.
+    Correct the ID, or remove it.
+  - `breg.record-type.title-field-invalid` now holds for the Record types of a
+    module too: `titleField` names no `string` or `text` field, stored or
+    derived, of the Record type or of its extensions. Correct the ID, or remove
+    it.
+  - `breg.field.vocabulary-unknown` and `breg.action.input-vocabulary-unknown`:
+    a `vocabulary-code` field or input that lists its own `values` names a
+    vocabulary the project does not declare. Correct the name, or declare the
+    vocabulary under `vocabularies`.
+  - `breg.field.vocabulary-value-unknown` and
+    `breg.action.input-vocabulary-value-unknown`: `values` lists a code that the
+    vocabulary does not have. Before, BReg accepted a misspelt code and refused
+    the right one. Correct the code, or add it to the vocabulary. You can still
+    list fewer codes than the vocabulary has.
+  - In `examples/scenarios.json`, a step that refers to a Record or Proposal no
+    step captures, or to one of another Record type or Action
+    (`breg.examples.capture-unknown`, `breg.examples.capture-mismatch`,
+    `breg.examples.input-capture`). Also an input file that is no JSON object of
+    payloads, or that writes a member the step cannot write
+    (`breg.examples.input-unreadable`, `input-payload`, `input-field-unknown`).
+    `bregctl examples run` failed on these with that file. Correct the step or
+    the file. An input file that is absent, lacks a payload a step names, or has
+    one no step names is a warning, because the scenario still runs with
+    `--input`.
+- Added: `bregctl check` warns with `breg.access.tombstone-grant-unusable` when a
+  profile grants `tombstone` on a Record type whose
+  `mutationPolicy.tombstone` is `proposal-required`. A Proposal cannot tombstone
+  a Record, so nobody can use the grant. Remove one of the two. A check with
+  `--deny-warnings` fails until you do.
+- Fixed: more messages lead to the solution. A YAML anchor on `rowBoundaries` points
+  to `rowBoundarySets`, an option on the wrong field type names the types that take
+  it, a `commitGuards.evidence` entry without `when` names that key, and a test
+  step with an unknown Record type or Action says that the sample tests from
+  `bregctl init` are yours to rewrite. The editor schema requires `when` too, and
+  offers `titleField` only where the project accepts it.
 - Fixed: `bregctl plan` counts the stored Records that break a new constraint
   (`unique`, `compare`, `int-range`, `vocabulary`, `temporal-non-overlap`) or a
   new field `pattern`, and `apply` refuses with

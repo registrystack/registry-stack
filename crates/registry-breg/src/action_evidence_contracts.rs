@@ -162,12 +162,7 @@ pub(crate) fn compile_commit_evidence(
         })
         .collect::<Vec<_>>();
     let definition = definitions.first().copied().ok_or(())?;
-    let outputs = source
-        .when
-        .as_ref()
-        .map(registry_platform_predicate::PredicateExpr::subjects)
-        .map(|subjects| subjects.into_iter().collect::<Vec<_>>())
-        .unwrap_or_default();
+    let outputs = source.when.subjects().into_iter().collect::<Vec<_>>();
     let valid = valid_evidence_id(&source.id)
         && valid_evidence_id(&provider.id)
         && definitions.len() == 1

@@ -2235,6 +2235,75 @@ fn derived_sql_is_asset_backed_value_free_and_validates_output_aliases() {
 }
 
 #[test]
+fn a_module_record_type_takes_its_title_from_a_text_field_it_has() {
+    let refusals = |title: &str| {
+        let module = |id: &str, member: &str, body: Value| {
+            let mut source = json!({
+                "apiVersion": MODULE_API_VERSION, "kind": MODULE_KIND, "id": id, "version": "1",
+            });
+            source[member] = body;
+            parse_module_json(&serde_json::to_vec(&source).unwrap()).expect("module parses")
+        };
+        let text = |id: &str| {
+            json!({"id": id, "type": "string", "maximumLength": 8,
+                "classification": "internal"})
+        };
+        let count = json!({"id": "count", "type": "int64", "classification": "internal"});
+        let modules = [
+            module(
+                "core",
+                "recordTypes",
+                json!({"visit": {"primaryDataset": "directory", "route": "visits",
+                    "mutationMode": "mutable", "titleField": title,
+                    "fields": [text("code"), count],
+                    "derived": [{"id": "summary", "sql": "sql/summary.sql", "key": "id",
+                        "fields": [text("computed")]}]}}),
+            ),
+            module(
+                "extra",
+                "extendRecordTypes",
+                json!({"visit": {"fields": [text("added")]}}),
+            ),
+        ];
+        let mut project = authored_display_project();
+        for module in &modules {
+            project.modules.push(ModuleLockSource {
+                id: module.id.clone(),
+                version: "1".to_owned(),
+                digest: None,
+            });
+        }
+        let assets = [ModuleAssetSource {
+            module: Some("core".to_owned()),
+            path: "sql/summary.sql".to_owned(),
+            bytes: b"SELECT v.id AS id, v.code AS computed FROM registry_source.visit v".to_vec(),
+        }];
+        match compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring) {
+            Ok(_) => Vec::new(),
+            Err(failure) => failure
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+                .map(|diagnostic| (diagnostic.code.clone(), diagnostic.path.clone()))
+                .collect(),
+        }
+    };
+    for title in ["code", "added", "computed"] {
+        assert_eq!(refusals(title), [], "{title}");
+    }
+    for title in ["absent", "count"] {
+        assert_eq!(
+            refusals(title),
+            [(
+                "breg.record-type.title-field-invalid".to_owned(),
+                "recordTypes[id=visit].titleField".to_owned()
+            )],
+            "{title}"
+        );
+    }
+}
+
+#[test]
 fn module_digest_can_bind_explicit_sql_assets() {
     let module = parse_module_json(
         br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable","fields":[{"id":"code","type":"string","maximumLength":8,"classification":"internal"}]}}}"#,
@@ -5544,7 +5613,7 @@ fn assert_field_option_diagnostics(failure: &CompileFailure, expected: &[(&str, 
             "option `{option}` is incompatible with field type `{field_type}`"
         )));
         assert!(diagnostic.message.contains(&format!(
-            "Remove `{option}` or choose a field type that accepts it."
+            "Remove `{option}` or choose a field type that accepts it: `"
         )));
         assert!(!diagnostic.message.contains(FIELD_OPTION_CANARY));
     }

@@ -179,7 +179,7 @@ const CHECKS: [(FormatSpec<'static>, Option<&str>, Check); 12] = [
                 Against::Checked(registry) => *registry,
                 _ => None,
             };
-            Ok(examples::check(input.document, registry)?)
+            Ok(examples::check(input.document, registry, input.file)?)
         },
     ),
 ];

@@ -975,6 +975,7 @@ fn handler_accepts_supported_scalars_and_rejects_oversized_timestamp_input() {
         extra["id"] = json!("extra");
         extra["classification"] = json!("restricted");
         let mut source = project();
+        source["vocabularies"] = json!({"codes": {"values": ["a".repeat(64)]}});
         source["actions"]["register-person"]["inputs"]
             .as_array_mut()
             .unwrap()

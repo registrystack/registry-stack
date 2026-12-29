@@ -31,12 +31,11 @@ impl LegacyDisplay {
 
     fn replacement(self, path: &str) -> &'static str {
         if path == "/project" {
-            return "Move these members to project.label, project.description and project.titleField.";
+            return "Move label and description to project.label and project.description.";
         }
         match self {
-            Self::Text => "Write label and description directly on this element.",
-            Self::Title | Self::OptionalTitle => {
-                "Write label, description and titleField directly on this element."
+            Self::Text | Self::Title | Self::OptionalTitle => {
+                "Write label and description directly on this element."
             }
             Self::Grouping => {
                 "Write label, description and titleField directly on this element. Move purpose and group under presentation."
@@ -92,6 +91,37 @@ pub(super) fn read_display_sites(
         }
     });
     translated
+}
+
+/// Refuses `titleField` on an element that has no fields or inputs to name.
+/// A Record type, an external Record type and an Action have them, and the
+/// compiler checks the name there. A sealed package keeps the member.
+pub(super) fn refuse_unused_title_fields(
+    root: &mut Value,
+    document: &Document,
+    errors: &mut Vec<Diagnostic>,
+) {
+    visit_authored(root, |element, path, layout| {
+        if matches!(
+            layout,
+            LegacyDisplay::Grouping | LegacyDisplay::Text | LegacyDisplay::Guard
+        ) || path.starts_with("/externalRecordTypes/")
+        {
+            return;
+        }
+        if element
+            .as_object_mut()
+            .is_some_and(|members| members.remove("titleField").is_some())
+        {
+            errors.push(document.diagnostic_at_key(
+                Severity::Error,
+                "breg.title-field.unused",
+                &format!("{path}/titleField"),
+                "nothing reads `titleField` here",
+                "Remove `titleField`. To choose the field that names a Record for people, write `titleField` on its Record type.",
+            ));
+        }
+    });
 }
 
 pub(crate) fn promote_archived_display(

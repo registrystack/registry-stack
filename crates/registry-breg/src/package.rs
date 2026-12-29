@@ -987,7 +987,7 @@ pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a suppor
 /// The refusal and recovery path for a package that this release does not
 /// generate again byte for byte, such as one that an earlier release sealed.
 /// Startup and the package refusal share this text.
-pub const REBUILD_SUCCESSOR_PATH: &str = "this release generates other files from the sources of the package than the package holds, so it does not serve the package. Keep the database and the package. Build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the active package, then run `bregctl plan` and `bregctl apply`";
+pub const REBUILD_SUCCESSOR_PATH: &str = "this release generates other files from the sources of the package than the package holds, so it does not serve the package. Keep the database and the package. Build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the active package, then run `bregctl plan` and `bregctl apply`. If this same build of BReg made the package, the package was changed: restore the original instead";
 
 /// The refusal and recovery path for a package in the retired apiVersion.
 /// Startup and the package refusal share this text.
@@ -6983,13 +6983,9 @@ fn compile_package_sources(
     if sources.has_historical_membership() {
         return Err(PackageError::Derivation);
     }
-    let compiled = compile_project_with_assets(
-        &sources.project,
-        &sources.modules,
-        &assets,
-        CompileProfile::Production,
-    )
-    .map_err(|_| PackageError::Derivation)?;
+    let compiled =
+        crate::compiler::compile_sealed_package(&sources.project, &sources.modules, &assets)
+            .map_err(|_| PackageError::Derivation)?;
     if compiled.registry_id() != manifest.package_id {
         return Err(PackageError::Derivation);
     }
