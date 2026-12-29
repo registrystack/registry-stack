@@ -405,6 +405,31 @@ bindings:
     assert_eq!(refusal(standalone).code, "rstack.service.review-inspection");
 }
 
+/// A resolved pair whose authority is admitted through one producer.
+fn review_pair(authority: &str, action: &str, provider: &str, producer: &str) -> ReviewWiring {
+    let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
+    ReviewWiring {
+        breg_project: LocalId::new("breg").unwrap(),
+        casework_project: LocalId::new("casework").unwrap(),
+        authority: LocalId::new(authority).unwrap(),
+        action: LocalId::new(action).unwrap(),
+        policy: LocalId::new("approval").unwrap(),
+        context_provider: LocalId::new(provider).unwrap(),
+        source_namespace: ExternalId::new("urn:example:source").unwrap(),
+        context_contract: ReviewContextContract {
+            id: ExternalId::new("urn:example:contract").unwrap(),
+            revision: digest.clone(),
+            schema_digest: digest,
+        },
+        deployment_ref: ExternalId::new(provider).unwrap(),
+        admitted_producer_issuers: BTreeMap::from([(
+            LocalId::new(producer).unwrap(),
+            Url::new("https://issuer.example.test").unwrap(),
+        )]),
+        strict_policy_producers: BTreeSet::new(),
+    }
+}
+
 #[test]
 fn shorthand_review_bindings_mark_the_projection_without_adding_a_plan_field() {
     let directory = Directory::new(
@@ -416,27 +441,12 @@ bindings:
     )
     .service(SERVICE_REVIEW_INVENTORY);
     let inspect = |_: &Document, _: &[Product]| {
-        let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
-        Ok(vec![ReviewWiring {
-            breg_project: LocalId::new("breg").unwrap(),
-            casework_project: LocalId::new("casework").unwrap(),
-            authority: LocalId::new("review").unwrap(),
-            action: LocalId::new("approve").unwrap(),
-            policy: LocalId::new("approval").unwrap(),
-            context_provider: LocalId::new("source").unwrap(),
-            source_namespace: ExternalId::new("urn:example:source").unwrap(),
-            context_contract: ReviewContextContract {
-                id: ExternalId::new("urn:example:contract").unwrap(),
-                revision: digest.clone(),
-                schema_digest: digest,
-            },
-            deployment_ref: ExternalId::new("source").unwrap(),
-            admitted_producer_issuers: BTreeMap::from([(
-                LocalId::new("requester").unwrap(),
-                Url::new("https://issuer.example.test").unwrap(),
-            )]),
-            strict_policy_producers: BTreeSet::new(),
-        }])
+        Ok(vec![review_pair(
+            "review",
+            "approve",
+            "source",
+            "requester",
+        )])
     };
     let projected =
         development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))
@@ -450,6 +460,103 @@ bindings:
         })
     );
     assert!(projected.native.get("automaticReview").is_none());
+}
+
+#[test]
+fn several_review_pairs_are_bound_by_name_and_only_all_together() {
+    let project = |bindings: &str, trusted_for_both: bool| {
+        let directory = Directory::new(&format!(
+            "audiences: {{breg: urn:example:registry, casework: urn:example:casework}}\nbindings:\n{bindings}"
+        ))
+        .service(SERVICE_REVIEW_INVENTORY);
+        let inspect = |_: &Document, _: &[Product]| {
+            let mut second = review_pair("second", "close", "second-source", "closer");
+            if trusted_for_both {
+                second.admitted_producer_issuers.insert(
+                    LocalId::new("requester").unwrap(),
+                    Url::new("https://issuer.example.test").unwrap(),
+                );
+            }
+            Ok(vec![
+                review_pair("review", "approve", "source", "requester"),
+                second,
+            ])
+        };
+        development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))
+    };
+    const AUTHORITIES: &str = "  bregReviewAuthorities:
+    review: {producer: requester, identity: producer}
+    second: {producer: closer, identity: second-producer}
+";
+    const PROVIDERS: &str = "  caseworkContextProviders:
+    source: {identity: reader}
+    second-source: {identity: second-reader}
+";
+    let both = format!("{AUTHORITIES}{PROVIDERS}");
+    let bound = project(&both, false).expect("every pair is named");
+    assert!(bound.automatic_review);
+    assert_eq!(
+        bound.native["bindings"],
+        json!({
+            "bregReviewAuthorities": {
+                "review": {"id": "review", "producer": "requester", "identity": "producer"},
+                "second": {"id": "second", "producer": "closer", "identity": "second-producer"},
+            },
+            "caseworkContextProviders": {
+                "source": {"id": "source", "action": "approve", "reviewAuthority": "review", "identity": "reader"},
+                "second-source": {"id": "second-source", "action": "close", "reviewAuthority": "second", "identity": "second-reader"},
+            },
+        })
+    );
+
+    let one = "  bregReviewAuthority: {producer: requester, identity: producer}
+  caseworkContextProvider: {identity: reader}
+";
+    for (case, bindings, trusted_for_both, path) in [
+        ("one pair of two", one.to_owned(), false, "/bindings"),
+        (
+            "both forms",
+            format!("{both}  caseworkContextProvider: {{identity: reader}}\n"),
+            false,
+            "/bindings/caseworkContextProvider",
+        ),
+        ("one direction", AUTHORITIES.to_owned(), false, "/bindings"),
+        (
+            "a missing authority",
+            both.replace(
+                "    second: {producer: closer, identity: second-producer}\n",
+                "",
+            ),
+            false,
+            "/bindings/bregReviewAuthorities",
+        ),
+        (
+            "the producer of the other authority",
+            both.replace("producer: closer", "producer: requester"),
+            false,
+            "/bindings/bregReviewAuthorities/second/producer",
+        ),
+        (
+            "a producer trusted for both authorities",
+            both.clone(),
+            true,
+            "/bindings/bregReviewAuthorities/review/producer",
+        ),
+        (
+            "an authored review authority",
+            both.replace(
+                "{identity: reader}",
+                "{identity: reader, reviewAuthority: second}",
+            ),
+            false,
+            "/bindings/caseworkContextProviders/source/reviewAuthority",
+        ),
+    ] {
+        let report = project(&bindings, trusted_for_both).err().expect(case);
+        let diagnostic = refusal(report);
+        assert_eq!(diagnostic.code, "rstack.service.review-binding", "{case}");
+        assert_eq!(diagnostic.path, path, "{case}: {}", diagnostic.message);
+    }
 }
 
 #[test]

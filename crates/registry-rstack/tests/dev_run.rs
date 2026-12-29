@@ -6773,3 +6773,658 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     assert!(checked.status.success(), "{checked:?}");
     assert!(!state.exists());
 }
+
+/// The reviewed evidence project with a second reviewed Action, decided by
+/// other staff of the same Casework project through the same authority. Each
+/// Action has its own reader, status identity, policy and provider.
+fn two_reviewed_actions(project: &std::path::Path) {
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        project,
+    );
+    let read = |file: &str| {
+        registry_platform_yaml::Reader::new(file)
+            .scan(&fs::read(project.join(file)).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    let write = |file: &str, value: &serde_json::Value| {
+        fs::write(project.join(file), serde_norway::to_string(value).unwrap()).unwrap();
+    };
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+
+    let mut registry = read("registry/registry.yaml");
+    let mut action = registry["actions"]["correct-status"].clone();
+    let proposal = &mut action["execution"]["proposal"];
+    let members = proposal.as_object_mut().unwrap();
+    members.remove("additions");
+    members.remove("hooks");
+    proposal["review"]["policy"]["id"] = "label-review".into();
+    proposal["reviewContext"] = json(
+        r#"{"id": "label-context", "fields": {
+            "subjectId": {"type": "input", "input": "record"},
+            "proposedLabel": {"type": "input", "input": "label"}}}"#,
+    );
+    action["inputs"][1] = json(
+        r#"{"id": "label", "type": "string", "maximumLength": 100, "required": true,
+            "classification": "internal"}"#,
+    );
+    action["plan"]["effects"][0]["id"] = "label".into();
+    action["plan"]["effects"][0]["set"] = json(r#"{"label": {"fromInput": "label"}}"#);
+    registry["actions"]["correct-label"] = action;
+    let profiles = registry["accessProfiles"].as_object_mut().unwrap();
+    let mut start = profiles["operator"]["permissions"]["actions"][0].clone();
+    start["action"] = "correct-label".into();
+    let operator = &mut profiles["operator"]["permissions"];
+    operator["actions"].as_array_mut().unwrap().push(start);
+    operator["proposals"].as_array_mut().unwrap().push(json(
+        r#"{"action": "correct-label", "operations": ["get", "submit", "list"], "party": "owner",
+            "readableInputs": ["record", "label"],
+            "targets": [{"recordType": "record", "rowBoundaries": "unrestricted"}]}"#,
+    ));
+    let mut reviewer = profiles["reviewer"].clone();
+    reviewer["requiredScopes"] = json(r#"["registry:label-review"]"#);
+    reviewer["requesterClients"] = json(r#"["label-staff"]"#);
+    reviewer["permissions"]["records"][0]["readableFields"] = json(r#"["label"]"#);
+    let reading = &mut reviewer["permissions"]["proposals"][0];
+    reading["action"] = "correct-label".into();
+    reading["readableContextFields"] = json(r#"["subjectId", "proposedLabel"]"#);
+    profiles.insert("label-reviewer".into(), reviewer);
+    let mut status = profiles["review-status"].clone();
+    status["requiredScopes"] = json(r#"["registry:label-review-status"]"#);
+    status["requesterClients"] = json(r#"["label-status"]"#);
+    status["permissions"]["proposals"][0]["action"] = "correct-label".into();
+    profiles.insert("label-review-status".into(), status);
+    write("registry/registry.yaml", &registry);
+
+    let exports = tempfile::tempdir().unwrap();
+    let output = Command::new(host("bregctl"))
+        .args(["--format", "json", "generate", "schemas"])
+        .arg(project.join("registry"))
+        .arg("--output")
+        .arg(exports.path().join("out"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let schemas = exports.path().join("out/generated/review-context-schemas");
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(schemas.join("index.json")).unwrap()).unwrap();
+    fs::copy(
+        schemas.join("correct-label.schema.json"),
+        project.join("casework/schemas/label.schema.json"),
+    )
+    .unwrap();
+
+    let mut casework = read("casework/casework.yaml");
+    let mut staff = casework["accessProfiles"]["staff"].clone();
+    staff["requiredScopes"] = json(r#"["casework:label-staff"]"#);
+    casework["accessProfiles"]["label-staff"] = staff;
+    casework["queues"]["label-reviews"] = json(r#"{"label": "Synthetic label corrections"}"#);
+    let mut provider = casework["contextProviders"]["registry"].clone();
+    provider["deploymentRef"] = "label-slot".into();
+    provider["serviceProfiles"]["service-status"] = "label-review-status".into();
+    casework["contextProviders"]["labels"] = provider;
+    let mut policy = casework["reviewPolicies"]["status-review"].clone();
+    let export = &index["correct-label"];
+    policy["context"]["provider"] = "labels".into();
+    policy["context"]["contract"] = serde_json::json!({
+        "id": export["id"], "revision": export["revision"], "schemaDigest": export["digest"],
+    });
+    policy["stages"][0]["queue"] = "label-reviews".into();
+    policy["stages"][0]["decidingProfiles"] = json(r#"["label-staff"]"#);
+    policy["displaySchema"]["$ref"] = "schemas/label.schema.json".into();
+    casework["reviewPolicies"]["label-review"] = policy;
+    casework["trustedProducers"]["registry"]["reviewPolicies"]
+        .as_array_mut()
+        .unwrap()
+        .push("label-review".into());
+    write("casework/casework.yaml", &casework);
+
+    let mut service = read("service.yaml");
+    let mut dev = read("dev.yaml");
+    service["products"] = dev.as_object_mut().unwrap().remove("products").unwrap();
+    for (role, like, profiles) in [
+        (
+            "label-reviewer",
+            "reviewer",
+            r#"{"breg": ["label-reviewer"], "casework": ["label-staff"]}"#,
+        ),
+        (
+            "label-review-status",
+            "review-status",
+            r#"{"breg": ["label-review-status"]}"#,
+        ),
+    ] {
+        let mut declared = service["roles"][like].clone();
+        declared["accessProfiles"] = json(profiles);
+        service["roles"][role] = declared;
+    }
+    write("service.yaml", &service);
+    dev["bindings"] = json(
+        r#"{"bregReviewAuthorities": {"casework": {"producer": "registry", "identity": "producer"}},
+            "caseworkContextProviders": {"registry": {"identity": "context-status"},
+                "labels": {"identity": "label-status"}}}"#,
+    );
+    for (person, role) in [
+        ("label-staff", "label-reviewer"),
+        ("label-status", "label-review-status"),
+    ] {
+        dev["people"][person] = serde_json::json!({
+            "subject": person, "client": person, "roles": [role],
+            "purposes": {"breg": "registry-operations"},
+        });
+    }
+    write("dev.yaml", &dev);
+}
+
+/// Let both reviewers sign in to a page of the service. The preview reads
+/// every Action's context with one BReg profile, and Casework alone decides
+/// whose case it is.
+fn preview_reviewers(project: &std::path::Path, client_package: &std::path::Path) {
+    for (directory, file, text) in [
+        (
+            "",
+            "manifest.yaml",
+            "public_services:\n  - id: review-corrections\n    title: Review corrections\n",
+        ),
+        ("web/src", "page.ts", "export {};\n"),
+        (
+            "web/public",
+            "index.html",
+            "<!doctype html><title>Review corrections</title><script type=\"module\" src=\"app.js\"></script>\n",
+        ),
+        (
+            "",
+            "package.json",
+            r#"{"name": "review-corrections", "private": true, "type": "module"}"#,
+        ),
+    ] {
+        fs::create_dir_all(project.join(directory)).unwrap();
+        fs::write(project.join(directory).join(file), text).unwrap();
+    }
+    let modules = client_package.ancestors().nth(2).unwrap();
+    copy_tree(modules, &project.join("node_modules"));
+
+    let service = project.join("service.yaml");
+    set_value(
+        &service,
+        "/service",
+        serde_json::json!({"manifest": "manifest.yaml", "publicService": "review-corrections"}),
+    );
+    set_value(
+        &service,
+        "/ui",
+        serde_json::json!({"project": "web", "output": "dist"}),
+    );
+    set_value(
+        &service,
+        "/roles/label-reviewer/accessProfiles/breg",
+        serde_json::json!(["reviewer"]),
+    );
+    let registry = project.join("registry/registry.yaml");
+    set_value(
+        &registry,
+        "/accessProfiles/label-reviewer",
+        serde_json::Value::Null,
+    );
+    let target = serde_json::json!([{"recordType": "record", "rowBoundaries": "unrestricted"}]);
+    set_value(
+        &registry,
+        "/accessProfiles/reviewer/permissions/proposals",
+        serde_json::json!([
+            {"action": "correct-status", "operations": ["get-review-context"], "targets": target,
+                "readableContextFields": ["subjectId", "currentStatus", "proposedStatus"]},
+            {"action": "correct-label", "operations": ["get-review-context"], "targets": target,
+                "readableContextFields": ["subjectId", "proposedLabel"]},
+        ]),
+    );
+    set_value(
+        &registry,
+        "/accessProfiles/reviewer/requesterClients",
+        serde_json::json!(["staff", "label-staff"]),
+    );
+    let dev = project.join("dev.yaml");
+    set_value(&dev, "/issuer", "run".into());
+    set_value(
+        &dev,
+        "/bindings/bregReviewAuthorities/casework/runIssuerBinding",
+        serde_json::json!({
+            "producer": {"expectedIssuer": "https://issuer.example.test",
+                "expectedProfile": "requester", "expectedSubject": "producer"},
+            "initiator": {"expectedIssuer": "https://issuer.example.test", "trust": "run-test-people"},
+        }),
+    );
+    let routes = serde_json::json!({"casework": {
+        "get": ["/v1/review-tasks", "/v1/review-tasks/{taskId}", "/v1/review-tasks/{taskId}/context"],
+        "post": ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"],
+    }});
+    set_value(
+        &dev,
+        "/preview",
+        serde_json::json!({"page": "/", "actors": {"reviewer": routes, "label-staff": routes}}),
+    );
+}
+
+/// Replace one YAML value of a project file.
+fn set_value(file: &std::path::Path, pointer: &str, value: serde_json::Value) {
+    let mut document = registry_platform_yaml::Reader::new(utf8(file))
+        .scan(&fs::read(file).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let (parent, member) = pointer.rsplit_once('/').unwrap();
+    let parent = document.pointer_mut(parent).unwrap();
+    if value.is_null() {
+        parent.as_object_mut().unwrap().remove(member).unwrap();
+    } else {
+        parent[member] = value;
+    }
+    fs::write(file, serde_norway::to_string(&document).unwrap()).unwrap();
+}
+
+#[test]
+fn dev_check_binds_each_review_pair_to_an_identity_of_its_own() {
+    let scratch = tempfile::tempdir().unwrap();
+    let pristine = scratch.path().join("pristine");
+    let state = scratch.path().join("state");
+    two_reviewed_actions(&pristine);
+    let check =
+        |project: &std::path::Path| check_with_casework_tool(project, &state, &host("caseworkctl"));
+    let accepted = check(&pristine);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(accepted.stderr.is_empty(), "{accepted:?}");
+
+    let labels = "/bindings/caseworkContextProviders/labels";
+    let authority = "/bindings/bregReviewAuthorities/casework";
+    let cases = [
+        // A pair without a binding would leave its reviews unanswered.
+        (
+            labels.to_owned(),
+            serde_json::Value::Null,
+            "rstack.service.review-binding",
+            "/bindings/caseworkContextProviders".to_owned(),
+        ),
+        // An entry must name a pair of the service.
+        (
+            "/bindings/caseworkContextProviders/other".into(),
+            serde_json::json!({"identity": "label-status"}),
+            "rstack.service.review-binding",
+            "/bindings/caseworkContextProviders/other".into(),
+        ),
+        (
+            "/bindings/bregReviewAuthorities/other".into(),
+            serde_json::json!({"producer": "registry", "identity": "producer"}),
+            "rstack.service.review-binding",
+            "/bindings/bregReviewAuthorities/other".into(),
+        ),
+        // The Action of a pair is never a choice of the development file.
+        (
+            format!("{labels}/action"),
+            "correct-status".into(),
+            "rstack.service.review-binding",
+            format!("{labels}/action"),
+        ),
+        (
+            format!("{authority}/producer"),
+            "untrusted".into(),
+            "rstack.service.review-binding",
+            format!("{authority}/producer"),
+        ),
+        // One identity never serves two pairs or both directions.
+        (
+            format!("{labels}/identity"),
+            "context-status".into(),
+            "rstack.dev.invalid-plan",
+            "/bindings/caseworkContextProviders/labels/identity".into(),
+        ),
+        (
+            "/people/label-status/client".into(),
+            "context-status".into(),
+            "rstack.dev.invalid-role-assignment",
+            "/people/label-status/roles".into(),
+        ),
+        (
+            "/people/label-status/subject".into(),
+            "context-status".into(),
+            "rstack.dev.invalid-plan",
+            "/bindings/caseworkContextProviders/labels/identity".into(),
+        ),
+        (
+            "/people/label-status/roles".into(),
+            serde_json::json!(["label-review-status", "requester"]),
+            "rstack.dev.invalid-plan",
+            "/bindings/caseworkContextProviders/labels/identity".into(),
+        ),
+        // The status identity of the other pair cannot stand in for this one.
+        (
+            "/people/label-status/roles".into(),
+            serde_json::json!(["review-status"]),
+            "rstack.dev.invalid-role-assignment",
+            "/people/label-status/roles".into(),
+        ),
+        (
+            "/bindings/caseworkContextProviders".into(),
+            serde_json::json!({
+                "labels": {"identity": "context-status"},
+                "registry": {"identity": "label-status"},
+            }),
+            "rstack.dev.invalid-plan",
+            "/people/context-status/roles".into(),
+        ),
+    ];
+    for (index, (pointer, value, code, path)) in cases.into_iter().enumerate() {
+        let project = scratch.path().join(format!("case-{index}"));
+        copy_tree(&pristine, &project);
+        set_value(&project.join("dev.yaml"), &pointer, value);
+        let refused = check(&project);
+        assert_eq!(refused.status.code(), Some(1), "{pointer}: {refused:?}");
+        let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(
+            report["diagnostics"][0]["code"], code,
+            "{pointer}: {report}"
+        );
+        assert_eq!(
+            report["diagnostics"][0]["path"],
+            path.as_str(),
+            "{pointer}: {report}"
+        );
+    }
+
+    // One status profile for both Actions would let either credential read
+    // the reviews of both.
+    let project = scratch.path().join("one-status-profile");
+    copy_tree(&pristine, &project);
+    let registry = project.join("registry/registry.yaml");
+    let proposals = "/accessProfiles/label-review-status/permissions/proposals";
+    set_value(
+        &registry,
+        proposals,
+        serde_json::json!([
+            {"action": "correct-label", "operations": ["get-review-status"], "reviewAuthority": "casework"},
+            {"action": "correct-status", "operations": ["get-review-status"], "reviewAuthority": "casework"},
+        ]),
+    );
+    let refused = check(&project);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/people/label-status/roles"
+    );
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("also reads the review status of another paired Action"),
+        "{report}"
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+#[ignore = "requires Docker, Node.js 24, built BReg, Casework and Session binaries and an npm-installed local package (RSTACK_TEST_CLIENT_PACKAGE)"]
+fn two_reviewed_actions_keep_each_reviewer_to_their_own_cases() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    two_reviewed_actions(&project);
+    let package = std::env::var_os("RSTACK_TEST_CLIENT_PACKAGE")
+        .expect("set the installed @registrystack/client package path");
+    preview_reviewers(&project, std::path::Path::new(&package));
+    fs::write(
+        project.join("dev-journeys.yaml"),
+        serde_norway::to_string(&two_office_desks_journey()).unwrap(),
+    )
+    .unwrap();
+    let started = managed_dev_run(&state)
+        .args(["start", utf8(&project)])
+        .output()
+        .unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&started.stdout).unwrap_or_else(|_| panic!("{started:?}"));
+    let run = report["run_id"].as_str().map(str::to_owned);
+    if let Some(run) = &run {
+        let stopped = managed_dev_run(&state)
+            .args(["stop", run, "--clean"])
+            .output()
+            .unwrap();
+        assert!(stopped.status.success(), "{stopped:?}");
+    }
+    assert!(started.status.success(), "{report:#}");
+    assert_eq!(report["status"], "ready", "{report:#}");
+}
+
+/// Both Actions are submitted, each reviewer reads and decides their own
+/// case, and is refused the other one on every path.
+fn two_office_desks_journey() -> serde_json::Value {
+    let step = |id: String,
+                product: &str,
+                person: &str,
+                method: &str,
+                path: String,
+                more: serde_json::Value| {
+        let mut step = serde_json::json!({
+            "id": id, "product": product, "as": person, "method": method, "path": path,
+        });
+        for (name, value) in more.as_object().unwrap() {
+            step[name] = value.clone();
+        }
+        step
+    };
+    let mut steps = vec![
+        step(
+            "staff-status".into(),
+            "casework",
+            "administrator",
+            "POST",
+            "/v1/directory/bootstrap".into(),
+            serde_json::json!({
+                "headers": {"If-Match": "\"0\"", "Idempotency-Key": "staff-status"},
+                "body": {"teamId": "reviewers", "supervisors": [], "queueId": "reviews",
+                    "staff": [{"issuer": "{{run.issuer}}", "subject": "staff"}]},
+                "expect": {"status": 200},
+                "capture": {"directory": {"type": "pointer", "pointer": "/revision"}},
+            }),
+        ),
+        step(
+            "staff-label".into(),
+            "casework",
+            "administrator",
+            "PUT",
+            "/v1/directory/teams/label-reviewers".into(),
+            serde_json::json!({
+                "headers": {"If-Match": "\"{{directory}}\"", "Idempotency-Key": "staff-label"},
+                "body": {"supervisors": [], "servedQueues": ["label-reviews"],
+                    "staff": [{"issuer": "{{run.issuer}}", "subject": "label-staff"}]},
+                "expect": {"status": 200},
+            }),
+        ),
+        step(
+            "create-record".into(),
+            "breg",
+            "operator",
+            "POST",
+            "/v1/records/records".into(),
+            serde_json::json!({
+                "headers": {"Idempotency-Key": "create-record"},
+                "body": {"data": {"code": "TWO-DESKS", "registrationNumber": "TWO-DESKS",
+                    "status": "retired", "label": "Before"}},
+                "expect": {"status": 201},
+                "capture": {"record": {"type": "pointer", "pointer": "/data/recordId"}},
+            }),
+        ),
+    ];
+    for (desk, input, value) in [("status", "status", "active"), ("label", "label", "After")] {
+        steps.push(step(
+            format!("start-{desk}"),
+            "breg",
+            "operator",
+            "POST",
+            format!("/v1/actions/correct-{desk}/proposals"),
+            serde_json::json!({
+                "headers": {"Idempotency-Key": format!("start-{desk}")},
+                "body": {"input": {"subjectId": "{{record}}", (input): value}},
+                "expect": {"status": 201},
+                "capture": {
+                    (format!("proposal-{desk}")): {"type": "pointer", "pointer": "/id"},
+                    (format!("draft-{desk}")): {"type": "header", "header": "etag"},
+                },
+            }),
+        ));
+        steps.push(step(
+            format!("submit-{desk}"),
+            "breg",
+            "operator",
+            "POST",
+            format!("/v1/proposals/{{{{proposal-{desk}}}}}/submit"),
+            serde_json::json!({
+                "headers": {"If-Match": format!("{{{{draft-{desk}}}}}"),
+                    "Idempotency-Key": format!("submit-{desk}")},
+                "body": {}, "expect": {"status": 200, "json": {"/state": "submitted"}},
+            }),
+        ));
+    }
+    let desks = [
+        ("status", "reviewer", "reviews", "label-staff"),
+        ("label", "label-staff", "label-reviews", "reviewer"),
+    ];
+    for (desk, own, queue, _) in desks {
+        let found = |pointer: &str| {
+            serde_json::json!({
+                "type": "find", "find": "/items", "pointer": pointer,
+                "where": {"pointer": "/subject/id", "equals": format!("{{{{proposal-{desk}}}}}")},
+            })
+        };
+        steps.push(step(
+            format!("find-{desk}"),
+            "casework",
+            own,
+            "GET",
+            format!("/v1/review-tasks?queue={queue}"),
+            serde_json::json!({
+                "expect": {"status": 200},
+                "poll": {"maximumWaitMilliseconds": 60000, "pollIntervalMilliseconds": 500},
+                "capture": {
+                    (format!("task-{desk}")): found("/taskId"),
+                    (format!("revision-{desk}")): found("/revision"),
+                },
+            }),
+        ));
+        // The other desk's case is not in this reviewer's list.
+        steps.push(step(
+            format!("list-{desk}"),
+            "casework",
+            own,
+            "GET",
+            "/v1/review-tasks".into(),
+            serde_json::json!({
+                "expect": {"status": 200, "json": {
+                    "/items/0/taskId": format!("{{{{task-{desk}}}}}")},
+                    "checks": [{"pointer": "/items", "length": 1}]},
+            }),
+        ));
+    }
+    for (desk, own, _, other) in desks {
+        let task = format!("/v1/review-tasks/{{{{task-{desk}}}}}");
+        let headers = |key: &str, revision: &str| {
+            serde_json::json!({"Idempotency-Key": key,
+                "If-Match": format!("\"{{{{{revision}-{desk}}}}}\"")})
+        };
+        let approve = serde_json::json!({"decision": {"type": "approve", "outcome": "approved"}});
+        for (what, method, path, key, body) in [
+            ("read", "GET", task.clone(), None, None),
+            ("context", "GET", format!("{task}/context"), None, None),
+            (
+                "claim",
+                "POST",
+                format!("{task}/claim"),
+                Some("claim"),
+                None,
+            ),
+            (
+                "decide",
+                "POST",
+                format!("{task}/decisions"),
+                Some("decide"),
+                Some(approve.clone()),
+            ),
+        ] {
+            let mut more =
+                serde_json::json!({"expect": {"status": 404, "code": "request.not-found"}});
+            if let Some(key) = key {
+                more["headers"] = headers(&format!("other-{key}-{desk}"), "revision");
+            }
+            if let Some(body) = body {
+                more["body"] = body;
+            }
+            steps.push(step(
+                format!("other-{what}-{desk}"),
+                "casework",
+                other,
+                method,
+                path,
+                more,
+            ));
+        }
+        steps.push(step(
+            format!("context-{desk}"), "casework", own, "GET", format!("{task}/context"),
+            serde_json::json!({
+                "expect": {"status": 200, "json": {
+                    (format!("/context/projection/display/proposed{}", if desk == "status" { "Status" } else { "Label" })):
+                        if desk == "status" { "active" } else { "After" }}},
+            }),
+        ));
+        let key = format!("claim-{desk}");
+        steps.push(step(
+            key.clone(), "casework", own, "POST", format!("{task}/claim"),
+            serde_json::json!({
+                "headers": headers(&key, "revision"), "expect": {"status": 200},
+                "capture": {(format!("claimed-{desk}")): {"type": "pointer", "pointer": "/revision"}},
+            }),
+        ));
+        steps.push(step(
+            format!("decide-{desk}"),
+            "casework",
+            own,
+            "POST",
+            format!("{task}/decisions"),
+            serde_json::json!({
+                "headers": headers(&format!("decide-{desk}"), "claimed"),
+                "body": approve, "expect": {"status": 204},
+            }),
+        ));
+    }
+    // Each decision reaches BReg through its own provider and authority.
+    for desk in ["status", "label"] {
+        steps.push(step(
+            format!("decided-{desk}"),
+            "breg",
+            "operator",
+            "GET",
+            format!("/v1/proposals/{{{{proposal-{desk}}}}}"),
+            serde_json::json!({
+                "expect": {"status": 200, "json": {"/decision/status": "approved"}},
+                "poll": {"maximumWaitMilliseconds": 60000, "pollIntervalMilliseconds": 500},
+            }),
+        ));
+    }
+    serde_json::json!({
+        "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+        "kind": "RStackJourneys",
+        "journeys": [{"id": "two-desks", "steps": steps}],
+    })
+}
+
+/// `rstack dev` with the real Docker CLI and the runtimes built beside it.
+fn managed_dev_run(state: &std::path::Path) -> Command {
+    let mut command = rstack_dev(state, true);
+    command
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("RSTACK_BREG_BIN", host("breg"))
+        .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
+        .env("RSTACK_CASEWORK_BIN", host("casework"))
+        .env("RSTACK_SESSION_BIN", host("registry-session"));
+    command
+}
