@@ -2879,6 +2879,28 @@ class MessagingUpgradeTest(unittest.TestCase):
             self.ACTIVATED, self.plan("none", [3]), self.plan("activate", []))[0]
         self.assertEqual(differences, ["the package ledger still names a change to apply"])
 
+    def test_runtime_rename_keeps_the_active_package_scope_until_conversion(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, version in (("messaging", (0, 62, 0)), ("notifications", (0, 63, 0))):
+                with self.subTest(package=name):
+                    keys = unittest.mock.Mock()
+                    keys.mint.return_value = "test"
+                    messaging = MODULE.Messaging(root / name, keys, unittest.mock.Mock())
+                    project = {"providers": {"sms-gateway": {}},
+                               "accessProfiles": {"case-notices": {"requiredScopes": [name + ":send"]}}}
+                    gateway = unittest.mock.Mock()
+                    gateway.config.return_value = {}
+                    with unittest.mock.patch.object(MODULE, "load_yaml", return_value=project), \
+                            unittest.mock.patch.object(MODULE, "dump_yaml"):
+                        messaging.author(unittest.mock.Mock(version=version), gateway)
+                        messaging.prepare_successor(unittest.mock.Mock(version=(0, 63, 0)))
+                    with unittest.mock.patch.object(MODULE, "http", return_value=(200, {}, {})):
+                        messaging.views(["retained"])
+                    claims = keys.mint.call_args.args[2]
+                    self.assertEqual(claims["registry_scopes"], name + ":send")
+                    self.assertEqual(claims["aud"], MODULE.MESSAGING_AUDIENCE)
+
     def test_the_runtime_reads_scopes_from_the_claim_the_sender_token_carries(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2887,11 +2909,15 @@ class MessagingUpgradeTest(unittest.TestCase):
             messaging.secrets, messaging.audit, messaging.port = root, root, 1
             with unittest.mock.patch.object(MODULE, "dump_yaml") as dump:
                 with unittest.mock.patch.object(MODULE, "load_yaml",
-                                                return_value={"providers": {"sms-gateway": {}}}):
+                                                return_value={
+                                                    "providers": {"sms-gateway": {}},
+                                                    "accessProfiles": {"case-notices": {
+                                                        "requiredScopes": ["messaging:send"]}}}):
                     messaging.author(unittest.mock.Mock(version=(0, 62, 0)), unittest.mock.Mock())
         document = dump.call_args.args[1]
         claim = document["authentication"]["oidc"]["issuers"]["main"]["scopeClaim"]
-        self.assertEqual(MODULE.MESSAGING_SENDER[claim], "messaging:send")
+        self.assertEqual(claim, "registry_scopes")
+        self.assertEqual(messaging.sender_scope, "messaging:send")
 
     def test_author_checks_the_project_and_the_package_it_builds(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2903,7 +2929,10 @@ class MessagingUpgradeTest(unittest.TestCase):
             with unittest.mock.patch.object(MODULE, "dump_yaml") as dump:
                 side.version = (0, 62, 0)
                 with unittest.mock.patch.object(MODULE, "load_yaml",
-                                                return_value={"providers": {"sms-gateway": {}}}):
+                                                return_value={
+                                                    "providers": {"sms-gateway": {}},
+                                                    "accessProfiles": {"case-notices": {
+                                                        "requiredScopes": ["messaging:send"]}}}):
                     messaging.author(side, unittest.mock.Mock())
         self.assertEqual(side.run.call_args_list, [
             unittest.mock.call("messagingctl", "init", str(messaging.project)),
@@ -3735,6 +3764,7 @@ class MessagingAssertionsTest(unittest.TestCase):
     def rehearse(self, *, erase_events: int = 1,
                  ledger_differences: tuple[str, ...] = (),
                  changed_view: bool = False, renamed: bool = False,
+                 denied: int = 403, code: str = "profile.not-authorized",
                  dispatch_shape: str | None = None) -> tuple[dict, Any, Any]:
         """Run rehearse_messaging with every process and database faked. The
         erase command writes `erase_events` requested and erased records."""
@@ -3749,8 +3779,8 @@ class MessagingAssertionsTest(unittest.TestCase):
             "message/unknown": {"dispatch": "submitted"}, "message/submitted": {"report": "delivered"},
         }, {"message/private-id": {}} if changed_view else {}]
         runtime_stream, operator_stream = MODULE.MESSAGING_AUDIT, MODULE.MESSAGING_OPERATOR_AUDIT
-        current_stream = "messaging.notificationsctl.ndjson" if renamed else operator_stream
-        written = {"events": 0, runtime_stream: 9, current_stream: 0, operator_stream: 2}
+        messaging.call.return_value = (denied, {}, {"code": code})
+        written = {"events": 0, runtime_stream: 9, operator_stream: 2}
 
         def upgrade(*_arguments):
             if messaging.upgrade.call_count == 1:
@@ -3763,7 +3793,7 @@ class MessagingAssertionsTest(unittest.TestCase):
         def erase(*arguments, **_):
             if "erase-expired" in arguments:
                 written["events"] += erase_events
-                written[current_stream] += 2 * erase_events
+                written[operator_stream] += 2 * erase_events
 
         new.run.side_effect = erase
         postgres = unittest.mock.Mock()
@@ -3788,13 +3818,29 @@ class MessagingAssertionsTest(unittest.TestCase):
             finally:
                 self.report = report
                 self.event_streams = {call.args[1] for call in events.call_args_list}
+                self.event_names = [call.args[2] for call in events.call_args_list]
         return report, new, messaging
 
-    def test_new_operator_stream_does_not_replace_the_old_audit(self):
-        result = self.rehearse(renamed=True)[0]["notifications"]
-        self.assertEqual(result["auditRecordsAfter"]["messaging.messagingctl.ndjson"], 2)
-        self.assertEqual(result["auditRecordsAfter"]["messaging.notificationsctl.ndjson"], 2)
+    def test_notifications_records_new_events_in_the_original_operator_stream(self):
+        report, _new, messaging = self.rehearse(renamed=True)
+        result = report["notifications"]
+        self.assertEqual(self.event_streams, {"messaging.messagingctl.ndjson"})
+        self.assertEqual(self.event_names, [
+            "notifications.retention.requested", "notifications.retention.erased"] * 2)
+        self.assertEqual(result["auditRecordsBefore"]["messaging.messagingctl.ndjson"], 2)
+        self.assertEqual(result["auditRecordsAfter"]["messaging.messagingctl.ndjson"], 4)
+        self.assertEqual(set(result["auditRecordsBefore"]), set(result["auditRecordsAfter"]))
+        messaging.call.assert_called_once_with("GET", unittest.mock.ANY, scope="notifications:send")
         self.assertTrue(result["rollbackVerified"])
+
+    def test_retained_package_must_refuse_the_successor_scope_for_the_right_reason(self):
+        for status, code in ((200, ""), (403, "unrelated")):
+            with self.subTest(status=status), self.assertRaisesRegex(Error, "scope"):
+                self.rehearse(renamed=True, denied=status, code=code)
+
+    def test_a_retention_run_must_write_each_event_exactly_once(self):
+        with self.assertRaisesRegex(Error, "notifications.retention.requested"):
+            self.rehearse(renamed=True, erase_events=2)
 
     def test_a_provider_retry_or_unknown_request_id_fails_the_upgrade(self):
         MODULE.check_gateway_attempts(["uncertain", "accepted"], "uncertain", "accepted")
@@ -3814,6 +3860,7 @@ class MessagingAssertionsTest(unittest.TestCase):
         self.assertEqual(erase[0][:3], ("messagingctl", "retention", "erase-expired"))
         # `messagingctl` writes the erase records, so the operator stream holds them.
         self.assertEqual(self.event_streams, {MODULE.MESSAGING_OPERATOR_AUDIT})
+        self.assertEqual(self.event_names, ["messaging.retention.requested", "messaging.retention.erased"] * 2)
 
     def test_failure_report_does_not_include_message_ids_or_diagnostics(self) -> None:
         with self.assertRaises(Error):
