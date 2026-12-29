@@ -58,6 +58,12 @@
   constraint, and a refusal names the field that has none.
 - `flow check` states both ranges when a whole number from a form or a register
   can fall outside what the step accepts, and names the field to limit.
+- `flow export` writes the contracts of proposal steps from the register's
+  report: `await-proposal`, and `proposal-operation` with `start`, `edit`,
+  `submit`, `revise`, `rebase`, `retry`, `cancel` or `apply`. The mapping names
+  the action, the inputs and one source for the handle. An exported step is
+  pinned to the revision of its action, and the host compares that pin at
+  installation. An exported Apply still needs its own grant at the register.
 - `flow export` reports every operation it refuses in one run. Each finding
   names the member of the mapping, the reason and the change to make. The code
   is still `flow.export.incompatible`.

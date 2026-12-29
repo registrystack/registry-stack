@@ -234,6 +234,9 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
             }
         }
     }
+    for note in body["export"]["notes"].as_array().into_iter().flatten() {
+        writeln!(out, "{}", note.as_str().unwrap_or_default())?;
+    }
     if let Some(digest) = body["digest"].as_str() {
         writeln!(out, "{digest}")?;
     }
