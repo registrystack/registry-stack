@@ -1214,6 +1214,7 @@ pub struct Comparison {
     pub changed_operations: Vec<String>,
     /// What the owner still has to grant. An export gives no permission.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(default))]
     pub notes: Vec<String>,
 }
 
