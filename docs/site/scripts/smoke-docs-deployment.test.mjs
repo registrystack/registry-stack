@@ -37,7 +37,11 @@ function fixture(overrides = {}) {
     ['/pagefind/pagefind.js', Buffer.from('search')],
     ['/pagefind/pagefind-entry.json', Buffer.from('{}')],
     ['/sitemap-index.xml', Buffer.from('<sitemapindex/>')],
-    ['/llms.txt', Buffer.from('docs')],
+    ['/llms.txt', Buffer.from(`# Docs\n\n- [Everything](${origin}/llms-full.txt): all pages\n`)],
+    ['/llms-full.txt', Buffer.from('all docs')],
+    ['/configure/breg.md', Buffer.from('# Configure')],
+    ['/dev/configure/breg.md', Buffer.from('# Configure')],
+    ['/v/1.2.3/configure/breg.md', Buffer.from('# Configure')],
     ['/index.md', Buffer.from('# Docs')],
     ['/dev/llms.txt', Buffer.from('dev docs')],
     ['/dev/index.md', Buffer.from('# Dev docs')],
@@ -92,6 +96,46 @@ test('rejects missing Pagefind and malformed smoke arguments', async () => {
     () => parseSmokeArgs(['--root', 'dist', '--url', origin, '--released-tag', releasedTag]),
     /exactly one/,
   );
+});
+
+const pageIndex = Buffer.from(
+  `# Docs\n\n- [Home](${origin}/index.md): start\n- [Keys](${origin}/reference/keys.md): look up\n`,
+);
+
+test('requires every address in the index of the released root', async () => {
+  const overrides = { '/llms.txt': pageIndex, '/v/1.2.3/llms.txt': Buffer.from('index') };
+  await assert.rejects(
+    smokeDocsDeployment({ read: fixture(overrides), releasedTag }),
+    /\/reference\/keys\.md returned HTTP 404/,
+  );
+  await smokeDocsDeployment({
+    read: fixture({ ...overrides, '/reference/keys.md': Buffer.from('# Keys') }),
+    releasedTag,
+  });
+  await assert.rejects(
+    smokeDocsDeployment({
+      read: fixture({ '/llms.txt': Buffer.from('- [Home](https://example.org/index.md): start') }),
+      releasedTag,
+    }),
+    /example\.org\/index\.md, outside/,
+  );
+});
+
+test('requires an index of the version once the released root lists its pages', async () => {
+  const pages = { '/reference/keys.md': Buffer.from('# Keys') };
+  await assert.rejects(
+    smokeDocsDeployment({ read: fixture({ ...pages, '/llms.txt': pageIndex }), releasedTag }),
+    /\/v\/1\.2\.3\/llms\.txt returned HTTP 404/,
+  );
+});
+
+test('requires the page that the AGENTS.md of a registry project names', async () => {
+  for (const route of ['/configure/breg.md', '/dev/configure/breg.md', '/v/1.2.3/configure/breg.md']) {
+    await assert.rejects(
+      smokeDocsDeployment({ read: fixture({ [route]: undefined }), releasedTag }),
+      /configure\/breg\.md returned HTTP 404/,
+    );
+  }
 });
 
 async function delayedDeployment(t, readyOn) {

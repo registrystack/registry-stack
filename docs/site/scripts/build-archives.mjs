@@ -579,6 +579,17 @@ export async function buildDocsetArchive(docset, {
     await applySeo(versionOutDir, { indexable: false });
     await verifyAnalytics(rootOutDir, { enabled: indexable });
     await verifyAnalytics(versionOutDir, { enabled: false });
+    if (indexable) {
+      // The two trees are sealed after this, so a page index that misses a page
+      // or leaves its version has to stop the release here.
+      for (const [env, outDir] of [[rootEnv, rootOutDir], [versionEnv, versionOutDir]]) {
+        await runCommand('node', ['scripts/check-llms.mjs'], {
+          ...env,
+          DOCS_DIST_DIR: outDir,
+          DOCS_PUBLIC_BASE: env.DOCS_BASE,
+        });
+      }
+    }
   } finally {
     try {
       await restoreGeneratedArtifacts();

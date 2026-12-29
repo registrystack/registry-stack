@@ -80,6 +80,7 @@ The production site uses one indexable namespace:
 - `/` serves the latest released documentation with self-canonical URLs and the public sitemap.
 - `/dev/` serves unreleased documentation built from `main` with `noindex,follow`.
 - `/v/<version>/` serves the newest three semantic release archives with `noindex,follow`.
+  Each has its own `llms.txt`, whose links stay in that version. Archives sealed before the page index existed have none.
 - `/preview/` keeps old links working by redirecting matching pages to `/`.
 
 The Pages workflow verifies the selected release archive against

@@ -60,6 +60,9 @@ production hostnames. Follow the repository's `SECURITY.md` for suspected vulner
   `openapi/*.openapi.json` are generated. Change their source or generator.
   Identify configuration and API sources through `package.json`, `astro.config.mjs`,
   and the generator before editing.
+- `/llms.txt` lists the pages by their frontmatter and must stay below 100,000
+  characters, because web tools cut it there. `check:llms:built` measures it.
+  Near the limit, shorten descriptions or give a long section its own part.
 - Keep SVG illustrations in `public/images/` with `<title>`, `<desc>` and
   `role="img"`. Explain essential labels in the surrounding text.
 

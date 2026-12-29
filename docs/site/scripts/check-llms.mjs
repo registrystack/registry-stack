@@ -12,11 +12,17 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { isGeneratedApiDir } from '../src/lib/generated-api-bases.mjs';
+import { describedVersion, isCommandPage } from '../src/lib/llms-index.mjs';
 import {
+  INDEX_CHARACTERS,
   checkedDocset,
   corpusRequirements,
   isRegularFile,
+  namesDraftPage,
+  pageIndexProblems,
   sampleMarkdownFiles,
+  unreachableCommandPages,
+  versionIndexLength,
 } from './check-llms-contract.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -135,27 +141,6 @@ async function findDraftPages(rel = '') {
   return out;
 }
 
-/** @param {string} value */
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * The full and small corpora delimit page entries with an H1. llms.txt can
- * evolve into a page index, so also reject a title-and-canonical-URL entry.
- * @param {string} file
- * @param {string} content
- * @param {{ title: string, pagePath: string }} page
- */
-function hasDraftCorpusEntry(file, content, page) {
-  const heading = new RegExp(`^# ${escapeRegExp(page.title)}$`, 'm');
-  if (heading.test(content)) return true;
-  if (file !== 'llms.txt') return false;
-
-  const canonicalUrl = `${canonicalRoot}${page.pagePath ? `${page.pagePath}/` : ''}`;
-  return content.includes(`[${page.title}](${canonicalUrl})`);
-}
-
 console.log('check-llms: verifying AI corpus files in dist/\n');
 
 // ---- 1. Required corpus files exist ----
@@ -186,10 +171,11 @@ if (corpusPresent[1]) {
 }
 
 // ---- 3. llms.txt carries the full discovery header (drift guard) ----
-// astro.config.mjs feeds DISCOVERY_HEADER into the plugin's `details`, so every
-// line must surface in the built llms.txt. Asserting line-by-line means a
-// change to the header in page-markdown.ts that doesn't reach the corpus fails
-// here instead of shipping a silently-divergent pointer.
+// astro.config.mjs feeds DISCOVERY_HEADER into the plugin's `details`, which
+// src/routes/llms.txt.ts prints, so every line must surface in the built
+// llms.txt. Asserting line-by-line means a change to the header in
+// page-markdown.ts that doesn't reach the corpus fails here instead of shipping
+// a silently-divergent pointer.
 if (corpusPresent[0]) {
   const index = corpusContents.get('llms.txt');
   for (const line of HEADER_LINES) {
@@ -228,7 +214,7 @@ for (const page of draftPages) {
   for (const [file, content] of corpusContents) {
     assert(
       `${file} excludes draft entry "${page.title}"`,
-      !hasDraftCorpusEntry(file, content, page),
+      !namesDraftPage(content, page, canonicalRoot),
       `found a corpus page entry for draft source ${page.source}`,
     );
   }
@@ -304,6 +290,7 @@ if (await exists(archFile)) {
 // are excluded from the llms corpus (reference/apis/** in astro.config.mjs) and
 // from this coverage check.
 const pageDirs = await findPageDirs();
+const pageTwins = [];
 let covered = 0;
 let skipped = 0;
 for (const dir of pageDirs) {
@@ -321,10 +308,41 @@ for (const dir of pageDirs) {
     continue;
   }
   const mdRel = rootDirs.has(dir) ? `${dir ? `${dir}/` : ''}index.md` : `${dir}.md`;
-  assert(`page /${dir}${dir ? '/' : ''} has ${mdRel}`, await exists(mdRel));
+  const hasTwin = await exists(mdRel);
+  assert(`page /${dir}${dir ? '/' : ''} has ${mdRel}`, hasTwin);
   covered += 1;
+  // A docset mounted below this tree has its own llms.txt.
+  const isMounted = [...rootDirs].some((root) => root && (dir === root || dir.startsWith(`${root}/`)));
+  if (hasTwin && !isMounted) pageTwins.push(mdRel);
 }
 console.log(`  ..  ${covered} pages checked for .md coverage (${skipped} redirect/404 stubs skipped)`);
+
+// ---- 8. llms.txt lists the pages of this docset, except the
+// pages of single commands, which the page of their program leads to ----
+if (corpusPresent[0]) {
+  const index = corpusContents.get('llms.txt');
+  const commandPages = pageTwins.filter((file) => isCommandPage(file.replace(/\.md$/, '')));
+  const pages = pageTwins.filter((file) => !commandPages.includes(file));
+  const commandReference = pageTwins.filter((file) => file.startsWith('reference/cli'));
+  const unreachable = unreachableCommandPages(
+    new Map(await Promise.all(commandReference.map(async (file) => [file, await readDist(file)]))),
+  );
+  assert(
+    `the ${commandPages.length} pages of single commands are reached from the page of their program`,
+    unreachable.length === 0,
+    `no link leads to ${unreachable.join(', ')}`,
+  );
+  const problems = pageIndexProblems(index, { root: canonicalRoot, pages, corpora: corpusFiles });
+  assert(
+    `llms.txt lists all ${pages.length} pages once, with links that stay in ${canonicalRoot}`,
+    problems.length === 0,
+    problems.join('\n        '),
+  );
+  assert(`llms.txt says that it describes ${docset.label}`, index.split('\n').includes(describedVersion(docset)));
+  const size = versionIndexLength(index, canonicalRoot);
+  assert(`llms.txt stays below ${INDEX_CHARACTERS} characters in a version`, size < INDEX_CHARACTERS,
+    `it has ${size}. Shorten descriptions, or give a long section its own part`);
+}
 
 // ---- Summary ----
 console.log(`\ncheck-llms: ${passed} passed, ${failed} failed`);

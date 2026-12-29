@@ -4,3 +4,7 @@ declare module 'virtual:starlight/user-config' {
   const config: StarlightConfig;
   export default config;
 }
+
+declare module 'virtual:starlight-llms-txt/context' {
+  export const starlightLllmsTxtContext: { description: string; details: string };
+}

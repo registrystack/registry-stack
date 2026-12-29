@@ -807,7 +807,7 @@ test('selected released archive builds at the canonical root with release discov
         await mkdir(dirname(stalePagefind), { recursive: true });
         await writeFile(stalePagefind, 'filesystem-ordered index');
       }
-      if (command === 'node') {
+      if (args.includes('scripts/build-production-search.mjs')) {
         await assert.rejects(readFile(stalePagefind), { code: 'ENOENT' });
       }
     },
@@ -817,7 +817,7 @@ test('selected released archive builds at the canonical root with release discov
     },
   });
 
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 7);
   assert.deepEqual(
     [calls[3].command, calls[3].args],
     [
@@ -829,12 +829,21 @@ test('selected released archive builds at the canonical root with release discov
       ],
     ],
   );
-  for (const { env } of calls.slice(0, -1)) {
+  for (const { env } of calls.slice(0, 4)) {
     assert.equal(env.DOCS_BASE, '/');
     assert.equal(env.DOCS_RELEASED_ARCHIVE, 'true');
   }
-  assert.equal(calls.at(-1).env.DOCS_BASE, '/v/1.2.3/');
-  assert.equal(calls.at(-1).env.DOCS_RELEASED_ARCHIVE, '');
+  assert.equal(calls[4].env.DOCS_BASE, '/v/1.2.3/');
+  assert.equal(calls[4].env.DOCS_RELEASED_ARCHIVE, '');
+  assert.deepEqual(
+    calls.slice(5).map(({ command, args, env }) => [
+      command, args, env.DOCS_DOCSET, env.DOCS_DIST_DIR, env.DOCS_PUBLIC_BASE,
+    ]),
+    [
+      ['node', ['scripts/check-llms.mjs'], 'v1.2.3', rootOutDir, '/'],
+      ['node', ['scripts/check-llms.mjs'], 'v1.2.3', resolve(root, 'dist/v/1.2.3'), '/v/1.2.3/'],
+    ],
+  );
   assert.deepEqual(analyticsCalls, [
     [rootOutDir, { enabled: true }],
     [resolve(root, 'dist/v/1.2.3'), { enabled: false }],
