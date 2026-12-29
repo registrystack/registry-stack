@@ -10,6 +10,7 @@
     "crates/registry-breg/src/runtime_config.rs",
     "crates/registry-casework/src/config/issuers.rs",
     "crates/registry-discovery/src/model.rs",
+    "crates/registry-document-generation/src/runtime.rs",
     "crates/registry-documents/src/config.rs",
     "crates/registry-evidence-oid4vci/src/config.rs",
     "crates/registry-evidence/src/bundle.rs",
@@ -18,7 +19,6 @@
     "crates/registry-platform-config/src/blocks.rs",
     "crates/registry-platform-config/src/caller_issuers.rs",
     "crates/registry-platform-config/src/destination.rs",
-    "crates/registry-render/src/runtime.rs",
     "crates/registry-session/src/config.rs"
   ],
   "diagnostics": [
@@ -101,6 +101,33 @@
       "remedy": "Publish HTTPS URLs on non-loopback hosts.",
       "crates": [
         "registry-discovery"
+      ]
+    },
+    {
+      "code": "document-generation.posture.local-assurance",
+      "key": "assuranceProfile",
+      "condition": "Seals use a local key file and are marked as test seals",
+      "remedy": "Configure assuranceProfile: production and sign through Transit.",
+      "crates": [
+        "registry-document-generation"
+      ]
+    },
+    {
+      "code": "document-generation.posture.seals-not-served",
+      "key": "signing",
+      "condition": "The bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
+      "remedy": "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals.",
+      "crates": [
+        "registry-document-generation"
+      ]
+    },
+    {
+      "code": "document-generation.posture.shared-api-key",
+      "key": "apiKeyRef",
+      "condition": "Document Generation accepts a shared bearer key for rendering",
+      "remedy": "Replace authentication.apiKeyRef with authentication.oidc and configure callers to obtain Document Generation access tokens.",
+      "crates": [
+        "registry-document-generation"
       ]
     },
     {
@@ -210,33 +237,6 @@
       "remedy": "Write jwksSource: {type: discovery}, or a static or uri source for the real issuer.",
       "crates": [
         "registry-platform-config"
-      ]
-    },
-    {
-      "code": "render.posture.local-assurance",
-      "key": "assuranceProfile",
-      "condition": "Seals use a local key file and are marked as test seals",
-      "remedy": "Configure assuranceProfile: production and sign through Transit.",
-      "crates": [
-        "registry-render"
-      ]
-    },
-    {
-      "code": "render.posture.seals-not-served",
-      "key": "signing",
-      "condition": "The bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
-      "remedy": "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals.",
-      "crates": [
-        "registry-render"
-      ]
-    },
-    {
-      "code": "render.posture.shared-api-key",
-      "key": "apiKeyRef",
-      "condition": "Render accepts a shared bearer key for rendering",
-      "remedy": "Replace authentication.apiKeyRef with authentication.oidc and configure callers to obtain Render access tokens.",
-      "crates": [
-        "registry-render"
       ]
     }
   ],
