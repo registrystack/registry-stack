@@ -46,14 +46,14 @@ const INVENTORY: &[Association] = &[
         "products/casework/generated/project/project.schema.json"
     ),
     association!(
-        "scheduling",
-        "scheduling.yaml",
-        "products/scheduling/generated/project/project.schema.json"
+        "booking",
+        "booking.yaml",
+        "products/booking/generated/project/project.schema.json"
     ),
     association!(
-        "messaging",
-        "messaging.yaml",
-        "products/messaging/generated/authoring/project.schema.json"
+        "notifications",
+        "notifications.yaml",
+        "products/notifications/generated/authoring/project.schema.json"
     ),
     association!(
         "evidence",
@@ -61,9 +61,9 @@ const INVENTORY: &[Association] = &[
         "crates/registry-evidencectl/schemas/authoring/project.schema.json"
     ),
     association!(
-        "render",
-        "render.yaml",
-        "products/render/schemas/project.schema.json"
+        "document-generation",
+        "document-generation.yaml",
+        "products/document-generation/schemas/project.schema.json"
     ),
     association!(
         "discovery",

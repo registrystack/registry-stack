@@ -76,9 +76,9 @@ changes just one token. Check the original SHA-256 again after Undo.
 
 The owner command checks the definition at each public case in `owners.py`.
 The optional comparison takes the raw reply keyed by case name. Incomplete
-coverage is visible. A missing destination fails the command. The Render
+coverage is visible. A missing destination fails the command. The Document Generation
 case first confirms that a name-only asset on disk gives no destination.
-It then supplies `render.yaml` and `templates/note.typ` as saved sources
+It then supplies `document-generation.yaml` and `templates/note.typ` as saved sources
 at version 0 and `schemas/note.json` as an asset. Use that snapshot for
 comparison. The output identifies the input mode of every case. The renewal
 case checks the native action declaration. The typed call site requires a

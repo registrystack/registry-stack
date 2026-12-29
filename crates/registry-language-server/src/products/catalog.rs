@@ -741,7 +741,12 @@ const NOTIFICATIONS_DOCUMENTS: &[DocumentRules] = &[
             N::global("templates/*/id", "Notifications template"),
             // An access profile names the template family. Its declarations
             // and metadata files still distinguish each shipped version.
-            N::scoped("templates/*/version", "Notifications template version", 0, "id"),
+            N::scoped(
+                "templates/*/version",
+                "Notifications template version",
+                0,
+                "id",
+            ),
             N::global("accessProfiles/*/id", "Notifications access profile"),
         ],
         references: &[

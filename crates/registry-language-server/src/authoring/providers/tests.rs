@@ -28,13 +28,13 @@ fn answer(project: &str, text: &str, needle: &str) -> (Snapshot, Response) {
     (snapshot, response)
 }
 
-const MAIL: &str = r#"apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
+const MAIL: &str = r#"apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
 templates: [{id: note, version: '1'}, {id: note, version: '2'}]
 accessProfiles: {reader: {templates: [note]}}
 "#;
-const PRINT: &str = r#"apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-kind: RenderProject
+const PRINT: &str = r#"apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
 documentTypes: [{id: note, version: 3, entryFile: templates/note.typ}]
 "#;
 const REVIEW: &str = r#"apiVersion: id.registrystack.org/formats/casework/project/v1
@@ -50,17 +50,17 @@ derivations: {note: {interface: assertion-derive/v1, source: functions/note.rhai
 fn version_facts_belong_to_the_selected_owner_and_declaration_only() {
     for (project, text, needle, product, expected) in [
         (
-            "mail/messaging.yaml",
+            "mail/notifications.yaml",
             MAIL,
             "note, version: '2'",
-            "messaging",
+            "notifications",
             "2",
         ),
         (
-            "print/render.yaml",
+            "print/document-generation.yaml",
             PRINT,
             "templates/note.typ",
-            "render",
+            "document-generation",
             "3",
         ),
         ("casework.yaml", REVIEW, "note", "casework", "4"),
@@ -89,7 +89,7 @@ fn version_facts_belong_to_the_selected_owner_and_declaration_only() {
         assert_eq!(fact["product"], product);
         assert_eq!(fact["version"], expected);
         assert_eq!(fact["key"], "note");
-        if product == "render" {
+        if product == "document-generation" {
             assert_eq!(fact["mediaType"], "application/pdf");
         }
     }
@@ -112,10 +112,10 @@ fn unsupported_projects_have_no_inferred_links() {
 }
 
 fn mail(needle: &str) -> (Snapshot, Response) {
-    let project = "mail/messaging.yaml";
+    let project = "mail/notifications.yaml";
     let (snapshot, mut response) = answer(project, MAIL, needle);
     let target = Identity {
-        product: "messaging".into(),
+        product: "notifications".into(),
         project: project.into(),
         instance: None,
         service: None,
@@ -150,8 +150,8 @@ fn an_unversioned_profile_does_not_name_the_first_shipped_version() {
 fn channel_is_disclosed_only_for_matching_admitted_template_metadata() {
     let (mut snapshot, mut response) = mail("note, version: '2'");
     response.locations.clear();
-    let metadata = r#"apiVersion: id.registrystack.org/formats/messaging/template/v1alpha1
-kind: MessagingTemplate
+    let metadata = r#"apiVersion: id.registrystack.org/formats/notifications/template/v1alpha1
+kind: NotificationsTemplate
 channel: email
 "#;
     for v in ["1", "2"] {
@@ -195,10 +195,10 @@ fn unsupported_selections_clear_preexisting_navigation() {
 }
 
 #[test]
-fn a_messaging_keyed_map_is_not_a_template_sequence() {
+fn a_notifications_keyed_map_is_not_a_template_sequence() {
     let (mut snapshot, mut response) = mail("note]");
-    let input = r#"apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
+    let input = r#"apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
 templates: {note: {version: '1'}}
 "#;
     snapshot.files[0] = File::source(snapshot.selection.clone(), input, 1);
