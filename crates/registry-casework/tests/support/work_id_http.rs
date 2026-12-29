@@ -338,7 +338,9 @@ async fn erased_work_refuses_rebinding_and_never_becomes_a_prevention() {
 async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
     let idp = MockIdp::start().await;
     let project = policies(&idp.issuer());
-    let (app, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let (split, db) = review_http_database(&idp).await;
+    let store = split.runtime_store().with_audit(CaseworkAudit::capture().0);
+    let app = restart_with_project(&idp, &store, project.clone());
     let request = independent_request(&idp);
     let digest = submission_digest("registry", "events", &request).unwrap();
     let response = post(&app, &idp, REVIEW_REQUESTS_PATH, "legacy", &json!(request)).await;
@@ -355,7 +357,7 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
         .get::<_, Uuid>(0);
     // Rebuild the 0212 shape in this test's schema, preserving a live v1
     // request, then apply every pending migration as one upgrade.
-    db.batch_execute(concat!(
+    db.batch_execute(
         "BEGIN;
          ALTER TABLE casework_review_submission_reservations DROP COLUMN formal_return;
          ALTER TABLE casework_review_requests DROP COLUMN return_binding, DROP COLUMN return_inputs, DROP COLUMN return_replaces;
@@ -371,16 +373,34 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
              policy_id,work_procedure,work_step,work_round);
          ALTER TABLE casework_review_submission_reservations ADD PRIMARY KEY (
              producer_id,source_namespace,subject_source,subject_type,subject_id,subject_version,
-             policy_id,work_procedure,work_step,work_round);",
-        include_str!("../../migrations/0213_review_submission_closures.sql"),
-        include_str!("../../migrations/0214_review_work_ids.sql"),
-        include_str!("../../migrations/0215_review_groups.sql"),
-        include_str!("../../migrations/0216_review_returns.sql"),
-        "COMMIT;"
-    ))
+             policy_id,work_procedure,work_step,work_round);
+         DELETE FROM casework_schema_migrations WHERE version > 212;
+         COMMIT;"
+    )
     .await
     .unwrap();
-    let app = restart_with_project(&idp, service.store(), project);
+    // The operator applies the pending migrations and reissues grants on the
+    // recreated tables. The HTTP service keeps the restricted runtime login.
+    split
+        .migration_store()
+        .with_audit(CaseworkAudit::capture().0)
+        .apply_activation(
+            &split.logins.runtime_role,
+            &registry_casework::ActivationCandidate {
+                posture: Posture::Production,
+                database_id: "casework-split-database",
+                package_digest:
+                    "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                project: &project,
+                providers: &[],
+                completion_destinations: &["registry-completion".to_owned()],
+                document_store: false,
+            },
+            &registry_casework::ApplyRequest::default(),
+        )
+        .await
+        .expect("upgrade the live request and restore the runtime grants");
+    let app = restart_with_project(&idp, &store, project);
     let (client, server) = native_review_client(app).await;
     let producer = BearerToken::new(token(&idp)).unwrap();
     let auth = || CaseworkAuth::new(&producer, "producer");
