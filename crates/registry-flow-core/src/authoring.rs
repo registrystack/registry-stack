@@ -40,8 +40,8 @@ pub struct ExpectedInput {
 struct ExpectedField {
     #[serde(flatten)]
     field: Field,
-    #[serde(rename = "stepOrigin", skip_serializing_if = "Option::is_none")]
-    step_origin: Option<i64>,
+    #[serde(rename = "stepOffset", skip_serializing_if = "Option::is_none")]
+    step_offset: Option<i64>,
 }
 
 fn expected_field<S: serde::Serializer>(field: &Field, serializer: S) -> Result<S::Ok, S::Error> {
@@ -49,8 +49,8 @@ fn expected_field<S: serde::Serializer>(field: &Field, serializer: S) -> Result<
         return field.serialize(serializer);
     }
     let mut field = field.clone();
-    let step_origin = field.origin.take();
-    ExpectedField { field, step_origin }.serialize(serializer)
+    let step_offset = field.origin.take();
+    ExpectedField { field, step_offset }.serialize(serializer)
 }
 
 #[derive(Clone, Debug, Serialize)]
