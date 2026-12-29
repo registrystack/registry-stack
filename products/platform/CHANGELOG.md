@@ -127,6 +127,11 @@
   - Migration: run the commands in the message, and correct the provider
     contract and the process, or the template.
   - Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- `registry-language-server` answers a question about one function, role or
+  profile whatever the size of its service. Before, a service with more than
+  512 links was refused. An answer that is too wide is cut, with the status
+  `partial` and a reason. A selection can hold at most 8,192 files, and each
+  project at most 1,024 documents.
 - `rstack dev` runs a service that also names Flow projects. It starts the
   other products and leaves Flow out. `rstack dev start` runs `flow check` on
   each Flow project, and the start report and `rstack dev status` show the
