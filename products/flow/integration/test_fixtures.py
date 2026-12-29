@@ -4,7 +4,8 @@
 import unittest
 from unittest.mock import patch
 
-from services import exchange, loopback, owner_route
+from owner_http import loopback, owner_route
+from services import exchange
 from delivery import assert_inbox, reject_leaks
 
 

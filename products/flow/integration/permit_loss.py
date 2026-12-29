@@ -15,7 +15,8 @@ from permit_runs import check_issued, inspection, pending, review
 from permits import DAY, VENUE, counter_action, read_application
 from receiver import wait_for
 from reviews import staff_queue
-from services import exchange, loopback, owner_route
+from owner_http import loopback, owner_route
+from services import exchange
 
 
 def observed(key, command, reply):
