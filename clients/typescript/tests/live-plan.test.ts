@@ -30,13 +30,17 @@ test('the live service project stages one authored inventory with matching audie
   }
 
   const dev = readCheckedConfig<{ audiences: Record<string, string> }>('dev')
-  const service = readCheckedConfig<{ products: Record<string, ServiceProject> }>('service')
+  const service = readCheckedConfig<{ products: Record<string, ServiceProject>; roles: Record<string, ServiceRole> }>('service')
   assert.equal(Object.hasOwn(dev, 'products'), false)
 
   const products = ['adapter', 'booking', 'breg', 'casework', 'discovery', 'documentGeneration', 'documents', 'notifications']
   assert.deepEqual(Object.keys(service.products).sort(), products)
-  assert.deepEqual(Object.keys(dev.audiences).sort(), products)
+  // Audiences and roles use project IDs, while products has fixed fields.
+  assert.deepEqual(Object.keys(dev.audiences).sort(), [
+    'adapter', 'booking', 'breg', 'casework', 'discovery', 'document-generation', 'documents', 'notifications',
+  ])
   assert.equal(new Set(Object.values(dev.audiences)).size, products.length)
+  assert.deepEqual(service.roles['document-generation-caller']?.accessProfiles, { 'document-generation': ['render'] })
   for (const product of products) {
     const entry = service.products[product]
     assert.ok(entry)
