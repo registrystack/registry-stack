@@ -1226,12 +1226,17 @@ impl<S: DeliverySeams> DeliveryService<S> {
         {
             return Err(MaterialLoadError::BindingRefused);
         }
+        // Resolve from the captured binding before parsing the untrusted body.
+        let source = self
+            .seams()
+            .delivery_source_for_schema(&self.delivery_source, &material.data_schema)
+            .ok_or(MaterialLoadError::PayloadRefused)?;
         accept_stored_envelope(
             &material.body,
             &StoredEnvelope {
                 event_id: claim.event_id,
                 event_type: &material.event_type,
-                source: &self.delivery_source,
+                source: &source,
                 data_schema: &material.data_schema,
                 event_time: material.event_time,
                 maximum_payload_bytes: binding.maximum_payload_bytes,
@@ -3464,9 +3469,12 @@ pub(super) mod tests {
 
         async fn run(
             &self,
-            _envelope: &[u8],
+            envelope: &[u8],
             remaining: Duration,
         ) -> Result<Vec<u8>, crate::delivery::HandlerRunFailure> {
+            if self.0 == STORED_HANDLER_DIGEST {
+                assert_eq!(envelope, stored_envelope_bytes());
+            }
             self.1.lock().unwrap().push(remaining);
             Ok(Vec::new())
         }
@@ -3485,6 +3493,18 @@ pub(super) mod tests {
     impl DeliverySeams for RealDbSeams {
         type Destination = UnusedDestination;
         type Handler = RealHandler;
+
+        fn delivery_source_for_schema(
+            &self,
+            configured: &str,
+            data_schema: &str,
+        ) -> Option<String> {
+            match (configured, data_schema) {
+                (NEW_SOURCE, STORED_DATA_SCHEMA) => Some(STORED_SOURCE.to_owned()),
+                (NEW_SOURCE, _) => None,
+                _ => Some(configured.to_owned()),
+            }
+        }
 
         async fn connection(&self) -> Result<DeliveryConnection, DeliveryError> {
             Ok(Box::new(DirectClient(
@@ -3960,6 +3980,69 @@ pub(super) mod tests {
                 .await,
             Ok(generation + 1)
         );
+    }
+
+    const NEW_SOURCE: &str = "urn:registrystack:test:successor:hooks-delivery";
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn retained_delivery_uses_only_the_source_for_its_captured_schema() {
+        let url = std::env::var("HOOKS_TEST_DATABASE_URL").expect("test database");
+        let schema = "hooks_retained_source_test";
+        let _client = stored_delivery(&url, schema).await;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let worker = DeliveryService::new(
+            RealDbSeams {
+                budgets: Arc::clone(&calls),
+                url: url.clone(),
+                handler_digest: STORED_HANDLER_DIGEST.to_owned(),
+                audit: Arc::default(),
+                successes: Arc::default(),
+            },
+            DeliveryConfig {
+                schema: schema.to_owned(),
+                delivery_source: NEW_SOURCE.to_owned(),
+            },
+        );
+        assert_eq!(worker.deliver_once().await, Ok(DeliveryOutcome::Delivered));
+        assert_eq!(worker.deliver_once().await, Ok(DeliveryOutcome::Idle));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // Recompute the digest as well, so neither mismatch can be caught
+        // by the hash check alone.
+        for (source, data_schema) in [
+            (NEW_SOURCE, STORED_DATA_SCHEMA),
+            (STORED_SOURCE, "urn:test:event-schema:unknown"),
+        ] {
+            let client = stored_delivery(&url, schema).await;
+            let mut envelope = stored_envelope();
+            envelope.source = source.to_owned();
+            envelope.dataschema = data_schema.to_owned();
+            let payload = envelope
+                .to_canonical_bytes(&EnvelopeLimits::default())
+                .unwrap();
+            let digest = Sha256::digest(&payload).to_vec();
+            client
+                .execute(
+                    &format!("UPDATE {schema}.registry_outbox SET payload = $1"),
+                    &[&payload],
+                )
+                .await
+                .unwrap();
+            let update = format!(
+                "UPDATE {schema}.registry_webhook_deliveries
+                 SET payload_digest = $1, data_schema = $2"
+            );
+            client
+                .execute(&update, &[&digest, &data_schema])
+                .await
+                .unwrap();
+            assert_eq!(
+                worker.deliver_once().await,
+                Ok(DeliveryOutcome::RetryScheduled)
+            );
+            assert_eq!(calls.lock().unwrap().len(), 1);
+        }
     }
 
     #[tokio::test]
