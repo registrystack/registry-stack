@@ -101,7 +101,7 @@ Inside the transaction right before commit, it re-checks the earlier of the acce
 Every commitment writes a fail-closed `registry-booking-audit/v1` request entry before the transaction and a response entry after commit (`service.unavailable` if the audit destination refuses either).
 See [Booking task grants](../../booking-task-grants/) for full grant claims, status modes, and race boundaries.
 
-{/* Evidence: products/booking/contracts/security-invariant-matrix.yaml, SCHEDULING-SEC-03;
+{/* Evidence: products/booking/contracts/security-invariant-matrix.yaml, BOOKING-SEC-03;
     crates/registry-booking/src/config.rs, TaskGrantStatus;
     crates/registry-booking/src/auth.rs, verified_caller();
     crates/registry-booking/src/http.rs, authentication_error_problem(), finish_problem();

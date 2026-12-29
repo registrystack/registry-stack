@@ -31,8 +31,8 @@ Restrict database administrators, table readers and anyone who can alter host au
 
 Keep both clocks accurate. PostgreSQL transaction time governs capacity and hook delivery. The host checks token and grant expiry.
 
-{/* Evidence: products/booking/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-03, SCHEDULING-SEC-04,
-    SCHEDULING-SEC-05, SCHEDULING-SEC-14, SCHEDULING-SEC-23, SCHEDULING-SEC-29, SCHEDULING-SEC-30, SCHEDULING-SEC-31, SCHEDULING-SEC-32;
+{/* Evidence: products/booking/contracts/security-invariant-matrix.yaml BOOKING-SEC-03, BOOKING-SEC-04,
+    BOOKING-SEC-05, BOOKING-SEC-14, BOOKING-SEC-23, BOOKING-SEC-29, BOOKING-SEC-30, BOOKING-SEC-31, BOOKING-SEC-32;
     products/booking/generated/runtime/runtime.schema.json;
     crates/registry-booking/src/config.rs, every_deployment_must_name_the_clients_it_admits,
     availability_scope_must_stay_disjoint_from_other_oidc_authority;
@@ -99,14 +99,14 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 4. **Terminate TLS and set HSTS at ingress** (Booking sends `Cache-Control: no-store` and a 1 MiB body cap without HSTS).
 5. **Use split migration and runtime database roles** and revoke any `TRIGGER` privilege from the runtime role.
 6. **Gate `bookingctl apply` externally** because activations are unsigned.
-7. **Set `taskGrantStatus` explicitly**, listing at least one authority whenever deferred grants are accepted (`SCHEDULING-RES-02`).
-8. **Scope `appointment.read` and `appointmentReadProfiles` narrowly** (`SCHEDULING-RES-01`, `03`).
+7. **Set `taskGrantStatus` explicitly**, listing at least one authority whenever deferred grants are accepted (`BOOKING-RES-02`).
+8. **Scope `appointment.read` and `appointmentReadProfiles` narrowly** (`BOOKING-RES-01`, `03`).
 9. **Ship both runtime and `bookingctl` audit streams** to append-only storage. If `apply` exits `3` (`bookingctl.activation.applied-unaudited`), the package is active: restore audit and confirm via `bookingctl status`. Running `apply` again with the active package writes an `unchanged` entry of its own. It does not complete the entries of the earlier `apply`.
-10. **Set retention windows from policy** (the 7-day owner and receipt defaults are placeholders, `SCHEDULING-DEF-06`). When audit writes to a file, set `audit.retentionDays` (1 to 36500). It has no default, and Booking does not start without it.
-11. **Enforce ingress request rate limits** (`SCHEDULING-RES-06`).
-12. **Deduplicate hooks and reminders by `webhook-id`** (`SCHEDULING-RES-07`). After a restore, those sent after the backup go out again with the same id. To look first, start without sending: reminders, hooks and the erasure of expired data wait (`SCHEDULING-RES-12`), while the API answers and holds still expire. Deadlines keep running: a hook past `hookPayloadRetentionDays` is never sent, and its payload is erased. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. `booking_sending_held` is `1` and the log warns what waits, but the audit journal does not record it. To start this way, use [`registry-compact --restore-hold booking`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped.
+10. **Set retention windows from policy** (the 7-day owner and receipt defaults are placeholders, `BOOKING-DEF-06`). When audit writes to a file, set `audit.retentionDays` (1 to 36500). It has no default, and Booking does not start without it.
+11. **Enforce ingress request rate limits** (`BOOKING-RES-06`).
+12. **Deduplicate hooks and reminders by `webhook-id`** (`BOOKING-RES-07`). After a restore, those sent after the backup go out again with the same id. To look first, start without sending: reminders, hooks and the erasure of expired data wait (`BOOKING-RES-12`), while the API answers and holds still expire. Deadlines keep running: a hook past `hookPayloadRetentionDays` is never sent, and its payload is erased. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. `booking_sending_held` is `1` and the log warns what waits, but the audit journal does not record it. To start this way, use [`registry-compact --restore-hold booking`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped.
 13. **Deploy pre-1.0 schema upgrades onto a fresh database**.
-14. **Use HTTPS issuers without `allowInsecureHttp`** and declare only intended issuer/JWKS addresses (`SCHEDULING-RES-10`).
+14. **Use HTTPS issuers without `allowInsecureHttp`** and declare only intended issuer/JWKS addresses (`BOOKING-RES-10`).
 
 {/* Evidence: crates/registry-booking/src/store.rs refuse_pre_1_0_schema, UnsupportedPostgres;
     crates/registry-booking/src/runtime.rs without_sending;
@@ -129,47 +129,53 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 
 ## Accepted residuals
 
-### SCHEDULING-RES-01: A self-booked appointment is readable by ID within the granted service and location
+<a id="scheduling-res-01-a-self-booked-appointment-is-readable-by-id-within-the-granted-service-and-location"></a>
+
+### BOOKING-RES-01: A self-booked appointment is readable by ID within the granted service and location
 
 Issue `appointment.read` only to workflows that already select the appointment. The online grant limits service and location, but leaves the appointment ID to the caller.
 A caller can read any self-booked appointment there by ID. Source-managed bookings also require the recorded manager and source issuer. The grant alone gives no list or history access.
 
 ### Other accepted risks
 
-- **`SCHEDULING-RES-02` (offline final 15 minutes)**: `unchecked-final-fifteen-minutes` skips revocation checks in the last 900 s of even originally deferred grants (`grant.lifetime-too-long` reveals no authority is listed on creates, concealed as `operation.not-authorized` on existing-ID routes). List status authorities to disable offline acceptance. Related: `SCHEDULING-SEC-03`.
-- **`SCHEDULING-RES-03` (cross-owner operational reads)**: `appointmentReadProfiles` exposes other owners' bookings (and attendance if enabled) within configured bounds. Keep profiles narrow. Related: `SCHEDULING-SEC-37`, `42`.
-- **`SCHEDULING-RES-04` (unkeyed spent-key digest)**: kept indefinitely so audit-key rotation cannot allow double booking (raw caller/key clear after receipt expiry). Use unguessable keys and restrict DB reads. Related: `SCHEDULING-SEC-09`, `33`.
-- **`SCHEDULING-RES-05` (pseudonymous erased owner digest)**: clearing raw issuer/subject after `claimOwnerRetentionDays` leaves a guessable digest and returns `receipt.unresolved` on later lookups (history/audit retention is separate). Related: `SCHEDULING-SEC-34`, `SCHEDULING-DEF-06`.
-- **`SCHEDULING-RES-06` (no request throttling)**: apply rate limits at ingress (obligation 11). Related: `SCHEDULING-SEC-14`.
-- **`SCHEDULING-RES-07` (at-least-once hooks and reminders)**: lost replies retry, stale reminders can race cancel/reschedule, and unsigned 2xx/terminal statuses settle delivery. A restore sends what left after the backup again, with the same id (obligation 12). Deduplicate on `webhook-id`, use HTTPS, and configure distinct signing keys per destination and reminder purpose ([Receive signed deliveries](../../reference/delivery-signing/)). Related: `SCHEDULING-SEC-24`, `38`.
-- **`SCHEDULING-RES-08` (open activation binding race)**: `apply` reads retained deliveries before it takes its locks, so its `blockedHookDeliveries` can miss one an old worker captures meanwhile. That delivery is still blocked and never sent to the new recipient, and startup logs it. Drain deliveries before rebinding. Related: `SCHEDULING-SEC-29`, `32`.
-- **`SCHEDULING-RES-09` (pre-1.0 schema refusals)**: schemas below v200 require a fresh database. Related: `SCHEDULING-SEC-29`.
-- **`SCHEDULING-RES-10` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` allows key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `SCHEDULING-SEC-04`, `16`.
-- **`SCHEDULING-RES-11` (what an unchanged `apply` proves)**: `change: none` says that the ledger, recorded schema version, identity, policy digest, runtime role and grants match the target. It does not inspect the tables, recognise a copied or restored database, or show that the running service loaded the package. Related: `SCHEDULING-SEC-31`.
-- **`SCHEDULING-RES-12` (late erasure after a restore)**: retention waits while Booking runs without sending, so personal data can stay past its period. The next ordinary start erases what is overdue. This is deliberate: a restored appointment can carry an end date from before it was moved, and an erased owner cannot be put back. Keep that time short. Related: `SCHEDULING-SEC-34`.
-- **`SCHEDULING-RES-13` (a hold that outlives a policy change)**: a live hold can still be confirmed under the current policy if no offering it uses changed. The held time and resources are checked again. The comparison sees an omitted member as equal to its default value. If a later release changes such a default, a hold from before the upgrade can be confirmed under the new meaning. Read the release notes before an upgrade. If they name a changed offering default, let open holds expire first. Related: `SCHEDULING-SEC-10`.
+- **`BOOKING-RES-02` (offline final 15 minutes)**: `unchecked-final-fifteen-minutes` skips revocation checks in the last 900 s of even originally deferred grants (`grant.lifetime-too-long` reveals no authority is listed on creates, concealed as `operation.not-authorized` on existing-ID routes). List status authorities to disable offline acceptance. Related: `BOOKING-SEC-03`.
+- **`BOOKING-RES-03` (cross-owner operational reads)**: `appointmentReadProfiles` exposes other owners' bookings (and attendance if enabled) within configured bounds. Keep profiles narrow. Related: `BOOKING-SEC-37`, `42`.
+- **`BOOKING-RES-04` (unkeyed spent-key digest)**: kept indefinitely so audit-key rotation cannot allow double booking (raw caller/key clear after receipt expiry). Use unguessable keys and restrict DB reads. Related: `BOOKING-SEC-09`, `33`.
+- **`BOOKING-RES-05` (pseudonymous erased owner digest)**: clearing raw issuer/subject after `claimOwnerRetentionDays` leaves a guessable digest and returns `receipt.unresolved` on later lookups (history/audit retention is separate). Related: `BOOKING-SEC-34`, `BOOKING-DEF-06`.
+- **`BOOKING-RES-06` (no request throttling)**: apply rate limits at ingress (obligation 11). Related: `BOOKING-SEC-14`.
+- **`BOOKING-RES-07` (at-least-once hooks and reminders)**: lost replies retry, stale reminders can race cancel/reschedule, and unsigned 2xx/terminal statuses settle delivery. A restore sends what left after the backup again, with the same id (obligation 12). Deduplicate on `webhook-id`, use HTTPS, and configure distinct signing keys per destination and reminder purpose ([Receive signed deliveries](../../reference/delivery-signing/)). Related: `BOOKING-SEC-24`, `38`.
+- **`BOOKING-RES-08` (open activation binding race)**: `apply` reads retained deliveries before it takes its locks, so its `blockedHookDeliveries` can miss one an old worker captures meanwhile. That delivery is still blocked and never sent to the new recipient, and startup logs it. Drain deliveries before rebinding. Related: `BOOKING-SEC-29`, `32`.
+- **`BOOKING-RES-09` (pre-1.0 schema refusals)**: schemas below v200 require a fresh database. Related: `BOOKING-SEC-29`.
+- **`BOOKING-RES-10` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` allows key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `BOOKING-SEC-04`, `16`.
+- **`BOOKING-RES-11` (what an unchanged `apply` proves)**: `change: none` says that the ledger, recorded schema version, identity, policy digest, runtime role and grants match the target. It does not inspect the tables, recognise a copied or restored database, or show that the running service loaded the package. Related: `BOOKING-SEC-31`.
+- **`BOOKING-RES-12` (late erasure after a restore)**: retention waits while Booking runs without sending, so personal data can stay past its period. The next ordinary start erases what is overdue. This is deliberate: a restored appointment can carry an end date from before it was moved, and an erased owner cannot be put back. Keep that time short. Related: `BOOKING-SEC-34`.
+- **`BOOKING-RES-13` (a hold that outlives a policy change)**: a live hold can still be confirmed under the current policy if no offering it uses changed. The held time and resources are checked again. The comparison sees an omitted member as equal to its default value. If a later release changes such a default, a hold from before the upgrade can be confirmed under the new meaning. Read the release notes before an upgrade. If they name a changed offering default, let open holds expire first. Related: `BOOKING-SEC-10`.
 
-### SCHEDULING-DEF-04: The channel is not bound to the verified caller
+<a id="scheduling-def-04-the-channel-is-not-bound-to-the-verified-caller"></a>
+
+### BOOKING-DEF-04: The channel is not bound to the verified caller
 
 A caller who can book can select any channel declared in policy and use its quota. The published total still limits bookings across channels.
 Do not rely on the channel to reserve places for a particular client.
 
-### SCHEDULING-DEF-05: No database backstop under the duplicate-key guard
+<a id="scheduling-def-05-no-database-backstop-under-the-duplicate-key-guard"></a>
+
+### BOOKING-DEF-05: No database backstop under the duplicate-key guard
 
 Booking locks the offering's supply while it checks active bookings and records a claim. This serialises concurrent requests across opening revisions.
 The index is not unique. A direct database write would bypass the check.
 
 <a id="scheduling-def-06-retention-of-committed-scheduling-data"></a>
 
-### SCHEDULING-DEF-06: Retention of committed booking data
+### BOOKING-DEF-06: Retention of committed booking data
 
 Committed claims, history and pending or uncertain deliveries have no automatic expiry.
 [Retention settings](../../reference/booking-configuration/) cover receipts, raw owner identities, completed deliveries and audit files separately. Expiring a receipt leaves the underlying booking in place.
 
-{/* Evidence: products/booking/contracts/recorded-decisions.yaml SCHEDULING-DEC-14;
-    products/booking/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-08, SCHEDULING-SEC-09,
-    SCHEDULING-SEC-10, SCHEDULING-SEC-16, SCHEDULING-SEC-24, SCHEDULING-SEC-33, SCHEDULING-SEC-34, SCHEDULING-SEC-36, SCHEDULING-SEC-37,
-    SCHEDULING-SEC-38, SCHEDULING-SEC-42, SCHEDULING-DEF-04, SCHEDULING-DEF-05, SCHEDULING-DEF-06;
+{/* Evidence: products/booking/contracts/recorded-decisions.yaml BOOKING-DEC-14;
+    products/booking/contracts/security-invariant-matrix.yaml BOOKING-SEC-08, BOOKING-SEC-09,
+    BOOKING-SEC-10, BOOKING-SEC-16, BOOKING-SEC-24, BOOKING-SEC-33, BOOKING-SEC-34, BOOKING-SEC-36, BOOKING-SEC-37,
+    BOOKING-SEC-38, BOOKING-SEC-42, BOOKING-DEF-04, BOOKING-DEF-05, BOOKING-DEF-06;
     crates/registry-booking/src/config.rs UncheckedFinalFifteenMinutes, static_jwks_requires_unique_named_asymmetric_keys,
     signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures;
     crates/registry-booking/tests/postgres_commitments/operational_reads.rs

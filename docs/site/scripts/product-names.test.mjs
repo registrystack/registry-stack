@@ -63,7 +63,12 @@ test('saved section links still find their destination after a heading changes',
     ['reference/client-api', ['registry-messaging', 'messaging-operations', 'registry-scheduling']],
     ['reference/errors', ['discovery-and-render']],
     ['reference/booking-task-grants', ['claim-set-and-scheduling-bounds', 'scheduling-bounds']],
-    ['security/booking', ['scheduling-def-06-retention-of-committed-scheduling-data']],
+    ['security/booking', [
+      'scheduling-res-01-a-self-booked-appointment-is-readable-by-id-within-the-granted-service-and-location',
+      'scheduling-def-04-the-channel-is-not-bound-to-the-verified-caller',
+      'scheduling-def-05-no-database-backstop-under-the-duplicate-key-guard',
+      'scheduling-def-06-retention-of-committed-scheduling-data',
+    ]],
     ['tutorials/first-document-generation', ['install-registry-render']],
     ['tutorials/first-booking', ['install-schedulingctl']],
   ]) {
