@@ -90,8 +90,10 @@ impl File {
             return Err(Failure::Unavailable);
         }
         let data = self.content_base64.as_ref().ok_or(Failure::Invalid)?;
-        let bytes = STANDARD.decode(data).map_err(|_| Failure::Invalid)?;
-        String::from_utf8(bytes).map_err(|_| Failure::Invalid)
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|_invalid_source_encoding| Failure::Invalid)?;
+        String::from_utf8(bytes).map_err(|_private_source_bytes| Failure::Invalid)
     }
 }
 

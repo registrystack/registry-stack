@@ -58,12 +58,12 @@ fn relative(entry: &str, reference: &Path) -> Result<String, Failure> {
     }
     path.into_os_string()
         .into_string()
-        .map_err(|_| Failure::Unavailable)
+        .map_err(|_private_path_bytes| Failure::Unavailable)
 }
 
 pub(super) fn read(selection: &str, source: &str) -> Result<Declaration, Failure> {
-    let declaration =
-        Declaration::read(selection, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
+    let declaration = Declaration::read(selection, source.as_bytes())
+        .map_err(|_may_quote_service| Failure::Unavailable)?;
     check_limits(&declaration)?;
     Ok(declaration)
 }
@@ -117,7 +117,7 @@ fn source(snapshot: &Snapshot, path: &str) -> Result<Option<String>, Failure> {
 }
 
 fn syntax(text: &str) -> Result<YamlValue, Failure> {
-    let parsed = parse_yaml(text).map_err(|_| Failure::Unavailable)?;
+    let parsed = parse_yaml(text).map_err(|_may_quote_source| Failure::Unavailable)?;
     if parsed.syntax_error.is_some() {
         return Err(Failure::Unavailable);
     }
@@ -1027,7 +1027,7 @@ impl Evidence<'_> {
         };
         response
             .facts
-            .push(serde_json::to_value(fact).map_err(|_| Failure::Unavailable)?);
+            .push(serde_json::to_value(fact).map_err(|_may_quote_fact| Failure::Unavailable)?);
         Ok(())
     }
 }
