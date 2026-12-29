@@ -10,11 +10,16 @@ For each plan, the harness checks the archived `dev.yaml` byte for byte
 against that commit. It decodes the original grants with the legacy fixture
 decoder and resolves the candidate's roles from the current checkout.
 Both plans pass through product inspection and the same local dev signer.
+For the five renamed starters the test verifies the archived bytes before
+mapping only the product and grant keys in memory. It checks each current
+starter audience and scope against the expected spelling, then expresses
+the comparison in the archived vocabulary. The report and the original
+signed tokens are never rewritten by the conversion.
 
 Current tools reject some older product formats, including BReg projects
 using `v1alpha1`. Both inspections use the candidate's native product files
 so that the comparison isolates the change from grants to roles. For Adapter
-and Render, the harness generates a project and overlays the candidate's
+and Document Generation, the harness generates a project and overlays the candidate's
 starter files. The comparison covers token claims and scopes. It does not
 test whether current tools can run historical project files.
 
@@ -29,8 +34,8 @@ separately. Its signed claims appear only in the candidate column, giving
 70 candidate tokens for 69 baseline tokens.
 
 Four ordinary starter tokens gain `registry_actor_kind`. Adapter reader,
-Casework requester, and Render reader gain `service`.
-Messaging operator gains `human`. The BReg conformance operator still omits
+Casework requester, and Document Generation reader gain `service`.
+Notifications operator gains `human`. The BReg conformance operator still omits
 actor kind to exercise an unrestricted verifier and loses the undeclared
 `registry:read` scope. The two facility operators gain exactly
 `registry:facility:operate`, which their current BReg access profile requires.
@@ -68,10 +73,10 @@ containing the product binaries, `test_binary` to the test executable printed
 by Cargo, and `out` to a new scratch file path. Run the comparison in Bash.
 
 ```bash
-for tool in adapterctl bregctl caseworkctl discoveryctl documentsctl evidencectl messagingctl schedulingctl; do
+for tool in adapterctl bregctl caseworkctl discoveryctl documentsctl evidencectl notificationsctl bookingctl; do
   export "RSTACK_${tool^^}_BIN=$tools/$tool"
 done
-export RSTACK_RENDER_BIN="$tools/registry-render"
+export RSTACK_DOCUMENT_GENERATION_BIN="$tools/registry-document-generation"
 RSTACK_ROLE_BASELINE_ROOT="$baseline" RSTACK_ROLE_SHAPE_REPORT="$out" \
   "$test_binary" --ignored --exact roles::token_shapes::compare_dev_fixture_token_shapes
 cmp "$out" "$candidate/products/platform/conformance/projects/dev-role-claims/claims.json"

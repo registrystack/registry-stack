@@ -2,7 +2,7 @@
 
 use registry_platform_config::identity_facts::{self, IdentityFacts};
 use registry_platform_config::public_function_access::{
-    check_breg_profiles, check_public_browse, scheduling_availability_scope, BregPublicList,
+    booking_availability_scope, check_breg_profiles, check_public_browse, BregPublicList,
     BregPublicListMode, BregPublicRequiredFilter, PublicAuthorityError,
 };
 use registry_platform_config::service_authoring::{
@@ -250,7 +250,7 @@ fn format_required_filters(alternatives: &[BregPublicRequiredFilter]) -> String 
 
 pub(super) fn check(
     plan: &ServicePlan,
-    scheduling_facts: Option<&Path>,
+    booking_facts: Option<&Path>,
     identity: Option<(&SessionIdentityReceipt, &Document)>,
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Vec<PublicFunction>, Report> {
@@ -267,7 +267,7 @@ pub(super) fn check(
         .service_id()
         .expect("checked functions have a service id");
     let mut breg = BTreeMap::new();
-    let mut scheduling: Option<Option<IdentityFacts>> = None;
+    let mut booking: Option<Option<IdentityFacts>> = None;
     let mut checked_bindings: BTreeMap<LocalId, Option<(&ServiceRoleBinding, &Document)>> =
         BTreeMap::new();
     let mut checked_receipt_grants: BTreeSet<(LocalId, LocalId)> = BTreeSet::new();
@@ -369,27 +369,22 @@ pub(super) fn check(
                         }
                     }
                 }
-                ProductKind::Scheduling => {
-                    let facts = match &scheduling {
+                ProductKind::Booking => {
+                    let facts = match &booking {
                         Some(cached) => cached.as_ref(),
                         None => {
-                            match read_scheduling_facts(
-                                document,
-                                function,
-                                scheduling_facts,
-                                identity,
-                            ) {
-                                Ok(facts) => scheduling.insert(Some(facts)).as_ref(),
+                            match read_booking_facts(document, function, booking_facts, identity) {
+                                Ok(facts) => booking.insert(Some(facts)).as_ref(),
                                 Err(report) => {
                                     findings.extend(report);
-                                    scheduling.insert(None).as_ref()
+                                    booking.insert(None).as_ref()
                                 }
                             }
                         }
                     };
                     match facts {
                         Some(facts) => {
-                            match scheduling_availability_scope(facts, profiles, &client_id) {
+                            match booking_availability_scope(facts, profiles, &client_id) {
                                 Ok(scope) => Some((
                                     BTreeSet::from([scope.to_owned()]),
                                     Some(facts.audience.as_str()),
@@ -412,7 +407,7 @@ pub(super) fn check(
                     findings.push(authority_diagnostic(
                         document,
                         function,
-                        "Only BReg and Scheduling support public reads.",
+                        "Only BReg and Booking support public reads.",
                     ));
                     None
                 }
@@ -432,8 +427,8 @@ pub(super) fn check(
                             receipt_doc,
                             "function-public-audience",
                             &format!("{at}/audience"),
-                            "The Scheduling audience differs from the checked identity facts.",
-                            "Regenerate the deployment identity with these Scheduling facts.",
+                            "The Booking audience differs from the checked identity facts.",
+                            "Regenerate the deployment identity with these Booking facts.",
                         ));
                     }
                     if grant.scopes.iter().collect::<BTreeSet<_>>() != scopes.iter().collect() {
@@ -483,7 +478,7 @@ pub(super) fn check(
     Ok(listing)
 }
 
-fn read_scheduling_facts(
+fn read_booking_facts(
     document: &Document,
     function: &CompiledFunction,
     path: Option<&Path>,
@@ -491,8 +486,8 @@ fn read_scheduling_facts(
 ) -> Result<IdentityFacts, Report> {
     let refusal = || {
         problem(document, "function-public-facts", &role_pointer(function),
-        "Public Scheduling functions require the owning product's identity facts.",
-        "Pass the Scheduling identity facts file generated from this deployment with --facts FILE.")
+        "Public Booking functions require the owning product's identity facts.",
+        "Pass the Booking identity facts file generated from this deployment with --facts FILE.")
     };
     let path = path.filter(|path| path.is_file()).ok_or_else(refusal)?;
     let mut bytes = Vec::new();
@@ -511,13 +506,13 @@ fn read_scheduling_facts(
             .inputs
             .facts
             .iter()
-            .find(|(kind, _)| kind.as_str() == "scheduling");
+            .find(|(kind, _)| kind.as_str() == "booking");
         if recorded.is_none_or(|(_, entry)| entry.digest.as_str() != digest)
             || facts.issuer != receipt.issuer.as_str()
         {
-            return Err(problem(receipt_doc, "function-public-facts-digest", "/inputs/facts/scheduling/digest",
-                "The Scheduling facts do not match the issuer and exact input bytes recorded in the identity receipt.",
-                "Use the Scheduling facts passed to identity generation, or regenerate the deployment identity."));
+            return Err(problem(receipt_doc, "function-public-facts-digest", "/inputs/facts/booking/digest",
+                "The Booking facts do not match the issuer and exact input bytes recorded in the identity receipt.",
+                "Use the Booking facts passed to identity generation, or regenerate the deployment identity."));
         }
     }
     Ok(facts)

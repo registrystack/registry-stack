@@ -125,6 +125,14 @@
               "type": "object",
               "x-registry-passthrough": "Claim values are written into the development token as given."
             },
+            "booking": {
+              "additionalProperties": true,
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
+            },
             "breg": {
               "additionalProperties": true,
               "propertyNames": {
@@ -149,6 +157,14 @@
               "type": "object",
               "x-registry-passthrough": "Claim values are written into the development token as given."
             },
+            "documentGeneration": {
+              "additionalProperties": true,
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
+            },
             "documents": {
               "additionalProperties": true,
               "propertyNames": {
@@ -165,23 +181,7 @@
               "type": "object",
               "x-registry-passthrough": "Claim values are written into the development token as given."
             },
-            "messaging": {
-              "additionalProperties": true,
-              "propertyNames": {
-                "$ref": "#/$defs/ExternalId"
-              },
-              "type": "object",
-              "x-registry-passthrough": "Claim values are written into the development token as given."
-            },
-            "render": {
-              "additionalProperties": true,
-              "propertyNames": {
-                "$ref": "#/$defs/ExternalId"
-              },
-              "type": "object",
-              "x-registry-passthrough": "Claim values are written into the development token as given."
-            },
-            "scheduling": {
+            "notifications": {
               "additionalProperties": true,
               "propertyNames": {
                 "$ref": "#/$defs/ExternalId"
@@ -222,6 +222,9 @@
             "adapter": {
               "type": "string"
             },
+            "booking": {
+              "type": "string"
+            },
             "breg": {
               "type": "string"
             },
@@ -231,19 +234,16 @@
             "discovery": {
               "type": "string"
             },
+            "documentGeneration": {
+              "type": "string"
+            },
             "documents": {
               "type": "string"
             },
             "evidence": {
               "type": "string"
             },
-            "messaging": {
-              "type": "string"
-            },
-            "render": {
-              "type": "string"
-            },
-            "scheduling": {
+            "notifications": {
               "type": "string"
             }
           },
@@ -268,6 +268,9 @@
             "adapter": {
               "$ref": "#/$defs/TokenFixture"
             },
+            "booking": {
+              "$ref": "#/$defs/TokenFixture"
+            },
             "breg": {
               "$ref": "#/$defs/TokenFixture"
             },
@@ -277,19 +280,16 @@
             "discovery": {
               "$ref": "#/$defs/TokenFixture"
             },
+            "documentGeneration": {
+              "$ref": "#/$defs/TokenFixture"
+            },
             "documents": {
               "$ref": "#/$defs/TokenFixture"
             },
             "evidence": {
               "$ref": "#/$defs/TokenFixture"
             },
-            "messaging": {
-              "$ref": "#/$defs/TokenFixture"
-            },
-            "render": {
-              "$ref": "#/$defs/TokenFixture"
-            },
-            "scheduling": {
+            "notifications": {
               "$ref": "#/$defs/TokenFixture"
             }
           },
@@ -403,6 +403,18 @@
       ],
       "type": "object"
     },
+    "ExternalBooking": {
+      "additionalProperties": false,
+      "properties": {
+        "taskGrant": {
+          "$ref": "#/$defs/TaskGrant"
+        }
+      },
+      "required": [
+        "taskGrant"
+      ],
+      "type": "object"
+    },
     "ExternalBreg": {
       "additionalProperties": false,
       "properties": {
@@ -440,18 +452,6 @@
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
-    },
-    "ExternalScheduling": {
-      "additionalProperties": false,
-      "properties": {
-        "taskGrant": {
-          "$ref": "#/$defs/TaskGrant"
-        }
-      },
-      "required": [
-        "taskGrant"
-      ],
-      "type": "object"
     },
     "Hook": {
       "additionalProperties": false,
@@ -546,11 +546,11 @@
         "breg",
         "casework",
         "evidence",
-        "messaging",
-        "scheduling",
+        "notifications",
+        "booking",
         "documents",
         "adapter",
-        "render",
+        "document-generation",
         "discovery"
       ],
       "type": "string"
@@ -562,6 +562,9 @@
         "adapter": {
           "$ref": "#/$defs/ProjectReference"
         },
+        "booking": {
+          "$ref": "#/$defs/ProjectReference"
+        },
         "breg": {
           "$ref": "#/$defs/NamedProjects"
         },
@@ -569,6 +572,9 @@
           "$ref": "#/$defs/ProjectReference"
         },
         "discovery": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "documentGeneration": {
           "$ref": "#/$defs/ProjectReference"
         },
         "documents": {
@@ -581,13 +587,7 @@
           "$ref": "#/$defs/NamedProjects",
           "description": "Named Flow project directories. Each contains its own flow.yaml."
         },
-        "messaging": {
-          "$ref": "#/$defs/ProjectReference"
-        },
-        "render": {
-          "$ref": "#/$defs/ProjectReference"
-        },
-        "scheduling": {
+        "notifications": {
           "$ref": "#/$defs/ProjectReference"
         }
       },
@@ -941,6 +941,10 @@
       },
       "type": "object"
     },
+    "externalBooking": {
+      "$ref": "#/$defs/ExternalBooking",
+      "description": "One external task grant and its live status provider for a Booking fixture."
+    },
     "externalBreg": {
       "$ref": "#/$defs/ExternalBreg",
       "description": "Explicit connections from a development BReg to external fixture services."
@@ -948,10 +952,6 @@
     "externalJwksUri": {
       "$ref": "#/$defs/Url",
       "description": "JWKS endpoint for an externally managed issuer. When set, the runner\ndelegates authentication to that issuer and does not mint person tokens."
-    },
-    "externalScheduling": {
-      "$ref": "#/$defs/ExternalScheduling",
-      "description": "One external task grant and its live status provider for a Scheduling fixture."
     },
     "issuer": {
       "anyOf": [
@@ -984,7 +984,7 @@
       "type": "object"
     },
     "personAudience": {
-      "description": "The audience that products a person calls from a page will share: an absolute URI of at most 256 characters, with no fragment or user information. Only BReg can be a member, by setting its `audience` to the same value, whether or not it checks task grants. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot join yet. Declaring `personAudience` alone changes nothing at run time.",
+      "description": "The audience that products a person calls from a page will share: an absolute URI of at most 256 characters, with no fragment or user information. Only BReg can be a member, by setting its `audience` to the same value, whether or not it checks task grants. Casework keeps its own audience, Notifications takes no person token, and Evidence cannot join yet. Declaring `personAudience` alone changes nothing at run time.",
       "format": "uri",
       "maxLength": 256,
       "minLength": 1,

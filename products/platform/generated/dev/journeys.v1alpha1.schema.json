@@ -285,11 +285,11 @@
         "breg",
         "casework",
         "evidence",
-        "messaging",
-        "scheduling",
+        "notifications",
+        "booking",
         "documents",
         "adapter",
-        "render",
+        "document-generation",
         "discovery"
       ],
       "type": "string"

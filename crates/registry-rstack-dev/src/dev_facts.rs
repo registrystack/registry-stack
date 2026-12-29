@@ -43,9 +43,9 @@ pub(super) struct DevFacts {
     pub principal_claims: BTreeMap<String, String>,
 }
 
-/// The isolated Scheduling availability profile that the developer tool
+/// The isolated Booking availability profile that the developer tool
 /// configures in both its offline facts runtime and the serving runtime.
-pub(super) const SCHEDULING_AVAILABILITY_SCOPE: &str = "scheduling:public-availability";
+pub(super) const BOOKING_AVAILABILITY_SCOPE: &str = "booking:public-availability";
 
 /// Query validated product contracts offline. The temporary runtime
 /// configurations supply only the issuer context and mock paths needed by the
@@ -276,10 +276,10 @@ fn native_facts(
 ) -> Result<Option<Value>> {
     let product = plan.product;
     let package = scratch.join(format!("{}-package", product.name()));
-    let messaging_tool = (offline_check && product == Product::Messaging)
+    let notifications_tool = (offline_check && product == Product::Notifications)
         .then(|| tool_digest(tool))
         .transpose()?;
-    let package_report = if matches!(product, Product::Messaging | Product::Scheduling) {
+    let package_report = if matches!(product, Product::Notifications | Product::Booking) {
         let report = checked_report(
             tool,
             product,
@@ -306,7 +306,7 @@ fn native_facts(
         None
     };
     let runtime = scratch.join(format!("{}-runtime.yaml", product.name()));
-    let (config_file, messaging_pins) = if product == Product::Evidence {
+    let (config_file, notifications_pins) = if product == Product::Evidence {
         (
             evidence_target(
                 project,
@@ -335,12 +335,12 @@ fn native_facts(
         let config = runtime_for_facts(plan, project, scratch, &package, issuer, clients)?;
         let bytes = generated_yaml(&config)?;
         write_private(&runtime, &bytes)?;
-        let pins = if let Some(tool) = messaging_tool {
+        let pins = if let Some(tool) = notifications_tool {
             let digest = package_report
                 .as_ref()
                 .and_then(|report| report["projectDigest"].as_str())
-                .context("missing Messaging package digest")?;
-            Some(MessagingPins {
+                .context("missing Notifications package digest")?;
+            Some(NotificationsPins {
                 tool,
                 runtime: Sha256::digest(&bytes).into(),
                 package: digest.to_owned(),
@@ -356,7 +356,7 @@ fn native_facts(
         Product::Casework
             | Product::Documents
             | Product::Adapter
-            | Product::Render
+            | Product::DocumentGeneration
             | Product::Evidence
     ) {
         args.push(project.as_os_str());
@@ -372,8 +372,8 @@ fn native_facts(
         OsStr::new("--output"),
         output.as_os_str(),
     ]);
-    if product == Product::Render {
-        // Render's writer emits a human receipt. The file is the facts contract.
+    if product == Product::DocumentGeneration {
+        // Document Generation's writer emits a human receipt. The file is the facts contract.
         let mut child = child_command(tool)
             .arg("generate")
             .args(&args)
@@ -385,20 +385,23 @@ fn native_facts(
                 !terminate.load(Ordering::Relaxed),
                 "development product inspection was interrupted"
             );
-            ensure!(Instant::now() < deadline, "Render identity facts timed out");
+            ensure!(
+                Instant::now() < deadline,
+                "Document Generation identity facts timed out"
+            );
             Ok(())
         })?;
         ensure!(
             status.success(),
-            "Render refused the development facts input"
+            "Document Generation refused the development facts input"
         );
         return Ok(None);
     }
-    if let Some(pins) = &messaging_pins {
+    if let Some(pins) = &notifications_pins {
         pins.check(tool, &package, &config_file)?;
     }
     let report = checked_report(tool, product, "generate", &args, terminate, offline_check);
-    if let Some(pins) = &messaging_pins {
+    if let Some(pins) = &notifications_pins {
         pins.check(tool, &package, &config_file)?;
     }
     Ok(offline_check.then_some(report?))
@@ -433,9 +436,12 @@ fn validate_offline_report(
         Product::Casework => ("CaseworkReport", "casework/report/v1"),
         Product::Documents => ("DocumentsCtlReport", "documents/ctl-report/v1alpha1"),
         Product::Evidence => ("EvidenceCtlReport", "evidence/ctl-report/v1alpha1"),
-        Product::Messaging => ("MessagingCtlReport", "messaging/ctl-report/v1alpha1"),
-        Product::Scheduling => ("SchedulingCtlReport", "scheduling/ctl-report/v1alpha1"),
-        Product::Discovery | Product::Render => {
+        Product::Notifications => (
+            "NotificationsCtlReport",
+            "notifications/ctl-report/v1alpha1",
+        ),
+        Product::Booking => ("BookingCtlReport", "booking/ctl-report/v1alpha1"),
+        Product::Discovery | Product::DocumentGeneration => {
             anyhow::bail!(
                 "{} has no JSON owner identity facts receipt",
                 product.name()
@@ -490,29 +496,32 @@ fn validate_written_facts(
     Ok(())
 }
 
-// Messaging derives admitted clients from the package built for this inspection.
-struct MessagingPins {
+// Notifications derives admitted clients from the package built for this inspection.
+struct NotificationsPins {
     tool: [u8; 32],
     runtime: [u8; 32],
     package: String,
 }
 
-impl MessagingPins {
+impl NotificationsPins {
     fn check(&self, tool: &Path, package: &Path, runtime: &Path) -> Result<()> {
         ensure!(
             tool_digest(tool)? == self.tool,
-            "the Messaging owner tool changed"
+            "the Notifications owner tool changed"
         );
         ensure!(
             runtime_digest(runtime)? == self.runtime,
-            "the Messaging runtime input changed"
+            "the Notifications runtime input changed"
         );
-        let verified =
-            verify_package(package, &PackageLimits::default(), "messagingctl package")
-                .map_err(|_| anyhow!("the Messaging package changed or could not be verified"))?;
+        let verified = verify_package(
+            package,
+            &PackageLimits::default(),
+            "notificationsctl package",
+        )
+        .map_err(|_| anyhow!("the Notifications package changed or could not be verified"))?;
         ensure!(
             verified.digest() == self.package,
-            "the Messaging package changed"
+            "the Notifications package changed"
         );
         Ok(())
     }
@@ -565,12 +574,12 @@ fn file_digest(path: &Path, limit: u64) -> Result<[u8; 32]> {
 fn tool_digest(tool: &Path) -> Result<[u8; 32]> {
     // Includes debug tools while bounding read time and memory for this offline check.
     const MAX_TOOL_BYTES: u64 = 512 * 1024 * 1024;
-    file_digest(tool, MAX_TOOL_BYTES).context("cannot read the Messaging owner tool")
+    file_digest(tool, MAX_TOOL_BYTES).context("cannot read the Notifications owner tool")
 }
 
 fn runtime_digest(runtime: &Path) -> Result<[u8; 32]> {
     file_digest(runtime, MAXIMUM_DOCUMENT_BYTES as u64)
-        .context("cannot read the Messaging runtime input")
+        .context("cannot read the Notifications runtime input")
 }
 
 pub(super) fn check_evidence_source(
@@ -690,7 +699,7 @@ fn runtime_for_facts(
     let listener = json!({"bind": "127.0.0.1:1", "tlsTermination": "loopback-plaintext"});
     let audit = json!({"destination": "file", "path": scratch.join("audit.jsonl"), "retentionDays": 90, "hashKeyRef": "secret:file/audit-key", "hashKeyCustody": "development-generated"});
     let admission = match product {
-        Product::Messaging | Product::Documents => json!("from-package"),
+        Product::Notifications | Product::Documents => json!("from-package"),
         Product::Casework => json!("unrestricted"),
         _ => json!(clients),
     };
@@ -702,11 +711,11 @@ fn runtime_for_facts(
     let authentication = json!({"oidc": issuer_set(oidc.clone())});
     let kind = match product {
         Product::Casework => "CaseworkRuntimeConfig",
-        Product::Messaging => "MessagingRuntimeConfig",
+        Product::Notifications => "NotificationsRuntimeConfig",
         Product::Documents => "DocumentsRuntimeConfig",
-        Product::Scheduling => "SchedulingRuntimeConfig",
+        Product::Booking => "BookingRuntimeConfig",
         Product::Adapter => "AdapterRuntimeConfig",
-        Product::Render => "RenderRuntimeConfig",
+        Product::DocumentGeneration => "DocumentGenerationRuntimeConfig",
         _ => unreachable!("product writes facts without a temporary runtime"),
     };
     let mut config = json!({
@@ -732,7 +741,7 @@ fn runtime_for_facts(
                 .expect("audit mapping")
                 .remove("destination");
         }
-        Product::Messaging => {
+        Product::Notifications => {
             config["retention"] = json!({"payloadRetentionDays": 7, "recordRetentionDays": 90, "receiptRetentionDays": 7});
         }
         Product::Documents => {
@@ -744,9 +753,9 @@ fn runtime_for_facts(
             config["contentVerification"] = json!({"type": "disabled"});
             config["cleanup"] = json!({"erasure": "active"});
         }
-        Product::Scheduling => {
+        Product::Booking => {
             config["authentication"]["oidc"]["availabilityScope"] =
-                json!(SCHEDULING_AVAILABILITY_SCOPE);
+                json!(BOOKING_AVAILABILITY_SCOPE);
             config["audit"]
                 .as_object_mut()
                 .expect("audit mapping")
@@ -780,7 +789,7 @@ fn runtime_for_facts(
                 "cursorKeyRef": "secret:file/cursor-key",
             }));
         }
-        Product::Render => {
+        Product::DocumentGeneration => {
             return Ok(json!({
                 "apiVersion": version, "kind": kind, "listener": {"bind": "127.0.0.1:1"},
                 "package": {"root": package}, "secretProviders": secret_providers,
@@ -1123,7 +1132,7 @@ mod tests {
 
     #[test]
     fn offline_owner_report_correlates_exact_output_and_facts() {
-        let product = Product::Messaging;
+        let product = Product::Notifications;
         let output = Path::new("/fixture/facts.yaml");
         let facts = IdentityFacts::new(
             product.name(),
@@ -1155,25 +1164,25 @@ mod tests {
     }
 
     #[test]
-    fn offline_messaging_pins_refuse_independent_changes() {
+    fn offline_notifications_pins_refuse_independent_changes() {
         use registry_platform_config::package::write_package;
 
         let scratch = tempfile::tempdir().unwrap();
         let package = scratch.path().join("package");
-        let manifest = package.join("messaging.yaml");
-        let tool = scratch.path().join("messagingctl");
+        let manifest = package.join("notifications.yaml");
+        let tool = scratch.path().join("notificationsctl");
         let runtime = scratch.path().join("runtime.yaml");
         let verified = write_package(
             &package,
-            &BTreeMap::from([("messaging.yaml".to_owned(), b"package".to_vec())]),
+            &BTreeMap::from([("notifications.yaml".to_owned(), b"package".to_vec())]),
             None,
             &PackageLimits::default(),
-            "messagingctl package",
+            "notificationsctl package",
         )
         .unwrap();
         std::fs::write(&tool, b"owner tool").unwrap();
         std::fs::write(&runtime, b"runtime").unwrap();
-        let pins = MessagingPins {
+        let pins = NotificationsPins {
             tool: tool_digest(&tool).unwrap(),
             runtime: runtime_digest(&runtime).unwrap(),
             package: verified.digest().to_owned(),
@@ -1197,23 +1206,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the matched messagingctl via RSTACK_MESSAGINGCTL_BIN"]
-    fn offline_messaging_native_facts_retain_actorless_owner_profile() {
+    #[ignore = "requires the matched notificationsctl via RSTACK_NOTIFICATIONSCTL_BIN"]
+    fn offline_notifications_native_facts_retain_actorless_owner_profile() {
         use identity_facts::ACTOR_KIND_CLAIM;
 
         let project = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/messaging/examples/starter")
+            .join("../../products/notifications/examples/starter")
             .canonicalize()
             .unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let plan = ProductPlan {
             id: None,
-            product: Product::Messaging,
+            product: Product::Notifications,
             project: ".".into(),
-            audience: "urn:example:messaging".into(),
+            audience: "urn:example:notifications".into(),
         };
         let observed = load_product_facts(
-            &product_tool(Product::Messaging).unwrap(),
+            &product_tool(Product::Notifications).unwrap(),
             &plan,
             &project,
             &scratch.path().canonicalize().unwrap(),
@@ -1231,7 +1240,7 @@ mod tests {
             .iter()
             .find(|profile| profile.id == "operations")
             .unwrap();
-        assert_eq!(operation.scopes, ["messaging:operate"]);
+        assert_eq!(operation.scopes, ["notifications:operate"]);
         assert!(operation.actor_kind.is_none());
         assert!(operation.admitted_actor_kinds.is_empty());
         assert!(!operation.selected_by.contains_key(ACTOR_KIND_CLAIM));
@@ -1420,16 +1429,16 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_facts_declare_each_hook_destination_start_binds() {
+    fn booking_facts_declare_each_hook_destination_start_binds() {
         let root = tempfile::tempdir().unwrap();
         let plan: ProductPlan = serde_json::from_value(json!({
-            "product": "scheduling", "project": ".", "audience": "urn:scheduling",
+            "product": "booking", "project": ".", "audience": "urn:booking",
         }))
         .unwrap();
-        let facts = |scheduling: Value| {
+        let facts = |booking: Value| {
             std::fs::write(
-                root.path().join("scheduling.yaml"),
-                serde_json::to_vec(&scheduling).unwrap(),
+                root.path().join("booking.yaml"),
+                serde_json::to_vec(&booking).unwrap(),
             )
             .unwrap();
             runtime_for_facts(
@@ -1449,9 +1458,8 @@ mod tests {
             "reminder-observer": {"handler": {"type": "url", "destinationId": "reminder-events"}},
         }}));
         let hooks = config["destinations"]["hooks"].as_object().unwrap();
-        let bound =
-            super::super::products::signed_hook_destinations(Product::Scheduling, root.path())
-                .unwrap();
+        let bound = super::super::products::signed_hook_destinations(Product::Booking, root.path())
+            .unwrap();
         assert_eq!(
             hooks.keys().map(String::as_str).collect::<BTreeSet<_>>(),
             bound.iter().map(String::as_str).collect::<BTreeSet<_>>(),

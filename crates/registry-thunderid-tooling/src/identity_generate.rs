@@ -514,7 +514,7 @@ fn settle_actor_kind(
 /// no selector is not checked: the facts do not determine its selection.
 ///
 /// A profile none of the principal's `reaching` clients can present is
-/// never selected for it, whatever its claims: Messaging resolves a profile
+/// never selected for it, whatever its claims: Notifications resolves a profile
 /// by client id before it reads a scope, so two profiles may require the
 /// same scopes for disjoint requester clients. A user reaches a product
 /// through any of that product's browser and session applications, as for
@@ -983,7 +983,7 @@ fn check_permission_bound(
 /// A person can sign in through any browser or session application, and the
 /// application decides which access profile a token is presented for: a
 /// product picks the profile from the client id, or admits it only for the
-/// clients it names (Document Store and Messaging select by client, BReg lets
+/// clients it names (Document Store and Notifications select by client, BReg lets
 /// the caller pick and gates it). So a profile that an interactive client can
 /// reach, because its `requesterClients` name the client or it names none and
 /// the product admits the client, must state a scope that no other profile of
@@ -1135,9 +1135,9 @@ fn generate_with_function_keys(
         .iter()
         .map(|source| facts_file::read(source.label, source.bytes))
         .collect::<Result<Vec<_>, _>>()?;
-    let scheduling_facts = documents
+    let booking_facts = documents
         .iter()
-        .find(|document| document.product == "scheduling")
+        .find(|document| document.product == "booking")
         .cloned();
     // Decode the deployment before merging so we know the shared audience
     // and the names of repeated instances. Report both refusals together.
@@ -1525,14 +1525,14 @@ fn generate_with_function_keys(
             if let Err(message) = role.check_public_authority(
                 &client.id,
                 breg_access,
-                scheduling_facts.as_ref(),
+                booking_facts.as_ref(),
                 &granted,
             ) {
                 findings.error(
                     &pointer,
                     "identity.deployment.public-function-authority",
                     &message,
-                    "Use the checked BReg project and Record profiles or Scheduling's availability profile for the public function.",
+                    "Use the checked BReg project and Record profiles or Booking's availability profile for the public function.",
                 );
                 continue;
             }

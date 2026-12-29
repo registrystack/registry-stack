@@ -62,18 +62,18 @@ fn offline_role_checks_match_the_nine_owner_contracts() {
             ))),
         ),
         (
-            Product::Messaging,
+            Product::Notifications,
             Some(parse(include_bytes!(
-                "../../../../products/messaging/examples/formats/ctl-report.json"
+                "../../../../products/notifications/examples/formats/ctl-report.json"
             ))),
         ),
         (
-            Product::Scheduling,
+            Product::Booking,
             Some(parse(include_bytes!(
-                "../../../../products/scheduling/examples/formats/ctl-report.json"
+                "../../../../products/booking/examples/formats/ctl-report.json"
             ))),
         ),
-        (Product::Render, None),
+        (Product::DocumentGeneration, None),
     ];
     for (product, report) in owners {
         let facts =

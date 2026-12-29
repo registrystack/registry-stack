@@ -1,8 +1,8 @@
 apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
-product: messaging
+product: notifications
 issuer: https://identity.example.test/realms/registry
-audience: urn:example:messaging
+audience: urn:example:notifications
 allowedClients:
 - case-system
 - operations-console
@@ -11,12 +11,12 @@ claims:
 accessProfiles:
 - id: case-notices
   scopes:
-  - messaging:send
+  - notifications:send
   requesterClients:
   - case-system
   actorKind: service
 - id: operations
   scopes:
-  - messaging:operate
+  - notifications:operate
   requesterClients:
   - operations-console

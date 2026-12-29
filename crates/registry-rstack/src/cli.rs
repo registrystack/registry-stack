@@ -43,9 +43,9 @@ const PRODUCTS: [&str; 10] = [
     "discovery",
     "evidence",
     "manifest",
-    "messaging",
-    "render",
-    "scheduling",
+    "notifications",
+    "document-generation",
+    "booking",
     "adapter",
     "documents",
 ];
@@ -248,9 +248,9 @@ enum ServiceCommand {
         /// Allow references to sibling projects within this directory.
         #[arg(long)]
         workspace_root: Option<PathBuf>,
-        /// Scheduling identity facts when checking a public availability function.
+        /// Booking identity facts when checking a public availability function.
         #[arg(long = "facts", value_name = "FILE")]
-        scheduling_facts: Option<PathBuf>,
+        booking_facts: Option<PathBuf>,
         /// Exit 1 for an unaccepted warning.
         #[arg(long = "deny-warnings")]
         deny_warnings: bool,
@@ -284,9 +284,9 @@ enum ServiceCommand {
         /// Generated identity-receipt.json from this deployment.
         #[arg(long)]
         identity: PathBuf,
-        /// Scheduling identity facts used to generate the receipt for public availability.
+        /// Booking identity facts used to generate the receipt for public availability.
         #[arg(long = "facts", value_name = "FILE")]
-        scheduling_facts: Option<PathBuf>,
+        booking_facts: Option<PathBuf>,
         /// Check the existing functions block without writing YAML.
         #[arg(long)]
         check: bool,
@@ -523,8 +523,8 @@ enum IdentityTarget {
     /// Use product flags to run a product's own `generate identity-facts`
     /// command once per product, or pass its output with --facts. You can
     /// combine both sources in one deployment. Supported services are
-    /// Base Registry Engine (BReg), Casework, Evidence, Messaging, Scheduling,
-    /// Document Store, Render, Adapter, Evidence OID4VCI, both
+    /// Base Registry Engine (BReg), Casework, Evidence, Notifications, Booking,
+    /// Document Store, Document Generation, Adapter, Evidence OID4VCI, both
     /// Evidence OID4VP roles, Base Registry Engine MCP and Registry MCP.
     Thunderid(Box<ThunderidArguments>),
 }
@@ -580,9 +580,9 @@ struct ThunderidArguments {
     /// Evidence target file.
     #[arg(long, value_name = "FILE", requires = "evidence_project")]
     evidence_target: Option<PathBuf>,
-    /// Messaging runtime configuration file.
+    /// Notifications runtime configuration file.
     #[arg(long, value_name = "FILE")]
-    messaging_runtime_config: Option<PathBuf>,
+    notifications_runtime_config: Option<PathBuf>,
     /// Base Registry Engine issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "breg_runtime_config")]
     breg_issuer: Option<String>,
@@ -592,15 +592,15 @@ struct ThunderidArguments {
     /// Evidence issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "evidence_target")]
     evidence_issuer: Option<String>,
-    /// Messaging issuer entry id, overriding --issuer.
-    #[arg(long, value_name = "ID", requires = "messaging_runtime_config")]
-    messaging_issuer: Option<String>,
-    /// Scheduling runtime configuration file.
+    /// Notifications issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "notifications_runtime_config")]
+    notifications_issuer: Option<String>,
+    /// Booking runtime configuration file.
     #[arg(long, value_name = "FILE")]
-    scheduling_runtime_config: Option<PathBuf>,
-    /// Scheduling issuer entry id, overriding --issuer.
-    #[arg(long, value_name = "ID", requires = "scheduling_runtime_config")]
-    scheduling_issuer: Option<String>,
+    booking_runtime_config: Option<PathBuf>,
+    /// Booking issuer entry id, overriding --issuer.
+    #[arg(long, value_name = "ID", requires = "booking_runtime_config")]
+    booking_issuer: Option<String>,
     /// Document Store project directory.
     #[arg(long, value_name = "DIR", requires = "documents_runtime_config")]
     documents_project: Option<PathBuf>,
@@ -610,15 +610,23 @@ struct ThunderidArguments {
     /// Document Store issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "documents_runtime_config")]
     documents_issuer: Option<String>,
-    /// Render package directory.
-    #[arg(long, value_name = "DIR", requires = "render_runtime_config")]
-    render_package: Option<PathBuf>,
-    /// Render runtime configuration file.
-    #[arg(long, value_name = "FILE", requires = "render_package")]
-    render_runtime_config: Option<PathBuf>,
-    /// Render issuer entry id, overriding --issuer.
-    #[arg(long, value_name = "ID", requires = "render_runtime_config")]
-    render_issuer: Option<String>,
+    /// Document Generation package directory.
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "document_generation_runtime_config"
+    )]
+    document_generation_package: Option<PathBuf>,
+    /// Document Generation runtime configuration file.
+    #[arg(long, value_name = "FILE", requires = "document_generation_package")]
+    document_generation_runtime_config: Option<PathBuf>,
+    /// Document Generation issuer entry id, overriding --issuer.
+    #[arg(
+        long,
+        value_name = "ID",
+        requires = "document_generation_runtime_config"
+    )]
+    document_generation_issuer: Option<String>,
     /// Adapter project directory.
     #[arg(long, value_name = "DIR", requires = "adapter_runtime_config")]
     adapter_project: Option<PathBuf>,
@@ -716,16 +724,16 @@ impl ThunderidArguments {
             &self.evidence_issuer,
         );
         push(
-            "messaging",
+            "notifications",
             &None,
-            &self.messaging_runtime_config,
-            &self.messaging_issuer,
+            &self.notifications_runtime_config,
+            &self.notifications_issuer,
         );
         push(
-            "scheduling",
+            "booking",
             &None,
-            &self.scheduling_runtime_config,
-            &self.scheduling_issuer,
+            &self.booking_runtime_config,
+            &self.booking_issuer,
         );
         push(
             "documents",
@@ -734,10 +742,10 @@ impl ThunderidArguments {
             &self.documents_issuer,
         );
         push(
-            "render",
-            &self.render_package,
-            &self.render_runtime_config,
-            &self.render_issuer,
+            "document-generation",
+            &self.document_generation_package,
+            &self.document_generation_runtime_config,
+            &self.document_generation_issuer,
         );
         push(
             "adapter",
@@ -1276,7 +1284,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     service,
                     session,
                     identity,
-                    scheduling_facts,
+                    booking_facts,
                     check,
                 },
         }) => {
@@ -1285,7 +1293,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 service,
                 session,
                 identity,
-                scheduling_facts.as_deref(),
+                booking_facts.as_deref(),
                 *check,
                 format,
                 |product, args| service_review_tool(&cli, product, args, &terminate),
@@ -1296,7 +1304,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 ServiceCommand::Check {
                     file,
                     workspace_root,
-                    scheduling_facts,
+                    booking_facts,
                     deny_warnings,
                 },
         }) => match service_plan::plan(
@@ -1319,7 +1327,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 let terminate = service_signals()?;
                 let functions = match public_functions::check(
                     &plan,
-                    scheduling_facts.as_deref(),
+                    booking_facts.as_deref(),
                     None,
                     |product, args| service_review_tool(&cli, product, args, &terminate),
                 ) {
@@ -1841,9 +1849,9 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
         "discovery" => "discoveryctl",
         "evidence" => "evidencectl",
         "manifest" => "manifest",
-        "messaging" => "messagingctl",
-        "render" => "registry-render",
-        "scheduling" => "schedulingctl",
+        "notifications" => "notificationsctl",
+        "document-generation" => "registry-document-generation",
+        "booking" => "bookingctl",
         "adapter" => "adapterctl",
         "documents" => "documentsctl",
         _ => return Err(format!("unknown component {product}").into()),
@@ -2376,16 +2384,16 @@ const DEV_HOSTS: [DevHost; 9] = [
         runtime_variable: "RSTACK_EVIDENCE_BIN",
     },
     DevHost {
-        component: "messaging",
-        tool: "messagingctl",
-        tool_variable: "RSTACK_MESSAGINGCTL_BIN",
-        runtime_variable: "RSTACK_MESSAGING_BIN",
+        component: "notifications",
+        tool: "notificationsctl",
+        tool_variable: "RSTACK_NOTIFICATIONSCTL_BIN",
+        runtime_variable: "RSTACK_NOTIFICATIONS_BIN",
     },
     DevHost {
-        component: "scheduling",
-        tool: "schedulingctl",
-        tool_variable: "RSTACK_SCHEDULINGCTL_BIN",
-        runtime_variable: "RSTACK_SCHEDULING_BIN",
+        component: "booking",
+        tool: "bookingctl",
+        tool_variable: "RSTACK_BOOKINGCTL_BIN",
+        runtime_variable: "RSTACK_BOOKING_BIN",
     },
     DevHost {
         component: "documents",
@@ -2400,10 +2408,10 @@ const DEV_HOSTS: [DevHost; 9] = [
         runtime_variable: "RSTACK_ADAPTER_BIN",
     },
     DevHost {
-        component: "render",
-        tool: "registry-render",
-        tool_variable: "RSTACK_RENDER_BIN",
-        runtime_variable: "RSTACK_RENDER_BIN",
+        component: "document-generation",
+        tool: "registry-document-generation",
+        tool_variable: "RSTACK_DOCUMENT_GENERATION_BIN",
+        runtime_variable: "RSTACK_DOCUMENT_GENERATION_BIN",
     },
     DevHost {
         component: "discovery",
@@ -3194,15 +3202,23 @@ fn set_selected_generation_environment(
         ),
         ("discovery", "discoveryctl", "RSTACK_DISCOVERYCTL_BIN"),
         ("discovery", "discovery", "RSTACK_DISCOVERY_BIN"),
-        ("messaging", "messagingctl", "RSTACK_MESSAGINGCTL_BIN"),
-        ("messaging", "messaging", "RSTACK_MESSAGING_BIN"),
-        ("scheduling", "schedulingctl", "RSTACK_SCHEDULINGCTL_BIN"),
-        ("scheduling", "scheduling", "RSTACK_SCHEDULING_BIN"),
+        (
+            "notifications",
+            "notificationsctl",
+            "RSTACK_NOTIFICATIONSCTL_BIN",
+        ),
+        ("notifications", "notifications", "RSTACK_NOTIFICATIONS_BIN"),
+        ("booking", "bookingctl", "RSTACK_BOOKINGCTL_BIN"),
+        ("booking", "booking", "RSTACK_BOOKING_BIN"),
         ("documents", "documentsctl", "RSTACK_DOCUMENTSCTL_BIN"),
         ("documents", "documents", "RSTACK_DOCUMENTS_BIN"),
         ("adapter", "adapterctl", "RSTACK_ADAPTERCTL_BIN"),
         ("adapter", "adapter", "RSTACK_ADAPTER_BIN"),
-        ("render", "registry-render", "RSTACK_RENDER_BIN"),
+        (
+            "document-generation",
+            "registry-document-generation",
+            "RSTACK_DOCUMENT_GENERATION_BIN",
+        ),
         ("session", "registry-session", "RSTACK_SESSION_BIN"),
     ] {
         if !selection

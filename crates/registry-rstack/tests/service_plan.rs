@@ -447,19 +447,19 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
         "{report}"
     );
 
-    // 8. Missing Scheduling facts across two public functions is reported once, not duplicated.
+    // 8. Missing Booking facts across two public functions is reported once, not duplicated.
     fs::create_dir_all(fixture.root.join("calendar")).unwrap();
-    fs::write(fixture.root.join("calendar/scheduling.yaml"), "").unwrap();
-    let two_scheduling = SERVICE
+    fs::write(fixture.root.join("calendar/booking.yaml"), "").unwrap();
+    let two_booking = SERVICE
         .replace(
             "products:\n  breg:",
-            "products:\n  scheduling: {path: calendar}\n  breg:",
+            "products:\n  booking: {path: calendar}\n  breg:",
         )
         .replace(
             "functions: {renew: {asCaller: [medical-licences]}}",
-            "roles:\n  slots:\n    actorKind: service\n    accessProfiles: {scheduling: [availability]}\nfunctions:\n  renew:\n    callers: {public: {}}\n    asService: {role: slots, products: [scheduling]}\n  browse:\n    callers: {public: {}}\n    asService: {role: slots, products: [scheduling]}",
+            "roles:\n  slots:\n    actorKind: service\n    accessProfiles: {booking: [availability]}\nfunctions:\n  renew:\n    callers: {public: {}}\n    asService: {role: slots, products: [booking]}\n  browse:\n    callers: {public: {}}\n    asService: {role: slots, products: [booking]}",
         );
-    fs::write(fixture.root.join("service.yaml"), two_scheduling).unwrap();
+    fs::write(fixture.root.join("service.yaml"), two_booking).unwrap();
     let output = check("json");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -2552,12 +2552,17 @@ fn client_generate_uses_the_service_reference_without_session() {
 }
 
 #[test]
-fn opens_named_evidence_projects_and_messaging_without_a_register() {
+fn opens_named_evidence_projects_and_notifications_without_a_register() {
     let fixture = Fixture::new();
     let projects = [
         ("evidence", "licence", "evidence/licence", "evidence.yaml"),
         ("evidence", "training", "evidence/training", "evidence.yaml"),
-        ("messaging", "messaging", "notices", "messaging.yaml"),
+        (
+            "notifications",
+            "notifications",
+            "notices",
+            "notifications.yaml",
+        ),
     ];
     for (_, _, directory, manifest) in projects {
         let project = fixture.root.join(directory);
@@ -2571,7 +2576,7 @@ products:
     projects:
       licence: {path: evidence/licence}
       training: {path: evidence/training}
-  messaging: {path: notices}
+  notifications: {path: notices}
 "#;
     fs::write(fixture.root.join("service.yaml"), declaration).unwrap();
 
@@ -2588,7 +2593,7 @@ issuer: run
 audiences:
   licence: urn:example:licence
   training: urn:example:training
-  messaging: urn:example:messaging
+  notifications: urn:example:notifications
 people: {}
 journeyFile: dev-journeys.yaml
 "#;
@@ -2596,7 +2601,7 @@ journeyFile: dev-journeys.yaml
     let report = fixture.plan("service.yaml", &["--dev-config", "dev.settings.yaml"]);
     let expected = projects.map(|(product, id, project, _)| {
         let mut entry = json!({"product": product, "project": project, "audience": format!("urn:example:{id}")});
-        if product != "messaging" {
+        if product != "notifications" {
             entry["id"] = json!(id);
         }
         entry
@@ -2612,20 +2617,61 @@ journeyFile: dev-journeys.yaml
 }
 
 #[test]
-fn messaging_only_supplies_a_native_dev_product_and_requires_an_explicit_client_choice() {
+fn product_names_reject_retired_service_keys_with_the_replacement() {
     let fixture = Fixture::new();
-    fs::create_dir(fixture.root.join("messaging")).unwrap();
-    fs::write(fixture.root.join("messaging/messaging.yaml"), "").unwrap();
+    let products = [
+        ("scheduling", "booking", "booking"),
+        ("messaging", "notifications", "notifications"),
+        ("render", "documentGeneration", "document-generation"),
+    ];
+    let mut service = String::from(
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nproducts:\n",
+    );
+    for (_, key, id) in products {
+        fs::create_dir(fixture.root.join(id)).unwrap();
+        fs::write(fixture.root.join(format!("{id}/{id}.yaml")), "").unwrap();
+        service.push_str(&format!("  {key}: {{path: {id}}}\n"));
+    }
+    let file = fixture.root.join("service.yaml");
+    fs::write(&file, &service).unwrap();
+    let report = fixture.plan("service.yaml", &[]);
+    for (old, key, id) in products {
+        assert!(report["products"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["id"] == id && entry["product"] == id }));
+        fs::write(
+            &file,
+            service.replace(&format!("{key}:"), &format!("{old}:")),
+        )
+        .unwrap();
+        let report = assert_refusal(
+            fixture.run("service.yaml", &[]),
+            "config.removed-key",
+            &format!("/products/{old}"),
+        );
+        let action = first_error(&report)["suggestedAction"].as_str().unwrap();
+        assert!(action.contains(&format!("products.{key}")));
+        assert!(action.contains(&format!("{id}.yaml")));
+    }
+}
+
+#[test]
+fn notifications_only_supplies_a_native_dev_product_and_requires_an_explicit_client_choice() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root.join("notifications")).unwrap();
+    fs::write(fixture.root.join("notifications/notifications.yaml"), "").unwrap();
     let service = r#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 products:
-  messaging: {path: messaging}
+  notifications: {path: notifications}
 "#;
     fs::write(fixture.root.join("service.yaml"), service).unwrap();
     let settings = r#"apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://issuer.example.test
-audiences: {messaging: urn:example:messaging}
+audiences: {notifications: urn:example:notifications}
 people: {}
 journeyFile: dev-journeys.yaml
 "#;
@@ -2634,7 +2680,7 @@ journeyFile: dev-journeys.yaml
     let report = fixture.plan("service.yaml", &["--dev-config", "dev.settings.yaml"]);
     assert_eq!(
         report["devPlan"]["products"],
-        json!([{"product": "messaging", "project": "messaging", "audience": "urn:example:messaging"}]),
+        json!([{"product": "notifications", "project": "notifications", "audience": "urn:example:notifications"}]),
     );
     assert!(report.get("clientArguments").is_none(), "{report}");
 

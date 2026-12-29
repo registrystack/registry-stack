@@ -169,6 +169,26 @@ fn completions_refuses_an_explicit_report_format_without_emitting_a_script() {
 }
 
 #[test]
+fn product_names_expose_each_starter_in_offline_help() {
+    for name in [
+        "booking",
+        "document-generation",
+        "notifications",
+        "evidence",
+    ] {
+        let output = run(&["help", name, "--format", "json"]);
+        assert!(output.status.success(), "{name}: {output:?}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["command"]["invocation"], format!("rstack {name}"));
+        assert!(value["command"]["subcommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["name"] == "init"));
+    }
+}
+
+#[test]
 fn product_json_help_uses_the_public_command_tree_offline() {
     let output = run(&["help", "evidence", "--format", "json"]);
     assert_eq!(output.status.code(), Some(0));

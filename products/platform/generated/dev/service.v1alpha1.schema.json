@@ -29,7 +29,7 @@
         },
         "public": {
           "$ref": "#/$defs/PublicCallersDeclaration",
-          "description": "Anyone, without sign-in. Write `{}` for search-only BReg lists or Scheduling availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role."
+          "description": "Anyone, without sign-in. Write `{}` for search-only BReg lists or Booking availability, or `{browse: owner-approved}` when the registry owner approves copying reached BReg lists in full. Use a dedicated service role."
         },
         "webhook": {
           "$ref": "#/$defs/WebhookDeclaration",
@@ -284,6 +284,9 @@
         "adapter": {
           "$ref": "#/$defs/ProjectReference"
         },
+        "booking": {
+          "$ref": "#/$defs/ProjectReference"
+        },
         "breg": {
           "$ref": "#/$defs/NamedProjects"
         },
@@ -291,6 +294,9 @@
           "$ref": "#/$defs/ProjectReference"
         },
         "discovery": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "documentGeneration": {
           "$ref": "#/$defs/ProjectReference"
         },
         "documents": {
@@ -303,13 +309,7 @@
           "$ref": "#/$defs/NamedProjects",
           "description": "Named Flow project directories. Each contains its own flow.yaml."
         },
-        "messaging": {
-          "$ref": "#/$defs/ProjectReference"
-        },
-        "render": {
-          "$ref": "#/$defs/ProjectReference"
-        },
-        "scheduling": {
+        "notifications": {
           "$ref": "#/$defs/ProjectReference"
         }
       },

@@ -79,9 +79,9 @@ impl TaskGrant {
     pub(super) fn require_distinct_status(&self, other: &Self, root: &Path) -> SemanticResult<()> {
         require(
             self.status_client != other.status_client,
-            "/externalScheduling/taskGrant/statusClient",
-            "Scheduling and BReg must use different task status clients.",
-            "Register a separate Scheduling task status client.",
+            "/externalBooking/taskGrant/statusClient",
+            "Booking and BReg must use different task status clients.",
+            "Register a separate Booking task status client.",
         )?;
         let canonical = root.canonicalize().ok();
         let thumbprint = |reference| {
@@ -94,34 +94,34 @@ impl TaskGrant {
         };
         let distinct = thumbprint(&self.status_key_ref)
             .zip(thumbprint(&other.status_key_ref))
-            .is_some_and(|(scheduling, breg)| scheduling != breg);
+            .is_some_and(|(booking, breg)| booking != breg);
         require(
             distinct,
-            "/externalScheduling/taskGrant/statusKeyRef",
-            "Scheduling and BReg need valid, distinct private JWKs for task status.",
+            "/externalBooking/taskGrant/statusKeyRef",
+            "Booking and BReg need valid, distinct private JWKs for task status.",
             "Use a separate owner-only key for each task status client.",
         )
     }
 
     /// Once people are resolved from their roles, the assertion client must
-    /// name exactly one planned Scheduling caller.
-    pub(super) fn validate_scheduling_caller(&self, plan: &Plan) -> SemanticResult<()> {
+    /// name exactly one planned Booking caller.
+    pub(super) fn validate_booking_caller(&self, plan: &Plan) -> SemanticResult<()> {
         require(
             plan.people
                 .values()
                 .filter(|person| {
                     person.client == self.assertion_client
-                        && person.grants.contains_key(&Product::Scheduling)
+                        && person.grants.contains_key(&Product::Booking)
                 })
                 .count()
                 == 1,
-            "/externalScheduling/taskGrant/assertionClient",
-            "The assertion client must name exactly one planned Scheduling caller.",
-            "Use the exact external booking client in one Scheduling grant entry.",
+            "/externalBooking/taskGrant/assertionClient",
+            "The assertion client must name exactly one planned Booking caller.",
+            "Use the exact external booking client in one Booking grant entry.",
         )
     }
 
-    pub(super) fn validate_for_scheduling<Person>(
+    pub(super) fn validate_for_booking<Person>(
         &self,
         root: &Path,
         plan: &Plan<Person>,
@@ -136,13 +136,13 @@ impl TaskGrant {
         require(
             plan.jwks_uri().is_some_and(same_origin),
             "/externalJwksUri",
-            "The Scheduling fixture issuer and its key endpoint must have the same origin.",
+            "The Booking fixture issuer and its key endpoint must have the same origin.",
             "Use the key endpoint published by the configured external issuer.",
         )?;
         let check = |valid, field, reason, remedy| {
             require(
                 valid,
-                &format!("/externalScheduling/taskGrant/{field}"),
+                &format!("/externalBooking/taskGrant/{field}"),
                 reason,
                 remedy,
             )
@@ -150,14 +150,14 @@ impl TaskGrant {
         check(
             issuer_url(self.source_issuer.as_str()),
             "sourceIssuer",
-            "The Scheduling fixture needs an exact HTTPS assertion issuer name.",
+            "The Booking fixture needs an exact HTTPS assertion issuer name.",
             "Use the issuer name in the Casework task grant.",
         )?;
         check(
             identifier(&self.assertion_client),
             "assertionClient",
-            "The assertion client must name exactly one planned Scheduling caller.",
-            "Use the exact external booking client in one Scheduling grant entry.",
+            "The assertion client must name exactly one planned Booking caller.",
+            "Use the exact external booking client in one Booking grant entry.",
         )?;
         check(
             crate::products::is_loopback_run_issuer(self.status_url.as_str()),
@@ -183,7 +183,7 @@ impl TaskGrant {
                 && registry_platform_httputil::valid_resource_uri(&self.status_resource)
                 && self.status_resource != audience,
             "statusResource",
-            "The status resource must be an absolute URI distinct from the Scheduling audience.",
+            "The status resource must be an absolute URI distinct from the Booking audience.",
             "Use the Casework status resource configured for the status client.",
         )?;
         check(
@@ -435,7 +435,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
-    fn scheduling_and_breg_status_clients_and_signing_keys_are_separate() {
+    fn booking_and_breg_status_clients_and_signing_keys_are_separate() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         std::fs::create_dir(root.join("fixture")).unwrap();
@@ -446,7 +446,7 @@ mod tests {
         for (path, key) in [
             ("breg-key", key),
             ("same-key", same_key),
-            ("scheduling-key", different_key),
+            ("booking-key", different_key),
         ] {
             let bytes = crate::bindings::encode_private_jwk(&key).unwrap();
             crate::write_private(&root.join("fixture").join(path), &bytes).unwrap();
@@ -465,18 +465,18 @@ mod tests {
         };
         let breg = grant("breg-status", "breg-key");
         for (client, file, field) in [
-            ("breg-status", "scheduling-key", "statusClient"),
-            ("scheduling-status", "breg-key", "statusKeyRef"),
-            ("scheduling-status", "same-key", "statusKeyRef"),
+            ("breg-status", "booking-key", "statusClient"),
+            ("booking-status", "breg-key", "statusKeyRef"),
+            ("booking-status", "same-key", "statusKeyRef"),
         ] {
             let refusal = grant(client, file)
                 .require_distinct_status(&breg, &root)
                 .unwrap_err();
             assert!(refusal
                 .to_string()
-                .starts_with(&format!("dev.yaml /externalScheduling/taskGrant/{field}:")));
+                .starts_with(&format!("dev.yaml /externalBooking/taskGrant/{field}:")));
         }
-        grant("scheduling-status", "scheduling-key")
+        grant("booking-status", "booking-key")
             .require_distinct_status(&breg, &root)
             .unwrap();
     }

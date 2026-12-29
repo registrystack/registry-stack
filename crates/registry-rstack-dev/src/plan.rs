@@ -87,6 +87,22 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
             replacement: "Assign roles under people.<id>.roles and declare those roles in service.yaml.",
         },
         RemovedKey {
+            pointer: "/products/scheduling",
+            replacement: "Use products.booking and the booking.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/products/messaging",
+            replacement: "Use products.notifications and the notifications.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/products/render",
+            replacement: "Use products.documentGeneration and the document-generation.yaml project file.",
+        },
+        RemovedKey {
+            pointer: "/externalScheduling",
+            replacement: "Use externalBooking and the matching Booking task grant.",
+        },
+        RemovedKey {
             pointer: "/journey",
             replacement: "Move the inline journey steps into a journeys file (for example dev-journeys.yaml, under `journeys`) and set `journeyFile` to its project-relative path.",
         },
@@ -325,16 +341,16 @@ fn person_audience_schema(_generator: &mut schemars::SchemaGenerator) -> schemar
 /// A product the development run can start.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub(super) enum Product {
     Breg,
     Casework,
     Evidence,
-    Messaging,
-    Scheduling,
+    Notifications,
+    Booking,
     Documents,
     Adapter,
-    Render,
+    DocumentGeneration,
     Discovery,
 }
 
@@ -348,21 +364,31 @@ impl Product {
             Self::Breg => "breg",
             Self::Casework => "casework",
             Self::Evidence => "evidence",
-            Self::Messaging => "messaging",
-            Self::Scheduling => "scheduling",
+            Self::Notifications => "notifications",
+            Self::Booking => "booking",
             Self::Documents => "documents",
             Self::Adapter => "adapter",
-            Self::Render => "render",
+            Self::DocumentGeneration => "document-generation",
             Self::Discovery => "discovery",
+        }
+    }
+
+    /// Fixed fields in product inventories and grant maps use camel case.
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::DocumentGeneration => "documentGeneration",
+            _ => self.name(),
         }
     }
 
     pub(super) fn runtime_api_version(self) -> String {
         let version = match self {
             Self::Breg | Self::Casework | Self::Evidence | Self::Discovery => "v1",
-            Self::Messaging | Self::Scheduling | Self::Documents | Self::Adapter | Self::Render => {
-                "v1alpha1"
-            }
+            Self::Notifications
+            | Self::Booking
+            | Self::Documents
+            | Self::Adapter
+            | Self::DocumentGeneration => "v1alpha1",
         };
         format!(
             "id.registrystack.org/formats/{}/runtime/{version}",
@@ -375,17 +401,20 @@ impl Product {
             Self::Breg => "registry.yaml",
             Self::Casework => "casework.yaml",
             Self::Evidence => "evidence.yaml",
-            Self::Messaging => "messaging.yaml",
-            Self::Scheduling => "scheduling.yaml",
+            Self::Notifications => "notifications.yaml",
+            Self::Booking => "booking.yaml",
             Self::Documents => "documents.yaml",
             Self::Adapter => "project.yaml",
-            Self::Render => "render.yaml",
+            Self::DocumentGeneration => "document-generation.yaml",
             Self::Discovery => "origins.yaml",
         }
     }
 
     pub(super) fn needs_database(self) -> bool {
-        !matches!(self, Self::Evidence | Self::Render | Self::Discovery)
+        !matches!(
+            self,
+            Self::Evidence | Self::DocumentGeneration | Self::Discovery
+        )
     }
 
     pub(super) fn verifies_tokens(self) -> bool {
@@ -417,12 +446,12 @@ pub(super) struct Plan<Person = TestPerson> {
     /// Explicit connections from a development BReg to external fixture services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_breg: Option<super::external_breg::ExternalBreg>,
-    /// One external task grant and its live status provider for a Scheduling fixture.
+    /// One external task grant and its live status provider for a Booking fixture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub external_scheduling: Option<ExternalScheduling>,
+    pub external_booking: Option<ExternalBooking>,
     /// The products to start, each with its project directory and token audience. List each product at most once.
     pub products: Vec<ProductPlan>,
-    /// The audience that products a person calls from a page will share: an absolute URI of at most 256 characters, with no fragment or user information. Only BReg can be a member, by setting its `audience` to the same value, whether or not it checks task grants. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot join yet. Declaring `personAudience` alone changes nothing at run time.
+    /// The audience that products a person calls from a page will share: an absolute URI of at most 256 characters, with no fragment or user information. Only BReg can be a member, by setting its `audience` to the same value, whether or not it checks task grants. Casework keeps its own audience, Notifications takes no person token, and Evidence cannot join yet. Declaring `personAudience` alone changes nothing at run time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "person_audience_schema"))]
     pub person_audience: Option<String>,
@@ -522,7 +551,7 @@ pub(super) struct AskOnStart {
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct ExternalScheduling {
+pub(super) struct ExternalBooking {
     pub task_grant: super::external_breg::TaskGrant,
 }
 
@@ -641,7 +670,10 @@ pub(super) struct TestPerson {
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub client_credentials: bool,
     /// The authority this person holds in each product, keyed by its product identifier. An Evidence grant's profile is the requester tag the token carries. Give at least one grant, only for products listed in `products`.
-    #[serde(deserialize_with = "deserialize_grants")]
+    #[serde(
+        deserialize_with = "deserialize_grants",
+        serialize_with = "serialize_grants"
+    )]
     #[cfg_attr(feature = "schema", schemars(with = "GrantsDocument"))]
     pub grants: BTreeMap<Product, Grant>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -733,11 +765,19 @@ struct GrantsDocument {
     breg: Option<Grant>,
     casework: Option<Grant>,
     evidence: Option<Grant>,
-    messaging: Option<Grant>,
-    scheduling: Option<Grant>,
+    notifications: Option<Grant>,
+    booking: Option<Grant>,
     documents: Option<Grant>,
     adapter: Option<Grant>,
-    render: Option<Grant>,
+    #[serde(rename = "documentGeneration")]
+    document_generation: Option<Grant>,
+}
+
+fn serialize_grants<S: serde::Serializer>(
+    grants: &BTreeMap<Product, Grant>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    serializer.collect_map(grants.iter().map(|(kind, grant)| (kind.key(), grant)))
 }
 
 fn deserialize_grants<'de, D>(
@@ -751,11 +791,15 @@ where
         grants.breg.map(|grant| (Product::Breg, grant)),
         grants.casework.map(|grant| (Product::Casework, grant)),
         grants.evidence.map(|grant| (Product::Evidence, grant)),
-        grants.messaging.map(|grant| (Product::Messaging, grant)),
-        grants.scheduling.map(|grant| (Product::Scheduling, grant)),
+        grants
+            .notifications
+            .map(|grant| (Product::Notifications, grant)),
+        grants.booking.map(|grant| (Product::Booking, grant)),
         grants.documents.map(|grant| (Product::Documents, grant)),
         grants.adapter.map(|grant| (Product::Adapter, grant)),
-        grants.render.map(|grant| (Product::Render, grant)),
+        grants
+            .document_generation
+            .map(|grant| (Product::DocumentGeneration, grant)),
     ]
     .into_iter()
     .flatten()
@@ -2297,21 +2341,21 @@ impl<Person> Plan<Person> {
                 "Set issuer to the exact external issuer and externalJwksUri to its key endpoint.",
             )?;
         }
-        if let Some(binding) = &self.external_scheduling {
-            let scheduling = self
+        if let Some(binding) = &self.external_booking {
+            let booking = self
                 .products
                 .iter()
-                .find(|entry| entry.product == Product::Scheduling);
+                .find(|entry| entry.product == Product::Booking);
             require(
-                self.jwks_uri().is_some() && scheduling.is_some(),
-                "/externalScheduling",
-                "An external Scheduling task grant needs Scheduling and an external issuer.",
-                "Select Scheduling and set issuer and externalJwksUri to the fixture issuer and its key endpoint.",
+                self.jwks_uri().is_some() && booking.is_some(),
+                "/externalBooking",
+                "An external Booking task grant needs Booking and an external issuer.",
+                "Select Booking and set issuer and externalJwksUri to the fixture issuer and its key endpoint.",
             )?;
-            binding.task_grant.validate_for_scheduling(
+            binding.task_grant.validate_for_booking(
                 root,
                 self,
-                &scheduling.expect("validated Scheduling product").audience,
+                &booking.expect("validated Booking product").audience,
             )?;
             if let Some(breg_grant) = self
                 .external_breg
@@ -2475,9 +2519,9 @@ impl<Person> Plan<Person> {
                         Some("Casework keeps its own audience and cannot be a person audience member."),
                         "Give Casework an audience other than personAudience.",
                     ),
-                    Product::Messaging => (
-                        Some("Messaging takes no person token, so it cannot be a person audience member."),
-                        "Give Messaging an audience other than personAudience.",
+                    Product::Notifications => (
+                        Some("Notifications takes no person token, so it cannot be a person audience member."),
+                        "Give Notifications an audience other than personAudience.",
                     ),
                     Product::Evidence => (
                         Some("Evidence cannot join the person audience yet: its applicant routes have no client rule."),
@@ -2703,8 +2747,8 @@ impl Plan {
                 ),
             )?;
         }
-        if let Some(binding) = &self.external_scheduling {
-            binding.task_grant.validate_scheduling_caller(self)?;
+        if let Some(binding) = &self.external_booking {
+            binding.task_grant.validate_booking_caller(self)?;
         }
         self.bindings.validate(self)?;
         Ok(())
@@ -3755,10 +3799,10 @@ mod tests {
     }
 
     #[test]
-    fn managed_scheduling_requires_the_exact_external_grant_binding() {
+    fn managed_booking_requires_the_exact_external_grant_binding() {
         let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
             "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
-        fs::write(root.path().join("scheduling.yaml"), "{}").unwrap();
+        fs::write(root.path().join("booking.yaml"), "{}").unwrap();
         fs::create_dir(root.path().join("fixture")).unwrap();
         crate::write_private(
             &root.path().join("fixture/status-key"),
@@ -3766,12 +3810,12 @@ mod tests {
         )
         .unwrap();
         plan.products = serde_json::from_value(json!([{
-            "product": "scheduling", "project": ".", "audience": "urn:example:journey:scheduling"
+            "product": "booking", "project": ".", "audience": "urn:example:journey:booking"
         }]))
         .unwrap();
         plan.people = serde_json::from_value(json!({"booker": {
             "subject": "booker", "client": "task-agent",
-            "grants": {"scheduling": {"profile": "booker", "scopes": ["scheduling:write"]}}
+            "grants": {"booking": {"profile": "booker", "scopes": ["booking:write"]}}
         }}))
         .unwrap();
         plan.issuer = "http://127.0.0.1:41000".to_owned();
@@ -3781,17 +3825,17 @@ mod tests {
             "assertionClient": "task-agent",
             "statusUrl": "http://127.0.0.1:41001",
             "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
-            "statusClient": "scheduling-status",
+            "statusClient": "booking-status",
             "statusKeyRef": "secret:file/status-key",
             "statusResource": "urn:example:journey:casework"
         }});
-        plan.external_scheduling = Some(serde_json::from_value(binding.clone()).unwrap());
+        plan.external_booking = Some(serde_json::from_value(binding.clone()).unwrap());
         plan.validate(root.path())
-            .expect("fixed external Scheduling grant");
+            .expect("fixed external Booking grant");
         let mut runtime = json!({"authentication": {"oidc": {"issuers": {"main": {
             "allowedClients": ["task-agent"], "issuer": plan.issuer
         }}}}});
-        plan.external_scheduling
+        plan.external_booking
             .as_ref()
             .unwrap()
             .task_grant
@@ -3813,7 +3857,7 @@ mod tests {
                 "baseUrl": "http://127.0.0.1:41001",
                 "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
                 "clientAssertionAudience": "http://127.0.0.1:41000",
-                "clientId": "scheduling-status",
+                "clientId": "booking-status",
                 "privateKeyRef": "secret:file/run-task-status-key",
                 "statusResource": "urn:example:journey:casework"
             }])
@@ -3826,17 +3870,17 @@ mod tests {
             ("tokenEndpoint", "http://127.0.0.1:41002/oauth2/token"),
             ("statusClient", "task-agent"),
             ("statusKeyRef", "secret:file/missing"),
-            ("statusResource", "urn:example:journey:scheduling"),
+            ("statusResource", "urn:example:journey:booking"),
         ] {
             let mut mutated = binding.clone();
             mutated["taskGrant"][field] = json!(value);
-            plan.external_scheduling = Some(serde_json::from_value(mutated).unwrap());
+            plan.external_booking = Some(serde_json::from_value(mutated).unwrap());
             assert_eq!(
                 plan.validate(root.path()).unwrap_err().field,
-                format!("/externalScheduling/taskGrant/{field}")
+                format!("/externalBooking/taskGrant/{field}")
             );
         }
-        plan.external_scheduling = Some(serde_json::from_value(binding).unwrap());
+        plan.external_booking = Some(serde_json::from_value(binding).unwrap());
         plan.external_jwks_uri = Some("http://127.0.0.1:41002/oauth2/jwks".to_owned());
         assert_eq!(
             plan.validate(root.path()).unwrap_err().field,
@@ -3851,9 +3895,9 @@ mod tests {
             "path": "/v1/records", "expect": {"status": 200}
         }));
         fs::create_dir(root.path().join("schedule")).unwrap();
-        fs::write(root.path().join("schedule/scheduling.yaml"), "{}").unwrap();
+        fs::write(root.path().join("schedule/booking.yaml"), "{}").unwrap();
         fs::create_dir(root.path().join("fixture")).unwrap();
-        for file in ["breg-status", "scheduling-status"] {
+        for file in ["breg-status", "booking-status"] {
             let key = registry_platform_crypto::generate_private_jwk(
                 registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
             )
@@ -3863,8 +3907,8 @@ mod tests {
         }
         plan.products.push(
             serde_json::from_value(json!({
-                "product": "scheduling", "project": "schedule",
-                "audience": "urn:example:journey:scheduling"
+                "product": "booking", "project": "schedule",
+                "audience": "urn:example:journey:booking"
             }))
             .unwrap(),
         );
@@ -3872,7 +3916,7 @@ mod tests {
             "booker".to_owned(),
             serde_json::from_value(json!({
                 "subject": "booker", "client": "task-agent",
-                "grants": {"scheduling": {"profile": "booker", "scopes": ["scheduling:write"]}}
+                "grants": {"booking": {"profile": "booker", "scopes": ["booking:write"]}}
             }))
             .unwrap(),
         );
@@ -3896,11 +3940,11 @@ mod tests {
             .unwrap(),
         );
         for (client, key, refused_field) in [
-            ("scheduling-status", "scheduling-status", None),
-            ("breg-status", "scheduling-status", Some("statusClient")),
-            ("scheduling-status", "breg-status", Some("statusKeyRef")),
+            ("booking-status", "booking-status", None),
+            ("breg-status", "booking-status", Some("statusClient")),
+            ("booking-status", "breg-status", Some("statusKeyRef")),
         ] {
-            plan.external_scheduling = Some(
+            plan.external_booking = Some(
                 serde_json::from_value(task_grant("https://casework.journey.example", client, key))
                     .unwrap(),
             );
@@ -3908,7 +3952,7 @@ mod tests {
             if let Some(field) = refused_field {
                 assert_eq!(
                     validation.unwrap_err().field,
-                    format!("/externalScheduling/taskGrant/{field}")
+                    format!("/externalBooking/taskGrant/{field}")
                 );
             } else {
                 validation.expect("separate task-status identities");
@@ -4520,7 +4564,7 @@ journeys: []
     }
 
     #[test]
-    fn casework_messaging_and_evidence_are_refused_as_person_audience_members() {
+    fn casework_notifications_and_evidence_are_refused_as_person_audience_members() {
         for (product, manifest, grant, expected) in [
             (
                 "casework",
@@ -4529,10 +4573,10 @@ journeys: []
                 "Casework keeps its own audience",
             ),
             (
-                "messaging",
-                "messaging.yaml",
+                "notifications",
+                "notifications.yaml",
                 json!({"profile": "sender", "scopes": []}),
-                "Messaging takes no person token",
+                "Notifications takes no person token",
             ),
             (
                 "evidence",
@@ -6132,24 +6176,24 @@ journeys: []
         assert!(error.contains("profile"), "{error}");
     }
 
-    /// A Messaging-only plan: the project holds `messaging.yaml`, the run issuer
-    /// is an HTTPS name (Messaging verifies tokens against the run's static key
-    /// set), and the grant is the Messaging access profile with its scopes.
+    /// A Notifications-only plan: the project holds `notifications.yaml`, the run issuer
+    /// is an HTTPS name (Notifications verifies tokens against the run's static key
+    /// set), and the grant is the Notifications access profile with its scopes.
     #[test]
-    fn messaging_plan_and_grant_decode_and_validate() {
+    fn notifications_plan_and_grant_decode_and_validate() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("messaging.yaml"), "fixture").unwrap();
+        fs::write(root.path().join("notifications.yaml"), "fixture").unwrap();
         write_journeys(
             root.path(),
             json!({"id": "send", "steps": [{
-                "id": "list", "product": "messaging", "as": "operator",
+                "id": "list", "product": "notifications", "as": "operator",
                 "method": "GET", "path": "/v1/messages",
                 "expect": {"status": 200}
             }]}),
         );
         let plan = |issuer: &str, grant: &str| {
             format!(
-                "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: {issuer}\nproducts:\n  - {{product: messaging, project: ., audience: urn:example:messaging}}\npeople:\n  operator:\n    subject: operator\n    client: operations-console\n    grants:\n      messaging: {grant}\njourneyFile: dev-journeys.yaml\n"
+                "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: {issuer}\nproducts:\n  - {{product: notifications, project: ., audience: urn:example:notifications}}\npeople:\n  operator:\n    subject: operator\n    client: operations-console\n    grants:\n      notifications: {grant}\njourneyFile: dev-journeys.yaml\n"
             )
         };
 
@@ -6157,20 +6201,20 @@ journeys: []
             root.path().join("dev.yaml"),
             plan(
                 "https://issuer.example.invalid",
-                "{profile: operations, scopes: [\"messaging:operate\"]}",
+                "{profile: operations, scopes: [\"notifications:operate\"]}",
             ),
         )
         .unwrap();
         let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
         validate_plan(root.path(), &decoded).unwrap();
-        assert_eq!(decoded.value.products[0].product, Product::Messaging);
-        assert_eq!(Product::Messaging.name(), "messaging");
+        assert_eq!(decoded.value.products[0].product, Product::Notifications);
+        assert_eq!(Product::Notifications.name(), "notifications");
         assert_eq!(
-            decoded.value.people["operator"].grants[&Product::Messaging].profile,
+            decoded.value.people["operator"].grants[&Product::Notifications].profile,
             "operations"
         );
 
-        // Messaging verifies a static key set, so it does not own the run issuer.
+        // Notifications verifies a static key set, so it does not own the run issuer.
         fs::write(
             root.path().join("dev.yaml"),
             plan("run", "{profile: operations, scopes: []}"),
@@ -6192,12 +6236,37 @@ journeys: []
         assert!(error.contains("profile"), "{error}");
     }
     #[test]
+    fn product_names_keep_document_generation_ids_separate_from_grant_keys() {
+        let product = Product::from_name("document-generation").unwrap();
+        assert_eq!(product.name(), "document-generation");
+        assert_eq!(product.manifest(), "document-generation.yaml");
+        assert_eq!(
+            serde_json::to_value(product).unwrap(),
+            "document-generation"
+        );
+        assert_eq!(
+            product.runtime_api_version(),
+            "id.registrystack.org/formats/document-generation/runtime/v1alpha1"
+        );
+        for name in ["documentgeneration", "documentGeneration", "render"] {
+            assert!(Product::from_name(name).is_none());
+        }
+        let grant = |key: &str| {
+            serde_json::from_value::<GrantsDocument>(
+                json!({key: {"profile": "issue", "scopes": []}}),
+            )
+        };
+        assert!(grant("documentGeneration").is_ok());
+        assert!(grant("document-generation").is_err());
+    }
+
+    #[test]
     fn new_products_have_closed_grants_and_discovery_needs_none() {
         for (name, manifest) in [
-            ("scheduling", "scheduling.yaml"),
+            ("booking", "booking.yaml"),
             ("documents", "documents.yaml"),
             ("adapter", "project.yaml"),
-            ("render", "render.yaml"),
+            ("document-generation", "document-generation.yaml"),
             ("discovery", "origins.yaml"),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -6217,7 +6286,7 @@ journeys: []
                 json!({})
             } else {
                 json!({"operator": {"subject": "operator", "client": "console",
-                    "grants": {name: {"profile": "console", "scopes": []}}}})
+                    "grants": {Product::from_name(name).unwrap().key(): {"profile": "console", "scopes": []}}}})
             };
             let file = root.path().join("dev.yaml");
             fs::write(&file, plan(people).to_string()).unwrap();
@@ -6228,16 +6297,16 @@ journeys: []
             assert_eq!(decoded.value.products[0].product.name(), name);
 
             if name != "discovery" {
-                fs::write(root.path().join("messaging.yaml"), "fixture").unwrap();
+                fs::write(root.path().join("notifications.yaml"), "fixture").unwrap();
                 let mut missing_grant = plan(json!({
                     "operator": {"subject": "operator", "client": "console",
-                        "grants": {"messaging": {"profile": "operator", "scopes": []}}}
+                        "grants": {"notifications": {"profile": "operator", "scopes": []}}}
                 }));
                 missing_grant["products"]
                     .as_array_mut()
                     .unwrap()
                     .push(json!({
-                        "product": "messaging", "project": ".", "audience": "messaging"
+                        "product": "notifications", "project": ".", "audience": "notifications"
                     }));
                 fs::write(&file, missing_grant.to_string()).unwrap();
                 let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
@@ -6264,16 +6333,16 @@ journeys: []
             "apiVersion": API_VERSION,
             "kind": KIND,
             "issuer": "https://issuer.example.invalid",
-            "products": [{"product": "scheduling", "project": ".", "audience": "urn:scheduling"}],
+            "products": [{"product": "booking", "project": ".", "audience": "urn:booking"}],
             "people": {"reader": {"subject": "reader", "client": "console",
-                "grants": {"scheduling": {"profile": "reader", "scopes": []}}}},
+                "grants": {"booking": {"profile": "reader", "scopes": []}}}},
             "journeyFile": "dev-journeys.yaml",
         });
         for (pointer, field) in [
             ("", "issuerUrl"),
             ("/products/0", "jwksUri"),
             ("/people/reader/grants", "unknown"),
-            ("/people/reader/grants/scheduling", "role"),
+            ("/people/reader/grants/booking", "role"),
         ] {
             let mut invalid = valid.clone();
             invalid.pointer_mut(pointer).unwrap()[field] = json!("unexpected");

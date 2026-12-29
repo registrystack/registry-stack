@@ -218,7 +218,7 @@ fn evidence_junit_format_reaches_only_the_supported_commands() {
         &["casework", "check", "project"][..],
         &["evidence", "check", "project"][..],
         &["components", "list"][..],
-        &["render", "validate"][..],
+        &["document-generation", "validate"][..],
     ] {
         let refusal = installed_command(&bin, &root)
             .args(arguments)

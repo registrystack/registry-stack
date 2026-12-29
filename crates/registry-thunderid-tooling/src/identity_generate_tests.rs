@@ -2652,28 +2652,28 @@ fn public_function_identity_requires_a_supported_product() {
         },
         |_, _| {},
     )
-    .expect_err("public roles are limited to BReg and Scheduling");
+    .expect_err("public roles are limited to BReg and Booking");
     assert!(refusal.report().unwrap().diagnostics().iter().any(|finding|
         finding.code == "identity.deployment.public-function-authority"));
 }
 
-fn public_scheduling_deployment(profiles: &[&str], scopes: &str) -> Result<Summary, ToolingError> {
+fn public_booking_deployment(profiles: &[&str], scopes: &str) -> Result<Summary, ToolingError> {
     machine_service_deployment(
         |_, service, fixture| {
-            service["products"] = json!({"scheduling": {"path": "calendar"}});
+            service["products"] = json!({"booking": {"path": "calendar"}});
             service["roles"]["requester"] = json!({
-                "actorKind": "service", "accessProfiles": {"scheduling": profiles}
+                "actorKind": "service", "accessProfiles": {"booking": profiles}
             });
             service["functions"] = json!({"calendar": {
                 "callers": {"public": {}},
-                "asService": {"role": "requester", "products": ["scheduling"]}
+                "asService": {"role": "requester", "products": ["booking"]}
             }});
             fixture.facts.push((
-                "scheduling".to_owned(),
+                "booking".to_owned(),
                 format!(
                     "{}  - id: reads\n    scopes: [calendar:read]\n    actorKind: service\n",
-                    person_facts("scheduling", scopes)
-                        .replace("urn:person:example", "urn:scheduling:example")
+                    person_facts("booking", scopes)
+                        .replace("urn:person:example", "urn:booking:example")
                         .replace("citizen-pages", "permits-functions-requester")
                         .replace("  - id: read\n", "  - id: availability\n")
                 ),
@@ -2684,7 +2684,7 @@ fn public_scheduling_deployment(profiles: &[&str], scopes: &str) -> Result<Summa
                 let id = &receipt["clients"]["permits-functions-requester"];
                 assert_eq!(
                     grants_for(&deployment_resources(output), &id["sub"]),
-                    BTreeMap::from([("urn:scheduling:example", json!(["calendar:availability"]))]),
+                    BTreeMap::from([("urn:booking:example", json!(["calendar:availability"]))]),
                 );
             }
         },
@@ -2692,14 +2692,14 @@ fn public_scheduling_deployment(profiles: &[&str], scopes: &str) -> Result<Summa
 }
 
 #[test]
-fn public_function_identity_requires_scheduling_availability_only() {
+fn public_function_identity_requires_booking_availability_only() {
     for (profiles, scopes) in [
         (&["reads"][..], "calendar:availability"),
         (&["availability", "reads"], "calendar:availability"),
         (&["availability"], "calendar:availability, calendar:extra"),
         (&["availability"], "calendar:read"),
     ] {
-        let refusal = public_scheduling_deployment(profiles, scopes)
+        let refusal = public_booking_deployment(profiles, scopes)
             .expect_err("public roles require the singleton availability scope");
         assert!(refusal.report().unwrap().diagnostics().iter().any(|finding|
             finding.code == "identity.deployment.public-function-authority"));
@@ -2707,8 +2707,8 @@ fn public_function_identity_requires_scheduling_availability_only() {
 }
 
 #[test]
-fn public_function_identity_writes_the_exact_scheduling_availability_grant() {
-    public_scheduling_deployment(&["availability"], "calendar:availability").unwrap();
+fn public_function_identity_writes_the_exact_booking_availability_grant() {
+    public_booking_deployment(&["availability"], "calendar:availability").unwrap();
 }
 
 #[test]
@@ -3334,7 +3334,7 @@ fn the_actor_kind_follows_the_principal_when_the_operator_states_none() {
 }
 
 /// The fixture with a BReg profile that requires `kind` of whoever holds
-/// it, without selecting it by that claim, the way Messaging
+/// it, without selecting it by that claim, the way Notifications
 /// resolves a profile by client id and then checks the kind.
 fn case_with_profile_requiring(kind: &str) -> Case {
     let mut case = case();
@@ -4069,7 +4069,7 @@ fn walk_paths(root: &Path) -> Vec<PathBuf> {
 }
 
 /// BReg facts whose `case-write` profile selects by a renamed scope claim, as
-/// Messaging states its own. Only the machine client states that claim here,
+/// Notifications states its own. Only the machine client states that claim here,
 /// so the user who keeps `case-write` is given it separately.
 fn scope_claim_case(case_portal_scopes: &str) -> Case {
     let mut case = case();
@@ -4907,22 +4907,22 @@ fn a_breg_only_client_of_untyped_profiles_gets_a_service_kind_claim() {
     assert_eq!(agent["attributes"]["registry_actor_kind"], "service");
 }
 
-/// Messaging facts with a renamed scope claim, as `messagingctl generate
+/// Notifications facts with a renamed scope claim, as `notificationsctl generate
 /// identity-facts` writes them: two profiles require the same scope and name
 /// disjoint requester clients, so the runtime picks one by client id.
-const MESSAGING_TWO_SENDERS: &str = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: messaging\nissuer: https://id.registry.example\naudience: urn:messaging:example\nallowedClients:\n- case-portal\n- field-agent\nclaims:\n  registry_actor_kind: string\n  messaging_scopes: string-array\naccessProfiles:\n- id: clinic-sender\n  scopes:\n  - messaging:send\n  requesterClients:\n  - case-portal\n  selectedBy:\n    messaging_scopes:\n    - messaging:send\n- id: school-sender\n  scopes:\n  - messaging:send\n  requesterClients:\n  - field-agent\n  selectedBy:\n    messaging_scopes:\n    - messaging:send\n";
+const NOTIFICATIONS_TWO_SENDERS: &str = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1\nkind: PlatformIdentityFacts\nproduct: notifications\nissuer: https://id.registry.example\naudience: urn:notifications:example\nallowedClients:\n- case-portal\n- field-agent\nclaims:\n  registry_actor_kind: string\n  notifications_scopes: string-array\naccessProfiles:\n- id: clinic-sender\n  scopes:\n  - notifications:send\n  requesterClients:\n  - case-portal\n  selectedBy:\n    notifications_scopes:\n    - notifications:send\n- id: school-sender\n  scopes:\n  - notifications:send\n  requesterClients:\n  - field-agent\n  selectedBy:\n    notifications_scopes:\n    - notifications:send\n";
 
 #[test]
 fn a_profile_whose_requester_clients_exclude_the_client_is_never_selected_for_it() {
     let mut case = case();
     case.facts
-        .push(("messaging".into(), MESSAGING_TWO_SENDERS.into()));
+        .push(("notifications".into(), NOTIFICATIONS_TWO_SENDERS.into()));
     case.deployment = case.deployment.replacen(
         "        accessProfiles: [case-read]\n    claims:\n      registry_actor_kind: service\n",
-        "        accessProfiles: [case-read]\n      - product: messaging\n        accessProfiles: [clinic-sender]\n    claims:\n      registry_actor_kind: service\n      messaging_scopes: [messaging:send]\n",
+        "        accessProfiles: [case-read]\n      - product: notifications\n        accessProfiles: [clinic-sender]\n    claims:\n      registry_actor_kind: service\n      notifications_scopes: [notifications:send]\n",
         1,
     );
-    // The scopes also match school-sender, which Messaging never resolves
+    // The scopes also match school-sender, which Notifications never resolves
     // for case-portal: it selects the profile by client id first.
     case.run().expect("generates");
 
@@ -6497,18 +6497,18 @@ fn a_session_exchange_client_admitted_by_an_unlisted_non_delegating_product_is_r
     // 1. Unlisted non-delegating product naming citizen-product-exchange in allowedClients -> refused.
     let named = r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
-product: messaging
+product: notifications
 issuer: https://id.registry.example
-audience: urn:messaging:example
+audience: urn:notifications:example
 allowedClients:
   - citizen-product-exchange
 claims:
   registry_actor_kind: string
 accessProfiles:
   - id: send
-    scopes: [messaging:send]
+    scopes: [notifications:send]
 "#;
-    let err = run_with_extra_fact("messaging", named).expect_err("named unlisted product refused");
+    let err = run_with_extra_fact("notifications", named).expect_err("named unlisted product refused");
     let codes: Vec<_> = err
         .report()
         .expect("report")
@@ -6526,7 +6526,7 @@ accessProfiles:
         "allowedClients:\n  - citizen-product-exchange",
         "allowedClients: unrestricted",
     );
-    let err = run_with_extra_fact("messaging", &unrestricted)
+    let err = run_with_extra_fact("notifications", &unrestricted)
         .expect_err("unrestricted unlisted product refused");
     let codes: Vec<_> = err
         .report()
@@ -6542,37 +6542,37 @@ accessProfiles:
 
     // 3. Unlisted non-delegating product admitting only other clients -> accepted.
     let excluded = named.replace("citizen-product-exchange", "case-portal");
-    run_with_extra_fact("messaging", &excluded)
+    run_with_extra_fact("notifications", &excluded)
         .expect("unlisted product excluding the session exchange client is accepted");
 }
 
 #[test]
 fn non_delegating_exchange_clients_are_not_refused() {
-    // 1. eSignet sign-in (sessionExchangeClients) for Document Store and Scheduling.
+    // 1. eSignet sign-in (sessionExchangeClients) for Document Store and Booking.
     let mut c = session_exchange_case();
     c.facts.push((
-        "scheduling".into(),
+        "booking".into(),
         r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
-product: scheduling
+product: booking
 issuer: https://id.registry.example
-audience: urn:scheduling:example
+audience: urn:booking:example
 allowedClients:
   - citizen-product-exchange
 claims:
   registry_actor_kind: string
 accessProfiles:
   - id: resident-booking
-    scopes: [scheduling:read]
+    scopes: [booking:read]
     requesterClients: [citizen-product-exchange]
 "#
         .to_owned(),
     ));
     let runtime = SESSION_EXCHANGE_RUNTIME.replace(
         "  - audience: urn:excluded\n",
-        "  - audience: urn:scheduling:example\n    signIns: [citizen]\n  - audience: urn:excluded\n",
+        "  - audience: urn:booking:example\n    signIns: [citizen]\n  - audience: urn:excluded\n",
     );
-    let exchange_entry = "\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://upstream.example/issuer\n    products: [breg, casework, documents, scheduling]\n    roles: []\n";
+    let exchange_entry = "\nsessionExchangeClients:\n  - id: citizen-product-exchange\n    identityProvider: https://upstream.example/issuer\n    products: [breg, casework, documents, booking]\n    roles: []\n";
     let facts_sources: Vec<_> = c
         .facts
         .iter()
@@ -6602,7 +6602,7 @@ accessProfiles:
         }),
         session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
     )
-    .expect("eSignet sign-in exchange client for Document Store and Scheduling is admitted");
+    .expect("eSignet sign-in exchange client for Document Store and Booking is admitted");
 
     // 2. Casework task grants for Evidence (with task-agent listed in Evidence's allowedClients).
     let mut evidence_case = case();
@@ -6614,22 +6614,22 @@ accessProfiles:
         .run()
         .expect("Casework task-grant exchange client for Evidence is admitted");
 
-    // 3. Casework task grants for Scheduling (with task-agent listed in Scheduling's allowedClients).
-    let mut scheduling_case = case();
-    scheduling_case.facts.push((
-        "scheduling".into(),
+    // 3. Casework task grants for Booking (with task-agent listed in Booking's allowedClients).
+    let mut booking_case = case();
+    booking_case.facts.push((
+        "booking".into(),
         r#"apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
-product: scheduling
+product: booking
 issuer: https://id.registry.example
-audience: urn:scheduling:example
+audience: urn:booking:example
 allowedClients:
   - task-agent
 claims:
   registry_actor_kind: string
 accessProfiles:
   - id: task-book
-    scopes: [scheduling:book]
+    scopes: [booking:book]
     selectedBy:
       registry_actor_kind: [agent]
     exchange:
@@ -6644,13 +6644,13 @@ assertionIssuers:
 "#
         .to_owned(),
     ));
-    scheduling_case.deployment = scheduling_case.deployment.replace(
+    booking_case.deployment = booking_case.deployment.replace(
         "      - product: evidence\n        accessProfiles: [task-invoke]\n",
-        "      - product: evidence\n        accessProfiles: [task-invoke]\n      - product: scheduling\n        accessProfiles: [task-book]\n",
+        "      - product: evidence\n        accessProfiles: [task-invoke]\n      - product: booking\n        accessProfiles: [task-book]\n",
     );
-    scheduling_case
+    booking_case
         .run()
-        .expect("Casework task-grant exchange client for Scheduling is admitted");
+        .expect("Casework task-grant exchange client for Booking is admitted");
 }
 
 #[test]
