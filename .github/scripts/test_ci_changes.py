@@ -2540,8 +2540,8 @@ class CiChangesTest(unittest.TestCase):
         self.assertNotIn("if", step)
         self.assertNotIn("continue-on-error", step)
         self.assertEqual(
-            "${{ github.workspace }}/target/debug/notificationsctl",
-            step["env"]["NOTIFICATIONSCTL_BIN"],
+            ["${{ github.workspace }}", "target", "debug", "notificationsctl"],
+            step["env"]["NOTIFICATIONSCTL_BIN"].split("/"),
         )
         builds = [
             index
@@ -8042,16 +8042,12 @@ class ProductFileReadersTest(unittest.TestCase):
             '.join("generated")\n                .join(FUNCTION_CALLER_SCHEMA_FILE)',
             ("products/platform/generated/function-caller.v1alpha1.schema.json",),
         ),
-        # A comparison with a second checkout, listed in manual_tests.toml.
-        **{
-            ("crates/registry-rstack-dev/src/roles/token_shapes.rs", target): (
-                'std::env::var("RSTACK_ROLE_BASELINE_ROOT")', ()
-            )
-            for target in (
-                "products/document-generation/examples/starter",
-                "products/document-generation/examples/starter/dev.yaml",
-            )
-        },
+        # The manual comparison names the current starter directory. Its
+        # dev.yaml references come from the pinned historical checkout.
+        ("crates/registry-rstack-dev/src/roles/token_shapes.rs",
+         "products/document-generation/examples/starter"): (
+            'std::env::var("RSTACK_ROLE_BASELINE_ROOT")', ()
+        ),
     }
 
     # What a job names without reading it, or reads in a job that always runs

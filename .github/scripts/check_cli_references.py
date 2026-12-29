@@ -52,7 +52,7 @@ SHELL = {"", "sh", "bash", "shell", "console", "zsh"}
 WORD = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 LONG = re.compile(r"--[a-z][a-z0-9-]*")
 # `rstack <product>` runs the product's own tool, as `product_help` in its cli.rs maps them.
-DELEGATED = re.compile(r'"(\w+)" => "([\w-]+)",')
+DELEGATED = re.compile(rf'"({WORD.pattern})" => "([\w-]+)",')
 # These binary names are also ordinary words, so a span in prose can start with one.
 PLAIN_WORD = re.compile(r"[a-z]+(?<!ctl)(?<!rstack)$")
 HIDDEN = re.compile(r"#\[(?:command|arg)\(([^\]]*\bhide = true[^\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\(crate\))? )?(\w+)")
