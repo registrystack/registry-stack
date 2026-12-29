@@ -1440,6 +1440,18 @@ fn a_derived_field_may_read_a_record_type_under_the_same_row_boundaries() {
     assert_compiles_with_sql(&bounded, VISIT_SQL);
 }
 
+/// A list grant with no readable field answers no list, but it lets the
+/// profile's requests read the rows a derived field is computed from.
+#[test]
+fn a_derived_field_may_read_a_record_type_through_a_list_grant_without_fields() {
+    let mut value = visit_source();
+    value["accessProfiles"][REGISTRAR]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"recordType":"visit","operations":["list"],"rowBoundaries":"unrestricted"}));
+    assert_compiles_with_sql(&value, VISIT_SQL);
+}
+
 /// The request installs the reader's boundary values for its grant on the
 /// owner, and a grant on the source sees rows only when its own boundaries
 /// name the same fields and operators in the same order. An unrestricted

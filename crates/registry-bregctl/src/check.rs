@@ -1916,7 +1916,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.query.temporal-field-not-readable" => "Add the temporal boundary fields to this profile's readableFields if these callers may see them; otherwise remove list and snapshot from its operations.",
         "breg.record-type.api-name-invalid" => "Set apiName to a unique upper camel case name using only ASCII letters and digits.",
         "breg.record-type.stored-field-unfillable" => "Add the field to a grant's writableFields, a fixed Action set, a function plan write, or an import permission, or remove the field.",
-        "breg.access-profile.list-readable-fields-empty" => "Name in readableFields at least one field these callers may see, or remove list from operations.",
+        "breg.access-profile.list-readable-fields-empty" => "Name in readableFields at least one field these callers may see, or remove list from operations. When a read path, a derived field or another use needs this permission, accept this finding in check-acceptances.yaml with that reason.",
         "breg.access-profile.revision-access-without-revisions" => "Add revisions to operations if these callers may read the history, or remove revisionAccess.",
         "breg.access.claim-shape-conflict" => "Give both fields the same type and limits, for example through one valueTypes entry, and use the same operator. Or read a separate claim for one of them.",
         "breg.action.plan-literal-field-undeclared" => "Correct the field name in the script, or add the field to this write's fields if the Action may change it.",
