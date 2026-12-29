@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Exercise `provider refresh` through the public CLI with a controlled BReg
+//! report and a hand-written project whose bytes must survive.
+#![cfg(unix)]
+
+#[path = "support/cli.rs"]
+mod cli;
+
+use registry_platform_config::sha256_uri;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write as _,
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+const PROVIDER: &str = "requests-context";
+const ACTION: &str = "amend-entry";
+const SCHEMA: &str = "schemas/amend-entry.schema.json";
+const EXPORT: &str = "context-providers/requests-context.json";
+
+fn text() -> Value {
+    json!({"type":"string","maxLength":80})
+}
+
+/// A review-context schema in the shape BReg generates, for the given fields.
+fn context_schema(fields: &Value, required: &[&str]) -> Value {
+    with_revision(json!({
+        "$id": "urn:registry:breg:review-context:example-register:amend-entry:entry-context",
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": fields,
+        "required": required,
+        "x-registry-review-context": {
+            "sourceNamespace": "example-register",
+            "actionId": ACTION,
+            "contextId": "entry-context",
+        },
+    }))
+}
+
+/// Give a schema the revision that BReg derives from everything else in it.
+fn with_revision(mut schema: Value) -> Value {
+    schema
+        .as_object_mut()
+        .unwrap()
+        .remove("x-registry-definition-revision");
+    let revision =
+        sha256_uri(&registry_platform_canonical_json::canonicalize_json(&schema).unwrap());
+    schema["x-registry-definition-revision"] = json!(revision);
+    schema
+}
+
+fn contract(schema: &Value) -> Value {
+    json!({
+        "id": schema["$id"],
+        "revision": schema["x-registry-definition-revision"],
+        "schemaDigest": sha256_uri(&serde_json::to_vec(schema).unwrap()),
+    })
+}
+
+fn retained_export(schema: &Value) -> Vec<u8> {
+    serde_json::to_vec_pretty(&json!({
+        "apiVersion": registry_casework_breg::DESCRIPTION_API_VERSION,
+        "kind": registry_casework_breg::DESCRIPTION_KIND,
+        "sourceNamespace": "example-register",
+        "actionId": ACTION,
+        "contextId": "entry-context",
+        "contract": contract(schema),
+        "schema": schema,
+        "schemaBytes": serde_json::to_string(schema).unwrap(),
+    }))
+    .unwrap()
+}
+
+/// Comments, blank lines, quotes and flow style that a rewrite would lose.
+fn policy_text(schema: &Value) -> String {
+    let pins = contract(schema);
+    format!(
+        r#"# Written by hand. Keep this note.
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project: {{id: entry-reviews, version: "1"}}
+
+accessProfiles:
+  staff:   {{principalClaim: sub, requiredScopes: [casework:staff], actsAs: staff}}
+  supervisor: {{principalClaim: sub, requiredScopes: [casework:supervisor], actsAs: supervisor}}
+  administrator: {{principalClaim: sub, requiredScopes: [casework:admin], actsAs: administrator}}
+  requester: {{principalClaim: sub, requiredScopes: [casework:request], actsAs: requester}}
+queues:
+  entries: {{label: "Entrées à vérifier"}}   # one team for now
+contextProviders:
+  {PROVIDER}:
+    capabilities: [human-display, service-status]
+    sourceNamespace: example-register
+    deploymentRef: {PROVIDER}
+    description: {EXPORT}
+    serviceProfiles: {{service-status: status-reader}}
+reviewPolicies:
+  entry-review:
+    version: "1"   # raise when reviewers see something else
+    purpose: approval
+    context:
+      mode: current-source
+      provider: {PROVIDER}
+      contract:
+        id: {id}   # the review context
+        revision: '{revision}'
+        # The digest of the schema file.
+        schemaDigest: "{digest}"
+    stages:
+      - id: review
+        queue: entries
+        decidingProfiles: [staff]
+        excludeInitiator: true
+        requiredApprovals: 1
+    retention: {{terminalRetentionDays: 30, accountabilityRetentionDays: 365}}
+    displaySchema: {{$ref: {SCHEMA}}}
+    outcomes:
+      approved: {{label: Approve, settlement: approved, reasonRequired: false, publicReason: optional}}
+      rejected: {{label: Reject, settlement: rejected, reasonRequired: true, publicReason: optional}}
+trustedProducers:
+  register:
+    profile: requester
+    issuer: https://identity.example.test
+    subject: register-producer
+    trustedInitiatorIssuer: https://identity.example.test
+    trustedInitiatorPrincipalClaim: sub
+    sourceNamespaces: [example-register]
+    reviewPolicies: [entry-review]
+    retention: {{receiptRetentionDays: 30}}
+"#,
+        id = pins["id"].as_str().unwrap(),
+        revision = pins["revision"].as_str().unwrap(),
+        digest = pins["schemaDigest"].as_str().unwrap(),
+    )
+}
+
+struct Fixture {
+    _temporary: tempfile::TempDir,
+    root: PathBuf,
+    project: PathBuf,
+}
+
+impl Fixture {
+    /// A project that agrees with a register whose reviewers see `title` and
+    /// the address of the entry.
+    fn new() -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let project = root.join("review");
+        for directory in ["review/schemas", "review/context-providers", "register"] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        let schema = Self::first_schema();
+        fs::write(project.join("casework.yaml"), policy_text(&schema)).unwrap();
+        fs::write(project.join(SCHEMA), serde_json::to_vec(&schema).unwrap()).unwrap();
+        fs::write(project.join(EXPORT), retained_export(&schema)).unwrap();
+        fs::write(project.join("NOTES.txt"), "not a package input\n").unwrap();
+        let fixture = Self {
+            _temporary: temporary,
+            root,
+            project,
+        };
+        fixture.write_bregctl();
+        fixture.register(&schema, json!({"id":"entry-review"}), &["title", "address"]);
+        fixture
+    }
+
+    fn first_schema() -> Value {
+        context_schema(
+            &json!({"title": text(), "address": {"type":"object","additionalProperties":false,
+                "required":["street"],"properties":{"street":text()}}}),
+            &["title", "address"],
+        )
+    }
+
+    /// The register replaces `title` by `summary` and adds the town.
+    fn second_schema() -> Value {
+        context_schema(
+            &json!({"summary": text(), "address": {"type":"object","additionalProperties":false,
+                "required":["street","town"],"properties":{"street":text(),"town":text()}}}),
+            &["summary", "address"],
+        )
+    }
+
+    fn write_bregctl(&self) {
+        let script = format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$0")
+case "$*" in
+    --version) printf '%s\n' 'bregctl {}' ;;
+    "--format json explain actions "*) cat "$root/actions.json" ;;
+    "--format json generate schemas "*)
+        output="${{@: -1}}/generated/review-context-schemas"
+        mkdir -p "$output"
+        cp "$root/index.json" "$root/amend-entry.schema.json" "$output/"
+        printf '%s\n' '{{"ok":true}}' ;;
+    *) exit 2 ;;
+esac
+"#,
+            registry_platform_buildinfo::DISPLAY_VERSION
+        );
+        // A child writes the script, so that no fork of a concurrent test can
+        // hold it open for writing when it starts.
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(self.root.join("bregctl"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
+    }
+
+    /// What the register's own tool reports about its reviewed Action.
+    fn register(&self, schema: &Value, selection: Value, readable: &[&str]) {
+        let pins = contract(schema);
+        fs::write(
+            self.root.join("amend-entry.schema.json"),
+            serde_json::to_vec(schema).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            self.root.join("index.json"),
+            json!({ACTION: {"id":pins["id"],"revision":pins["revision"],"digest":pins["schemaDigest"],
+                "path":"generated/review-context-schemas/amend-entry.schema.json"}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            self.root.join("actions.json"),
+            json!({"ok":true,"explanation":{"registryId":"example-register","actions":[
+                {"id":"close-entry","execution":{"mode":"immediate"}},
+                {"id":ACTION,"execution":{"mode":"proposal","proposal":{
+                    "review":{"type":"required","authority":"casework","policy":selection},
+                    "reviewContext":{"id":"entry-context","fields":{}},
+                    "permissions":[
+                        {"profileId":"author","actorKind":"human","operations":["submit"],"readableContextFields":[]},
+                        {"profileId":"reviewer","actorKind":"human","operations":["get-review-context"],"readableContextFields":readable},
+                    ]}}}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn refresh(&self, extra: &[&str]) -> (i32, Value) {
+        self.refresh_action(ACTION, extra)
+    }
+
+    fn refresh_action(&self, action: &str, extra: &[&str]) -> (i32, Value) {
+        let bregctl = self.root.join("bregctl");
+        let register = self.root.join("register");
+        let mut arguments = vec![
+            "--format",
+            "json",
+            "provider",
+            "refresh",
+            self.project.to_str().unwrap(),
+            "--provider-id",
+            PROVIDER,
+            "--breg-project",
+            register.to_str().unwrap(),
+            "--action-id",
+            action,
+            "--bregctl-bin",
+            bregctl.to_str().unwrap(),
+        ];
+        arguments.extend(extra);
+        let output = cli::caseworkctl(&arguments);
+        let report = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+        (output.status.code().unwrap(), report)
+    }
+
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn visit(directory: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, files);
+                } else {
+                    let bytes = fs::read(&path).unwrap();
+                    files.insert(path, bytes);
+                }
+            }
+        }
+        let mut files = BTreeMap::new();
+        visit(&self.project, &mut files);
+        files
+    }
+
+    fn check(&self) -> Value {
+        let output =
+            cli::caseworkctl(&["--format", "json", "check", self.project.to_str().unwrap()]);
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn edit_policy(&self, edit: impl FnOnce(String) -> String) {
+        let path = self.project.join("casework.yaml");
+        let edited = edit(fs::read_to_string(&path).unwrap());
+        fs::write(path, edited).unwrap();
+    }
+}
+
+fn codes(report: &Value) -> Vec<&str> {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn an_unchanged_register_is_in_agreement() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.check()["ok"], true, "{}", fixture.check());
+    let before = fixture.files();
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!(exit, 0, "{report}");
+    assert_eq!(report["outcome"], "in-agreement", "{report}");
+    assert_eq!(report["files"], json!([]));
+    assert_eq!(report["diagnostics"], json!([]));
+    assert_eq!(fixture.files(), before);
+}
+
+#[test]
+fn a_preview_shows_the_change_and_an_apply_writes_only_that() {
+    let fixture = Fixture::new();
+    let schema = Fixture::second_schema();
+    fixture.register(
+        &schema,
+        json!({"id":"entry-review"}),
+        &["summary", "address"],
+    );
+    let before = fixture.files();
+    let policy = fixture.project.join("casework.yaml");
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o640)).unwrap();
+
+    let (exit, preview) = fixture.refresh(&[]);
+    assert_eq!(exit, 0, "{preview}");
+    assert_eq!(preview["command"], "provider-refresh");
+    assert_eq!(preview["outcome"], "refresh-needed");
+    let shown = &preview["policies"][0];
+    assert_eq!(shown["policy"]["id"], "entry-review");
+    assert_eq!(shown["fieldsGained"], json!(["address.town", "summary"]));
+    assert_eq!(shown["fieldsLost"], json!(["title"]));
+    assert_eq!(shown["fieldsChanged"], json!([]));
+    assert_eq!(preview["files"], json!(["casework.yaml", EXPORT, SCHEMA]));
+    assert_eq!(preview["sourceWrites"], false);
+    assert_eq!(fixture.files(), before, "a preview writes nothing");
+
+    let (exit, applied) = fixture.refresh(&["--apply"]);
+    assert_eq!(exit, 0, "{applied}");
+    assert_eq!(applied["outcome"], "refreshed");
+    assert_eq!(applied["policies"], preview["policies"]);
+    let mut expected = before;
+    expected.insert(policy.clone(), policy_text(&schema).into_bytes());
+    expected.insert(
+        fixture.project.join(SCHEMA),
+        serde_json::to_vec(&schema).unwrap(),
+    );
+    let after = fixture.files();
+    let export: Value = serde_json::from_slice(&after[&fixture.project.join(EXPORT)]).unwrap();
+    assert_eq!(
+        export,
+        serde_json::from_slice::<Value>(&retained_export(&schema)).unwrap()
+    );
+    expected.insert(
+        fixture.project.join(EXPORT),
+        after[&fixture.project.join(EXPORT)].clone(),
+    );
+    assert_eq!(after, expected, "every other byte stays");
+    assert_eq!(
+        fs::metadata(&policy).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let checked = fixture.check();
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_eq!(
+        checked["policyBindings"][0],
+        applied["policies"][0]["policy"]
+    );
+
+    let (exit, again) = fixture.refresh(&["--apply"]);
+    assert_eq!(exit, 0, "{again}");
+    assert_eq!(again["outcome"], "in-agreement");
+    assert_eq!(again["files"], json!([]));
+    assert_eq!(fixture.files(), after);
+}
+
+#[test]
+fn a_kept_version_is_reported_with_a_suggestion() {
+    let fixture = Fixture::new();
+    fixture.register(
+        &Fixture::second_schema(),
+        json!({"id":"entry-review"}),
+        &["summary", "address"],
+    );
+    let (_, report) = fixture.refresh(&[]);
+    assert_eq!(
+        codes(&report),
+        ["casework.provider-refresh.version-unchanged"]
+    );
+    let warning = &report["diagnostics"][0];
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(warning["path"], "/reviewPolicies/entry-review/version");
+    assert!(warning["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("\"2\""));
+
+    fixture
+        .edit_policy(|text| text.replace("version: \"1\"   # raise", "version: spring   # raise"));
+    let (_, report) = fixture.refresh(&[]);
+    let action = report["diagnostics"][0]["suggestedAction"]
+        .as_str()
+        .unwrap();
+    assert!(action.contains("no earlier package used"), "{action}");
+}
+
+#[test]
+fn an_exact_policy_selection_in_the_register_must_change_too() {
+    let fixture = Fixture::new();
+    let selected = fixture.check()["policyBindings"][0].clone();
+    let schema = Fixture::second_schema();
+    let readable = ["summary", "address"];
+    fixture.register(&schema, selected, &readable);
+
+    let (exit, applied) = fixture.refresh(&["--apply"]);
+    assert_eq!(exit, 0, "{applied}");
+    assert_eq!(
+        codes(&applied),
+        [
+            "casework.provider-refresh.version-unchanged",
+            "casework.provider-refresh.register-selection"
+        ]
+    );
+    let refreshed = applied["policies"][0]["policy"].clone();
+    let advice = applied["diagnostics"][1]["suggestedAction"]
+        .as_str()
+        .unwrap();
+    assert!(advice.contains(refreshed["digest"].as_str().unwrap()));
+
+    let (_, again) = fixture.refresh(&[]);
+    assert_eq!(again["outcome"], "in-agreement");
+    assert_eq!(
+        codes(&again),
+        ["casework.provider-refresh.register-selection"],
+        "the register still names the earlier policy"
+    );
+    fixture.register(&schema, refreshed, &readable);
+    let (_, settled) = fixture.refresh(&[]);
+    assert_eq!(settled["diagnostics"], json!([]));
+}
+
+#[test]
+fn a_changed_limit_is_neither_gained_nor_lost() {
+    let fixture = Fixture::new();
+    let mut schema = Fixture::first_schema();
+    schema["properties"]["title"]["maxLength"] = json!(120);
+    let schema = with_revision(schema);
+    fixture.register(&schema, json!({"id":"entry-review"}), &["title", "address"]);
+    let (_, report) = fixture.refresh(&[]);
+    let shown = &report["policies"][0];
+    assert_eq!(shown["fieldsGained"], json!([]));
+    assert_eq!(shown["fieldsLost"], json!([]));
+    assert_eq!(shown["fieldsChanged"], json!(["title"]));
+}
+
+#[test]
+fn a_field_that_no_reviewer_may_read_is_named() {
+    let fixture = Fixture::new();
+    fixture.register(
+        &Fixture::second_schema(),
+        json!({"id":"entry-review"}),
+        &["title", "address"],
+    );
+    let (exit, report) = fixture.refresh(&[]);
+    assert_eq!(exit, 0);
+    assert_eq!(
+        codes(&report)[1],
+        "casework.provider-refresh.required-context-fields-unreadable"
+    );
+    let message = report["diagnostics"][1]["message"].as_str().unwrap();
+    assert!(message.ends_with(": summary"), "{message}");
+}
+
+#[test]
+fn a_task_template_that_reads_a_lost_field_stops_the_refresh() {
+    let fixture = Fixture::new();
+    fixture.edit_policy(|text| {
+        text.replace(
+            "capabilities: [human-display, service-status]",
+            "capabilities: [human-display, service-status, task-grant-context]",
+        )
+        .replace(
+            "{service-status: status-reader}",
+            "{service-status: status-reader, task-grant-context: grant-reader}",
+        ) + r#"teams:
+  entry-team: {label: Entry team, serves: [entries], memberProfiles: [staff], supervisorProfiles: [supervisor]}
+taskTemplates:
+  look-up-title:
+    version: "1"
+    label: Look up the title
+    eligibleTeams: [entry-team]
+    eligibleProfiles: [staff]
+    source: example-register
+    reviewPolicies: [entry-review]
+    agent: {issuer: https://identity.example.test, subject: lookup-agent}
+    client: lookup-agent
+    resource: https://register.example.test
+    scopes: [register:read]
+    purpose: entry.lookup
+    bounds: {type: breg, permissions: [{collection: entries, operations: [get]}]}
+    subjects: {title: title}
+    lifetimeSeconds: 900
+"#
+    });
+    assert_eq!(fixture.check()["ok"], true, "{}", fixture.check());
+    fixture.register(
+        &Fixture::second_schema(),
+        json!({"id":"entry-review"}),
+        &["summary", "address"],
+    );
+    let before = fixture.files();
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!(exit, 1, "{report}");
+    let diagnostic = &report["diagnostics"][0];
+    assert!(
+        diagnostic["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/look-up-title/subjects/title"),
+        "{report}"
+    );
+    assert_eq!(
+        diagnostic["source"]["file"],
+        fixture.project.join("casework.yaml").to_str().unwrap()
+    );
+    assert_eq!(fixture.files(), before);
+}
+
+#[test]
+fn refusals_name_their_cause_and_write_nothing() {
+    let schema = Fixture::second_schema();
+    let selection = json!({"id":"entry-review"});
+
+    let fixture = Fixture::new();
+    fixture.register(&schema, selection.clone(), &["summary", "address"]);
+    let before = fixture.files();
+    let (exit, report) = fixture.refresh_action("close-entry", &["--apply"]);
+    assert_eq!(
+        (exit, codes(&report)[0]),
+        (1, "casework.provider-refresh.action-not-reviewed")
+    );
+    assert_eq!(fixture.files(), before);
+
+    // The register belongs to another source.
+    let actions = fs::read_to_string(fixture.root.join("actions.json")).unwrap();
+    fs::write(
+        fixture.root.join("actions.json"),
+        actions.replace("example-register", "other-register"),
+    )
+    .unwrap();
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!(
+        (exit, codes(&report)[0]),
+        (1, "casework.provider-refresh.source-differs")
+    );
+    assert_eq!(fixture.files(), before);
+
+    // The provider serves another Action than the one named.
+    fs::write(
+        fixture.root.join("actions.json"),
+        actions.replace(ACTION, "archive-entry"),
+    )
+    .unwrap();
+    let mut other = schema.clone();
+    other["x-registry-review-context"]["actionId"] = json!("archive-entry");
+    let other = with_revision(other);
+    let pins = contract(&other);
+    fs::write(
+        fixture.root.join("index.json"),
+        json!({"archive-entry": {"id":pins["id"],"revision":pins["revision"],"digest":pins["schemaDigest"],
+            "path":"generated/review-context-schemas/amend-entry.schema.json"}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        fixture.root.join("amend-entry.schema.json"),
+        serde_json::to_vec(&other).unwrap(),
+    )
+    .unwrap();
+    let (exit, report) = fixture.refresh_action("archive-entry", &["--apply"]);
+    assert_eq!(
+        (exit, codes(&report)[0]),
+        (1, "casework.provider-refresh.action-differs"),
+        "{report}"
+    );
+    assert_eq!(fixture.files(), before);
+
+    // An inline schema is the author's own text.
+    let fixture = Fixture::new();
+    let first = Fixture::first_schema();
+    let canonical = registry_platform_canonical_json::canonicalize_json(&first).unwrap();
+    fixture.edit_policy(|text| {
+        text.replace(
+            &format!("{{$ref: {SCHEMA}}}"),
+            std::str::from_utf8(&canonical).unwrap(),
+        )
+        .replace(
+            contract(&first)["schemaDigest"].as_str().unwrap(),
+            &sha256_uri(&canonical),
+        )
+    });
+    fixture.register(&schema, selection, &["summary", "address"]);
+    let before = fixture.files();
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!(
+        (exit, codes(&report)[0]),
+        (1, "casework.provider-refresh.inline-display-schema"),
+        "{report}"
+    );
+    assert_eq!(fixture.files(), before);
+}
+
+#[test]
+fn an_unreadable_retained_export_is_replaced() {
+    let fixture = Fixture::new();
+    fs::write(fixture.project.join(EXPORT), "{}").unwrap();
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!(exit, 0, "{report}");
+    assert_eq!(report["outcome"], "refreshed");
+    assert_eq!(report["files"], json!([EXPORT]));
+    assert_eq!(
+        report["diagnostics"],
+        json!([]),
+        "the policy did not change"
+    );
+    assert_eq!(fixture.check()["ok"], true);
+}

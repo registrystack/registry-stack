@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed: when a BReg Action changes its review context, `caseworkctl provider add`
+  no longer sends the author to `provider pair --apply`, which refused the same
+  change. Both commands now name the new `caseworkctl provider refresh`. It lists
+  the fields that reviewers gain and lose. With `--apply` it writes the context
+  pins, the display schema file and the retained export, all of them or none, and
+  keeps every other byte of `casework.yaml`. It warns when the policy keeps its
+  version, and when the BReg project selects the policy by an exact digest that
+  must change too. It never changes stages, outcomes, queues, producers or people.
+
 - BREAKING: Replace `type: scheduling` with `type: booking` in task grant
   bounds. Keep the previous template and grant records. Stop issuance, list
   outstanding grants and revoke them or wait for expiration. Author a new
