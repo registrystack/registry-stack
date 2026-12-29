@@ -49,6 +49,7 @@ mod shared_sign_in;
 mod sinks;
 
 use anyhow::{ensure, Context, Result};
+use registry_platform_config::service_projects::UnstartedFlow;
 use registry_platform_config::{
     declared, DeclaredPosture, Posture, PostureError, PostureSource, DEVELOPMENT, POSTURE_ENV,
 };
@@ -233,6 +234,9 @@ struct RunInput {
     /// Captured from the service projection for the supervisor's preflight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic_review: bool,
+    /// The Flow projects the run leaves out, for its reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unstarted_flows: Vec<UnstartedFlow>,
     #[serde(deserialize_with = "deserialize_captured_plan")]
     plan: Plan,
     #[serde(default)]
@@ -1137,6 +1141,9 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             writeln!(output, "  {product} {}", url.as_str().expect("product URL"))?;
         }
     }
+    for flow in report["unstartedFlows"].as_array().into_iter().flatten() {
+        writeln!(output, "  {}", flow["message"].as_str().unwrap_or("?"))?;
+    }
     for path in report["createdKeptKeys"].as_array().into_iter().flatten() {
         if let Some(path) = path.as_str() {
             writeln!(output, "  Created kept key {path}")?;
@@ -1481,6 +1488,9 @@ fn write_check_report(
         if let Some(rules) = &service.rules_without_refusal_step {
             payload["rulesWithoutRefusalStep"] = json!(rules);
         }
+        if !service.unstarted_flows.is_empty() {
+            payload["unstartedFlows"] = json!(service.unstarted_flows);
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1505,6 +1515,13 @@ fn write_check_report(
                 for function in access.functions() {
                     writeln!(stdout, "  {}", function.summary())?;
                 }
+            }
+            for flow in &service.unstarted_flows {
+                writeln!(
+                    stdout,
+                    "  rstack dev start does not start Flow project {}.",
+                    flow.as_str()
+                )?;
             }
             write!(stdout, "{}", report.render_human())?;
             if let Some(rules) = &service.rules_without_refusal_step {
@@ -1735,6 +1752,7 @@ fn start(
             session_run::binary()
         })
         .transpose()?;
+    let unstarted_flows = plan::unstarted_flows(loaded.flows.as_ref(), &signals);
     let run_id = Uuid::new_v4().simple().to_string();
     let base = state_dir()?;
     if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
@@ -1756,6 +1774,7 @@ fn start(
         session_binary,
         public_origin,
         automatic_review: plan.automatic_review,
+        unstarted_flows,
         plan,
         scenarios: loaded.scenarios,
         scenario_digest: loaded.scenario_digest,
@@ -1911,6 +1930,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         session_binary: None,
         public_origin: None,
         automatic_review: false,
+        unstarted_flows: Vec::new(),
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -2014,6 +2034,7 @@ fn capture_issuer_input(
         session_binary: None,
         public_origin: None,
         automatic_review: false,
+        unstarted_flows: Vec::new(),
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -2692,6 +2713,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         } else {
             json!({"mode": "address", "retention": "Databases and roles on the supplied PostgreSQL server are run-scoped and dropped at stop."})
         };
+        if !input.unstarted_flows.is_empty() {
+            report["unstartedFlows"] = json!(input.unstarted_flows);
+        }
         let sinks = products.sinks();
         if sinks.as_object().is_some_and(|sinks| !sinks.is_empty()) {
             report["sinks"] = sinks;
@@ -3810,11 +3834,12 @@ fn stopping(root: &Path, signals: &AtomicBool) -> bool {
 }
 
 fn binary(product: Product, name: &str) -> Result<PathBuf> {
+    component_binary(product.name(), name)
+}
+
+fn component_binary(component: &str, name: &str) -> Result<PathBuf> {
     let path = env::var_os(name).map(PathBuf::from).with_context(|| {
-        format!(
-            "{name} is not set; run rstack install {} or set {name}",
-            product.name()
-        )
+        format!("{name} is not set; run rstack install {component} or set {name}")
     })?;
     let path = path
         .canonicalize()
@@ -6899,6 +6924,7 @@ EOF
             scenario_digest: String::new(),
             preview: None,
             review_access: None,
+            flows: None,
             authored_digests: plan::AuthoredDigests {
                 dev: String::new(),
                 service: None,
@@ -6999,6 +7025,7 @@ EOF
             session_binary: None,
             public_origin: None,
             automatic_review: false,
+            unstarted_flows: Vec::new(),
             no_watch: false,
             strict: false,
             issuer_only: false,
@@ -7100,6 +7127,23 @@ EOF
         let human = String::from_utf8(human).unwrap();
         assert!(human.contains(&"d".repeat(64)), "{human}");
         assert!(human.contains("warning:"), "{human}");
+    }
+
+    #[test]
+    fn a_run_report_names_each_flow_it_does_not_start() {
+        let mut report = simple_report("0123456789abcdef0123456789abcdef", "ready");
+        report["unstartedFlows"] = json!([UnstartedFlow {
+            project: "permits".parse().unwrap(),
+            check: registry_platform_config::service_projects::FlowCheck::Passed,
+            message: "Flow project permits is checked, not started.".to_owned(),
+        }]);
+        let mut human = Vec::new();
+        emit(&mut human, &report, false).unwrap();
+        assert_eq!(
+            String::from_utf8(human).unwrap(),
+            "Run 0123456789abcdef0123456789abcdef ready\n  Flow project permits is checked, not started.\n"
+        );
+        assert_eq!(report["unstartedFlows"][0]["check"], "passed");
     }
 
     #[test]

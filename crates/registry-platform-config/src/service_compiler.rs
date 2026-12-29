@@ -60,7 +60,7 @@ const MAXIMUM_FUNCTION_CONCURRENCY_TOTAL: u32 = 256;
 const HOST_NAME_PATTERN: &str =
     r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$";
 
-const DEV_FORMAT: FormatSpec = FormatSpec {
+pub(crate) const DEV_FORMAT: FormatSpec = FormatSpec {
     kind: "RStackDev",
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(
@@ -816,7 +816,7 @@ fn local_index<T: schemars::JsonSchema>(
     })
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Product {
     pub id: LocalId,
     pub product: &'static str,
@@ -2442,6 +2442,27 @@ fn development_inventory(
     Ok((decoded.document, entries))
 }
 
+/// A development run checks the Flow projects of a service and starts its
+/// other products, so it needs at least one of those.
+fn require_started_product(inventory: &Document, entries: &[Product]) -> Result<(), Report> {
+    let Some(flow) = entries.first() else {
+        return Ok(());
+    };
+    if entries.iter().any(|entry| entry.product != "flow") {
+        return Ok(());
+    }
+    Err(problem(
+        inventory,
+        "rstack.service.dev-product",
+        &flow.source,
+        "This service has only Flow projects, and rstack dev does not start Flow.",
+        &format!(
+            "Run flow test {} to try the procedure with its examples. To use rstack dev, add a product that the flow calls to this service.",
+            shell_word(&flow.project.display().to_string())
+        ),
+    ))
+}
+
 /// The products declared in development settings, resolved against their
 /// directory.
 fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Report> {
@@ -2486,7 +2507,8 @@ fn read_settings(root: &Path) -> Result<Document, Report> {
 
 /// The native component kinds the launcher needs to select a development host.
 pub fn development_product_kinds(root: &Path) -> Result<Vec<&'static str>, Report> {
-    let (_, entries) = development_inventory(root, &read_settings(root)?)?;
+    let (inventory, entries) = development_inventory(root, &read_settings(root)?)?;
+    require_started_product(&inventory, &entries)?;
     Ok(entries.into_iter().map(|entry| entry.product).collect())
 }
 
@@ -2752,6 +2774,25 @@ pub struct DevelopmentPlan {
     pub sources: DevelopmentSources,
     /// The shorthand bindings were resolved from the service's review pair.
     pub automatic_review: bool,
+    /// The Flow projects, which a development run checks and does not start.
+    pub flows: DevelopmentFlows,
+}
+
+/// Flow projects and the document that names them.
+pub struct DevelopmentFlows {
+    pub inventory: Document,
+    pub projects: Vec<Product>,
+}
+
+impl DevelopmentFlows {
+    /// Whether a role names one of these projects under `key`.
+    pub fn names(&self, key: &str) -> bool {
+        key == "flow"
+            || self
+                .projects
+                .iter()
+                .any(|project| project.id.as_str() == key)
+    }
 }
 
 pub struct DevelopmentSources {
@@ -2804,24 +2845,23 @@ fn project_dev(
             "Declare the native products to start in dev.yaml or service.yaml.",
         ));
     }
+    require_started_product(inventory, products)?;
+    let (flows, products): (Vec<_>, Vec<_>) = products
+        .iter()
+        .partition(|product| product.product == "flow");
+    let flows = DevelopmentFlows {
+        inventory: inventory.clone(),
+        projects: flows.into_iter().cloned().collect(),
+    };
     let mut audiences = doc.decode_at::<BTreeMap<LocalId, ExternalId>>("/audiences")?;
     let mut kinds = BTreeMap::new();
-    for product in products {
+    for product in &products {
         *kinds.entry(product.product).or_insert(0) += 1;
     }
     let mut native_products = Vec::new();
     let mut sources = Vec::new();
     let mut keys = BTreeSet::new();
     for product in products {
-        if product.product == "flow" {
-            return Err(problem(
-                inventory,
-                "rstack.service.dev-product",
-                &product.source,
-                "This development runner cannot start a Flow project.",
-                "Start Flow separately and keep the service inventory for planning.",
-            ));
-        }
         let repeated = kinds[product.product] > 1;
         if repeated && !matches!(product.product, "breg" | "evidence") {
             return Err(problem(
@@ -2881,12 +2921,23 @@ fn project_dev(
         });
     }
     if let Some((extra, _)) = audiences.first_key_value() {
+        let (message, action) = if flows.projects.iter().any(|flow| &flow.id == extra) {
+            (
+                "A development audience names a Flow project, which rstack dev does not start.",
+                "Remove this audience. The run checks the Flow project without it.",
+            )
+        } else {
+            (
+                "A development audience names an unknown product.",
+                "Remove the audience or add its product to the inventory.",
+            )
+        };
         return Err(problem(
             doc,
             "rstack.service.dev-audience",
             &format!("/audiences/{}", extra.as_str()),
-            "A development audience names an unknown product.",
-            "Remove the audience or add its product to the inventory.",
+            message,
+            action,
         ));
     }
     let mut dev = doc.to_json_value();
@@ -2903,6 +2954,7 @@ fn project_dev(
             inventory: inventory.clone(),
             products: sources,
         },
+        flows,
     })
 }
 
@@ -3140,6 +3192,18 @@ fn problem(doc: &Document, code: &str, pointer: &str, message: &str, next: &str)
         column: position.map(|position| position.column),
     });
     doc.report_with([diagnostic])
+}
+
+/// One word of a command that a person copies into a shell.
+pub(crate) fn shell_word(value: &str) -> String {
+    let literal = !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || ['_', '.', '/', ':', '-'].contains(&character)
+        });
+    if literal {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
