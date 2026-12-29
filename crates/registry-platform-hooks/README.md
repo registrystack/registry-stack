@@ -116,10 +116,10 @@ read finds the delivery expired at the next generation, and
 become visible after the read.
 
 The worker checks the exact configured source on each envelope. A product
-that changed its source can use `DeliverySeams::delivery_source_for_schema`
+that changed its source can use `DeliverySeams::expected_delivery_source`
 to select one source for the same deployment using the schema recorded on
-the leased delivery. The envelope cannot select its own source. An unknown
-mapping can refuse delivery. The worker still verifies the stored digest,
+the leased delivery. The envelope cannot select its own source. By default
+the configured source is required. The worker still verifies the stored digest,
 event ID, type, time, source and schema before sending the original bytes.
 
 A URL delivery posts the canonical envelope with `accept: application/json`,
