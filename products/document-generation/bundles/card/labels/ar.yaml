@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/document-generation/labels/v1alpha1
+kind: DocumentGenerationLabels
+labels:
+  title: بطاقة مستفيد
+  program: برنامج الخدمات العامة
+  name: الاسم
+  id: رقم الهوية
+  region: المنطقة
+  category: الفئة
+  valid: صالحة حتى
+  call-center: "الهاتف: 80 00 12 12"

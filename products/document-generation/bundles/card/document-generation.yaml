@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
+project:
+  id: document-generation
+  version: '1'
+documentTypes:
+- id: beneficiary-card
+  version: 1
+  entryFile: templates/card.typ
+  schemaFile: schemas/card.schema.json
+  labels:
+  - ar
+  - fr

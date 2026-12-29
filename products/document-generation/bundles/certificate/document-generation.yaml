@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
+project:
+  id: document-generation
+  version: '1'
+documentTypes:
+- id: certificate
+  version: 1
+  entryFile: templates/certificate.typ
+  schemaFile: schemas/certificate.schema.json
+  labels:
+  - en
+  pdfStandard: a-4
