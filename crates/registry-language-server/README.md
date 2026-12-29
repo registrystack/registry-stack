@@ -312,13 +312,35 @@ as for source questions. Keep these commands separate from cursor requests.
   use, cover every product policy or authorize a save.
   If coverage is partial, show the gap. A missing comparison is unknown.
 
+### Limits in a large service
+
+A question about one Function, role or profile has the same answer whatever the
+number of other Functions, roles and projects in the service. A question that
+reaches more than one answer can hold gets the first part, with `partial`
+coverage and the reason `result-limit` or `truncated`. Narrow the question to
+one name to see the rest.
+
+| Limit | What a client sees |
+|---|---|
+| 2,000 locations in one answer | `partial`. The list of a large service's symbols, or of every use of one register, is cut. |
+| 64 access facts in one answer | `partial`. A field, role or register question about many Functions is cut. |
+| 32 action scripts read for the references to one name | `partial` with `plan-analysis-limit`. |
+| 8,192 entries or 16 MiB in the selection | `unavailable` with `limit`. Each Function has one entry file, so 2,000 Functions leave an average of 8 KiB for each file. |
+| 1 MiB in one source | `unavailable` with `limit`. This includes `service.yaml` and each `registry.yaml`. |
+| 32,767 lines in one source | `unavailable` with `limit` for access. Native diagnostics report a syntax error that is not in the file. Write short lists on one line. |
+| 1,024 documents or 16 MiB in one project | `unavailable` with `limit`. |
+| 32,768 operations over the providers of one Flow project | `unavailable` with `limit`. |
+| 8 registers in one `--authoring-prepare` request | The error `limit`. |
+| 256 changes in one `--authoring-review` answer | `partial`. |
+
 ### Interpret results
 
 The [v1 schema](schemas/authoring-v1.schema.json) defines the stdin and stdout
 documents. The byte limits are 64 KiB for a disk question, 32 MiB for a capture,
-1 MiB per source, 16 MiB of source across 1,024 entries and 4 MiB per answer.
+1 MiB per source, 16 MiB of source across 8,192 entries and 4 MiB per answer.
 Product checks can impose smaller limits. The process bounds a query to five
-seconds and at most 2,000 result items. The binary emits no raw parser errors or
+seconds and at most 2,000 result items. Read the numbers of an installed build
+from `limits` in its capabilities. The binary emits no raw parser errors or
 source snippets. It does not run a project, grant access, check a real caller,
 write edits or contact an external model.
 

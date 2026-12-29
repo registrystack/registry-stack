@@ -104,7 +104,6 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let source = snapshot.source(path)?.text()?;
     let (service, contexts) = Declaration::read_for_generation(path, source.as_bytes())
         .map_err(|_may_quote_service| Failure::Unavailable)?;
-    service::check_limits(&service)?;
     let bindings = service::projects(path, &service)?;
     let mut dependencies = BTreeSet::from([path.clone()]);
     let mut registers = BTreeMap::new();

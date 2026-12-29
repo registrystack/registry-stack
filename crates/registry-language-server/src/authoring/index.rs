@@ -8,7 +8,7 @@ use crate::{
     refs::{IndexedLocation, IndexedSymbol, ProjectIndex, SymbolKind},
     workspace::{
         inventory::{relative, CaptureError, NativeFiles},
-        MAX_INDEXED_PROJECT_DOCUMENTS, MAX_INDEXED_ROOTS,
+        ParsedSources,
     },
 };
 use std::{
@@ -17,10 +17,10 @@ use std::{
 };
 use tower_lsp_server::ls_types::Position;
 
-pub(super) fn capture(selection: &str) -> Result<Snapshot, Failure> {
+pub(super) fn capture(selection: &str, known: &mut ParsedSources) -> Result<Snapshot, Failure> {
     let root =
         std::env::current_dir().map_err(|_private_working_directory| Failure::Unavailable)?;
-    disk::read(&root, selection)
+    disk::read(&root, selection, known)
 }
 
 fn failure(error: CaptureError) -> Failure {
@@ -180,11 +180,7 @@ fn projects(snapshot: &Snapshot, files: &NativeFiles) -> Result<Vec<Project>, Fa
             service: None,
         }]);
     }
-    let bindings = service::bindings(selection, source)?;
-    if bindings.len() > MAX_INDEXED_ROOTS {
-        return Err(Failure::Limit);
-    }
-    Ok(bindings
+    Ok(service::bindings(selection, source)?
         .into_iter()
         .filter(|binding| {
             let path = Path::new(&binding.project);
@@ -202,7 +198,7 @@ fn projects(snapshot: &Snapshot, files: &NativeFiles) -> Result<Vec<Project>, Fa
 }
 
 fn inputs(snapshot: &Snapshot) -> Result<NativeFiles, Failure> {
-    if snapshot.files.len() > MAX_INDEXED_PROJECT_DOCUMENTS {
+    if snapshot.files.len() > MAX_FILES {
         return Err(Failure::Limit);
     }
     let mut files = NativeFiles::default();
