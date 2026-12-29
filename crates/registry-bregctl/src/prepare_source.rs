@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::Args;
+use registry_breg::DiagnosticSeverity;
 use registry_platform_yaml::{LocalId, Reader};
 use registry_rstack_dev::BregRun;
 use serde::{Deserialize, Serialize};
@@ -543,7 +544,21 @@ fn prepare_successor(
         crate::ProfileArg::Production,
         "prepare-source",
     )
-    .map_err(|_| anyhow::anyhow!("The selected source authority does not compile."))?;
+    .map_err(|failure| {
+        let reasons = failure
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+            .map(|diagnostic| {
+                format!(
+                    "{} at {}: {}",
+                    diagnostic.code, diagnostic.path, diagnostic.message
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        anyhow::anyhow!("The selected source authority does not compile. {reasons}")
+    })?;
     registry_breg::authority::authority_inventory(&successor)?;
     registry_breg::evidence_source::export_evidence_source(
         &successor,
