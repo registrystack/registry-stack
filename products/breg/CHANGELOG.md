@@ -94,6 +94,14 @@
   access profile the project does not grant the operation or the captured result.
   A `history` step also needs `get`. A step that expects a refusal needs `get` on
   one Proposal Action only.
+- Fixed: more refusals of `bregctl check` say what is wrong and what to do. For a
+  refused derived SQL file, the message names the rule that the file breaks and
+  the columns it must return. For a derived field in `registry.yaml`, it says to
+  move the field to a module. A `minimum` or `maximum` on an `int64` field points
+  to an `int-range` constraint. Refused grants, effects and review-context fields
+  name the Action and the Record types, fields or inputs concerned. A journey
+  step that writes a field its access profile cannot write is still refused. If
+  the step only shows that the write is refused, remove it.
 - Added: `bregctl check` warns with `breg.proposal.initiator-not-excluded` when a
   Proposal has `review.type: none`, manual application and a profile that may
   apply it. BReg does not keep the person who submits and the person who applies

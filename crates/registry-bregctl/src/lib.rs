@@ -14400,8 +14400,6 @@ fn remap_derived_diagnostic_path(
     if !diagnostic.code.starts_with("breg.derived.sql-") {
         return diagnostic;
     }
-    diagnostic.message =
-        "derived SQL asset failed value-minimized validation against its module config".to_owned();
     if let Some(path) = derived_source_path(source, &diagnostic.path) {
         diagnostic.path = path;
     }

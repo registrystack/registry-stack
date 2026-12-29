@@ -14484,6 +14484,108 @@ fn not_granted(report: &Value) -> Vec<(&str, &str)> {
     })
 }
 
+/// Only a module brings SQL files, so a derived field in `registry.yaml` is
+/// refused whatever its SQL says. The way out the message names works.
+#[test]
+fn a_derived_field_in_the_project_file_is_sent_to_a_module() {
+    let scratch = TestProject::asset_fixture();
+    let project = scratch.path().join("restored-definitions");
+    copy_package(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/fixtures/restored-definitions"),
+        &project,
+    );
+    let refusal = |expected: &str| {
+        let report = json_stdout(&bregctl(&["--format", "json", "check", path(&project)]));
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == expected)
+            .unwrap_or_else(|| panic!("no {expected}: {report}"))
+            .clone()
+    };
+    let module = project.join("modules/contact-priority");
+    let in_module = fs::read_to_string(module.join("module.yaml")).unwrap();
+    let derived = &in_module[in_module.find("    derived:").unwrap()..];
+    let registry = fs::read_to_string(project.join("registry.yaml")).unwrap();
+    let lock = &registry[registry.find("modules:\n").unwrap()..registry.find("datasets:").unwrap()];
+    let without_module = registry.replace(lock, "");
+    fs::write(
+        project.join("registry.yaml"),
+        without_module.replace(
+            "    disclosureConditions:",
+            &format!("{derived}    disclosureConditions:"),
+        ),
+    )
+    .unwrap();
+    fs::create_dir(project.join("sql")).unwrap();
+    fs::copy(
+        module.join("sql/contact-priority.sql"),
+        project.join("sql/contact-priority.sql"),
+    )
+    .unwrap();
+    let modules = scratch.path().join("modules-aside");
+    fs::rename(project.join("modules"), &modules).unwrap();
+
+    let diagnostic = refusal("breg.derived.sql-asset-missing");
+    assert_eq!(
+        diagnostic["message"],
+        "a derived field cannot stand in registry.yaml, because only a module brings SQL files; move it to a module, for example under `extendRecordTypes`, with the SQL file below that module's directory, then run `bregctl project lock`"
+    );
+    assert_eq!(diagnostic["path"], "/recordTypes/contact/derived/0/sql");
+
+    fs::rename(&modules, project.join("modules")).unwrap();
+    fs::write(project.join("registry.yaml"), without_module).unwrap();
+    let locked = bregctl(&["project", "lock", path(&project)]);
+    assert!(locked.status.success(), "{locked:?}");
+    let checked = bregctl(&["check", path(&project)]);
+    assert!(checked.status.success(), "{checked:?}");
+
+    // A module that names a file it does not have is another mistake.
+    fs::remove_file(module.join("sql/contact-priority.sql")).unwrap();
+    let diagnostic = refusal("breg.source.module-asset-missing");
+    assert!(
+        !diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("registry.yaml"),
+        "{diagnostic}"
+    );
+}
+
+/// `check` prints the sentence of the compiler, not one for every SQL mistake.
+#[test]
+fn a_refused_derived_sql_file_keeps_the_reason_of_the_compiler() {
+    let scratch = TestProject::asset_fixture();
+    let project = scratch.path().join("restored-definitions");
+    copy_package(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/fixtures/restored-definitions"),
+        &project,
+    );
+    let sql = project.join("modules/contact-priority/sql/contact-priority.sql");
+    let limited = format!(
+        "{}ORDER BY contact.id LIMIT 1\n",
+        fs::read_to_string(&sql).unwrap()
+    );
+    fs::write(sql, limited).unwrap();
+    let report = json_stdout(&bregctl(&["--format", "json", "check", path(&project)]));
+    let diagnostic = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "breg.derived.sql-invalid")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("derived SQL cannot apply LIMIT or OFFSET to the rows it returns"),
+        "{diagnostic}"
+    );
+}
+
 /// A step that expects a refusal asks for what the profile is not granted.
 /// `examples run` sends it as soon as the profile can read some Proposal.
 #[test]

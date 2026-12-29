@@ -2508,7 +2508,7 @@
           "type": "string"
         },
         "sql": {
-          "description": "The file with the SQL query, as a `.sql` path inside the project or module without\n`..`.",
+          "description": "The file with the SQL query, as a `.sql` path inside the module without `..`.",
           "type": "string"
         }
       },
@@ -6398,7 +6398,7 @@
             "type": "array"
           },
           "derived": {
-            "description": "Read-only fields that SQL calculates from Records. The SQL sees only the rows the\nreader may read, so two readers can get different totals.",
+            "description": "Read-only fields that SQL calculates from Records. The SQL sees only the rows the\nreader may read, so two readers can get different totals. Refused in registry.yaml,\nbecause only a module brings SQL files.",
             "items": {
               "$ref": "#/$defs/DerivedSource"
             },

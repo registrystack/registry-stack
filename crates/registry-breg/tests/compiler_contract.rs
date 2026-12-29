@@ -2193,6 +2193,7 @@ fn derived_sql_is_asset_backed_value_free_and_validates_output_aliases() {
         .any(
             |diagnostic| diagnostic.code == "breg.derived.sql-asset-missing"
                 && !diagnostic.message.contains("SELECT")
+                && diagnostic.message.contains("move it to a module")
         ));
 
     let wrong_alias = compile_json_with_assets(
@@ -5462,6 +5463,70 @@ fn generic_decimal_crs84_point_and_structured_fields_compile_to_deterministic_dd
         schema["properties"]["payload"]["anyOf"][0]["x-registry-maxBytes"],
         256
     );
+}
+
+#[test]
+fn a_review_context_field_that_is_no_api_name_is_named() {
+    for name in ["full-name", "recordId"] {
+        let mut project = proposal_recovery_project(json!(["get", "submit", "cancel"]));
+        project["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"] = json!({
+            "id": "correction", "fields": {name: {"type": "input", "input": "value"}}
+        });
+        let project = parse_project_json(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let failure = compile_project(&project, &[], CompileProfile::Authoring)
+            .expect_err("the review-context field has no API name");
+        let found = failure
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "breg.proposal.context-name-invalid")
+            .map(|diagnostic| (diagnostic.path.clone(), diagnostic.message.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [(
+                format!("actions[id=correct-name].execution.proposal.reviewContext.fields.{name}"),
+                format!("Action `correct-name` names the review-context field `{name}`, which is not an API name; write it in camelCase with letters and digits only, such as `fullName`, and not as a name every Record has: `id`, `recordId`, `revision`, `createdAt`, `updatedAt` or `deletedAt`")
+            )]
+        );
+    }
+}
+
+/// An `int64` field takes no bounds of its own: a constraint limits it.
+#[test]
+fn an_int64_bound_names_the_constraint_that_limits_a_number() {
+    let project = |field: Value, constraints: Value| {
+        parse_project_json(
+            &serde_json::to_vec(&json!({
+                "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+                "kind": "BRegProject",
+                "project": {"id": "bounded", "version": "1", "defaultLanguage": "en",
+                    "canonicalBaseIri": "https://authoring.example.test"},
+                "datasets": {"test-dataset": {}},
+                "recordTypes": {"reading": {"primaryDataset": "test-dataset", "route": "readings",
+                    "mutationMode": "mutable", "fields": [field], "constraints": constraints}}
+            }))
+            .unwrap(),
+        )
+    };
+    let failure = project(
+        json!({"id": "level", "type": "int64", "minimum": 0, "classification": "internal"}),
+        json!([]),
+    )
+    .expect_err("int64 takes no minimum");
+    assert_eq!(failure.diagnostics().len(), 1);
+    assert!(
+        failure.diagnostics()[0].message.contains(
+            "Remove `minimum`. To limit the number, add a constraint with `type: int-range`, `field` and `minimum` or `maximum` to the Record type that stores it."
+        ),
+        "{failure:?}"
+    );
+
+    let bounded = project(
+        json!({"id": "level", "type": "int64", "classification": "internal"}),
+        json!([{"type": "int-range", "field": "level", "minimum": 0}]),
+    )
+    .expect("the constraint carries the bound");
+    compile_project(&bounded, &[], CompileProfile::Authoring).expect("the constraint compiles");
 }
 
 const FIELD_OPTION_CANARY: &str = "private-field-value-8472";

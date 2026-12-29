@@ -377,39 +377,49 @@ pub(crate) fn validate_derived_sql(
     path: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
-    let Some(text) = std::str::from_utf8(sql).ok() else {
-        errors.push(sql_error(path));
+    let mut refuse = |rule: &str| {
+        errors.push(Diagnostic::error("breg.derived.sql-invalid", path, rule));
+    };
+    let Some(text) = std::str::from_utf8(sql).ok().filter(|text| {
+        !text.is_empty() && text.len() <= MAX_DERIVED_SQL_BYTES && !text.as_bytes().contains(&0)
+    }) else {
+        refuse(
+            "a derived SQL file must be UTF-8 text between 1 byte and 256 KiB, without a zero byte",
+        );
         return;
     };
-    if text.is_empty() || text.len() > MAX_DERIVED_SQL_BYTES || text.as_bytes().contains(&0) {
-        errors.push(sql_error(path));
-        return;
-    }
     let Ok(parsed) = pg_query::parse(text, 0) else {
-        errors.push(sql_error(path));
+        refuse("derived SQL has a syntax error, so PostgreSQL cannot read it");
         return;
     };
-    if parsed.protobuf.stmts.len() != 1 || !parsed.warnings.is_empty() {
-        errors.push(sql_error(path));
-        return;
-    }
-    let Some(PgNode::SelectStmt(select)) = root_node(&parsed) else {
-        errors.push(sql_error(path));
-        return;
+    let select = match root_node(&parsed) {
+        Some(PgNode::SelectStmt(select))
+            if parsed.protobuf.stmts.len() == 1
+                && parsed.warnings.is_empty()
+                && valid_select_shape(select) =>
+        {
+            select
+        }
+        _ => {
+            refuse(ONE_SELECT);
+            return;
+        }
     };
-    if !valid_select_shape(select) || !declared_output_aliases(select, derived) {
-        errors.push(sql_error(path));
+    let expected = expected_output_columns(derived);
+    if !declared_output_aliases(select, &expected) {
+        refuse(&format!(
+            "derived SQL must return exactly these columns, in this order and each named with AS: `{}`; they are the `key` and each of the `fields`, with underscores for hyphens",
+            expected.join("`, `")
+        ));
         return;
     }
     let known_relations = source_columns.keys().map(String::as_str).collect();
-    if !valid_ast(&parsed, &known_relations) || !valid_column_references(select, source_columns) {
-        errors.push(sql_error(path));
+    if let Some(rule) = broken_rule(&parsed, &known_relations) {
+        refuse(rule);
+    } else if !valid_column_references(select, source_columns) {
+        refuse("derived SQL names a column that its relations do not have, or gives two relations one alias; write each column as `alias.column`, where the column is `id` or a field ID with underscores for hyphens");
     } else if limits_returned_rows(select) {
-        errors.push(Diagnostic::error(
-            "breg.derived.sql-invalid",
-            path,
-            "derived SQL cannot apply LIMIT or OFFSET to the rows it returns, directly or through a table expression or FROM subquery, because which rows it returns would then depend on which rows the reader can see; pick among one row's linked rows in a correlated subquery instead",
-        ));
+        refuse("derived SQL cannot apply LIMIT or OFFSET to the rows it returns, directly or through a table expression or FROM subquery, because which rows it returns would then depend on which rows the reader can see; pick among one row's linked rows in a correlated subquery instead");
     }
     refuse_encrypted_columns(&parsed, encrypted_columns, path, errors);
 }
@@ -651,16 +661,18 @@ fn valid_select_shape(select: &SelectStmt) -> bool {
         && SetOperation::try_from(select.op).ok() == Some(SetOperation::SetopNone)
 }
 
-fn declared_output_aliases(select: &SelectStmt, derived: &DerivedSource) -> bool {
-    let expected = std::iter::once(derived.key.as_str())
-        .map(str::to_owned)
+fn expected_output_columns(derived: &DerivedSource) -> Vec<String> {
+    std::iter::once(derived.key.clone())
         .chain(
             derived
                 .fields
                 .iter()
                 .map(|field| canonical_sql_name(&field.id)),
         )
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn declared_output_aliases(select: &SelectStmt, expected: &[String]) -> bool {
     if select.target_list.len() != expected.len() {
         return false;
     }
@@ -672,7 +684,7 @@ fn declared_output_aliases(select: &SelectStmt, derived: &DerivedSource) -> bool
             let Some(PgNode::ResTarget(target)) = node.node.as_ref() else {
                 return false;
             };
-            target.name == expected && target.val.as_deref().is_some_and(no_wildcard)
+            target.name == *expected && target.val.as_deref().is_some_and(no_wildcard)
         })
 }
 
@@ -1280,7 +1292,21 @@ fn record_source_column_dependencies(
     }
 }
 
-fn valid_ast(parsed: &pg_query::ParseResult, known_relations: &BTreeSet<&str>) -> bool {
+const ONE_SELECT: &str = "derived SQL must be exactly one SELECT statement, without UNION, INTERSECT, EXCEPT, VALUES, INTO, WITH RECURSIVE, GROUP BY DISTINCT, WINDOW or a row lock";
+const NAMED_RELATIONS: &str = "derived SQL may read only Record types, each written as `registry_source.` and its ID with underscores for hyphens, and the table expressions it declares in WITH under names of their own";
+const ON_JOINS: &str = "derived SQL must join relations with ON, without NATURAL, USING or a list of column names after an alias";
+const FUNCTIONS: &str = "derived SQL may call only `count`, `bool_and`, `every` and `registry_context.evaluation_date()`, without OVER, WITHIN GROUP or VARIADIC; COALESCE, CASE, `JSON_VALUE` and `JSON_EXISTS` are allowed too";
+const OPERATORS: &str = "derived SQL may use only the operators `=`, `<>`, `<`, `>`, `<=`, `>=`, `+`, `-`, `*` and `/`, beside AND, OR, NOT, IN, IS NULL and IS TRUE";
+const CASTS: &str = "derived SQL may cast only to boolean, smallint, integer, bigint, numeric, text, varchar, char, date, uuid or interval, and `JSON_VALUE` may return timestamptz too";
+const ONE_VALUE_SUBQUERY: &str = "derived SQL may use a subquery in an expression only where it gives one value, not with EXISTS, IN, ANY, ALL or ARRAY";
+const NO_WILDCARD: &str = "derived SQL must name each column instead of using `*`";
+const CONSTRUCT: &str = "derived SQL uses a construct that is not allowed, such as an array, ROW, a grouping set, GREATEST or XML";
+
+/// The rule for the author that the statement breaks, if any.
+fn broken_rule(
+    parsed: &pg_query::ParseResult,
+    known_relations: &BTreeSet<&str>,
+) -> Option<&'static str> {
     let mut cte_names = BTreeSet::new();
     for node in raw_nodes(parsed) {
         if let NodeRef::CommonTableExpr(cte) = node {
@@ -1290,7 +1316,7 @@ fn valid_ast(parsed: &pg_query::ParseResult, known_relations: &BTreeSet<&str>) -
                 || cte.cycle_clause.is_some()
                 || !cte_names.insert(cte.ctename.as_str())
             {
-                return false;
+                return Some(NAMED_RELATIONS);
             }
         }
     }
@@ -1306,42 +1332,60 @@ fn valid_ast(parsed: &pg_query::ParseResult, known_relations: &BTreeSet<&str>) -
                     && cte_names.contains(range.relname.as_str());
                 if (!source_relation && !cte_relation)
                     || (!range.relpersistence.is_empty() && range.relpersistence != "p")
-                    || range
-                        .alias
-                        .as_ref()
-                        .is_some_and(|alias| !alias.colnames.is_empty())
                 {
-                    return false;
+                    return Some(NAMED_RELATIONS);
+                }
+                if range
+                    .alias
+                    .as_ref()
+                    .is_some_and(|alias| !alias.colnames.is_empty())
+                {
+                    return Some(ON_JOINS);
                 }
             }
             NodeRef::SelectStmt(select) => {
                 if !valid_select_shape(select) {
-                    return false;
+                    return Some(ONE_SELECT);
                 }
                 statement_nodes += 1;
             }
-            NodeRef::FuncCall(function) if !safe_function(function) => return false,
-            NodeRef::AExpr(expression) if unsafe_schema_operator(expression) => return false,
-            NodeRef::JsonFuncExpr(function) if !safe_json_function(function) => return false,
+            NodeRef::FuncCall(function) if !safe_function(function) => return Some(FUNCTIONS),
+            NodeRef::AExpr(expression) if unsafe_schema_operator(expression) => {
+                return Some(OPERATORS)
+            }
+            NodeRef::JsonFuncExpr(function) if !safe_json_function(function) => {
+                return Some(
+                    if matches!(
+                        JsonExprOp::try_from(function.op),
+                        Ok(JsonExprOp::JsonValueOp | JsonExprOp::JsonExistsOp)
+                    ) {
+                        CASTS
+                    } else {
+                        FUNCTIONS
+                    },
+                );
+            }
             NodeRef::TypeCast(cast)
                 if cast
                     .type_name
                     .as_ref()
                     .is_none_or(|type_name| !safe_cast_target(type_name)) =>
             {
-                return false;
+                return Some(CASTS);
             }
-            NodeRef::RowExpr(_) => return false,
-            NodeRef::SubLink(link) if !safe_scalar_subquery(link) => return false,
-            NodeRef::SortBy(sort) if !sort.use_op.is_empty() => return false,
-            NodeRef::ResTarget(target) if !target.indirection.is_empty() => return false,
-            NodeRef::ColumnRef(column) if !safe_column_ref(column) => return false,
-            NodeRef::JoinExpr(join) if unsafe_implicit_join_columns(join) => return false,
+            NodeRef::RowExpr(_) => return Some(CONSTRUCT),
+            NodeRef::SubLink(link) if !safe_scalar_subquery(link) => {
+                return Some(ONE_VALUE_SUBQUERY)
+            }
+            NodeRef::SortBy(sort) if !sort.use_op.is_empty() => return Some(CONSTRUCT),
+            NodeRef::ResTarget(target) if !target.indirection.is_empty() => return Some(CONSTRUCT),
+            NodeRef::ColumnRef(column) if !safe_column_ref(column) => return Some(NO_WILDCARD),
+            NodeRef::JoinExpr(join) if unsafe_implicit_join_columns(join) => return Some(ON_JOINS),
             node if allowed_raw_node(node) => {}
-            _ => return false,
+            _ => return Some(CONSTRUCT),
         }
     }
-    statement_nodes >= 1
+    (statement_nodes == 0).then_some(ONE_SELECT)
 }
 
 /// `pg_query` intentionally walks only a subset of raw grammar. Extend that
@@ -1594,14 +1638,6 @@ fn allowed_raw_node(node: NodeRef<'_>) -> bool {
             | NodeRef::List(_)
             | NodeRef::JsonFuncExpr(_)
             | NodeRef::JsonArgument(_)
-    )
-}
-
-fn sql_error(path: &str) -> Diagnostic {
-    Diagnostic::error(
-        "breg.derived.sql-invalid",
-        path,
-        "derived SQL must be one bounded read-only SELECT with declared output aliases over registry_source relations",
     )
 }
 
@@ -1972,6 +2008,55 @@ mod tests {
         derived_sql_dependencies(&[0xff, 0xfe]);
     }
 
+    /// An author sees the message and not our code, so each refusal says which
+    /// rule the SQL breaks. It never repeats the SQL.
+    #[test]
+    fn each_refusal_names_the_rule_the_sql_breaks() {
+        let derived: DerivedSource = serde_json::from_value(serde_json::json!({
+            "id": "summary", "sql": "sql/summary.sql", "key": "id",
+            "fields": [{"id": "member-count", "type": "int64", "classification": "internal"}]
+        }))
+        .unwrap();
+        let sources = BTreeMap::from([(
+            "household".to_owned(),
+            BTreeSet::from(["id".to_owned(), "size".to_owned()]),
+        )]);
+        let household = "FROM registry_source.household h";
+        for (sql, rule) in [
+            (String::new(), "between 1 byte and 256 KiB"),
+            ("SELECT canary FROM".to_owned(), "syntax error"),
+            (format!("SELECT 1 AS id, 2 AS member_count {household}; SELECT 1 AS canary"), "exactly one SELECT"),
+            ("DELETE FROM registry_source.canary".to_owned(), "exactly one SELECT"),
+            (format!("SELECT h.id AS id, 1 AS member_count {household} UNION SELECT 1 AS canary, 2 AS b"), "without UNION"),
+            (format!("SELECT h.id AS id, 1 AS canary {household}"), "return exactly these columns, in this order and each named with AS: `id`, `member_count`"),
+            (format!("SELECT h.id, h.size AS member_count {household}"), "`id`, `member_count`"),
+            ("SELECT h.id AS id, 1 AS member_count FROM canary h".to_owned(), "as `registry_source.` and its ID"),
+            ("SELECT h.id AS id, 1 AS member_count FROM registry_source.canary h".to_owned(), "as `registry_source.` and its ID"),
+            (format!("SELECT h.id AS id, length(h.canary) AS member_count {household}"), "`count`, `bool_and`, `every` and `registry_context.evaluation_date()`"),
+            (format!("SELECT h.id AS id, count(*) OVER () AS member_count {household}"), "without OVER"),
+            (format!("SELECT h.id AS id, h.size % 2 AS member_count {household}"), "`<=`, `>=`, `+`, `-`, `*` and `/`"),
+            (format!("SELECT h.id AS id, h.size::float8 AS member_count {household}"), "cast only to"),
+            (format!("SELECT h.id AS id, (SELECT 1 WHERE EXISTS (SELECT 1 {household})) AS member_count {household}"), "a subquery in an expression only where it gives one value"),
+            (format!("SELECT h.id AS id, 1 AS member_count {household} NATURAL JOIN registry_source.household canary"), "join relations with ON"),
+            (format!("SELECT h.id AS id, ARRAY[1] AS member_count {household}"), "a construct that is not allowed"),
+            (format!("SELECT h.id AS id, h.canary AS member_count {household}"), "a column that its relations do not have"),
+        ] {
+            let mut errors = Vec::new();
+            validate_derived_sql(
+                &derived,
+                sql.as_bytes(),
+                &sources,
+                &BTreeMap::new(),
+                "path",
+                &mut errors,
+            );
+            assert_eq!(errors.len(), 1, "{sql}: {errors:?}");
+            assert_eq!(errors[0].code, "breg.derived.sql-invalid", "{sql}");
+            assert!(errors[0].message.contains(rule), "{sql}: {errors:?}");
+            assert!(!errors[0].message.contains("canary"), "{sql}: {errors:?}");
+        }
+    }
+
     fn accepts(sql: &str) -> bool {
         let parsed = pg_query::parse(sql, 0)
             .unwrap_or_else(|error| panic!("test SQL did not parse: {sql}: {error}"));
@@ -2002,7 +2087,7 @@ mod tests {
         let Some(PgNode::SelectStmt(select)) = root_node(&parsed) else {
             return false;
         };
-        valid_ast(&parsed, &BTreeSet::from(["household", "member"]))
+        broken_rule(&parsed, &BTreeSet::from(["household", "member"])).is_none()
             && valid_column_references(select, &source_columns)
     }
 

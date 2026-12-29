@@ -242,10 +242,17 @@ fn fixture_tooling_refused_logical_references_name_their_cause() {
     let concealed = compiled_fixture_without_writable_note();
     let error = validate_fixture_journeys(JOURNEY_SOURCE, &concealed)
         .expect_err("a field the grant cannot write is refused");
+    let refusal = step_refusal(&error);
     assert_eq!(
-        step_refusal(&error).code,
-        "breg.journeys.field-not-writable",
+        refusal.code, "breg.journeys.field-not-writable",
         "{error:?}"
+    );
+    assert!(
+        refusal.suggested_action.contains(
+            "If the step only shows that this write is refused, remove the step: this check already shows it."
+        ),
+        "{}",
+        refusal.suggested_action
     );
 }
 
