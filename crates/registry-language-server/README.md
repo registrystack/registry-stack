@@ -22,11 +22,11 @@ holding several products can be read without guessing which tool is talking.
 | Evidence | `evidence.yaml` | `evidence` |
 | BReg | `registry.yaml`: `BRegProject` or BReg `apiVersion` | `breg` |
 | Casework | `casework.yaml`: `CaseworkProject` or Casework `apiVersion` | `casework` |
-| Scheduling | `scheduling.yaml`: `SchedulingProject` or Scheduling `apiVersion` | `scheduling` |
-| Messaging | `messaging.yaml`: `MessagingProject` or Messaging `apiVersion` | `messaging` |
+| Booking | `booking.yaml`: `BookingProject` or Booking `apiVersion` | `booking` |
+| Notifications | `notifications.yaml`: `NotificationsProject` or Notifications `apiVersion` | `notifications` |
 | Discovery | `origins.yaml`: `DiscoveryOrigins` or Discovery origins `apiVersion` | `discovery` |
 | Manifest | `metadata.yaml` with `kind: ManifestMetadata` or Manifest `apiVersion`, or an explicit project marker | `manifest` |
-| Render | `render.yaml`: `RenderProject` or Render `apiVersion` | `render` |
+| Document Generation | `document-generation.yaml`: `DocumentGenerationProject` or Document Generation `apiVersion` | `document-generation` |
 | Evidence OID4VCI | an explicit project marker | `evidence-oid4vci` |
 | Evidence OID4VP | an explicit project marker | `evidence-oid4vp` |
 
@@ -73,11 +73,11 @@ symbols, completion, and hover for their modeled local authoring edges.
 |---|---|
 | BReg | Authored modules, record types and extensions, value types, fields including implicit `id`, selectors, constraints, read paths, record and project access profiles, Action inputs/plans/commit guards, Proposal permissions/attachments/review context, review authorities, datasets, vocabularies, and governed function/hook/SQL files. Module assets resolve relative to the module. |
 | Casework | Queues, access profiles, teams, review policies with policy-scoped stages, outcomes and inline routing fields, trusted producers and completion hook destinations, read-only context providers and runtime deployment bindings, clocks, calendars and holiday sets, task templates, current fixtures, schema files, and development directory clients. Source namespaces remain opaque external names. |
-| Scheduling | Services/offerings/openings/holiday sets, local location/pool/window records, exception reopening targets scoped to location, and fixture offering names. |
-| Messaging | Providers, sender profiles, template identities and version-specific metadata files, access profiles, runtime providers, locale and part names and their Jinja body files, provider scripts, and fixed template schema/sample file symbols. |
+| Booking | Services/offerings/openings/holiday sets, local location/pool/window records, exception reopening targets scoped to location, and fixture offering names. |
+| Notifications | Providers, sender profiles, template identities and version-specific metadata files, access profiles, runtime providers, locale and part names and their Jinja body files, provider scripts, and fixed template schema/sample file symbols. |
 | Discovery | Origin, mapping, requirement, and evidence-type-list declarations. External evidence type identifiers are not treated as local references. |
 | Manifest | Catalog, dataset, service, distribution, codelist, entity and field names; dataset/service/distribution relationships, entity-scoped identifiers, requirements and evidence lists, and Registry Evidence evaluation profiles. |
-| Render | Document identifiers, governed entry/schema files, and locale label files. |
+| Document Generation | Document identifiers, governed entry/schema files, and locale label files. |
 | Evidence OID4VCI | Native configuration section symbols. `tokenClient.privateKeyRef` is a secret reference, not a file path, so it offers no navigation; key contents are never read or indexed. |
 | Evidence OID4VP | Native configuration section symbols, client identifier and policy declarations, and the policy `clientIdentifier` reference to a declared client identifier. `signingKeyRef` and `certificateChainRef` are secret references, not file paths, so they offer no navigation; key and certificate contents are never read or indexed. |
 

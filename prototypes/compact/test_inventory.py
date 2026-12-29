@@ -9,7 +9,7 @@ import yaml
 
 from casework_fixture import PROJECT
 from inventory import prepare_service
-from messaging_fixture import STARTER
+from notifications_fixture import STARTER
 
 
 class ServiceInventory(unittest.TestCase):
@@ -30,7 +30,7 @@ class ServiceInventory(unittest.TestCase):
             config=self.root / "evidence/run-a/candidate/runtime.yaml"
         )
         fixtures = dict(
-            messaging=None,
+            notifications=None,
             evidence=evidence,
             breg=None,
             casework=None,
@@ -55,13 +55,13 @@ class ServiceInventory(unittest.TestCase):
                         }
                     },
                     "casework": {"path": "casework/project"},
-                    "messaging": {"path": "messaging/project"},
+                    "notifications": {"path": "notifications/project"},
                 },
             },
         )
         for product, source, allowed in [
             ("casework", PROJECT, {"casework.yaml", "fixtures"}),
-            ("messaging", STARTER, {"messaging.yaml", "templates", "providers"}),
+            ("notifications", STARTER, {"notifications.yaml", "templates", "providers"}),
         ]:
             destination = self.root / product / "project"
             self.assertEqual({item.name for item in destination.iterdir()}, allowed)
@@ -114,8 +114,8 @@ class ServiceInventory(unittest.TestCase):
         evidence = SimpleNamespace(config=self.work / "candidate/runtime.yaml")
         with self.assertRaises(ValueError):
             prepare_service(self.root, {"evidence": evidence})
-        (self.root / "messaging").symlink_to(self.work, target_is_directory=True)
+        (self.root / "notifications").symlink_to(self.work, target_is_directory=True)
         with self.assertRaises(ValueError):
-            prepare_service(self.root, {"messaging": None})
-        self.assertFalse((self.work / "project/messaging.yaml").exists())
+            prepare_service(self.root, {"notifications": None})
+        self.assertFalse((self.work / "project/notifications.yaml").exists())
         self.assertFalse((self.root / "service.yaml").exists())

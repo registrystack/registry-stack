@@ -13,16 +13,16 @@ fn product_targets(product: Product, level: LevelFilter) -> Targets {
     let crates: &[&str] = match product {
         Product::Breg => &["registry_breg"],
         Product::Casework => &["registry_casework", "registry_casework_breg"],
-        Product::Messaging => &["registry_messaging", "registry_messaging_core"],
+        Product::Notifications => &["registry_notifications", "registry_notifications_core"],
         Product::Evidence => &["registry_evidence"],
     };
     Targets::from_iter(operational_targets(crates, level))
 }
 
 pub(super) fn initialize(product: Product, level: LevelFilter) {
-    // Messaging reserves stdout for its audit destination. BReg and
+    // Notifications reserves stdout for its audit destination. BReg and
     // Casework send operational events there but keep writer notices on stderr.
-    let stderr_only = matches!(product, Product::Messaging | Product::Evidence);
+    let stderr_only = matches!(product, Product::Notifications | Product::Evidence);
     let writer = std::io::stderr
         .with_filter(move |meta| stderr_only || meta.target() == AUDIT_WRITER_LOG_TARGET)
         .or_else(std::io::stdout);
@@ -48,7 +48,7 @@ mod tests {
         for service in [
             Product::Breg,
             Product::Casework,
-            Product::Messaging,
+            Product::Notifications,
             Product::Evidence,
         ] {
             let targets = product_targets(service, LevelFilter::ERROR);

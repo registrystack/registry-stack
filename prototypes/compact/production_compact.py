@@ -26,7 +26,7 @@ from casework_fixture import casework_fixture
 from database import cluster
 from evidence_fixture import _check_reply, evidence_fixture
 from inventory import prepare_service
-from messaging_fixture import messaging_fixture
+from notifications_fixture import notifications_fixture
 from production_breg import check_runtime_tls
 from qualify import closed, wrong_caller
 from services import breg_fixture, role
@@ -35,7 +35,7 @@ from services import breg_fixture, role
 PROTECTED = {
     "breg": ("GET", "/v1/records/contacts"),
     "casework": ("GET", "/v1/review-tasks?queue=decisions"),
-    "messaging": ("POST", "/v1/messages/receipt"),
+    "notifications": ("POST", "/v1/messages/receipt"),
     "evidence": ("GET", evidence.DEFINITIONS),
 }
 # Production refuses this in the runtime file of each PostgreSQL product.
@@ -98,7 +98,7 @@ def fixtures(work, binaries, config, address, issuer, source):
         prepared = {"breg": breg}
         for name, fixture in (
             ("casework", casework_fixture),
-            ("messaging", messaging_fixture),
+            ("notifications", notifications_fixture),
         ):
             prepared[name] = stack.enter_context(
                 fixture(

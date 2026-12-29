@@ -1,6 +1,6 @@
 # Compare four Rust services in one process and separately
 
-Use this harness to check and measure BReg, Casework, Messaging and Evidence running together.
+Use this harness to check and measure BReg, Casework, Notifications and Evidence running together.
 The [`registry-compact` host](../../crates/registry-compact/src/main.rs) runs the selected products in one process.
 Each product has its own thread and its own Tokio runtime.
 Each keeps its own listener, authentication, authorisation, audit and storage.
@@ -71,7 +71,7 @@ Use `--inspect` before the path, and before `--development` if you pass it, to c
 The report gives the posture and `stopSeconds`, the longest time the host needs to stop.
 It is `null` when a product named in `stopsWithoutLimit` runs, because Evidence finishes an answer however long that takes.
 Give the container or service manager at least that long before it kills the process.
-The inspector compares the packaged inputs for BReg and Casework, the declared Messaging templates and providers, and the compiled Evidence definitions.
+The inspector compares the packaged inputs for BReg and Casework, the declared Notifications templates and providers, and the compiled Evidence definitions.
 The host requires distinct loopback addresses and separate writable audit files.
 At most one product per process can audit to standard output, the others need a file.
 The products still check credentials, database state and policy at startup.
@@ -105,7 +105,7 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 registry_cargo_build "$PWD" --locked --release \
   -p registry-breg -p registry-bregctl -p registry-casework -p registry-caseworkctl \
   -p registry-evidence -p registry-evidencectl \
-  -p registry-messaging -p registry-messagingctl -p registry-compact \
+  -p registry-notifications -p registry-notificationsctl -p registry-compact \
   --features registry-breg/runtime --bins
 bins="${CARGO_TARGET_DIR:-target}/release"
 lab=prototypes/compact
@@ -119,7 +119,7 @@ They also stop and restart Evidence under its own supervisor in every layout tha
 The three peers must continue answering authenticated requests while the issuer is offline.
 
 Qualification starts BReg from a service file alone, then deliberately kills its own four-product child while a review is open.
-It checks excluded listeners, an undeclared product in `dev.yaml`, conflicting binds, wrong callers, a scoped BReg read, replay, a Messaging receipt and signed Evidence.
+It checks excluded listeners, an undeclared product in `dev.yaml`, conflicting binds, wrong callers, a scoped BReg read, replay, a Notifications receipt and signed Evidence.
 Staff finish the original task after restart and the standalone server must return the same decision.
 Endpoints stay fixed across changes of placement.
 The harness never runs two owners against a store at once.
@@ -142,7 +142,7 @@ The check requires
 - a refusal that names the product for a development-only setting in each of the three PostgreSQL runtime files and for an Evidence package with local assurance
 - a signed answer that the native verifier accepts, with its access and release records
 - HTTP 401 from every product for a call without a token, and no sibling routes on the Evidence listener
-- a scoped BReg read, a Casework task and a Messaging receipt
+- a scoped BReg read, a Casework task and a Notifications receipt
 - one audit journal per product without tokens or source values.
 
 The compact check starts the host without the signing service.

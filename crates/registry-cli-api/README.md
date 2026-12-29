@@ -2,7 +2,7 @@
 
 `registry-cli-api` owns the shared implementation behind the raw `api` and
 saved `connection` commands in `bregctl`, `caseworkctl`,
-`discoveryctl`, `evidencectl`, `messagingctl`, and `schedulingctl` (and their
+`discoveryctl`, `evidencectl`, `notificationsctl`, and `bookingctl` (and their
 `rstack <product>` forms). It provides bounded HTTP requests, strict
 saved-connection parsing, secret references, renewable `private_key_jwt`
 credentials, private CA trust, and project-scoped connection selection.

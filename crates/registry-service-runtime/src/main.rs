@@ -5,19 +5,19 @@
 mod breg;
 mod logging;
 
-use registry_messaging::{activation, dispatch::Transports, runtime as messaging};
+use registry_notifications::{activation, dispatch::Transports, runtime as notifications};
 use registry_platform_config::{DeclaredPosture, Posture};
 use std::{ffi::OsString, path::PathBuf, process::ExitCode, sync::Arc};
 use tracing_subscriber::filter::LevelFilter;
 
 const USAGE: &str = "Usage: registry-service-runtime <product> --runtime-config /absolute/path
-Serve one production product: breg, casework, messaging, or evidence.";
+Serve one production product: breg, casework, notifications, or evidence.";
 
 #[derive(Clone, Copy)]
 enum Product {
     Breg,
     Casework,
-    Messaging,
+    Notifications,
     Evidence,
 }
 
@@ -47,7 +47,7 @@ async fn main() -> ExitCode {
             let product = match name.to_str() {
                 Some("breg") => Product::Breg,
                 Some("casework") => Product::Casework,
-                Some("messaging") => Product::Messaging,
+                Some("notifications") => Product::Notifications,
                 Some("evidence") => Product::Evidence,
                 _ => return usage_error(USAGE),
             };
@@ -115,24 +115,25 @@ async fn serve(product: Product, path: PathBuf, declared: DeclaredPosture) -> Re
                     exit
                 })
         }
-        Product::Messaging => {
-            let level =
-                messaging::operational_log_level(std::env::var("MESSAGING_LOG").ok().as_deref())
-                    .map_err(|error| usage_error(&error.to_string()))?;
+        Product::Notifications => {
+            let level = notifications::operational_log_level(
+                std::env::var("NOTIFICATIONS_LOG").ok().as_deref(),
+            )
+            .map_err(|error| usage_error(&error.to_string()))?;
             logging::initialize(product, level);
-            messaging::serve_from_path_until(path, declared, Transports::new(), shutdown()?)
+            notifications::serve_from_path_until(path, declared, Transports::new(), shutdown()?)
                 .await
                 .map_err(|error| match error {
-                    messaging::RuntimeError::Activation(
+                    notifications::RuntimeError::Activation(
                         activation::ActivationError::PostureMismatch { message, action },
                     ) => failure(
-                        "messaging",
+                        "notifications",
                         format_args!(
                             "{}: {message}\n  next: {action}",
                             activation::POSTURE_MISMATCH
                         ),
                     ),
-                    other => failure("messaging", other),
+                    other => failure("notifications", other),
                 })
         }
         Product::Evidence => {

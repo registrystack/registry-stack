@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Navigation edges in the Discovery, Manifest, Render, and wallet-delivery contracts.
+//! Navigation edges in the Discovery, Manifest, Document Generation, and wallet-delivery contracts.
 //! These rules describe authored names and local files, never remote resources or credentials.
 
 use super::spec::{DocumentRules, FileRule, NameRule, ProductKind, ProductSpec, Scope};
@@ -20,11 +20,11 @@ pub(super) fn spec(product: ProductKind) -> Option<ProductSpec> {
             "ManifestMetadata",
             MANIFEST,
         ),
-        ProductKind::Render => (
-            "render.yaml",
+        ProductKind::DocumentGeneration => (
+            "document-generation.yaml",
             "apiVersion",
-            "id.registrystack.org/formats/render/project/",
-            "RenderProject",
+            "id.registrystack.org/formats/document-generation/project/",
+            "DocumentGenerationProject",
             RENDER,
         ),
         // Delivery has no product discriminator. It requires explicit editor setup so an ordinary
@@ -203,7 +203,7 @@ const MANIFEST: &[DocumentRules] = &[DocumentRules {
     files: &[],
 }];
 
-// Source: registry-render::manifest::DocumentSpec and Bundle's labels/<locale>.yaml resolution.
+// Source: registry-document-generation::manifest::DocumentSpec and Bundle's labels/<locale>.yaml resolution.
 // Templates, JSON schemas, and label tables are navigation targets. They are not parsed as product
 // manifests, and neither Typst includes nor external assets are executed or fetched by the editor.
 const RENDER: &[DocumentRules] = &[DocumentRules {

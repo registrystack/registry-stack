@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Local Messaging workload. Send once outside timing, then observe that receipt."""
+"""Local Notifications workload. Send once outside timing, then observe that receipt."""
 
 import json
 import secrets
@@ -18,7 +18,7 @@ import yaml
 from common import Issuer, free_port, write_private
 
 
-STARTER = Path(__file__).resolve().parents[2] / "products/messaging/examples/starter"
+STARTER = Path(__file__).resolve().parents[2] / "products/notifications/examples/starter"
 SUBMISSION = json.dumps(
     {
         "senderProfile": "reminders-sms",
@@ -56,7 +56,7 @@ class _Sink(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-class _Messaging:
+class _Notifications:
     def __init__(self, config, port, token, submissions):
         self.config = config
         self.url = f"http://127.0.0.1:{port}"
@@ -77,7 +77,7 @@ class _Messaging:
             response = client.getresponse()
             if response.status != status:
                 raise RuntimeError(
-                    f"Messaging expected HTTP {status}, got {response.status}"
+                    f"Notifications expected HTTP {status}, got {response.status}"
                 )
             return json.loads(response.read())
 
@@ -92,7 +92,7 @@ class _Messaging:
                 "status": "queued",
                 "links": {"self": path, "cancel": path + "/cancel"},
             }:
-                raise RuntimeError("Unexpected Messaging acceptance receipt")
+                raise RuntimeError("Unexpected Notifications acceptance receipt")
             self._receipt = receipt
         deadline = time.monotonic() + 15
         while True:
@@ -100,23 +100,23 @@ class _Messaging:
             if view["id"] == self._receipt["id"] and view["status"] == "submitted":
                 break
             if time.monotonic() >= deadline:
-                raise RuntimeError("Messaging did not reach submitted")
+                raise RuntimeError("Notifications did not reach submitted")
             time.sleep(0.1)
         if self._submissions != [self._receipt["id"]]:
-            raise RuntimeError("Messaging sink expected exactly one matching SMS")
+            raise RuntimeError("Notifications sink expected exactly one matching SMS")
         self.request()
 
     def request(self):
         if self._receipt is None:
-            raise RuntimeError("Verify Messaging before timing receipt reads")
+            raise RuntimeError("Verify Notifications before timing receipt reads")
         if self._http("POST", "/v1/messages/receipt", 200) != self._receipt:
-            raise RuntimeError("Messaging returned a different receipt")
+            raise RuntimeError("Notifications returned a different receipt")
 
 
 def _configure(root, files, database_url, runtime_url, port, sink_port, ca):
     config = root / "runtime.yaml"
     runtime = yaml.safe_load((STARTER / "runtime.example.yaml").read_text())
-    runtime["identity"]["databaseId"] = "compact-messaging"
+    runtime["identity"]["databaseId"] = "compact-notifications"
     runtime["package"]["root"] = str(root / "package")
     runtime["listener"]["bind"] = f"127.0.0.1:{port}"
     runtime.pop("metricsListener")
@@ -139,11 +139,11 @@ def _configure(root, files, database_url, runtime_url, port, sink_port, ca):
     token = issuer.token(
         entry["audience"],
         "case-system",
-        scope="messaging:send",
+        scope="notifications:send",
         registry_actor_kind="service",
     )
     write_private(files / "jwks.json", json.dumps(issuer.jwks))
-    write_private(files / "messaging-audit-key", secrets.token_hex(32))
+    write_private(files / "notifications-audit-key", secrets.token_hex(32))
     write_private(files / "sms-gateway-callback-key", secrets.token_hex(32))
     write_private(files / "migration-database-url", database_url)
     write_private(files / "runtime-database-url", runtime_url)
@@ -152,7 +152,7 @@ def _configure(root, files, database_url, runtime_url, port, sink_port, ca):
 
 
 @contextmanager
-def messaging_fixture(
+def notifications_fixture(
     root: Path, binaries: Path, database_url: str, runtime_url: str, *, ca=None
 ):
     """Activate the maintained starter on a dedicated, disposable local database."""
@@ -172,7 +172,7 @@ def messaging_fixture(
             ["apply", "--posture", posture, "--runtime-config", config],
         ]:
             subprocess.run(
-                [binaries / "messagingctl", *args],
+                [binaries / "notificationsctl", *args],
                 capture_output=True,
                 check=True,
                 timeout=60,
@@ -181,7 +181,7 @@ def messaging_fixture(
         worker = Thread(target=sink.serve_forever, args=(0.05,), daemon=True)
         worker.start()
         try:
-            yield _Messaging(config, port, token, sink.submissions)
+            yield _Notifications(config, port, token, sink.submissions)
         finally:
             sink.shutdown()
             worker.join()

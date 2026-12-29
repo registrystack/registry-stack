@@ -46,7 +46,7 @@ const API_AND_METRICS: &[&str] = &["/listener/bind", "/metricsListener/bind"];
 /// by default and Casework grant theirs. A request that takes longer is cut off.
 const SERVICES: &[Service] = &[
     Service {
-        name: "render",
+        name: "document-generation",
         arguments: SERVE,
         listeners: API_AND_METRICS,
         log: Some("RUST_LOG"),
@@ -357,7 +357,7 @@ fn command(checked: &Checked, posture: DeclaredPosture) -> Command {
 /// has to be made.
 ///
 /// It holds for the service alone. A process that the service started, such as
-/// a Render worker, is ended with the service's group by the host. When the
+/// a Document Generation worker, is ended with the service's group by the host. When the
 /// host itself is killed, only the service or its container can end it.
 #[cfg(target_os = "linux")]
 pub(super) fn become_service(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> String {
@@ -493,8 +493,8 @@ mod tests {
 
     #[test]
     fn the_listeners_and_the_stop_bound_come_from_the_runtime_file() {
-        let render = runtime(
-            "render",
+        let document_generation = runtime(
+            "document-generation",
             "listener:\n  bind: 127.0.0.1:1\n  shutdownGraceMilliseconds: 5000\n\
              metricsListener:\n  bind: 127.0.0.1:2\naudit:\n  path: /audit\n",
         )
@@ -503,12 +503,15 @@ mod tests {
             let ports = checked.listeners.iter().map(SocketAddr::port);
             ports.collect::<Vec<_>>()
         };
-        assert_eq!(ports(&render), [1, 2]);
-        assert_eq!(render.audit, Some("/audit".into()));
+        assert_eq!(ports(&document_generation), [1, 2]);
+        assert_eq!(document_generation.audit, Some("/audit".into()));
         // Three graces of five seconds and the margin.
-        assert_eq!(render.stop_within, Some(Duration::from_secs(20)));
+        assert_eq!(
+            document_generation.stop_within,
+            Some(Duration::from_secs(20))
+        );
         let without_metrics = runtime(
-            "render",
+            "document-generation",
             "listener:\n  bind: 127.0.0.1:1\n  shutdownGraceMilliseconds: 5000\n",
         );
         assert_eq!(
@@ -542,7 +545,7 @@ mod tests {
                 "audit to a file",
             ),
             (
-                "render",
+                "document-generation",
                 "listener:\n  bind: 127.0.0.1:1\n  shutdownGraceMilliseconds: ${GRACE}\n",
                 "literal listener.shutdownGraceMilliseconds",
             ),
@@ -580,11 +583,11 @@ mod tests {
 
     #[test]
     fn a_relayed_line_names_its_service_and_stays_one_line() {
-        let line = relayed_line("render", "stderr", b"{\"a\": 1}\r\n");
+        let line = relayed_line("document-generation", "stderr", b"{\"a\": 1}\r\n");
         assert_eq!(line.lines().count(), 1);
         assert_eq!(
             serde_json::from_str::<Value>(&line).unwrap(),
-            json!({"product": "render", "stream": "stderr", "line": "{\"a\": 1}"})
+            json!({"product": "document-generation", "stream": "stderr", "line": "{\"a\": 1}"})
         );
     }
 }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Offline checks of the Messaging fixture's local provider and receipt workload."""
+"""Offline checks of the Notifications fixture's local provider and receipt workload."""
 
 import json
 import subprocess
@@ -13,16 +13,16 @@ from uuid import uuid4
 
 import yaml
 
-from messaging_fixture import messaging_fixture
+from notifications_fixture import notifications_fixture
 
 
-class MessagingFixtureTests(unittest.TestCase):
+class NotificationsFixtureTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.ctl = self.enterContext(patch("messaging_fixture.subprocess.run"))
-        self.database = "postgresql://fixture@127.0.0.1:5432/messaging"
+        self.ctl = self.enterContext(patch("notifications_fixture.subprocess.run"))
+        self.database = "postgresql://fixture@127.0.0.1:5432/notifications"
         self.fixture = self.enterContext(
-            messaging_fixture(self.root, self.root / "bin", self.database, "runtime")
+            notifications_fixture(self.root, self.root / "bin", self.database, "runtime")
         )
         self.config = yaml.safe_load(self.fixture.config.read_text())
 
@@ -46,7 +46,7 @@ class MessagingFixtureTests(unittest.TestCase):
         ca = root / "ca.pem"
         ca.write_text("synthetic authority")
         self.ctl.reset_mock()
-        with messaging_fixture(root, root, self.database, "runtime", ca=ca) as fixture:
+        with notifications_fixture(root, root, self.database, "runtime", ca=ca) as fixture:
             config = yaml.safe_load(fixture.config.read_text())
             self.assertEqual(config["database"]["transport"], "verified-tls")
             keys = Path(config["secretProviders"]["file"]["root"])
@@ -54,16 +54,16 @@ class MessagingFixtureTests(unittest.TestCase):
         self.assertIn("production", self.ctl.call_args.args[0])
 
     def test_failed_activation_cleans_up_private_files(self):
-        self.ctl.side_effect = [None, subprocess.CalledProcessError(1, "messagingctl")]
+        self.ctl.side_effect = [None, subprocess.CalledProcessError(1, "notificationsctl")]
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             with self.assertRaises(subprocess.CalledProcessError):
-                with messaging_fixture(root, self.root, self.database, "runtime"):
+                with notifications_fixture(root, self.root, self.database, "runtime"):
                     self.fail("an inactive package cannot run")
             self.assertFalse(list(root.rglob("*database-url")))
 
     def test_http_failure_does_not_disclose_body(self):
-        with patch("messaging_fixture.HTTPConnection") as conn:
+        with patch("notifications_fixture.HTTPConnection") as conn:
             client = conn.return_value
             client.getresponse.return_value = Mock(status=403, read=lambda: b"withheld")
             with self.assertRaisesRegex(RuntimeError, "403") as failure:

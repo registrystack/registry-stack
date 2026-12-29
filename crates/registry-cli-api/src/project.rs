@@ -38,8 +38,8 @@ fn product_marker(product: &str) -> Option<&'static str> {
         "discovery" => Some("origins.yaml"),
         "documents" => Some("documents.yaml"),
         "evidence" => Some("evidence.yaml"),
-        "messaging" => Some("messaging.yaml"),
-        "scheduling" => Some("scheduling.yaml"),
+        "notifications" => Some("notifications.yaml"),
+        "booking" => Some("booking.yaml"),
         _ => None,
     }
 }

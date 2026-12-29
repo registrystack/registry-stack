@@ -6,10 +6,10 @@ mod support;
 use registry_language_server::{ProductKind, ProjectIndex};
 use support::{file, EvidenceProject as Project};
 
-const RENDER: &str = r#"apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-kind: RenderProject
+const DOCUMENT_GENERATION: &str = r#"apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
 project:
-  id: render
+  id: document-generation
   version: '1'
 documentTypes:
   - id: receipt
@@ -19,22 +19,23 @@ documentTypes:
     labels: [<|locale|>missing]
 "#;
 
-fn render_index(project: &Project) -> ProjectIndex {
-    ProjectIndex::load_product(project.root(), ProductKind::Render).expect("Render project indexes")
+fn document_generation_index(project: &Project) -> ProjectIndex {
+    ProjectIndex::load_product(project.root(), ProductKind::DocumentGeneration)
+        .expect("Document Generation project indexes")
 }
 
 #[test]
-fn missing_render_template_offers_existing_unreferenced_sibling_as_authored_path() {
+fn missing_document_generation_template_offers_existing_unreferenced_sibling_as_authored_path() {
     let project = Project::new(&[
-        file("render.yaml", RENDER),
+        file("document-generation.yaml", DOCUMENT_GENERATION),
         file("templates/receipt.typ", "#text(\"Receipt\")"),
         file("templates/schema.json", "{}"),
         file("templates/unrelated.json", "{}"),
         file("templates/nested/deep.typ", "#text(\"Other\")"),
     ]);
-    let candidates = render_index(&project).completions_at(
-        &project.path("render.yaml"),
-        project.cursor("render.yaml", "entry"),
+    let candidates = document_generation_index(&project).completions_at(
+        &project.path("document-generation.yaml"),
+        project.cursor("document-generation.yaml", "entry"),
     );
     assert_eq!(
         candidates
@@ -47,16 +48,16 @@ fn missing_render_template_offers_existing_unreferenced_sibling_as_authored_path
 }
 
 #[test]
-fn missing_render_locale_offers_raw_locale_names_without_path_or_suffix() {
+fn missing_document_generation_locale_offers_raw_locale_names_without_path_or_suffix() {
     let project = Project::new(&[
-        file("render.yaml", RENDER),
+        file("document-generation.yaml", DOCUMENT_GENERATION),
         file("labels/en.yaml", "title: Receipt\n"),
         file("labels/fr.yaml", "title: Reçu\n"),
         file("labels/other.json", "{}"),
     ]);
-    let candidates = render_index(&project).completions_at(
-        &project.path("render.yaml"),
-        project.cursor("render.yaml", "locale"),
+    let candidates = document_generation_index(&project).completions_at(
+        &project.path("document-generation.yaml"),
+        project.cursor("document-generation.yaml", "locale"),
     );
     assert_eq!(
         candidates
@@ -85,7 +86,7 @@ fn sibling_completions_refuse_symlink_files_and_symlink_parent_directories() {
     )
     .unwrap();
     let project = Project::new(&[
-        file("render.yaml", RENDER),
+        file("document-generation.yaml", DOCUMENT_GENERATION),
         file("templates/receipt.typ", "#text(\"Receipt\")"),
     ]);
     symlink(
@@ -93,9 +94,9 @@ fn sibling_completions_refuse_symlink_files_and_symlink_parent_directories() {
         project.path("templates/linked.typ"),
     )
     .unwrap();
-    let candidates = render_index(&project).completions_at(
-        &project.path("render.yaml"),
-        project.cursor("render.yaml", "entry"),
+    let candidates = document_generation_index(&project).completions_at(
+        &project.path("document-generation.yaml"),
+        project.cursor("document-generation.yaml", "entry"),
     );
     assert_eq!(
         candidates
@@ -109,10 +110,10 @@ fn sibling_completions_refuse_symlink_files_and_symlink_parent_directories() {
     fs::remove_file(project.path("templates/receipt.typ")).unwrap();
     fs::remove_dir(project.path("templates")).unwrap();
     symlink(outside.path(), project.path("templates")).unwrap();
-    assert!(render_index(&project)
+    assert!(document_generation_index(&project)
         .completions_at(
-            &project.path("render.yaml"),
-            project.cursor("render.yaml", "entry"),
+            &project.path("document-generation.yaml"),
+            project.cursor("document-generation.yaml", "entry"),
         )
         .is_empty());
 }
@@ -167,7 +168,7 @@ fn signing_key_reference_does_not_enumerate_unrelated_key_roles() {
 fn oversized_opaque_template_is_offered_without_indexing_its_contents() {
     use std::fs;
     let project = Project::new(&[
-        file("render.yaml", RENDER),
+        file("document-generation.yaml", DOCUMENT_GENERATION),
         file("templates/receipt.typ", ""),
     ]);
     fs::OpenOptions::new()
@@ -176,10 +177,10 @@ fn oversized_opaque_template_is_offered_without_indexing_its_contents() {
         .unwrap()
         .set_len(2 * 1024 * 1024)
         .unwrap();
-    let index = render_index(&project);
+    let index = document_generation_index(&project);
     let candidates = index.completions_at(
-        &project.path("render.yaml"),
-        project.cursor("render.yaml", "entry"),
+        &project.path("document-generation.yaml"),
+        project.cursor("document-generation.yaml", "entry"),
     );
     assert_eq!(
         candidates
@@ -196,7 +197,7 @@ fn oversized_opaque_template_is_offered_without_indexing_its_contents() {
 #[test]
 fn sibling_completion_directory_exceeding_editor_ceiling_has_no_partial_candidates() {
     use std::fs;
-    let project = Project::new(&[file("render.yaml", RENDER)]);
+    let project = Project::new(&[file("document-generation.yaml", DOCUMENT_GENERATION)]);
     fs::create_dir(project.path("templates")).unwrap();
     for number in 0..=1024 {
         fs::write(
@@ -205,10 +206,10 @@ fn sibling_completion_directory_exceeding_editor_ceiling_has_no_partial_candidat
         )
         .unwrap();
     }
-    assert!(render_index(&project)
+    assert!(document_generation_index(&project)
         .completions_at(
-            &project.path("render.yaml"),
-            project.cursor("render.yaml", "entry")
+            &project.path("document-generation.yaml"),
+            project.cursor("document-generation.yaml", "entry")
         )
         .is_empty());
 }

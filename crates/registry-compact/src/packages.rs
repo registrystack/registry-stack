@@ -28,9 +28,9 @@ use tracing_subscriber::filter::LevelFilter;
 pub(super) enum Member {
     Register(Box<registry_breg::startup::StartupInputs>),
     Casework(Box<registry_casework::StartupInputs>),
-    Messaging(Box<registry_messaging::runtime::StartupInputs>),
+    Notifications(Box<registry_notifications::runtime::StartupInputs>),
     Evidence(Box<registry_evidence::bundle::DeploymentInputs>),
-    Scheduling(Box<registry_scheduling::runtime::StartupInputs>),
+    Booking(Box<registry_booking::runtime::StartupInputs>),
     Documents(Box<registry_documents::runtime::StartupInputs>),
     Discovery(Box<registry_discovery::StartupInputs>),
     Adapter(Box<registry_adapter::serve::StartupInputs>),
@@ -43,8 +43,8 @@ impl Member {
         Ok(match self {
             Self::Register(inputs) => Self::Register(Box::new(inputs.without_sending())),
             Self::Casework(inputs) => Self::Casework(Box::new(inputs.without_sending())),
-            Self::Messaging(inputs) => Self::Messaging(Box::new(inputs.without_sending())),
-            Self::Scheduling(inputs) => Self::Scheduling(Box::new(inputs.without_sending())),
+            Self::Notifications(inputs) => Self::Notifications(Box::new(inputs.without_sending())),
+            Self::Booking(inputs) => Self::Booking(Box::new(inputs.without_sending())),
             Self::Documents(inputs) => Self::Documents(Box::new(inputs.without_sending())),
             Self::Evidence(_) | Self::Discovery(_) | Self::Adapter(_) => {
                 return Err("it cannot be served without sending".to_owned())
@@ -116,13 +116,13 @@ fn evidence_log_level(value: Option<&str>) -> Result<LevelFilter, String> {
 
 /// Casework's own limit on its requests and workers.
 const CASEWORK_STOP: Duration = Duration::from_secs(30);
-/// This host's choice. Messaging limits one attempt to send to sixty seconds
+/// This host's choice. Notifications limits one attempt to send to sixty seconds
 /// and an overrun of one, and the rest is for the record of its outcome. It sets
 /// no limit on its requests, its sweeps or the stop as a whole.
-const MESSAGING_STOP: Duration = Duration::from_secs(65);
-/// Scheduling gives the requests in flight thirty seconds, and five are for its
+const NOTIFICATIONS_STOP: Duration = Duration::from_secs(65);
+/// Booking gives the requests in flight thirty seconds, and five are for its
 /// workers to end.
-const SCHEDULING_STOP: Duration = Duration::from_secs(35);
+const BOOKING_STOP: Duration = Duration::from_secs(35);
 /// This host's choice. The Adapter does the same. It ends every exchange with
 /// its source at its own deadline, and five seconds are for it to journal and
 /// answer the request. Nothing in the Adapter limits those.
@@ -208,11 +208,11 @@ pub(super) fn verify(
                 member: Member::Casework(Box::new(inputs)),
             })
         }
-        "messaging" => {
-            use registry_messaging::runtime::{operational_log_level, StartupInputs};
-            let inputs = StartupInputs::load(runtime, posture).map_err(refusal::messaging)?;
+        "notifications" => {
+            use registry_notifications::runtime::{operational_log_level, StartupInputs};
+            let inputs = StartupInputs::load(runtime, posture).map_err(refusal::notifications)?;
             let (config, prepared) = (inputs.config(), inputs.package());
-            messaging_matches(project, prepared).map_err(differs)?;
+            notifications_matches(project, prepared).map_err(differs)?;
             Ok(Verified {
                 package: prepared.package.digest().to_owned(),
                 listeners: std::iter::once(config.listener.bind.socket_addr())
@@ -224,10 +224,10 @@ pub(super) fn verify(
                     )
                     .collect(),
                 audit: config.audit.path.clone().into(),
-                stop_within: Some(MESSAGING_STOP),
-                log_level: operational_log_level(log_variable("MESSAGING_LOG").as_deref())
-                    .map_err(refusal::messaging)?,
-                member: Member::Messaging(Box::new(inputs)),
+                stop_within: Some(NOTIFICATIONS_STOP),
+                log_level: operational_log_level(log_variable("NOTIFICATIONS_LOG").as_deref())
+                    .map_err(refusal::notifications)?,
+                member: Member::Notifications(Box::new(inputs)),
             })
         }
         "evidence" => {
@@ -265,16 +265,16 @@ pub(super) fn verify(
                 member: Member::Evidence(Box::new(inputs)),
             })
         }
-        "scheduling" => {
-            use registry_scheduling::{
-                config::{package_limits, verify_scheduling_package},
+        "booking" => {
+            use registry_booking::{
+                config::{package_limits, verify_booking_package},
                 runtime::StartupInputs,
             };
-            let inputs = StartupInputs::load(runtime, posture)
-                .map_err(|error| refusal::scheduling(&error))?;
+            let inputs =
+                StartupInputs::load(runtime, posture).map_err(|error| refusal::booking(&error))?;
             let config = inputs.config();
-            let verified = verify_scheduling_package(&config.package)
-                .map_err(|error| refusal::scheduling(&error.into()))?;
+            let verified = verify_booking_package(&config.package)
+                .map_err(|error| refusal::booking(&error.into()))?;
             if inputs.package_digest() != verified.digest() {
                 return Err(differs(None));
             }
@@ -290,10 +290,10 @@ pub(super) fn verify(
                     )
                     .collect(),
                 audit: config.audit.path.clone().into(),
-                stop_within: Some(SCHEDULING_STOP),
+                stop_within: Some(BOOKING_STOP),
                 // Its own server reads RUST_LOG, which is not a product's own.
                 log_level: LevelFilter::INFO,
-                member: Member::Scheduling(Box::new(inputs)),
+                member: Member::Booking(Box::new(inputs)),
             })
         }
         "documents" => {
@@ -519,11 +519,11 @@ fn discovery_mappings_match(
     (mappings == compiled).then_some(())
 }
 
-fn messaging_matches(
+fn notifications_matches(
     project: &Path,
-    prepared: &registry_messaging::package::LoadedPackage,
+    prepared: &registry_notifications::package::LoadedPackage,
 ) -> Comparison {
-    let source = registry_messaging::package::load_project(project).map_err(|_| None)?;
+    let source = registry_notifications::package::load_project(project).map_err(|_| None)?;
     if source.files == prepared.files {
         return Ok(());
     }
@@ -754,11 +754,11 @@ mod tests {
     }
 
     #[test]
-    fn messaging_requires_the_declared_template_bytes_even_with_the_same_manifest() {
-        let project =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/messaging/examples/starter");
-        let mut prepared = registry_messaging::package::load_project(&project).unwrap();
-        assert_eq!(messaging_matches(&project, &prepared), Ok(()));
+    fn notifications_requires_the_declared_template_bytes_even_with_the_same_manifest() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/notifications/examples/starter");
+        let mut prepared = registry_notifications::package::load_project(&project).unwrap();
+        assert_eq!(notifications_matches(&project, &prepared), Ok(()));
         let template = prepared
             .files
             .iter_mut()
@@ -766,11 +766,11 @@ mod tests {
             .unwrap();
         template.sha256 = format!("sha256:{}", "0".repeat(64));
         let path = template.path.clone();
-        assert_eq!(messaging_matches(&project, &prepared), Err(Some(path)));
+        assert_eq!(notifications_matches(&project, &prepared), Err(Some(path)));
         // A file that only the project has is a difference too.
-        let mut prepared = registry_messaging::package::load_project(&project).unwrap();
+        let mut prepared = registry_notifications::package::load_project(&project).unwrap();
         let added = prepared.files.remove(0).path;
-        assert_eq!(messaging_matches(&project, &prepared), Err(Some(added)));
+        assert_eq!(notifications_matches(&project, &prepared), Err(Some(added)));
     }
 
     #[test]
@@ -919,23 +919,20 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_serves_only_the_declared_policy() {
-        let example = "scheduling/examples/standalone-exact-time";
+    fn booking_serves_only_the_declared_policy() {
+        let example = "booking/examples/standalone-exact-time";
         let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
-        prepared.package(
-            "scheduling.yaml",
-            &registry_scheduling::config::package_limits(),
-        );
-        let verified = prepared.verify("scheduling").unwrap();
+        prepared.package("booking.yaml", &registry_booking::config::package_limits());
+        let verified = prepared.verify("booking").unwrap();
         assert_eq!(ports(&verified), [8105, 9105]);
         assert!(matches!(&verified.audit, Audit::File(path)
-            if path == Path::new("/var/lib/registry-scheduling/audit.ndjson")));
+            if path == Path::new("/var/lib/registry-booking/audit.ndjson")));
         assert_eq!(verified.stop_within, Some(Duration::from_secs(35)));
         // A comment changes no meaning, and still was not reviewed.
-        prepared.edit("scheduling.yaml", "\n", "\n# changed\n");
+        prepared.edit("booking.yaml", "\n", "\n# changed\n");
         assert_eq!(
-            prepared.verify("scheduling").err().unwrap(),
-            differs_in("scheduling.yaml")
+            prepared.verify("booking").err().unwrap(),
+            differs_in("booking.yaml")
         );
     }
 
@@ -1282,19 +1279,19 @@ mod tests {
             ),
             ("casework", with_casework_database, database),
             (
-                "messaging",
+                "notifications",
                 example(
-                    "messaging/examples/starter",
-                    "messaging/examples/starter/runtime.example.yaml",
+                    "notifications/examples/starter",
+                    "notifications/examples/starter/runtime.example.yaml",
                 ),
                 database,
             ),
             ("evidence", evidence(), "evidence.posture.local-assurance"),
             (
-                "scheduling",
+                "booking",
                 example(
-                    "scheduling/examples/standalone-exact-time",
-                    "scheduling/examples/standalone-exact-time/runtime.example.yaml",
+                    "booking/examples/standalone-exact-time",
+                    "booking/examples/standalone-exact-time/runtime.example.yaml",
                 ),
                 database,
             ),
@@ -1330,23 +1327,23 @@ mod tests {
     #[test]
     fn a_restart_takes_another_reviewed_package_and_no_other_runtime_file() {
         let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
-        let example = "scheduling/examples/standalone-exact-time";
+        let example = "booking/examples/standalone-exact-time";
         let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
-        let limits = registry_scheduling::config::package_limits();
-        prepared.package("scheduling.yaml", &limits);
-        let placement = prepared.placement("scheduling");
-        let first = crate::check("scheduling", &placement, posture).unwrap();
+        let limits = registry_booking::config::package_limits();
+        prepared.package("booking.yaml", &limits);
+        let placement = prepared.placement("booking");
+        let first = crate::check("booking", &placement, posture).unwrap();
         let again = || {
             let (runtime, package) = (&first.runtime_digest, &first.verified.package);
-            crate::check_again("scheduling", &placement, posture, runtime, package)
+            crate::check_again("booking", &placement, posture, runtime, package)
         };
-        assert!(matches!(again(), Ok(Member::Scheduling(_))));
+        assert!(matches!(again(), Ok(Member::Booking(_))));
 
-        prepared.edit("scheduling.yaml", "\n", "\n# changed\n");
-        assert_eq!(again().err().unwrap(), differs_in("scheduling.yaml"));
+        prepared.edit("booking.yaml", "\n", "\n# changed\n");
+        assert_eq!(again().err().unwrap(), differs_in("booking.yaml"));
         std::fs::remove_dir_all(prepared.runtime.with_file_name("package")).unwrap();
-        prepared.package("scheduling.yaml", &limits);
-        let Ok(Member::Scheduling(inputs)) = again() else {
+        prepared.package("booking.yaml", &limits);
+        let Ok(Member::Booking(inputs)) = again() else {
             panic!("a package that matches its project was refused");
         };
         // It serves what was verified, not what the first start had.
@@ -1364,30 +1361,30 @@ mod tests {
         match member {
             Member::Register(inputs) => inputs.sending_held(),
             Member::Casework(inputs) => inputs.sending_held(),
-            Member::Messaging(inputs) => inputs.sending_held(),
-            Member::Scheduling(inputs) => inputs.sending_held(),
+            Member::Notifications(inputs) => inputs.sending_held(),
+            Member::Booking(inputs) => inputs.sending_held(),
             Member::Documents(inputs) => inputs.sending_held(),
             _ => false,
         }
     }
 
-    fn scheduling() -> Prepared {
-        let example = "scheduling/examples/standalone-exact-time";
+    fn booking() -> Prepared {
+        let example = "booking/examples/standalone-exact-time";
         let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
-        let limits = registry_scheduling::config::package_limits();
-        prepared.package("scheduling.yaml", &limits);
+        let limits = registry_booking::config::package_limits();
+        prepared.package("booking.yaml", &limits);
         prepared
     }
 
-    fn messaging(api: &str, metrics: &str) -> Prepared {
-        let example = "messaging/examples/starter";
+    fn notifications(api: &str, metrics: &str) -> Prepared {
+        let example = "notifications/examples/starter";
         let runtime = product_file(&format!("{example}/runtime.example.yaml"))
             .replace("127.0.0.1:8107", api)
             .replace("127.0.0.1:9107", metrics);
         let prepared = Prepared::with_runtime(example, &runtime);
         let package = prepared.runtime.with_file_name("package");
         std::fs::create_dir(&package).unwrap();
-        for part in ["messaging.yaml", "providers", "templates"] {
+        for part in ["notifications.yaml", "providers", "templates"] {
             copy(&prepared.project.join(part), &package.join(part));
         }
         let limits = Default::default();
@@ -1413,8 +1410,11 @@ mod tests {
         for (product, prepared) in [
             ("breg", breg()),
             ("casework", casework),
-            ("messaging", messaging("127.0.0.1:8107", "127.0.0.1:9107")),
-            ("scheduling", scheduling()),
+            (
+                "notifications",
+                notifications("127.0.0.1:8107", "127.0.0.1:9107"),
+            ),
+            ("booking", booking()),
             ("documents", documents()),
         ] {
             for held in [true, false] {
@@ -1442,8 +1442,11 @@ mod tests {
         let members = [
             ("breg", breg()),
             ("casework", casework),
-            ("messaging", messaging("127.0.0.1:8107", "127.0.0.1:9107")),
-            ("scheduling", scheduling()),
+            (
+                "notifications",
+                notifications("127.0.0.1:8107", "127.0.0.1:9107"),
+            ),
+            ("booking", booking()),
             ("documents", documents()),
         ];
         assert_eq!(members.each_ref().map(|(name, _)| *name), crate::SENDING);
@@ -1493,7 +1496,7 @@ mod tests {
         let refusal = |prepared: &Prepared, held: bool| {
             let mut placement = prepared.placement("evidence");
             if held {
-                placement.held.insert("messaging");
+                placement.held.insert("notifications");
             }
             crate::inspect(&placement, posture).err().unwrap()
         };
@@ -1583,15 +1586,16 @@ mod tests {
         let [api, metrics, idle] = [(); 3].map(|()| ReservedPort::new());
         let casework = casework();
         casework.package("casework.yaml", &registry_casework::package_limits());
-        let messaging = messaging(&api.address().to_string(), &metrics.address().to_string());
+        let notifications =
+            notifications(&api.address().to_string(), &metrics.address().to_string());
         // Discovery needs no secret.
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let discovery = discovery(&taken.local_addr().unwrap().to_string());
         let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
         for (product, prepared) in [
-            ("scheduling", scheduling()),
+            ("booking", booking()),
             ("casework", casework),
-            ("messaging", messaging),
+            ("notifications", notifications),
             ("documents", documents()),
             ("discovery", discovery),
             ("adapter", adapter()),

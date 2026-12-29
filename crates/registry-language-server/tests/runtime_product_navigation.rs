@@ -14,9 +14,9 @@ use support::{
 const BREG: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1\nkind: BRegProject\nproject: {id: <|project|>example}\nmodules: {<|module-use|>core: {}}\naccessProfiles:\n  reader:\n    permissions:\n      records:\n        - recordType: <|use|>person\n          readableFields: [<|field-use|>name]\n";
 const BREG_MODULE: &str = "apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: <|module|>core\nrecordTypes:\n  <|definition|>person:\n    fields: [{id: <|field|>name, type: string}]\n";
 const CASEWORK: &str = "apiVersion: id.registrystack.org/formats/casework/project/v1\nkind: CaseworkProject\nproject: {id: <|project|>intake, version: '1'}\nqueues: {<|definition|>triage: {label: Triage}}\naccessProfiles: {staff: {principalClaim: sub, requiredScopes: [casework:staff], actsAs: staff}}\nreviewPolicies:\n  decision:\n    version: '1'\n    purpose: answer\n    context: {mode: submitted}\n    stages: [{id: review, queue: <|use|>triage, decidingProfiles: [staff], requiredApprovals: 1}]\n    retention: {terminalRetentionDays: 30, accountabilityRetentionDays: 90}\n    displaySchema: {type: object}\n";
-const SCHEDULING: &str = "apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1\nkind: SchedulingProject\nservices: {<|definition|>visit: {}}\nofferings: {consultation: {service: <|use|>visit, location: <|location-use|>office, exactTime: {pool: <|pool-use|>stations}}}\n";
+const BOOKING: &str = "apiVersion: id.registrystack.org/formats/booking/project/v1alpha1\nkind: BookingProject\nservices: {<|definition|>visit: {}}\nofferings: {consultation: {service: <|use|>visit, location: <|location-use|>office, exactTime: {pool: <|pool-use|>stations}}}\n";
 const RECORDS: &str = "locations: {<|location|>office: {}}\npools: {<|pool|>stations: {}}\n";
-const MESSAGING: &str = "apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1\nkind: MessagingProject\nproviders: {<|definition|>smtp: {}}\nsenderProfiles: {transactional: {provider: <|use|>smtp}}\ntemplates: [{id: <|template|>notice, version: '1'}, {id: notice, version: '2'}]\naccessProfiles: {staff: {senderProfiles: [transactional], templates: [<|template-use|>notice]}}\n";
+const NOTIFICATIONS: &str = "apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1\nkind: NotificationsProject\nproviders: {<|definition|>smtp: {}}\nsenderProfiles: {transactional: {provider: <|use|>smtp}}\ntemplates: [{id: <|template|>notice, version: '1'}, {id: notice, version: '2'}]\naccessProfiles: {staff: {senderProfiles: [transactional], templates: [<|template-use|>notice]}}\n";
 
 fn projects() -> Vec<(ProductKind, &'static str, Project, &'static str)> {
     vec![
@@ -36,19 +36,16 @@ fn projects() -> Vec<(ProductKind, &'static str, Project, &'static str)> {
             "triage",
         ),
         (
-            ProductKind::Scheduling,
-            "scheduling.yaml",
-            Project::new(&[
-                file("scheduling.yaml", SCHEDULING),
-                file("records.yaml", RECORDS),
-            ]),
+            ProductKind::Booking,
+            "booking.yaml",
+            Project::new(&[file("booking.yaml", BOOKING), file("records.yaml", RECORDS)]),
             "visit",
         ),
         (
-            ProductKind::Messaging,
-            "messaging.yaml",
+            ProductKind::Notifications,
+            "notifications.yaml",
             Project::new(&[
-                file("messaging.yaml", MESSAGING),
+                file("notifications.yaml", NOTIFICATIONS),
                 file("templates/notice/1/template.yaml", "channel: email\n"),
                 file("templates/notice/2/template.yaml", "channel: email\n"),
             ]),
@@ -116,7 +113,7 @@ fn runtime_products_resolve_scoped_names_files_and_completion_candidates() {
                 .any(|symbol| symbol.name == "intake"
                     && symbol.location.range.start == project.cursor(document, "project")));
         }
-        if kind == ProductKind::Scheduling {
+        if kind == ProductKind::Booking {
             for (reference, definition) in [("location-use", "location"), ("pool-use", "pool")] {
                 assert_eq!(
                     index.definitions_at(&path, project.cursor(document, reference))[0]
@@ -126,7 +123,7 @@ fn runtime_products_resolve_scoped_names_files_and_completion_candidates() {
                 );
             }
         }
-        if kind == ProductKind::Messaging {
+        if kind == ProductKind::Notifications {
             assert!(!index
                 .definitions_at(&path, project.cursor(document, "template-use"))
                 .is_empty());
@@ -294,7 +291,7 @@ fn maintained_runtime_product_examples_have_no_invented_missing_references() {
     for (kind,document,relative,extras) in [
         (ProductKind::Breg,"registry.yaml","products/breg/examples/facility/registry.yaml",vec![("plans/correct-address.rhai","products/breg/examples/facility/plans/correct-address.rhai")]),
         (ProductKind::Casework,"casework.yaml","products/casework/examples/standalone-decision/casework.yaml",vec![]),
-        (ProductKind::Scheduling,"scheduling.yaml","products/scheduling/examples/standalone-exact-time/scheduling.yaml",vec![("records.yaml","products/scheduling/examples/standalone-exact-time/records.yaml"),("fixtures/counter-stations.yaml","products/scheduling/examples/standalone-exact-time/fixtures/counter-stations.yaml")]),
+        (ProductKind::Booking,"booking.yaml","products/booking/examples/standalone-exact-time/booking.yaml",vec![("records.yaml","products/booking/examples/standalone-exact-time/records.yaml"),("fixtures/counter-stations.yaml","products/booking/examples/standalone-exact-time/fixtures/counter-stations.yaml")]),
 
     ] {
         let source=fixture(relative);
@@ -321,14 +318,14 @@ fn all_maintained_authoring_examples_resolve_supported_edges() {
             "casework.yaml",
         ),
         (
-            ProductKind::Scheduling,
-            "products/scheduling/examples",
-            "scheduling.yaml",
+            ProductKind::Booking,
+            "products/booking/examples",
+            "booking.yaml",
         ),
         (
-            ProductKind::Messaging,
-            "products/messaging/examples",
-            "messaging.yaml",
+            ProductKind::Notifications,
+            "products/notifications/examples",
+            "notifications.yaml",
         ),
     ] {
         for entry in fs::read_dir(root.join(base)).unwrap() {
@@ -951,18 +948,18 @@ fn casework_current_bad_references_are_reported_at_the_written_values() {
 }
 
 #[test]
-fn scheduling_window_reference_resolves_to_the_authored_list_entry() {
+fn booking_window_reference_resolves_to_the_authored_list_entry() {
     let project = Project::new(&[
         file(
-            "scheduling.yaml",
-            "kind: SchedulingProject\nofferings:\n  afternoon:\n    arrival:\n      window: <|reference|>after-lunch\n",
+            "booking.yaml",
+            "kind: BookingProject\nofferings:\n  afternoon:\n    arrival:\n      window: <|reference|>after-lunch\n",
         ),
         file("records.yaml", "windows:\n  - id: <|window|>after-lunch\n"),
     ]);
-    let index = ProjectIndex::load_product(project.root(), ProductKind::Scheduling).unwrap();
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Booking).unwrap();
     let definitions = index.definitions_at(
-        &project.path("scheduling.yaml"),
-        project.cursor("scheduling.yaml", "reference"),
+        &project.path("booking.yaml"),
+        project.cursor("booking.yaml", "reference"),
     );
     assert_eq!(definitions.len(), 1);
     assert_eq!(definitions[0].path, project.path("records.yaml"));
@@ -973,12 +970,12 @@ fn scheduling_window_reference_resolves_to_the_authored_list_entry() {
 }
 
 #[test]
-fn scheduling_reopen_and_messaging_bodies_use_owned_document_contracts() {
+fn booking_reopen_and_notifications_bodies_use_owned_document_contracts() {
     let project=Project::new(&[
-        file("scheduling.yaml","kind: SchedulingProject\n"),
+        file("booking.yaml","kind: BookingProject\n"),
         file("records.yaml","locations: {office: {}, other: {}}\nexceptions: {<|closure|>closure: {location: office}, reopening: {location: office, reopens: <|reopens|>closure}, elsewhere: {location: other, reopens: <|wrong-location|>closure}}\n"),
     ]);
-    let index = ProjectIndex::load_product(project.root(), ProductKind::Scheduling).unwrap();
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Booking).unwrap();
     let records = project.path("records.yaml");
     let target = index.definitions_at(&records, project.cursor("records.yaml", "reopens"));
     assert_eq!(target.len(), 1);
@@ -990,7 +987,7 @@ fn scheduling_reopen_and_messaging_bodies_use_owned_document_contracts() {
         .definitions_at(&records, project.cursor("records.yaml", "wrong-location"))
         .is_empty());
     let project=Project::new(&[
-        file("messaging.yaml","kind: MessagingProject\nproviders: {smtp: {}}\ntemplates: [{id: notice, version: '1'}]\n"),
+        file("notifications.yaml","kind: NotificationsProject\nproviders: {smtp: {}}\ntemplates: [{id: notice, version: '1'}]\n"),
         file("templates/notice/1/template.yaml","channel: email\nlocales: [<|locale|>en]\nparts: [subject, <|part|>text]\n"),
         file("templates/notice/1/en/subject.j2","Notification\n"),
         file("templates/notice/1/en/text.j2","{{ message }}\n"),
@@ -998,7 +995,7 @@ fn scheduling_reopen_and_messaging_bodies_use_owned_document_contracts() {
         file("providers/smtp/provider.yaml","prepareScript: <|script|>prepare.rhai\n"),
         file("providers/smtp/prepare.rhai","// provider\n"),
     ]);
-    let index = ProjectIndex::load_product(project.root(), ProductKind::Messaging).unwrap();
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Notifications).unwrap();
     assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
     for cursor in ["locale", "part"] {
         assert!(index

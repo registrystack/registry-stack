@@ -649,14 +649,14 @@ pub(crate) fn build_index(
     }
 
     for (path, document) in parsed {
-        if product == ProductKind::Messaging
+        if product == ProductKind::Notifications
             && path
                 .strip_prefix(root)
                 .ok()
                 .and_then(Path::to_str)
                 .is_some_and(|relative| matches_pattern("templates/*/*/template.yaml", relative))
         {
-            messaging_template_files(root, path, &document.value, &mut output);
+            notifications_template_files(root, path, &document.value, &mut output);
         }
         if product == ProductKind::Breg {
             for entity in at_path(&document.value, "recordTypes/$key") {
@@ -696,7 +696,8 @@ pub(crate) fn build_index(
                         scope: scope.clone(),
                         name: name.clone(),
                     };
-                    if kind != SymbolKind::Product(ProductKind::Messaging, "Messaging template")
+                    if kind
+                        != SymbolKind::Product(ProductKind::Notifications, "Notifications template")
                         || !output.symbols.iter().any(|symbol| symbol.key == key)
                     {
                         output.symbols.push(IndexedSymbol {
@@ -824,7 +825,7 @@ pub(crate) fn build_index(
 
 /// TemplateDocument names locales and parts; the product fixes the schema/sample basenames.
 /// Body bytes belong to Jinja tooling and are never interpreted by this YAML server.
-fn messaging_template_files(
+fn notifications_template_files(
     root: &Path,
     path: &Path,
     document: &YamlValue,
@@ -846,16 +847,16 @@ fn messaging_template_files(
             for (scalar, kind, scope) in [
                 (
                     locale.scalar,
-                    "Messaging locale files",
+                    "Notifications locale files",
                     format!("{}:{}", path.display(), part.scalar.value),
                 ),
                 (
                     part.scalar,
-                    "Messaging template part",
+                    "Notifications template part",
                     format!("{}:{}", path.display(), locale.scalar.value),
                 ),
             ] {
-                let kind = SymbolKind::Product(ProductKind::Messaging, kind);
+                let kind = SymbolKind::Product(ProductKind::Notifications, kind);
                 let key = SymbolKey::scoped(kind, &scope, &scalar.value);
                 if is_safe_authored_file(root, &target) {
                     output.symbols.push(IndexedSymbol {
@@ -886,7 +887,7 @@ fn messaging_template_files(
     for basename in ["schema.json", "sample.json"] {
         let target = directory.join(basename);
         if is_safe_authored_file(root, &target) {
-            let kind = SymbolKind::Product(ProductKind::Messaging, "authored file");
+            let kind = SymbolKind::Product(ProductKind::Notifications, "authored file");
             output.symbols.push(IndexedSymbol {
                 name: basename.to_owned(),
                 kind,

@@ -164,10 +164,10 @@ fn manifest_navigation_and_completion_respect_dataset_and_entity_scope() {
         .is_empty());
 }
 
-const RENDER: &str = r#"apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-kind: RenderProject
+const DOCUMENT_GENERATION: &str = r#"apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
 project:
-  id: render
+  id: document-generation
   version: '1'
 documentTypes:
   - id: <|document|>receipt
@@ -176,9 +176,9 @@ documentTypes:
     schemaFile: <|schema|>schemas/receipt.json
     labels: [<|label|>en]
 "#;
-fn render_project() -> Project {
+fn document_generation_project() -> Project {
     Project::new(&[
-        file("render.yaml", RENDER),
+        file("document-generation.yaml", DOCUMENT_GENERATION),
         file("templates/receipt.typ", "#text(\"Receipt\")"),
         file("schemas/receipt.json", "{\"type\":\"object\"}"),
         file("labels/en.yaml", "title: Receipt\n"),
@@ -186,9 +186,9 @@ fn render_project() -> Project {
 }
 
 #[test]
-fn render_navigates_templates_schemas_and_transformed_locale_paths() {
-    let project = render_project();
-    let index = load(&project, ProductKind::Render);
+fn document_generation_navigates_templates_schemas_and_transformed_locale_paths() {
+    let project = document_generation_project();
+    let index = load(&project, ProductKind::DocumentGeneration);
     assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
     for (cursor, target) in [
         ("entry", "templates/receipt.typ"),
@@ -196,14 +196,14 @@ fn render_navigates_templates_schemas_and_transformed_locale_paths() {
         ("label", "labels/en.yaml"),
     ] {
         let definitions = index.definitions_at(
-            &project.path("render.yaml"),
-            project.cursor("render.yaml", cursor),
+            &project.path("document-generation.yaml"),
+            project.cursor("document-generation.yaml", cursor),
         );
         assert_eq!(definitions.len(), 1, "{cursor}");
         assert_eq!(definitions[0].path, project.path(target));
         let completions = index.completions_at(
-            &project.path("render.yaml"),
-            project.cursor("render.yaml", cursor),
+            &project.path("document-generation.yaml"),
+            project.cursor("document-generation.yaml", cursor),
         );
         assert!(completions
             .iter()
@@ -394,7 +394,7 @@ fn maintained_verifier_example_indexes_without_diagnostics() {
 #[tokio::test]
 async fn every_supporting_product_is_discovered_and_exposes_symbols_over_the_protocol() {
     let manifest = Project::new(&[file("metadata.yaml", MANIFEST)]);
-    let render = render_project();
+    let document_generation = document_generation_project();
     let delivery = delivery_project();
     let verifier = verifier_project();
     let discovery = Project::new(&[file(
@@ -403,7 +403,7 @@ async fn every_supporting_product_is_discovered_and_exposes_symbols_over_the_pro
     )]);
     for (project, document, expected) in [
         (&manifest, "metadata.yaml", "snapshot"),
-        (&render, "render.yaml", "receipt"),
+        (&document_generation, "document-generation.yaml", "receipt"),
         (&delivery, "config/wallet.yaml", "tokenClient"),
         (&verifier, "config/verifier.yaml", "clientIdentifiers"),
         (&discovery, "origins.yaml", "example-evidence"),
@@ -432,14 +432,14 @@ async fn every_supporting_product_is_discovered_and_exposes_symbols_over_the_pro
 }
 
 #[tokio::test]
-async fn render_unsaved_reference_and_external_file_changes_refresh_navigation() {
-    let project = render_project();
-    let path = project.path("render.yaml");
+async fn document_generation_unsaved_reference_and_external_file_changes_refresh_navigation() {
+    let project = document_generation_project();
+    let path = project.path("document-generation.yaml");
     let mut session = LspSession::start();
     session.initialize(project.root()).await;
     let original = fs::read_to_string(&path).unwrap();
     session.open(&path, &original, 1).await;
-    let request = json!({"textDocument":{"uri":uri(&path)},"position":project.cursor("render.yaml", "entry")});
+    let request = json!({"textDocument":{"uri":uri(&path)},"position":project.cursor("document-generation.yaml", "entry")});
     let initial = session
         .request("textDocument/definition", request.clone())
         .await;

@@ -156,7 +156,7 @@ pub(super) fn unused(listeners: &[SocketAddr]) -> Result<(), String> {
 
 /// Resolve once the product answers HTTP on its listener. An accepted
 /// connection proves less: the kernel accepts for a socket that is bound while
-/// the product behind it is still starting, as Messaging does. Any answer
+/// the product behind it is still starting, as Notifications does. Any answer
 /// counts, since readiness also depends on services outside this host.
 pub(super) async fn answers(mut listener: SocketAddr) {
     if listener.ip().is_unspecified() {

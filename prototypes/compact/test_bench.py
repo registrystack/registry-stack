@@ -133,7 +133,7 @@ class Layouts(unittest.TestCase):
 
         files = {
             p: Path("/fixtures") / p
-            for p in ["breg", "casework", "messaging", "evidence"]
+            for p in ["breg", "casework", "notifications", "evidence"]
         }
         for layout, expected in (
             ("standalone", 4),
@@ -177,7 +177,7 @@ class Layouts(unittest.TestCase):
             "0/breg": [1],
             "0/evidence": [99],
             "1/evidence": [100],
-            "1/messaging": [2],
+            "1/notifications": [2],
         }
         measured = latencies(foreground)
         self.assertEqual(measured["all"]["95"], 100)
