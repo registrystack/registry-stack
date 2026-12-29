@@ -159,6 +159,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         | COORDINATOR_RUNTIME_IMAGE_NAMES
         | SESSION_RUNTIME_IMAGE_NAMES
+        | set(release_roster.SERVICE_COMMANDS)
         | SERVICE_RUNTIME_IMAGE_NAMES
         | COMPACT_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
@@ -213,6 +214,8 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | SESSION_RUNTIME_IMAGE_NAMES
     if release_roster.service_runtime_image_in_release(parsed):
         image_names = image_names | SERVICE_RUNTIME_IMAGE_NAMES
+    if release_roster.standard_service_images(parsed):
+        image_names = image_names | set(release_roster.SERVICE_COMMANDS)
     if release_roster.compact_image_in_release(parsed):
         image_names = image_names | COMPACT_RUNTIME_IMAGE_NAMES
     if release_roster.adapter_image_in_release(parsed):
@@ -358,6 +361,12 @@ def check_image_onboarding(
                 _require_regular_file(host / filename, f"Functions host {filename}")
         else:
             dockerfile = root / f"release/docker/Dockerfile.{image_name}"
+            if (release_roster.standard_service_images(release_roster.parse_version(version))
+                    and image_name in release_roster.SERVICE_COMMANDS):
+                if image_name == release_roster.SERVICE_RUNTIME:
+                    dockerfile = dockerfile.with_name(dockerfile.name + "-standard")
+                _require_regular_file(root / "release/docker/service-entrypoint.rs", "service selector")
+                staged_names.extend(release_roster.SERVICE_COMMANDS[image_name])
             _require_regular_file(dockerfile, f"{image_name} release Dockerfile")
             staged_names.append(image_name)
         if image_name in operator_tools:

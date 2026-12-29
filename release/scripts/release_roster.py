@@ -79,7 +79,9 @@ never carry it.
 
 ``SERVICE_RUNTIME_IMAGE_FIRST_RELEASE`` selects the optional
 ``registry-service-runtime`` image and its evidence from v0.61.0. It adds no
-standalone binary, installer or nightly image.
+standalone binary or installer. From STANDARD_SERVICE_IMAGES_FIRST_RELEASE
+the runtime contains the existing Linux amd64 product binaries. The matching
+tools image and both nightly images join at the same boundary.
 
 ``COMPACT_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-compact`` binary, which serves several products from one process,
@@ -157,6 +159,18 @@ SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
 SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
 
 SERVICE_RUNTIME_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
+
+# Keep the already published nightly profiles and the four-product launcher
+# unchanged through 0.63. No individual image retires at this boundary.
+STANDARD_SERVICE_IMAGES_FIRST_RELEASE = (0, 64, 0)
+SERVICE_RUNTIME = "registry-service-runtime"
+SERVICE_TOOLS = "registry-service-tools"
+SERVICE_PRODUCTS = ("breg", "casework", "documents", "evidence", "notifications", "booking")
+SERVICE_COMMANDS = {
+    SERVICE_RUNTIME: SERVICE_PRODUCTS,
+    # Evidence also has administration commands on the runtime executable.
+    SERVICE_TOOLS: tuple(f"{name}ctl" for name in SERVICE_PRODUCTS) + ("evidence",),
+}
 
 COMPACT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
 COMPACT_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
@@ -431,6 +445,10 @@ def service_runtime_image_in_release(version: tuple[int, int, int]) -> bool:
     return first_release is not None and tuple(version) >= first_release
 
 
+def standard_service_images(version: tuple[int, int, int]) -> bool:
+    return tuple(version) >= STANDARD_SERVICE_IMAGES_FIRST_RELEASE
+
+
 def compact_in_release(version: tuple[int, int, int]) -> bool:
     """Return whether the numbered release ships the shared process binary."""
     first_release = COMPACT_FIRST_RELEASE
@@ -656,6 +674,9 @@ def main(argv: list[str] | None = None) -> int:
     service_runtime = commands.add_parser("service-runtime-image-in-release")
     service_runtime.add_argument("version", type=version_argument)
     service_runtime.set_defaults(in_release=service_runtime_image_in_release)
+    standard = commands.add_parser("standard-service-images")
+    standard.add_argument("version", type=version_argument)
+    standard.set_defaults(in_release=standard_service_images)
     compact = commands.add_parser("compact-in-release")
     compact.add_argument("version", type=version_argument)
     compact.set_defaults(in_release=compact_in_release)

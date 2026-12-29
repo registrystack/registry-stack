@@ -212,6 +212,9 @@ V2_11_PAYLOAD_TEMPLATES = tuple(sorted(
     V2_11_NAMES.get(stem, stem) + separator + rest
     for stem, separator, rest in (name.partition("-{tag}") for name in V2_10_PAYLOAD_TEMPLATES)
 ))
+# The pair adds two amd64 images without adding native downloads.
+V2_12_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.12"
+V2_12_IMAGES = tuple(sorted((*V2_11_IMAGES, "registry-service-runtime", "registry-service-tools")))
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -225,6 +228,7 @@ V2_ROSTER_PROFILES = {
     V2_9_ROSTER_PROFILE: (V2_1_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
     V2_10_ROSTER_PROFILE: (V2_IMAGES, V2_10_INSTALLERS, V2_10_PAYLOAD_TEMPLATES),
     V2_11_ROSTER_PROFILE: (V2_11_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
+    V2_12_ROSTER_PROFILE: (V2_12_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
 }
 INSTALLERS["booking"] = ("registry-booking", "BOOKING", ("bookingctl", "booking"))
 INSTALLERS.update(release_roster.PREVIOUS_INSTALLERS)
@@ -388,13 +392,14 @@ def image_names(version: str) -> list[str]:
     names = (
         release_candidate._candidate_image_names(version)
         - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
-        - release_candidate.SERVICE_RUNTIME_IMAGE_NAMES
         - release_candidate.COMPACT_RUNTIME_IMAGE_NAMES
         - release_candidate.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         - {"functions-host"}
         - release_candidate.DOCUMENTS_RUNTIME_IMAGE_NAMES
     )
     parsed = tuple(int(part) for part in version.split("."))
+    if not release_roster.standard_service_images(parsed):
+        names -= release_candidate.SERVICE_RUNTIME_IMAGE_NAMES
     if not release_roster.coordinator_nightly_image_in_release(parsed):
         names -= release_candidate.COORDINATOR_RUNTIME_IMAGE_NAMES
     return sorted(names)
@@ -403,7 +408,7 @@ def image_names(version: str) -> list[str]:
 def historical_image_names(version: str) -> list[str]:
     """Return the v1 base-version roster, including pre-retirement Relay."""
 
-    names = set(image_names(version))
+    names = set(image_names(version)) - set(release_roster.SERVICE_COMMANDS)
     parsed = tuple(int(part) for part in version.split("."))
     if parsed >= release_candidate.RELAY_V2_RELEASE_MINIMUM_VERSION:
         names.add("relay")
@@ -425,6 +430,8 @@ def current_roster(version: str, tag: str) -> dict:
     if base != version:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
+    if release_roster.standard_service_images(parsed):
+        return frozen_roster(V2_12_ROSTER_PROFILE, tag)
     if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
         return frozen_roster(V2_11_ROSTER_PROFILE, tag)
     if parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
@@ -470,7 +477,11 @@ def validate_v2_roster(value: object, tag: str) -> dict:
             or items != sorted(set(items))
         ):
             raise NightlyError(f"invalid nightly roster {field}")
-    identity(tag)
+    base, _ = identity(tag)
+    if value["profile"] == V2_12_ROSTER_PROFILE and not release_roster.standard_service_images(
+        release_roster.parse_version(base)
+    ):
+        raise NightlyError("nightly base predates the standard service images")
     expected = frozen_roster(value["profile"], tag)
     if value != expected:
         raise NightlyError("nightly source roster differs from its frozen profile")

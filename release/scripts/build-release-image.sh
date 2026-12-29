@@ -24,9 +24,9 @@ release_image_context="${RELEASE_IMAGE_CONTEXT:-${repo_root}}"
 created_builder=false
 
 case "${name}" in
-  registry-service-runtime)
+  registry-service-runtime | registry-service-tools)
     if [[ -z "${RELEASE_IMAGE_OCI_LAYOUT:-}" ]]; then
-      printf 'registry-service-runtime requires a local RELEASE_IMAGE_OCI_LAYOUT\n' >&2
+      printf '%s requires a local RELEASE_IMAGE_OCI_LAYOUT\n' "$name" >&2
       exit 2
     fi
     # A registry cache export can upload the same layers as an image push.
@@ -47,6 +47,19 @@ case "${name}" in
       fi
     done
     dockerfile="${repo_root}/release/docker/Dockerfile.${name}"
+    if [[ "${RELEASE_IMAGE_PLATFORM-linux/amd64}" != linux/amd64 ]]; then
+      echo "service images require native Linux amd64" >&2
+      exit 2
+    fi
+    version_label_base="${version_label#v}"
+    standard="$(python3 "$script_dir/release_roster.py" standard-service-images "${version_label_base%%-*}")"
+    if [[ "$name" == registry-service-tools && "$standard" != true ]]; then
+      echo "tools image predates the standard roster" >&2
+      exit 2
+    fi
+    if [[ "$name" == registry-service-runtime && "$standard" == true ]]; then
+      dockerfile+="-standard"
+    fi
     ;;
   functions-host)
     functions_source="deploy/examples/business-registration"
@@ -120,7 +133,7 @@ if [[ ! -f "${runtime_package_installer}" || -L "${runtime_package_installer}" ]
   echo "RELEASE_IMAGE_CONTEXT must contain the regular fixed runtime package installer" >&2
   exit 2
 fi
-if [[ "${name}" == registry-service-runtime && ! -x "${runtime_package_installer}" ]]; then
+if [[ ( "$name" == registry-service-runtime || "$name" == registry-service-tools ) && ! -x "${runtime_package_installer}" ]]; then
   echo "The service runtime package installer must be executable in RELEASE_IMAGE_CONTEXT" >&2
   exit 2
 fi

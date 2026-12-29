@@ -1,0 +1,58 @@
+# See release/SERVICE-RUNTIME.md. Supply two independently reviewed service
+# networks, prepared inputs and a matching tools pin. No implicit pulls.
+x-process: &process
+  platform: linux/amd64
+  pull_policy: never
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 30s
+
+services:
+  breg:
+    <<: *process
+    image: ${BREG_IMAGE:?Set the verified serving image}
+    networks: [breg]
+    entrypoint: [/usr/local/bin/breg]
+    command: [--runtime-config, /run/breg/runtime.yaml, --posture, production]
+    volumes:
+      - ${INPUTS:?Set the absolute input directory}/breg/runtime:/run/breg:ro
+      - ${INPUTS}/breg/audit:/var/lib/breg
+  casework:
+    <<: *process
+    image: ${CASEWORK_IMAGE:?Set the verified serving image or local single image}
+    networks: [casework]
+    entrypoint: [/usr/local/bin/casework]
+    command: [--runtime-config, /run/casework/runtime.yaml, --posture, production, serve]
+    volumes:
+      - ${INPUTS}/casework/runtime:/run/casework:ro
+      - ${INPUTS}/casework/audit:/var/lib/casework
+  breg-admin:
+    <<: *process
+    image: ${TOOLS_IMAGE:?Set the matching tools digest}
+    profiles: [setup]
+    networks: [breg]
+    entrypoint: [/usr/local/bin/bregctl]
+    command: [--version]
+    volumes:
+      - ${INPUTS}/breg/admin:/run/breg:ro
+      - ${INPUTS}/breg/audit:/var/lib/breg
+  casework-admin:
+    <<: *process
+    image: ${TOOLS_IMAGE:?Set the matching tools digest}
+    profiles: [setup]
+    networks: [casework]
+    entrypoint: [/usr/local/bin/caseworkctl]
+    command: [--version]
+    volumes:
+      - ${INPUTS}/casework/admin:/run/casework:ro
+      - ${INPUTS}/casework/audit:/var/lib/casework
+
+networks:
+  breg:
+    external: true
+    name: ${BREG_NETWORK:?Set the BReg network}
+  casework:
+    external: true
+    name: ${CASEWORK_NETWORK:?Set the separate Casework network}

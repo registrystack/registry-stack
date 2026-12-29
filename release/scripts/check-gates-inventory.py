@@ -1318,6 +1318,7 @@ REQUIRED_RELEASE_SECURITY_GATES = (
             '    "notifications",\n',
             '    "registry-document-generation",\n',
             '    "registry-service-runtime",\n',
+            '    "registry-service-tools",\n',
             '    "mint",\n',
             '    "breg",\n',
             '    "casework",\n',

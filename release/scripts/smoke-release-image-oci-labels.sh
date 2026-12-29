@@ -6,9 +6,9 @@ repo_root="$(cd -- "${script_dir}/../.." && pwd)"
 checker="${script_dir}/check-release-image-oci-labels.py"
 image_builder="${script_dir}/build-release-image.sh"
 layout_comparator="${script_dir}/compare-release-image-layouts.py"
-images=(evidence evidence-oid4vci evidence-oid4vp discovery registry-document-generation breg breg-mcp breg-review casework booking notifications adapter documents registry-session registry-service-runtime registry-compact)
+images=(evidence evidence-oid4vci evidence-oid4vp discovery registry-document-generation breg breg-mcp breg-review casework booking notifications adapter documents registry-session registry-service-runtime registry-service-tools registry-compact)
 # The stateful product images carry their operator tool beside the runtime.
-operator_tools=(bregctl caseworkctl bookingctl notificationsctl adapterctl documentsctl)
+operator_tools=(evidencectl bregctl caseworkctl bookingctl notificationsctl adapterctl documentsctl)
 sample_dockerfile="${repo_root}/release/docker/Dockerfile.evidence"
 
 source_label="https://github.com/registrystack/registry-stack"
@@ -103,7 +103,17 @@ expect_failure() {
   fi
 }
 
+# Check the standard recipe as well as the original optional image.
+standard_layout="$tmp_root/correct-registry-service-runtime-standard"
+build_layout registry-service-runtime "$standard_layout-first" "$revision_label" "0.64.0"
+build_layout registry-service-runtime "$standard_layout-second" "$revision_label" "0.64.0"
+python3 "$checker" "oci-layout://$standard_layout-first" \
+  --source "$source_label" --revision "$revision_label" --version "0.64.0"
+python3 "$layout_comparator" "$standard_layout-first" "$standard_layout-second"
+
 for image in "${images[@]}"; do
+  image_version="$version_label"
+  if [[ "$image" == registry-service-tools ]]; then image_version="0.64.0"; fi
   first_layout="${tmp_root}/correct-${image}-first"
   second_layout="${tmp_root}/correct-${image}-second"
   touch -t 200001010101 \
@@ -111,11 +121,11 @@ for image in "${images[@]}"; do
     "${operator_tool_stand_ins[@]}" \
     "${context_dir}/LICENSE" \
     "${context_dir}/THIRD_PARTY_NOTICES"
-  build_layout "${image}" "${first_layout}" "${revision_label}" "${version_label}"
+  build_layout "${image}" "${first_layout}" "${revision_label}" "${image_version}"
   python3 "${checker}" "oci-layout://${first_layout}" \
     --source "${source_label}" \
     --revision "${revision_label}" \
-    --version "${version_label}"
+    --version "${image_version}"
 
   # Source mtimes and uncached RUN timestamps must not affect release-owned
   # layers. The exporter also normalizes inherited layers to the fixed epoch.
@@ -124,7 +134,7 @@ for image in "${images[@]}"; do
     "${operator_tool_stand_ins[@]}" \
     "${context_dir}/LICENSE" \
     "${context_dir}/THIRD_PARTY_NOTICES"
-  build_layout "${image}" "${second_layout}" "${revision_label}" "${version_label}"
+  build_layout "${image}" "${second_layout}" "${revision_label}" "${image_version}"
   python3 "${layout_comparator}" "${first_layout}" "${second_layout}"
 done
 

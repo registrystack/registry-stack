@@ -4,13 +4,15 @@ services:
     image: ${CANDIDATE_SESSION_IMAGE:?Set the verified Session candidate image reference}
   breg:
     image: ${CANDIDATE_BREG_IMAGE:?Set the verified BReg candidate image reference}
+    working_dir: /run/breg
     entrypoint: [/usr/local/bin/breg]
     volumes: !override
       - ${REFERENCE_CONFIG}/breg/runtime:/run/breg:ro
       - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
   breg-admin:
-    image: ${CANDIDATE_BREG_IMAGE:?Set the verified BReg candidate image reference}
+    image: ${CANDIDATE_TOOLS_IMAGE:-${CANDIDATE_BREG_IMAGE:?Set the verified BReg candidate image reference}}
+    working_dir: /run/breg
     entrypoint: [/usr/local/bin/bregctl]
     volumes: !override
       - ${CANDIDATE_BREG_ADMIN_DIR:?Set the BReg admin input directory}:/run/breg:ro
