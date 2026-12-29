@@ -11,6 +11,25 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string }
 const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
 
+for (const member of ['booking', 'notifications', 'document-generation', 'documentGeneration']) {
+  test('project generator rejects a register called ' + member + ' before writing files', t => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-product-name-')))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    installLocalPackage(dir, false)
+    const output = join(dir, 'service.ts')
+    const module = join(dir, 'service.' + member + '.ts')
+    writeFileSync(output, 'existing service')
+    writeFileSync(module, 'existing register')
+    const result = spawnSync(process.execPath, [cli, '--register', member + '=' + adapterExample, '--output', output], {
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, new RegExp('Register member ' + member + ' clashes with product .*Choose another member name'))
+    assert.equal(readFileSync(output, 'utf8'), 'existing service')
+    assert.equal(readFileSync(module, 'utf8'), 'existing register')
+  })
+}
+
 test('a Casework-only preview generates a page and typed caller binding without a register compiler', t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-casework-preview-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -280,7 +299,7 @@ function installLocalPackage(dir: string, buildDist: boolean): void {
   assert.equal(build.status, 0, build.stdout + build.stderr)
 }
 
-function checkServiceTypes(dir: string, entry: string): void {
+function checkServiceTypes(dir: string, entry: string, emitTo?: string): void {
   const tsc = join(root, 'node_modules/typescript/bin/tsc')
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }))
   const config = join(dir, 'tsconfig.json')
@@ -292,7 +311,8 @@ function checkServiceTypes(dir: string, entry: string): void {
       },
       files: [entry],
     }))
-    const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', config], { encoding: 'utf8' })
+    const output = emitTo && moduleResolution === 'NodeNext' ? ['--outDir', emitTo] : ['--noEmit']
+    const check = spawnSync(process.execPath, [tsc, ...output, '-p', config], { encoding: 'utf8' })
     assert.equal(check.status, 0, moduleResolution + '\n' + check.stdout + check.stderr)
   }
 }
@@ -1049,12 +1069,76 @@ test('project generator: packed installed package runs generator with yaml and k
   writeFileSync(join(project, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, ? kind: AdapterProject}\n')
   cpSync(join(adapterExample, 'generated', 'openapi.json'), join(project, 'generated', 'openapi.json'))
   const generatedOut = join(app, 'src', 'service.ts')
-  const genOk = spawnSync(bin, ['--register', 'tracker=' + project, '--output', generatedOut], {
+  const genOk = spawnSync(bin, ['--register', 'tracker=' + project,
+    '--products', 'documents,document-generation,booking,notifications', '--output', generatedOut], {
     encoding: 'utf8',
     env: { ...process.env, RSTACK_BREGCTL_BIN: join(dir, 'missing-bregctl'), RSTACK_ADAPTERCTL_BIN: join(dir, 'missing-adapterctl') },
   })
   assert.equal(genOk.status, 0, genOk.stderr)
   assert.ok(existsSync(join(app, 'src', 'service.tracker.ts')))
+
+  const productEntry = join(app, 'src', 'products.ts')
+  writeFileSync(productEntry, `
+import { createRegistryClient, createRegistryServerClient } from './service.js'
+import { Client as BookingClient } from '@registrystack/client/products/booking'
+import { Client as DocumentsClient } from '@registrystack/client/products/documents'
+import type { DocumentCommands } from '@registrystack/client/tasks'
+import { Client as DocumentGenerationClient } from '@registrystack/client/products/document-generation'
+import { Client as NotificationsClient } from '@registrystack/client/products/notifications'
+
+const baseUrl = 'https://service.example.invalid'
+const page = createRegistryClient({ baseUrl })
+const server = createRegistryServerClient({ baseUrl, token: () => 'fixture' })
+page.booking satisfies BookingClient
+page.documents satisfies DocumentCommands<DocumentsClient>
+server.documents satisfies DocumentCommands<DocumentsClient>
+server.documentGeneration satisfies DocumentGenerationClient
+server.notifications satisfies NotificationsClient
+// @ts-expect-error a page cannot submit a notification
+void page.notifications
+// @ts-expect-error a page cannot generate a document
+void page.documentGeneration
+// @ts-expect-error the product token is not a JavaScript field
+void server['document-generation']
+// @ts-expect-error a snake case field is not a JavaScript field
+void server.document_generation
+`)
+  const appSource = join(app, 'src')
+  checkServiceTypes(appSource, productEntry, join(appSource, 'out'))
+  const call = spawnSync(process.execPath, ['--input-type=module', '-'], {
+    encoding: 'utf8', cwd: appSource, input: `
+import assert from 'node:assert/strict'
+import { createRegistryServerClient } from './out/service.js'
+const answers = new Map([
+  ['/v1/booking', { projectId: 'appointments', policyRevision: 1, policyDigest: 'fixture' }],
+  ['/ready', { status: 'ready', posture: 'development', developmentSettings: [] }],
+  ['/v1/document-policies', { items: [] }],
+  ['/v1/document-types', { projectVersion: '1', bundleHash: 'fixture', rendererVersion: '1', typstPin: 'fixture', documentTypes: [] }],
+])
+const server = createRegistryServerClient({
+  baseUrl: 'https://service.example.invalid', token: () => 'fixture',
+  fetch: async url => Response.json(answers.get(new URL(url).pathname)),
+})
+assert.equal((await server.booking.call('describeBooking')).data.projectId, 'appointments')
+assert.equal((await server.notifications.call('getReady')).data.status, 'ready')
+assert.deepEqual((await server.documents.call('listDocumentPolicies')).data.items, [])
+assert.deepEqual((await server.documentGeneration.call('getV1DocumentTypes')).data.documentTypes, [])
+`,
+  })
+  assert.equal(call.status, 0, call.stdout + call.stderr)
+  const browser = spawnSync(process.execPath, ['--conditions=browser', '--input-type=module', '-'], {
+    encoding: 'utf8', cwd: app, input: `
+import assert from 'node:assert/strict'
+import * as client from '@registrystack/client'
+import { Client } from '@registrystack/client/products/booking'
+assert.equal(client.booking.Client, Client)
+for (const id of ['notifications', 'document-generation', 'evidence-oid4vci']) {
+  await assert.rejects(import('@registrystack/client/products/' + id), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+}
+for (const field of ['notifications', 'documentGeneration', 'oid4vci']) assert.ok(!(field in client))
+`,
+  })
+  assert.equal(browser.status, 0, browser.stdout + browser.stderr)
 
   const packOnly = join(dir, 'pack-only-adapter')
   mkdirSync(packOnly)

@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { RegistryError, Transport } from '../core.ts'
-import { Client } from '../generated/render.ts'
+import { Client } from '../generated/document-generation.ts'
 
-test('Render renders and seals bytes without correlation-only Idempotency-Key, and refreshes bearer credentials', async () => {
+test('Document Generation renders and seals bytes without correlation-only Idempotency-Key, and refreshes bearer credentials', async () => {
   const versions = { projectVersion: '1', bundleHash: 'fixture', rendererVersion: '1', typstPin: 'fixture' }
   const body = { issuedAt: '2026-01-01T00:00:00Z', data: { name: 'Fixture' } }
   const pdf = new Uint8Array([37, 80, 68, 70])
   let acquired = 0
   const client = new Client(new Transport({
-    baseUrl: 'https://render.example',
+    baseUrl: 'https://document-generation.example',
     token: () => 'fixture-bearer-' + ++acquired,
     fetch: async (url, init) => {
       const path = new URL(String(url)).pathname
@@ -49,12 +49,12 @@ for (const [status, title, code] of [
   [400, 'invalid-argument', 'call-context.invalid'],
   [403, 'forbidden', 'acting-for.unsupported'],
 ] as const) {
-  test('Render inventory preserves the ' + code + ' refusal and trace', async () => {
+  test('Document Generation inventory preserves the ' + code + ' refusal and trace', async () => {
     const traceId = 'a'.repeat(32)
-    const problem = { type: 'https://render.registrystack.org/problems/' + title,
+    const problem = { type: 'https://document-generation.registrystack.org/problems/' + title,
       title, status, detail: 'Request refused.', code, traceId }
     const client = new Client(new Transport({
-      baseUrl: 'https://render.example', token: () => 'fixture',
+      baseUrl: 'https://document-generation.example', token: () => 'fixture',
       fetch: async () => Response.json(problem, { status, headers: {
         'content-type': 'application/problem+json', traceparent: '00-' + traceId + '-' + 'b'.repeat(16) + '-01',
       } }),
@@ -63,12 +63,12 @@ for (const [status, title, code] of [
   })
 }
 
-test('Render decodes an invalid render request to RegistryError', async () => {
-  const problem = { type: 'https://render.registrystack.org/problems/invalid-argument',
+test('Document Generation decodes an invalid render request to RegistryError', async () => {
+  const problem = { type: 'https://document-generation.registrystack.org/problems/invalid-argument',
     title: 'invalid-argument', status: 400, detail: 'Check the request.',
-    code: 'render.invalid-argument', traceId: 'a'.repeat(32) }
+    code: 'document-generation.invalid-argument', traceId: 'a'.repeat(32) }
   const client = new Client(new Transport({
-    baseUrl: 'https://render.example', token: () => 'fixture',
+    baseUrl: 'https://document-generation.example', token: () => 'fixture',
     fetch: async () => Response.json(problem, { status: 400, headers: {
       'content-type': 'application/problem+json', traceparent: '00-' + problem.traceId + '-' + 'b'.repeat(16) + '-01',
     } }),
@@ -78,7 +78,7 @@ test('Render decodes an invalid render request to RegistryError', async () => {
   }), (error: unknown) => error instanceof RegistryError && error.status === 400 && error.code === problem.code)
 })
 
-test('Render bounds negotiated JSON responses and decodes both envelopes', async () => {
+test('Document Generation bounds negotiated JSON responses and decodes both envelopes', async () => {
   const digest = 'sha256:' + 'a'.repeat(64)
   const common = { pdfBase64: 'JVBERg==', dataDigest: digest, packageDigest: digest, documentVersion: 'notice v1', warnings: [] }
   const envelope = { ...common, pdfDigest: digest, requestDigest: digest }
@@ -87,7 +87,7 @@ test('Render bounds negotiated JSON responses and decodes both envelopes', async
   let extra = ''
   let omitted = ''
   const client = new Client(new Transport({
-    baseUrl: 'https://render.example',
+    baseUrl: 'https://document-generation.example',
     maxResponseBytes: 1024,
     fetch: async (url, init) => {
       assert.equal(new Headers(init?.headers).get('accept'), 'application/json')
@@ -114,17 +114,17 @@ test('Render bounds negotiated JSON responses and decodes both envelopes', async
   }
 })
 
-test('Render exposes anonymous OpenAPI and preserves inventory and seal refusals', async () => {
+test('Document Generation exposes anonymous OpenAPI and preserves inventory and seal refusals', async () => {
   let status = 200
   const problem = { type: 'about:blank', title: 'Refused', detail: 'Fixture refusal',
-    code: 'render.not-found', traceId: 'a'.repeat(32) }
+    code: 'document-generation.not-found', traceId: 'a'.repeat(32) }
   const client = new Client(new Transport({
-    baseUrl: 'https://render.example',
+    baseUrl: 'https://document-generation.example',
     token: () => 'fixture-bearer',
     fetch: async (url, init) => {
       if (String(url).endsWith('/openapi.json')) {
         assert.equal(new Headers(init?.headers).has('authorization'), false)
-        return Response.json({ openapi: '3.1.0', info: { title: 'Registry Render', version: '1.0.0' }, paths: {} })
+        return Response.json({ openapi: '3.1.0', info: { title: 'Registry Document Generation', version: '1.0.0' }, paths: {} })
       }
       return Response.json({ ...problem, status }, { status, headers: { 'content-type': 'application/problem+json' } })
     },
@@ -141,9 +141,9 @@ test('Render exposes anonymous OpenAPI and preserves inventory and seal refusals
   }), (error: unknown) => error instanceof RegistryError && error.kind === 'refused' && error.code === problem.code)
 })
 
-test('A moving Render JSON response keeps the whole-call deadline', async () => {
+test('A moving Document Generation JSON response keeps the whole-call deadline', async () => {
   const client = new Client(new Transport({
-    baseUrl: 'https://render.example',
+    baseUrl: 'https://document-generation.example',
     timeoutMs: 150,
     fetch: async () => new Response(new ReadableStream<Uint8Array>({
       async pull(controller) {

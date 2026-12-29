@@ -338,7 +338,7 @@ test('after slow Session admission the page deadline stops swaps but allows rele
   assert.equal(admitted.headers.get('registry-call-pass'), pass)
 
   const headers = { authorization: 'Bearer ' + pass, 'registry-function-answer-ended': 'idle' }
-  const product = () => session.passCheck(request('/products/render/v1', { headers }))
+  const product = () => session.passCheck(request('/products/document-generation/v1', { headers }))
   const swap = await product()
   assert.equal(swap.kind, 'allow')
   assert(Number(swap.headers.get('registry-call-timeout')) <= 2950, swap.headers.get('registry-call-timeout'))
@@ -895,7 +895,7 @@ test('module and pass swap allows supply only Session txn-token and registry-act
       'registry-acting-for-actor': 'session-swap-actor-marker',
       'x-envoy-auth-headers-to-remove': swapRemoves,
     },
-    '/pass/products/messaging/v1/messages': {
+    '/pass/products/notifications/v1/messages': {
       authorization: 'Bearer session-service-marker',
       traceparent: swapTrace,
       'txn-token': 'session-service-txn-marker',
@@ -921,7 +921,7 @@ test('module and pass swap allows supply only Session txn-token and registry-act
   assert.equal((await session.check(request('/api/functions/submit'))).kind, 'allow')
   const swaps = [
     ['/products/permits/v1/records', 'GET', callContextMarkers, 'Bearer session-swap-marker', ['session-swap-txn-marker', 'session-swap-party-marker', null], swapTrace],
-    ['/products/messaging/v1/messages', 'POST', { 'registry-acting-for': 'caller-party-marker' }, 'Bearer session-service-marker', ['session-service-txn-marker', null, null], swapTrace],
+    ['/products/notifications/v1/messages', 'POST', { 'registry-acting-for': 'caller-party-marker' }, 'Bearer session-service-marker', ['session-service-txn-marker', null, null], swapTrace],
     ['/products/public/v1/availability', 'GET', { 'txn-token': 'caller-txn-marker' }, 'Bearer session-public-marker', [null, null, null], null],
   ]
   for (const [target, method, extra, auth, expectedContext, expectedTrace] of swaps) {

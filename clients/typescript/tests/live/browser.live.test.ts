@@ -84,7 +84,7 @@ async function runBrowserSuite(manifest: LiveManifest): Promise<void> {
     assert.equal(outcome.results.breg?.status, 200)
     assert.equal(outcome.results.casework?.status, 200)
     assert.equal(outcome.results.documents?.status, 200)
-    assert.equal(outcome.results.scheduling?.status, 200)
+    assert.equal(outcome.results.booking?.status, 200)
     assert.equal(outcome.results.discovery?.status, 200)
     const { status, data } = outcome.discoveryResolution
     assert.equal(status, 200)
@@ -119,7 +119,7 @@ async function runBrowserSuite(manifest: LiveManifest): Promise<void> {
     assert.equal(pageHeadersSeen['/api/breg/v1/records/contacts'], 'page')
     assert.equal(pageHeadersSeen['/api/casework/v1/review-policies'], 'page')
     assert.equal(pageHeadersSeen['/api/documents/v1/document-policies'], 'page')
-    assert.equal(pageHeadersSeen['/api/scheduling/v1/offerings'], 'page')
+    assert.equal(pageHeadersSeen['/api/booking/v1/offerings'], 'page')
     assert.equal(pageHeadersSeen['/api/evidence/v1/evidence-definitions'], 'page')
     assert.equal(pageHeadersSeen['/api/discovery/v1/services'], undefined)
     const discoveryResolvePath = '/api/discovery/v1/evidence-types/resolve'

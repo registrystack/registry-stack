@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import type { HostConnection } from './functions/index.ts'
 import { collectionName } from './functions/store.ts'
-import { checkOutput } from './generate.ts'
+import { checkOutput, serverOnly } from './generate.ts'
 import { generatedVersionComment, packageName, packageVersion } from './generator-package.ts'
 
 export interface RegisterDescription {
@@ -39,11 +39,10 @@ const productClients = {
   documents: 'DocumentsClient',
   evidence: 'EvidenceClient',
   'evidence-oid4vci': 'Oid4vciClient',
-  messaging: 'MessagingClient',
-  render: 'RenderClient',
-  scheduling: 'SchedulingClient',
+  notifications: 'NotificationsClient',
+  'document-generation': 'DocumentGenerationClient',
+  booking: 'BookingClient',
 } as const
-const serverOnly: readonly string[] = ['evidence-oid4vci', 'messaging', 'render']
 
 function proposalStartRows(source: string): string[] {
   return source.match(/^ {2}"actions\.[^"]+\.start": .*$/gmu) ?? []
@@ -96,12 +95,18 @@ function registerDetails(member: string, { register, kind, authorProfiles: autho
   return { hasTypedProposals: registerText.includes('export interface ProposalActions {'), proposalReaders }
 }
 
-const productField = (product: string) => product === 'evidence-oid4vci' ? 'oid4vci' : product
+function productField(product: string): string {
+  if (product === 'evidence-oid4vci') return 'oid4vci'
+  if (product === 'document-generation') return 'documentGeneration'
+  return product
+}
 
 export function checkRegisterMember(name: string): void {
-  const products = Object.keys(productClients)
-  const reserved = [...products, ...products.map(productField), ...Object.getOwnPropertyNames(Object.prototype), 'then']
-  if (reserved.includes(name)) throw new Error('Register member name clashes with ' + name)
+  const product = Object.keys(productClients).find(id => id === name || productField(id) === name)
+  if (product) {
+    throw new Error('Register member ' + name + ' clashes with product ' + product + '. Choose another member name.')
+  }
+  if (Object.hasOwn(Object.prototype, name) || name === 'then') throw new Error('Register member name clashes with ' + name)
   if (!/^[a-zA-Z][a-zA-Z0-9_]*$/u.test(name)) throw new Error('Invalid register member name ' + name)
 }
 
@@ -319,7 +324,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     '// Registers: ' + (members.map(member => member.name).join(', ') || 'none') + '. Products: ' + (installed.length ? installed.join(', ') : 'none') + '.',
     "import { assertClientVersion, Transport, type ClientOptions } from '" + core + "'",
     ...registerImports,
-    ...installed.map(product => 'import { Client as ' + productClients[product] + ' } from '
+    ...(serverEntry ? installed : shared).map(product => 'import { Client as ' + productClients[product] + ' } from '
       + JSON.stringify(modules + product + extension)),
     ...(helpers.length ? ["import { " + helpers.join(', ') + " } from '" + tasks + "'"] : []),
     '',
@@ -371,7 +376,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(pageEntry ? [
       '/**',
       ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
-      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Messaging and Render',
+      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications and Document Generation',
       ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
       ' */',
       'export function createRegistryClient(options: PageClientOptions' + (previewPage ? ' = {}' : '') + '): RegistryClient {',
@@ -1799,8 +1804,8 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
     }
     if (publicCall && (page || Object.values(serviceProducts).length === 0
-      || Object.values(serviceProducts).some(kind => kind !== 'breg' && kind !== 'scheduling'))) {
-      throw new Error('Public function ' + name + ' needs service authority for BReg or Scheduling only.')
+      || Object.values(serviceProducts).some(kind => kind !== 'breg' && kind !== 'booking'))) {
+      throw new Error('Public function ' + name + ' needs service authority for BReg or Booking only.')
     }
     const clientsFor = (projects: Array<[string, string]>) => {
       const members = new Set<string>()

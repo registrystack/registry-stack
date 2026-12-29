@@ -71,7 +71,9 @@ This holds for `call()`, `available`, `invoke`, `conditions`, `list` and `read`.
 
 The server entry refuses to construct where `globalThis.document` exists, with a
 `TypeError`. The page entry refuses a `token` member with a `TypeError`, and
-keeps Messaging, Render and OID4VCI server-only, in the type and at run time.
+keeps Notifications, Document Generation and OID4VCI server-only, in the type and at run time.
+For a browser bundle, generate a service with page products only. The package
+blocks direct imports of the three server products under the browser condition.
 
 `createRegistryClient` and `createRegistryServerClient` have no audience
 parameter yet.
@@ -254,21 +256,21 @@ record as an ordinary HTTP API (`data-service`) rather than a Dataspace
 Protocol connector (`dsp-connector`). Only the provider can authorize a
 request.
 
-### Registry Render
+### Registry Document Generation
 
 Render requests carry no `Idempotency-Key`. Sealing requires a deployment that mounts
 the seal route and a credential authorized for the document's seal.
 
 ```ts
 import { Transport } from '@registrystack/client/core'
-import { Client } from '@registrystack/client/products/render'
+import { Client } from '@registrystack/client/products/document-generation'
 
 const renderer = new Client(new Transport({
-  baseUrl: 'https://render.example.org',
+  baseUrl: 'https://document-generation.example.org',
   token: () => service.currentAccessToken(),
 }))
 const { data } = await renderer.call('postV1RenderByType', {
-  path: { type: 'receipt' },
+  path: { documentType: 'receipt' },
   body: { issuedAt: '2026-01-01T12:00:00Z', data: { reference: 'receipt-123' } },
   accept: 'application/pdf',
 })
@@ -581,6 +583,18 @@ for its Proposal commands. The optional `--route-prefix` sets the member's path
 under the service's gateway base. Supply a path such as `/facilities`. Products
 share the gateway base directly.
 
+Use `--products documents,document-generation,booking,notifications` to give a
+server separate `registry.documents` (Document Store) and
+`registry.documentGeneration` (Document Generation) clients alongside
+`registry.booking` and `registry.notifications`. Use the product ID
+`document-generation` in the import path. All four modules export `Client`.
+
+Register members cannot use a product ID or the corresponding JavaScript field.
+If a register uses `booking`, `notifications`, `document-generation` or
+`documentGeneration`, the generator stops before writing any files. Give the
+register a different member name, for example `--register appointments=./projects/booking`,
+and use the same member for its route and profiles. The project path can stay unchanged.
+
 The command reports a missing compiler, a project that fails to compile, and an
 output inside the installed package. You can generate a single register with one
 `--register` flag and still use `registry.facility` in your application.
@@ -712,7 +726,7 @@ response. The default response cap is 8 MiB and can be set with
 A byte transfer is an operation whose request body is not JSON or form fields,
 such as a document upload. An operation whose success answer is read as bytes,
 such as a download, is one too.
-When Render offers both PDF and JSON, the response media type selects the
+When Document Generation offers both PDF and JSON, the response media type selects the
 transfer rules. A JSON response uses the whole-call deadline and JSON cap.
 
 - An upload body is a `Uint8Array`, a string, or a `Blob` such as a `File` from
@@ -832,7 +846,7 @@ such as `token`, `timeout`, `media`, `schema`, or `unsafe-integer`. Inspect the
 HTTP status and the validated, correlated `problem`, `code`, `detail`, or
 `traceId` when available. The explicit, non-enumerable `raw` accessor returns
 a copy of a complete response body within the cap. It can contain reflected
-request data. Messaging exposes `retryAfterSeconds` only for a validated 429
+request data. Notifications exposes `retryAfterSeconds` only for a validated 429
 with a single delta-seconds value from 1 through 86,400. Calls make one
 exchange. Declared empty Casework 404 and 410 refusals throw a
 `RegistryError` with `kind: 'refused'` and the HTTP `status`.
@@ -856,8 +870,8 @@ stops if it finds an unlisted keyed read.
 | Casework | `lookupReviewAcceptance` | The original submission digest in `headers['Registry-Review-Submission-Digest']` |
 | Document Store | `readDocumentReservationReceipt` | The original reservation body |
 | Document Store | `readDocumentGrantReceipt` | The original `path.documentId` and grant body |
-| Messaging | `readMessageReceipt` | The original message submission body |
-| Scheduling | `readAppointmentReceipt` | The original appointment creation body |
+| Notifications | `readMessageReceipt` | The original message submission body |
+| Booking | `readAppointmentReceipt` | The original appointment creation body |
 
 For a BReg immediate Action, keep the original target, access profile,
 command (including preconditions) and key. Use `client.call` on the same
@@ -893,7 +907,7 @@ asks for no token and sends no bearer credential on them.
 For unkeyed operations, use the route's recovery behavior.
 
 - Document Store erasure is repeat-safe and retains the original due time.
-- Scheduling source-busy reconciliation can repeat the original body and
+- Booking source-busy reconciliation can repeat the original body and
   expected revision. A later conflict leaves the earlier outcome unresolved.
   Hold release uses the hold ID as its server-side replay key.
 
@@ -1178,7 +1192,7 @@ your own project, review the pointed schema and pass
 source SHA-256 and the sites mapped to `JsonValue`.
 
 The included clients cover Casework, Discovery, Document Store,
-Evidence, Evidence OpenID4VP, Messaging, Render, Scheduling, the two BReg
+Evidence, Evidence OpenID4VP, Notifications, Document Generation, Booking, the two BReg
 examples, and the default Adapter example (`dhis2-tracker`). The Evidence OID4VCI
 module supports back-office credential offers.
 

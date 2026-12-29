@@ -248,9 +248,9 @@ test('dispatch determines uncertainty for mutations', async () => {
 
 test('correlates declared problems and keeps reflected credentials out of serialized errors', async () => {
   const token = 'synthetic-authorization-fixture'
-  const operation: Operation = { ...write, messaging: true, problemValidators: { 429: () => true } }
+  const operation: Operation = { ...write, notifications: true, problemValidators: { 429: () => true } }
   const body = { title: 'Busy', detail: 'Try later', status: 429, code: 'rate-limit.exceeded',
-    type: 'https://id.registrystack.org/problems/registry-messaging/rate-limit/exceeded', traceId: '1'.repeat(32) }
+    type: 'https://id.registrystack.org/problems/registry-notifications/rate-limit/exceeded', traceId: '1'.repeat(32) }
   function call(problem: object, trace = body.traceId, retryAfter = '13', status = 429) {
     return new Transport({ baseUrl, token: () => token, fetch: async () => new Response(JSON.stringify(problem), {
       status, headers: { 'Content-Type': 'application/problem+json',

@@ -1401,8 +1401,8 @@ assert.deepEqual(calls.map(([url, authority]) => [new URL(url).pathname, authori
 
 test('an inline webhook call gets its event, a Date receipt and keys from the event, never from the provider', t => {
   const { generate, compile, generated } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-machine-function', 'paid', '--preview-service-function', 'paid=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-machine-function', 'paid', '--preview-service-function', 'paid=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   const typed = join(generated, 'typed-webhook-handler.ts')
   writeFileSync(typed, [
@@ -1438,7 +1438,7 @@ const { defineFunction } = await import(new URL('server.js', pathToFileURL(proce
 let ran = 0
 const paid = defineFunction('paid', async (request, ctx) => {
   ran++
-  await ctx.asService.messaging.call('submitMessage', { body })
+  await ctx.asService.notifications.call('submitMessage', { body })
   const { webhook } = ctx
   return Response.json({
     caller: ctx.caller, secrets: Object.keys(ctx.secrets), explicit: ctx.idempotencyKey('settle', 7),
@@ -1551,8 +1551,8 @@ assert.deepEqual(await answer.json(), { key: 'synthetic', names: ['sms-key'] })
 
 test('function keys bind the caller and operation and fall back only for a page call', t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-function', 'renew=notifications:notifications', '--preview-service-function', 'renew=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
   runScript(callFixtures + String.raw`
@@ -1574,7 +1574,7 @@ globalThis.fetch = async (url, init) => {
 }
 const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const renew = defineFunction('renew', async (request, ctx) => {
-  const client = ctx.asService.messaging
+  const client = ctx.asService.notifications
   const submit = idempotencyKey => client.call('submitMessage', { body, idempotencyKey })
   const explicit = ctx.idempotencyKey('renew:é', '雪', 7, '')
   await submit()
@@ -1638,7 +1638,7 @@ assert.equal(new Set(keys).size, callers.length)
 const keyFailures = []
 for (const [callKey, idempotencyKey] of [[undefined, undefined], ['request-key', 'invalid\nkey']]) {
   const submitOnly = defineFunction('renew', async (_request, ctx) => {
-    await ctx.asService.messaging.call('submitMessage', { body, idempotencyKey })
+    await ctx.asService.notifications.call('submitMessage', { body, idempotencyKey })
     return new Response(null, { status: 204 })
   })
   const answer = await submitOnly.handle(new Request('http://127.0.0.1/api/functions/renew', {
@@ -1654,8 +1654,8 @@ assert.equal(sent.length, 0)
 
 test('a marked service swap rate limit becomes a function problem based on dispatched writes', t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-function', 'renew=notifications:notifications', '--preview-service-function', 'renew=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
   runScript(callFixtures + pageSessionFixture + String.raw`
@@ -1700,15 +1700,15 @@ const message = { idempotencyKey: 'test-key', body: {
 const submit = client => client.call('submitMessage', message)
 const module = defineFunction('renew', async (request, ctx) => {
   const kind = new URL(request.url).searchParams.get('write')
-  if (kind === 'keyed') await submit(ctx.asCaller.messaging)
-  if (kind === 'unkeyed') await ctx.asCaller.messaging.call('receiveProviderCallback', {
+  if (kind === 'keyed') await submit(ctx.asCaller.notifications)
+  if (kind === 'unkeyed') await ctx.asCaller.notifications.call('receiveProviderCallback', {
     path: { providerId: 'example' }, contentType: 'application/json', body: {},
   })
-  if (kind === 'receipt') await ctx.asCaller.messaging.call('readMessageReceipt', message)
+  if (kind === 'receipt') await ctx.asCaller.notifications.call('readMessageReceipt', message)
   if (kind === 'outbound') await fetch(new Request('https://outbound.example/', { method: 'POST' }))
   if (kind === 'read') await fetch('https://outbound.example/')
   // Even an author who catches the transport's error gets the binding's answer.
-  await assert.rejects(submit(ctx.asService.messaging))
+  await assert.rejects(submit(ctx.asService.notifications))
   return new Response(null, { status: 204 })
 })
 const call = write => module.handle(new Request('http://127.0.0.1:8080/api/functions/renew?write=' + write, {
@@ -1751,9 +1751,9 @@ const allowRelay = Promise.withResolvers()
 // Session allows the person one service swap a minute: it holds the first at
 // the door, then answers each later swap with its marked rate-limit refusal.
 let serviceSwaps = 0
-const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' }, notifications: { origin, kind: 'messaging' } }
+const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' }, notifications: { origin, kind: 'notifications' } }
 const session = await pageSession(preview, {
-  passes, sessionProducts, serviceProducts: { notifications: { origin, kind: 'messaging' } },
+  passes, sessionProducts, serviceProducts: { notifications: { origin, kind: 'notifications' } },
   functionProducts: { renew: ['notifications'] },
   functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
   async swap(authority) {
@@ -1766,7 +1766,7 @@ const session = await pageSession(preview, {
   },
 })
 const seed = defineFunction('renew', async (_request, ctx) => {
-  await submit(ctx.asService.messaging)
+  await submit(ctx.asService.notifications)
   return new Response(null, { status: 204 })
 })
 let handler = seed
@@ -1829,8 +1829,8 @@ try {
 
 test('preview credential and relay refusals map through a generated handler like Session', t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-function', 'renew=notifications:notifications', '--preview-service-function', 'renew=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
   runScript(callFixtures + pageSessionFixture + String.raw`
@@ -1849,7 +1849,7 @@ const listener = await startCallListener({ passes, log() {} })
 const functionKey = crypto.randomUUID()
 const handler = defineFunction('renew', async (request, ctx) => {
   const authority = new URL(request.url).searchParams.get('authority') === 'caller' ? ctx.asCaller : ctx.asService
-  await authority.messaging.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
+  await authority.notifications.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
     senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
   } })
   return new Response(null, { status: 204 })
@@ -1861,7 +1861,7 @@ const host = await startFunctionHost(new Map([['renew', request => handler.handl
 })
 // Session answers a service swap whose credential it cannot read as
 // unavailable, and refuses a product the person has no mapping for.
-const unreached = { origin: 'http://127.0.0.1:9', kind: 'messaging' }
+const unreached = { origin: 'http://127.0.0.1:9', kind: 'notifications' }
 const sessionProducts = { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' }, notifications: unreached }
 const session = await pageSession(preview, {
   passes, sessionProducts, serviceProducts: { notifications: unreached }, actorProducts: ['permits'],
@@ -2022,8 +2022,8 @@ assert.deepEqual(await (await call(machineCaller, cookies)).json(), { cookie: nu
 
 test('error response streams settle before the status and outcome are sent', t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-machine-function', 'renew', '--preview-service-function', 'renew=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-machine-function', 'renew', '--preview-service-function', 'renew=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
@@ -2069,7 +2069,7 @@ const handler = defineFunction('renew', (_request, ctx) => new Response(new Read
   async pull(stream) {
     pulled.resolve()
     await allowBody.promise
-    await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+    await ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
       senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
     } })
     stream.enqueue(new TextEncoder().encode('Try later'))
@@ -2086,7 +2086,7 @@ assert.equal(answer.headers.get('retry-after'), '7')
 assert.equal(JSON.parse(payload).outcomeUnknown, true)
 assert.deepEqual(writes, ['POST'])
 const encoder = new TextEncoder()
-const write = ctx => ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-late-write', body: {
+const write = ctx => ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-late-write', body: {
   senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
 } })
 const eager = await defineFunction('renew', (_request, ctx) => new Response(new ReadableStream({
@@ -2318,8 +2318,8 @@ assert.deepEqual(outcomes, { done: 1, head: 1, oversized: 1, error: 1, deadline:
 
 test('a door-refused generated write does not count against another live handler', t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-function', 'renew=notifications:notifications', '--preview-service-function', 'renew=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
@@ -2367,7 +2367,7 @@ const other = call(defineFunction('renew', async () => {
 try {
   await live.promise
   const refused = await call(defineFunction('renew', async (_request, ctx) => {
-    await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
+    await ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-key', body: {
       senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Fixture' },
     } })
     return new Response(null, { status: 204 })
@@ -2391,8 +2391,8 @@ try {
 
 test('K2 maps door and product failures and preserves write uncertainty', async t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
-    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'notifications',
+    '--preview-function', 'renew=notifications:notifications', '--preview-service-function', 'renew=notifications:notifications')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
   const setup = callFixtures + String.raw`
@@ -2410,7 +2410,7 @@ const door = (code, status) => () => Response.json({
 const product = (status, retryAfter) => () => {
   const code = { 403: 'profile.not-authorized', 413: 'request.body-too-large', 422: 'request.unprocessable' }[status]
     ?? 'message.not-visible'
-  return Response.json({ type: 'https://id.registrystack.org/problems/registry-messaging/' + code.replace('.', '/'),
+  return Response.json({ type: 'https://id.registrystack.org/problems/registry-notifications/' + code.replace('.', '/'),
     title: 'Product problem', detail: 'The product refused the request.', status, code, traceId: callId },
   { status, headers: { 'content-type': 'application/problem+json', traceparent: '00-' + callId + '-a'.padEnd(17, 'a') + '-01',
     ...(retryAfter && { 'retry-after': retryAfter }) } })
@@ -2420,7 +2420,7 @@ const call = (handler, caller = person, time = '10000', showErrors = false) => d
     headers: platformHeaders({ 'registry-call-caller': encode(caller), 'registry-call-timeout': time, 'idempotency-key': 'given' }),
   }), hostCall(showErrors ? { dev: { showErrors: true } } : {}))
 const get = async (_request, ctx) => {
-  await ctx.asService.messaging.call('getMessage', { path: { messageId: '00000000-0000-4000-8000-000000000001' } })
+  await ctx.asService.notifications.call('getMessage', { path: { messageId: '00000000-0000-4000-8000-000000000001' } })
   return new Response(null, { status: 204 })
 }
 const assertProblem = async (promise, status, code, unknown = false, product, retryAfter) => {
@@ -2433,7 +2433,7 @@ const assertProblem = async (promise, status, code, unknown = false, product, re
   return body
 }
 const message = { senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' } }
-const submitMessage = ctx => ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: message })
+const submitMessage = ctx => ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-write', body: message })
 const queuedMessage = () => Response.json({ id: '00000000-0000-4000-8000-000000000001', status: 'queued',
   links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
 `
@@ -2447,7 +2447,7 @@ const headers = { ...problemHeaders, 'registry-session-answer': '1' }
 const refused = () => Response.json(unsupported, { status: 403, headers })
 reply = refused
 const write = async (_request, ctx) => {
-  await ctx.asCaller.messaging.call('submitMessage', { idempotencyKey: 'caller-write', body: message })
+  await ctx.asCaller.notifications.call('submitMessage', { idempotencyKey: 'caller-write', body: message })
   return new Response(null, { status: 204 })
 }
 const assertUnsupported = async handler => {
@@ -2462,7 +2462,7 @@ const assertUnsupported = async handler => {
 `
   await t.test('asCaller read reports acting-for.unsupported', () => runScript(actingFor + String.raw`
 await assertUnsupported(async (_request, ctx) => {
-  await ctx.asCaller.messaging.call('getMessage', { path: { messageId: '00000000-0000-4000-8000-000000000001' } })
+  await ctx.asCaller.notifications.call('getMessage', { path: { messageId: '00000000-0000-4000-8000-000000000001' } })
   return new Response(null, { status: 204 })
 })
 `, compiled))
@@ -2560,7 +2560,7 @@ assert.equal(await bodiedRefusal.text(), 'Check the input')
 await rawRefusal.body?.cancel()
 const explicitRefusal = async (_request, ctx) => {
   try {
-    await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+    await ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
       senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
     } })
   } catch (error) {
@@ -2610,7 +2610,7 @@ const earlyRefusal = await call((_request, ctx) => {
   throw new FunctionProblem(422, 'application.invalid', 'Check the input', {
     outcomeUnknown: false,
     metadata: { toJSON() {
-      queuedProduct = ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+      queuedProduct = ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
         senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
       } }).catch(() => undefined)
       return 'queued'
@@ -2647,7 +2647,7 @@ const known = ['not-written', false]
 const effects = [
   ['product write pending', async (ctx, hold, received) => {
     reply = hold
-    const done = ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+    const done = ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
       senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
     } }).catch(() => undefined)
     await received
@@ -2686,7 +2686,7 @@ for (const pending of [false, true]) {
   reply = pending ? () => { sent.resolve(); return release.promise } : product(422)
   let write
   const refusal = await call(async (_request, ctx) => {
-    write = ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+    write = ctx.asService.notifications.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
       senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
     } }).catch(() => undefined)
     await (pending ? sent.promise : write)
@@ -4210,16 +4210,27 @@ assert.deepEqual(reached, [
 `, compiled, socketDirectory)
 })
 
+test('a public function can use Booking under service authority but cannot send or generate documents', () => {
+  const binding = (product: string) => generatePreviewFunctionBinding({
+    registers: {}, products: [product],
+    functions: { show: { page: false, public: true, products: {}, serviceProducts: { counter: product } } },
+  })
+  assert.match(binding('booking'), /"counter":\{"kind":"booking","member":"booking","client":"booking"\}/u)
+  for (const product of ['notifications', 'document-generation']) {
+    assert.throws(() => binding(product), /BReg or Booking only/u)
+  }
+})
+
 test('declared function references select typed clients for every callable product', t => {
   const { generated, generate, compile } = previewProject(t)
   const adapter = fileURLToPath(new URL('../../../products/adapter/examples/breg-govstack', import.meta.url))
   const registers = ['--register', 'civilRecords=' + join(generated, '../project'),
     '--route-prefix', 'civilRecords=/registry/civil-records',
     '--register', 'adapter=' + adapter, '--route-prefix', 'adapter=/registry/adapter']
-  const products = ['licence-registry:breg', 'civil-records:breg', 'adapter:adapter', 'render:render',
-    'messaging:messaging', 'scheduling:scheduling', 'evidence:evidence',
+  const products = ['licence-registry:breg', 'civil-records:breg', 'adapter:adapter', 'document-generation:document-generation',
+    'notifications:notifications', 'booking:booking', 'evidence:evidence',
     'casework:casework', 'documents:documents']
-  const result = generate(...registers, '--products', 'render,messaging,scheduling,evidence,casework,documents',
+  const result = generate(...registers, '--products', 'document-generation,notifications,booking,evidence,casework,documents',
     '--preview-function', 'process=' + products.join(','))
   assert.equal(result.status, 0, result.stderr)
   const entry = join(generated, 'process.ts')
@@ -4228,8 +4239,10 @@ test('declared function references select typed clients for every callable produ
     "import { createRegistryClient } from './service.js'",
     "export const pageTypes = () => {",
     "const page = createRegistryClient()",
-    "// @ts-expect-error Render is server-only",
-    "void page.render",
+    "// @ts-expect-error Document Generation is server-only",
+    "void page.documentGeneration",
+    "// @ts-expect-error Notifications is server-only",
+    "void page.notifications",
     "// @ts-expect-error Adapter is server-only",
     "void page.adapter",
     "// @ts-expect-error Registry metadata is server-only",
@@ -4241,9 +4254,9 @@ test('declared function references select typed clients for every callable produ
     "    asCaller.civilRecords.list('licence', { accessProfile: 'licence-officer' }),",
     "    asCaller.civilRecords.registryMetadata(),",
     "    asCaller.adapter.call('getCallerCapabilities'),",
-    "    asCaller.render.call('getV1DocumentTypes'),",
-    "    asCaller.messaging.call('getReady'),",
-    "    asCaller.scheduling.call('getHealth'),",
+    "    asCaller.documentGeneration.call('getV1DocumentTypes'),",
+    "    asCaller.notifications.call('getReady'),",
+    "    asCaller.booking.call('describeBooking'),",
     "    asCaller.evidence.call('getEvidenceJwks'),",
     "    asCaller.casework.call('listReviewResults'),",
     "    asCaller.documents.listDocumentsPage(),",

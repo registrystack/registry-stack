@@ -14,14 +14,14 @@ if (check) checkOutput(versionSource, readFileSync(versionPath, 'utf8'), version
 
 const inputs = {
   discovery: '../../crates/registry-discovery/openapi.json',
-  render: '../../products/render/generated/registry-render.openapi.json',
+  'document-generation': '../../products/document-generation/generated/registry-document-generation.openapi.json',
   casework: '../../products/casework/generated/registry-casework.openapi.json',
   documents: '../../products/documents/generated/registry-documents.openapi.json',
   evidence: '../../products/evidence/generated/registry-evidence.openapi.json',
   'evidence-oid4vp': '../../products/evidence/generated/registry-evidence-oid4vp.openapi.json',
   'evidence-oid4vci': '../../products/evidence/generated/registry-evidence-oid4vci.openapi.json',
-  messaging: '../../products/messaging/generated/registry-messaging.openapi.json',
-  scheduling: '../../products/scheduling/generated/registry-scheduling.openapi.json',
+  notifications: '../../products/notifications/generated/registry-notifications.openapi.json',
+  booking: '../../products/booking/generated/registry-booking.openapi.json',
   'breg-minimal': '../../products/breg/generated/minimal/generated/openapi.json',
   'breg-facility': '../../products/breg/generated/facility/generated/openapi.json',
   'adapter-dhis2-tracker': '../../products/adapter/examples/dhis2-tracker/generated/openapi.json',
@@ -44,7 +44,7 @@ const services: Record<string, ServiceDescription> = {
   },
   'breg-facility-all-products': {
     registers: { facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] } },
-    products: ['casework', 'documents', 'evidence', 'evidence-oid4vci', 'messaging', 'scheduling'],
+    products: ['casework', 'documents', 'evidence', 'evidence-oid4vci', 'notifications', 'document-generation', 'booking'],
   },
   'two-registers': {
     registers: {

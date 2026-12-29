@@ -287,8 +287,8 @@ test('signed operations take the exact body bytes and are selected by their secu
 test('a receipt lookup keeps its classification when its operation is renamed', () => {
   const receipt = { parameters: [keyHeader], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object' } } } },
     responses: { 200: { content: { 'application/json': { schema: { type: 'object' } } } } } }
-  const messaging = (paths: object) => ({ ...document({ type: 'string' }), info: { title: 'Registry Messaging API' }, paths })
-  const renamed = definitionsOf(generate(JSON.stringify(messaging({
+  const notifications = (paths: object) => ({ ...document({ type: 'string' }), info: { title: 'Registry Notifications API' }, paths })
+  const renamed = definitionsOf(generate(JSON.stringify(notifications({
     '/v1/messages/receipt': { post: { ...receipt, operationId: 'fetchOriginalAcceptance' } },
     '/v1/messages': { post: { ...receipt, operationId: 'submitMessage' } },
   }))))
@@ -302,23 +302,23 @@ test('a receipt lookup keeps its classification when its operation is renamed', 
   assert.throws(() => generate(JSON.stringify({ ...document({ type: 'string' }), paths: {
     '/v1/holds/lookup': { post: { ...receipt, operationId: 'readHoldReceipt' } },
   } })), /\/paths\/~1v1~1holds~1lookup\/post: keyed read is not a listed receipt lookup/u)
-  assert.throws(() => generate(JSON.stringify(messaging({
+  assert.throws(() => generate(JSON.stringify(notifications({
     '/v1/messages': { post: { ...receipt, operationId: 'submitMessage' } },
   }))), /listed receipt lookup post \/v1\/messages\/receipt is missing/u)
 })
 
 test('the committed clients require original keys on exactly the dedicated receipt routes', () => {
   const found: string[] = []
-  for (const name of ['adapter-dhis2-tracker', 'breg-facility', 'breg-minimal', 'casework', 'documents', 'evidence', 'messaging', 'scheduling']) {
+  for (const name of ['adapter-dhis2-tracker', 'breg-facility', 'breg-minimal', 'casework', 'documents', 'evidence', 'notifications', 'booking', 'document-generation']) {
     const output = readFileSync(new URL('../generated/' + name + '.ts', import.meta.url), 'utf8')
     for (const [id, definition] of Object.entries(definitionsOf(output))) {
       if (definition.requiresExistingKey) found.push(name + ':' + id)
     }
   }
   assert.deepEqual(found.sort(), [
-    'casework:lookupReviewAcceptance',
+    'booking:readAppointmentReceipt', 'casework:lookupReviewAcceptance',
     'documents:readDocumentGrantReceipt', 'documents:readDocumentReservationReceipt',
-    'messaging:readMessageReceipt', 'scheduling:readAppointmentReceipt',
+    'notifications:readMessageReceipt',
   ])
 })
 

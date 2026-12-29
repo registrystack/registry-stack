@@ -13,7 +13,7 @@
       casework,
       documents,
       evidence,
-      scheduling,
+      booking,
       bregFacilityAllProducts,
     } from '/dist/browser.js'
     import { Transport } from '/dist/core.js'
@@ -64,11 +64,11 @@
         'Documents read must return policies')
       results.documents = { status: docPolicies.status, policies: docPolicies.data.items.length }
 
-      const sched = new scheduling.Client(new Transport({ baseUrl: '/api/scheduling' }))
-      const offerings = await sched.call('listOfferings')
+      const appointments = new booking.Client(new Transport({ baseUrl: '/api/booking' }))
+      const offerings = await appointments.call('listOfferings')
       assert(offerings.status === 200 && offerings.data.items.length > 0,
-        'Scheduling read must return offerings')
-      results.scheduling = { status: offerings.status, offerings: offerings.data.items.length }
+        'Booking read must return offerings')
+      results.booking = { status: offerings.status, offerings: offerings.data.items.length }
 
       const discovery = new DiscoveryClient(new Transport({ baseUrl: '/api/discovery' }))
       const services = await discovery.call('getV1Services')
@@ -95,7 +95,8 @@
       assert(serverClientRefused, 'createRegistryServerClient must refuse construction in a browser page')
 
       const pageService = bregFacilityAllProducts.createRegistryClient({ baseUrl: '/api/breg' })
-      assert(!('messaging' in pageService), 'Messaging must stay omitted from createRegistryClient')
+      assert(!('notifications' in pageService), 'Notifications must stay omitted from createRegistryClient')
+      assert(!('documentGeneration' in pageService), 'Document Generation must stay omitted from createRegistryClient')
       assert(!('oid4vci' in pageService), 'Evidence OID4VCI must stay omitted from createRegistryClient')
 
       let mcpRefused = false
@@ -117,7 +118,7 @@
 
       // Verify unpublished server-only routes remain 404 at the browser gateway.
       const unpublished = {}
-      for (const route of ['/api/messaging/v1/messages', '/api/adapter/v1/records/person', '/api/oid4vci/offers', '/api/oid4vp/v1/sessions', '/api/render/v1/document-types', '/api/mcp']) {
+      for (const route of ['/api/notifications/v1/messages', '/api/adapter/v1/records/person', '/api/oid4vci/offers', '/api/oid4vp/v1/sessions', '/api/document-generation/v1/document-types', '/api/mcp']) {
         const resp = await fetch(route)
         unpublished[route] = resp.status
         assert(resp.status === 404, `Server-only route ${route} must not be published on the browser gateway`)

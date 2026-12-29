@@ -371,7 +371,7 @@ function checkSession(artifact, run, primaryOrigin) {
       || !plainObject(product.clientProfiles) || Object.keys(product.clientProfiles).length !== roles.size) {
       throw invalidBinding()
     }
-    const selectsProfile = ['breg', 'casework', 'scheduling'].includes(inventory.get(id))
+    const selectsProfile = ['breg', 'casework', 'booking'].includes(inventory.get(id))
     for (const role of roles) {
       const client = artifact.serviceId + '-functions-' + role
       const profile = product.clientProfiles[client]

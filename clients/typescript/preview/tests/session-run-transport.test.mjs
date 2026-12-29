@@ -50,21 +50,21 @@ test('a checked Session product upload keeps its known length instead of becomin
   }
   const forward = createSessionPassForwarder({
     session,
-    products: { render: { origin: product.origin, kind: 'render' } },
+    products: { 'document-generation': { origin: product.origin, kind: 'document-generation' } },
   })
   const door = await listen(t, forward, { capture: false })
-  const answer = await fetch(door.origin + '/products/render/v1/render', {
+  const answer = await fetch(door.origin + '/products/document-generation/v1/render', {
     method: 'POST',
     headers: { 'content-length': '2', 'content-type': 'application/json', 'registry-document-type': 'passport',
       [functionDoorHeaders.authority]: 'caller' },
     body: '{}',
   })
-  const empty = await fetch(door.origin + '/products/render/v1/render', {
+  const empty = await fetch(door.origin + '/products/document-generation/v1/render', {
     method: 'POST',
     headers: { 'content-length': '0', 'content-type': 'application/json', [functionDoorHeaders.authority]: 'caller' },
   })
   const rawRequest = (method, body) => new Promise((resolve, reject) => {
-    const request = httpRequest(door.origin + '/products/render/v1/render', {
+    const request = httpRequest(door.origin + '/products/document-generation/v1/render', {
       method, headers: { [functionDoorHeaders.authority]: 'caller' },
     }, response => {
       response.resume()
@@ -110,10 +110,10 @@ test('a checked Session product budget can reach 900 seconds without the answer 
     },
   }
   const forward = createSessionPassForwarder({
-    session, products: { render: { origin: product.origin, kind: 'render' } },
+    session, products: { 'document-generation': { origin: product.origin, kind: 'document-generation' } },
   })
   const door = await listen(t, forward, { capture: false })
-  const swap = () => fetch(door.origin + '/products/render/v1/render', {
+  const swap = () => fetch(door.origin + '/products/document-generation/v1/render', {
     headers: { [functionDoorHeaders.authority]: 'caller' },
   })
   const timeout = t.mock.method(AbortSignal, 'timeout')
@@ -161,20 +161,20 @@ async function checkProductDeadline(t, authority) {
     },
     accessService(_headers, reference) {
       assert.equal(authority, 'service')
-      assert.equal(reference, 'render')
+      assert.equal(reference, 'document-generation')
       return { profile: null }
     },
   }
   const forward = createSessionPassForwarder({
     session,
-    products: { render: { origin: product.origin, kind: 'render' } },
-    serviceProducts: { render: { origin: product.origin, kind: 'render' } },
+    products: { 'document-generation': { origin: product.origin, kind: 'document-generation' } },
+    serviceProducts: { 'document-generation': { origin: product.origin, kind: 'document-generation' } },
   })
   const door = await listen(t, async (request, response) => {
     await forward(request, response)
   }, { capture: false })
 
-  const answer = await fetch(door.origin + '/products/render/v1/render', {
+  const answer = await fetch(door.origin + '/products/document-generation/v1/render', {
     headers: { [functionCallHeaders.timeout]: '900', [functionDoorHeaders.authority]: authority },
   })
 
@@ -226,7 +226,7 @@ test('the Session client carries only a checked pass remaining deadline', { time
 
   const swap = await session.passCheck({
     method: 'GET',
-    target: '/products/render/v1/render',
+    target: '/products/document-generation/v1/render',
     headers: new Headers({
       authorization: 'Bearer ' + pass,
       [functionCallHeaders.timeout]: '9000',
@@ -238,7 +238,7 @@ test('the Session client carries only a checked pass remaining deadline', { time
 
   const secondSwap = await session.passCheck({
     method: 'GET',
-    target: '/products/render/v1/render',
+    target: '/products/document-generation/v1/render',
     headers: new Headers({ authorization: 'Bearer ' + pass }),
   })
   assert.equal(secondSwap.kind, 'allow')
@@ -253,7 +253,7 @@ test('the Session client carries only a checked pass remaining deadline', { time
   assert.equal(release.response.status, 204)
   const afterRelease = await session.passCheck({
     method: 'GET',
-    target: '/products/render/v1/render',
+    target: '/products/document-generation/v1/render',
     headers: new Headers({ authorization: 'Bearer ' + pass }),
   })
   assert.equal(afterRelease.kind, 'answer')
@@ -266,7 +266,7 @@ test('Session startup aliases only function references whose runtime target was 
   }
   const aliases = sessionProductAliases([
     { id: 'casework-runtime', functionReference: 'casework' },
-    { id: 'messaging-runtime', functionReference: 'messaging' },
+    { id: 'notifications-runtime', functionReference: 'notifications' },
     { id: 'evidence-runtime', functionReference: 'evidence' },
   ], products)
 
@@ -366,12 +366,12 @@ test('pass-swap product relay delivers allowed Session context headers across as
       'registry-acting-for-actor': 'product-echo-actor-marker',
     }).end('{"ok":true}')
   })
-  const messaging = await listen(t, (_request, response) => {
+  const notifications = await listen(t, (_request, response) => {
     response.writeHead(201, {
       'content-type': 'application/json',
       traceparent: swapTrace,
-      'txn-token': 'messaging-echo-txn-marker',
-      'registry-acting-for': 'messaging-echo-party-marker',
+      'txn-token': 'notifications-echo-txn-marker',
+      'registry-acting-for': 'notifications-echo-party-marker',
     }).end('{"run":"ok"}')
   })
 
@@ -383,7 +383,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
       'permit-runtime': { origin: product.origin, actorProfiles: { applicant: 'permit-applicant' } },
     },
     serviceProducts: {
-      messaging: { runtimeId: 'messaging-runtime', origin: messaging.origin, clientProfiles: { 'svc-writer': null } },
+      notifications: { runtimeId: 'notifications-runtime', origin: notifications.origin, clientProfiles: { 'svc-writer': null } },
       publicPermits: { runtimeId: 'permit-runtime', origin: product.origin, clientProfiles: { 'svc-public': 'permit-public' } },
     },
   })
@@ -394,7 +394,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
     products: { 'permit-runtime': { origin: product.origin, kind: 'breg' } },
     aliases: new Map([['permits', 'permit-runtime']]),
     serviceProducts: {
-      messaging: { origin: messaging.origin, kind: 'messaging' },
+      notifications: { origin: notifications.origin, kind: 'notifications' },
       publicPermits: { origin: product.origin, kind: 'breg' },
     },
   })
@@ -439,20 +439,20 @@ test('pass-swap product relay delivers allowed Session context headers across as
   assert.equal(product.calls[1].url, '/v1/records/permits?accessProfile=permit-applicant')
   assert.deepEqual(contextHeadersOf(product.calls[1].headers), ['swap-ordinary-txn-marker', null, null])
 
-  // asService (Messaging): txn-token alone, never registry-acting-for or actor, response echo stripped.
+  // asService (Notifications): txn-token alone, never registry-acting-for or actor, response echo stripped.
   mode = 'asService'
-  const serviceCall = await fetch(door.origin + '/products/messaging/v1/messages', {
+  const serviceCall = await fetch(door.origin + '/products/notifications/v1/messages', {
     method: 'POST',
     headers: { ...baseHeaders, [functionDoorHeaders.authority]: 'service', 'content-type': 'application/json' },
     body: '{}',
   })
   assert.equal(serviceCall.status, 201)
   assert.deepEqual(contextHeadersOf(serviceCall.headers), [null, null, null])
-  assert.equal(messaging.calls.length, 1)
-  assert.equal(messaging.calls[0].url, '/v1/messages')
-  assert.equal(messaging.calls[0].headers.authorization, serviceBearer)
-  assert.equal(messaging.calls[0].headers.traceparent, swapTrace)
-  assert.deepEqual(contextHeadersOf(messaging.calls[0].headers), ['swap-service-txn-marker', null, null])
+  assert.equal(notifications.calls.length, 1)
+  assert.equal(notifications.calls[0].url, '/v1/messages')
+  assert.equal(notifications.calls[0].headers.authorization, serviceBearer)
+  assert.equal(notifications.calls[0].headers.traceparent, swapTrace)
+  assert.deepEqual(contextHeadersOf(notifications.calls[0].headers), ['swap-service-txn-marker', null, null])
 
   // Public pass swap: no context headers and no traceparent.
   mode = 'public'
@@ -486,7 +486,7 @@ test('pass-swap product relay delivers allowed Session context headers across as
   assert.equal(refusedUnsupported.status, 403)
   assert.equal((await refusedUnsupported.json()).code, 'acting-for.unsupported')
   assert.equal(product.calls.length, 3)
-  assert.equal(messaging.calls.length, 1)
+  assert.equal(notifications.calls.length, 1)
 
   // A stubbed passCheck carrying actor or extra checked headers never blindly passes them through.
   const stubForward = createSessionPassForwarder({

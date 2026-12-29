@@ -33,7 +33,7 @@ test('the live service project stages one authored inventory with matching audie
   const service = readCheckedConfig<{ products: Record<string, ServiceProject> }>('service')
   assert.equal(Object.hasOwn(dev, 'products'), false)
 
-  const products = ['adapter', 'breg', 'casework', 'discovery', 'documents', 'messaging', 'render', 'scheduling']
+  const products = ['adapter', 'booking', 'breg', 'casework', 'discovery', 'documentGeneration', 'documents', 'notifications']
   assert.deepEqual(Object.keys(service.products).sort(), products)
   assert.deepEqual(Object.keys(dev.audiences).sort(), products)
   assert.equal(new Set(Object.values(dev.audiences)).size, products.length)
@@ -41,8 +41,9 @@ test('the live service project stages one authored inventory with matching audie
     const entry = service.products[product]
     assert.ok(entry)
     const reference = 'projects' in entry ? entry.projects[product] : entry
-    assert.equal(reference?.path, product)
-    assert.ok(statSync(join(project, product)).isDirectory())
+    const directory = product === 'documentGeneration' ? 'document-generation' : product
+    assert.equal(reference?.path, directory)
+    assert.ok(statSync(join(project, directory)).isDirectory())
   }
 })
 
@@ -55,7 +56,7 @@ test('all staff browser grants name one subject across resources', t => {
   }
   const staff = people.staff!.subject
   assert.ok(staff)
-  for (const alias of ['editor', 'custodian', 'scheduling-reader']) {
+  for (const alias of ['editor', 'custodian', 'booking-reader']) {
     assert.equal(people[alias]!.subject, staff, alias)
   }
 })
@@ -73,14 +74,14 @@ test('the live service plan admits every requester client named by staged produc
   }
 
   // Products staged into plan-main whose authored project files declare
-  // accessProfiles maps. Documents and Messaging refuse startup when any
+  // accessProfiles maps. Document Store and Notifications refuse startup when any
   // profile requesterClient is missing from the runtime issuer allowedClients
   // list built from dev.yaml people holding grants for that product.
   const stagedProjects: Array<{ product: string; file: string; requiresRequesterClients: boolean }> = [
     { product: 'breg', file: 'breg/registry.yaml', requiresRequesterClients: false },
     { product: 'casework', file: 'casework/casework.yaml', requiresRequesterClients: false },
     { product: 'documents', file: 'documents/documents.yaml', requiresRequesterClients: true },
-    { product: 'messaging', file: 'messaging/messaging.yaml', requiresRequesterClients: true },
+    { product: 'notifications', file: 'notifications/notifications.yaml', requiresRequesterClients: true },
   ]
 
   for (const { product, file, requiresRequesterClients } of stagedProjects) {

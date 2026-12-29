@@ -623,7 +623,7 @@ test('the CLI exits 1 and preserves recovery state while an owned rstack child s
   mkdirSync(join(target, 'debug'), { recursive: true })
   for (const name of [
     'breg', 'bregctl', 'casework', 'caseworkctl', 'documents', 'documentsctl',
-    'evidence', 'evidencectl', 'messaging', 'messagingctl', 'scheduling', 'schedulingctl', 'registry-render',
+    'evidence', 'evidencectl', 'notifications', 'notificationsctl', 'booking', 'bookingctl', 'registry-document-generation',
     'discovery', 'discoveryctl', 'adapter', 'adapterctl', 'evidence-oid4vp', 'evidence-oid4vci', 'registry-mcp',
     'registry-session',
   ]) {

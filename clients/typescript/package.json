@@ -46,6 +46,21 @@
       "types": "./dist/holder-function.d.ts",
       "default": "./dist/holder-function.js"
     },
+    "./products/document-generation": {
+      "browser": null,
+      "types": "./dist/generated/document-generation.d.ts",
+      "default": "./dist/generated/document-generation.js"
+    },
+    "./products/notifications": {
+      "browser": null,
+      "types": "./dist/generated/notifications.d.ts",
+      "default": "./dist/generated/notifications.js"
+    },
+    "./products/evidence-oid4vci": {
+      "browser": null,
+      "types": "./dist/generated/evidence-oid4vci.d.ts",
+      "default": "./dist/generated/evidence-oid4vci.js"
+    },
     "./products/*": {
       "types": "./dist/generated/*.d.ts",
       "default": "./dist/generated/*.js"

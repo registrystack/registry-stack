@@ -43,11 +43,11 @@ const binarySpecs: readonly BinarySpec[] = [
   { key: 'documentsctl', env: 'RSTACK_DOCUMENTSCTL_BIN', name: 'documentsctl' },
   { key: 'evidence', env: 'RSTACK_EVIDENCE_BIN', name: 'evidence' },
   { key: 'evidencectl', env: 'RSTACK_EVIDENCECTL_BIN', name: 'evidencectl' },
-  { key: 'messaging', env: 'RSTACK_MESSAGING_BIN', name: 'messaging' },
-  { key: 'messagingctl', env: 'RSTACK_MESSAGINGCTL_BIN', name: 'messagingctl' },
-  { key: 'scheduling', env: 'RSTACK_SCHEDULING_BIN', name: 'scheduling' },
-  { key: 'schedulingctl', env: 'RSTACK_SCHEDULINGCTL_BIN', name: 'schedulingctl' },
-  { key: 'render', env: 'RSTACK_RENDER_BIN', name: 'registry-render' },
+  { key: 'notifications', env: 'RSTACK_NOTIFICATIONS_BIN', name: 'notifications' },
+  { key: 'notificationsctl', env: 'RSTACK_NOTIFICATIONSCTL_BIN', name: 'notificationsctl' },
+  { key: 'booking', env: 'RSTACK_BOOKING_BIN', name: 'booking' },
+  { key: 'bookingctl', env: 'RSTACK_BOOKINGCTL_BIN', name: 'bookingctl' },
+  { key: 'documentGeneration', env: 'RSTACK_DOCUMENT_GENERATION_BIN', name: 'registry-document-generation' },
   { key: 'discovery', env: 'RSTACK_DISCOVERY_BIN', name: 'discovery' },
   { key: 'discoveryctl', env: 'RSTACK_DISCOVERYCTL_BIN', name: 'discoveryctl' },
   { key: 'adapter', env: 'RSTACK_ADAPTER_BIN', name: 'adapter' },
@@ -876,22 +876,22 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
   cpSync(join(repoRoot, 'products/breg/examples/minimal'), join(planDir, 'breg'), { recursive: true })
   cpSync(join(repoRoot, 'products/casework/examples/standalone-decision'), join(planDir, 'casework'), { recursive: true })
   cpSync(join(repoRoot, 'products/documents/examples/development-starter'), join(planDir, 'documents'), { recursive: true })
-  cpSync(join(repoRoot, 'products/messaging/examples/starter'), join(planDir, 'messaging'), { recursive: true })
-  cpSync(join(repoRoot, 'products/scheduling/examples/standalone-exact-time'), join(planDir, 'scheduling'), { recursive: true })
-  cpSync(join(repoRoot, 'products/render/bundles/receipt'), join(planDir, 'render'), {
+  cpSync(join(repoRoot, 'products/notifications/examples/starter'), join(planDir, 'notifications'), { recursive: true })
+  cpSync(join(repoRoot, 'products/booking/examples/standalone-exact-time'), join(planDir, 'booking'), { recursive: true })
+  cpSync(join(repoRoot, 'products/document-generation/bundles/receipt'), join(planDir, 'document-generation'), {
     recursive: true,
     filter: src => !src.endsWith('/SHA256SUMS') && !src.endsWith('\\SHA256SUMS'),
   })
   cpSync(join(repoRoot, 'products/discovery/examples/starter'), join(planDir, 'discovery'), { recursive: true })
 
-  // Keep the scheduling opening window centered around today (bounded span)
+  // Keep the booking opening window centered around today (bounded span)
   // so availability queries always find open slots regardless of calendar date.
   const formatDate = (offsetDays: number) => new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10)
-  const schedulingYamlPath = join(planDir, 'scheduling', 'scheduling.yaml')
-  const schedulingYaml = readFileSync(schedulingYamlPath, 'utf8')
+  const bookingYamlPath = join(planDir, 'booking', 'booking.yaml')
+  const bookingYaml = readFileSync(bookingYamlPath, 'utf8')
     .replace('effectiveFrom: "2026-10-01"', `effectiveFrom: "${formatDate(-1)}"`)
     .replace('effectiveUntil: "2026-12-31"', `effectiveUntil: "${formatDate(60)}"`)
-  writeFileSync(schedulingYamlPath, schedulingYaml)
+  writeFileSync(bookingYamlPath, bookingYaml)
 
   // Stage the dhis2-tracker Adapter project with sibling profile, pack, and
   // loopback runtime endpoints pointing to the synthetic DHIS2 upstream.
@@ -920,9 +920,9 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       breg: { projects: { breg: { path: 'breg' } } },
       casework: { path: 'casework' },
       documents: { path: 'documents' },
-      messaging: { path: 'messaging' },
-      scheduling: { path: 'scheduling' },
-      render: { path: 'render' },
+      notifications: { path: 'notifications' },
+      booking: { path: 'booking' },
+      documentGeneration: { path: 'document-generation' },
       discovery: { path: 'discovery' },
       adapter: { path: 'adapter' },
     },
@@ -936,10 +936,10 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       'documents-staff': { actorKind: 'human', accessProfiles: { documents: ['staff'] } },
       'documents-reader': { actorKind: 'human', accessProfiles: { documents: ['reader'] } },
       'documents-operations': { actorKind: 'human', accessProfiles: { documents: ['operations'] } },
-      'messaging-case-notices': { actorKind: 'service', accessProfiles: { messaging: ['case-notices'] } },
-      'messaging-operations': { actorKind: 'human', accessProfiles: { messaging: ['operations'] } },
-      'scheduling-reader': { actorKind: 'service', accessProfiles: { scheduling: ['reads'] } },
-      'render-caller': { actorKind: 'service', accessProfiles: { render: ['render'] } },
+      'notifications-case-notices': { actorKind: 'service', accessProfiles: { notifications: ['case-notices'] } },
+      'notifications-operations': { actorKind: 'human', accessProfiles: { notifications: ['operations'] } },
+      'booking-reader': { actorKind: 'service', accessProfiles: { booking: ['reads'] } },
+      'document-generation-caller': { actorKind: 'service', accessProfiles: { documentGeneration: ['render'] } },
       'adapter-records-reader': { actorKind: 'service', accessProfiles: { adapter: ['records-reader'] } },
       'adapter-records-writer': { actorKind: 'service', accessProfiles: { adapter: ['records-writer'] } },
     },
@@ -953,9 +953,9 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       breg: 'urn:example:local-directory',
       casework: 'urn:example:standalone-decision',
       documents: 'urn:example:documents',
-      messaging: 'urn:example:messaging',
-      scheduling: 'urn:example:scheduling',
-      render: 'urn:example:render',
+      notifications: 'urn:example:notifications',
+      booking: 'urn:example:booking',
+      documentGeneration: 'urn:example:document-generation',
       discovery: 'urn:example:discovery',
       adapter: 'urn:example:adapter',
     },
@@ -1017,22 +1017,22 @@ export function stageMainPlan(root: string, dhis2Origin: string): string {
       'case-system': {
         subject: 'case-system',
         client: 'case-system',
-        roles: ['messaging-case-notices'],
+        roles: ['notifications-case-notices'],
       },
-      'messaging-operator': {
+      'notifications-operator': {
         subject: 'operator',
         client: 'operations-console',
-        roles: ['messaging-operations'],
+        roles: ['notifications-operations'],
       },
-      'scheduling-reader': {
+      'booking-reader': {
         subject: staffSubject,
         client: 'starter-client',
-        roles: ['scheduling-reader'],
+        roles: ['booking-reader'],
       },
-      'render-caller': {
+      'document-generation-caller': {
         subject: 'starter-reader',
-        client: 'render-client',
-        roles: ['render-caller'],
+        client: 'document-generation-client',
+        roles: ['document-generation-caller'],
       },
       'adapter-reader': {
         subject: 'adapter-reader',
@@ -1161,10 +1161,10 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     const staffTokens = await mintRstackTokens(rstackBin, mainRunId, 'staff', env, tracker, signal)
     const requesterTokens = await mintRstackTokens(rstackBin, mainRunId, 'requester', env, tracker, signal)
     const custodianTokens = await mintRstackTokens(rstackBin, mainRunId, 'custodian', env, tracker, signal)
-    const messagingSenderTokens = await mintRstackTokens(rstackBin, mainRunId, 'case-system', env, tracker, signal)
-    const messagingOperatorTokens = await mintRstackTokens(rstackBin, mainRunId, 'messaging-operator', env, tracker, signal)
-    const schedulingReaderTokens = await mintRstackTokens(rstackBin, mainRunId, 'scheduling-reader', env, tracker, signal)
-    const renderTokens = await mintRstackTokens(rstackBin, mainRunId, 'render-caller', env, tracker, signal)
+    const notificationsSenderTokens = await mintRstackTokens(rstackBin, mainRunId, 'case-system', env, tracker, signal)
+    const notificationsOperatorTokens = await mintRstackTokens(rstackBin, mainRunId, 'notifications-operator', env, tracker, signal)
+    const bookingReaderTokens = await mintRstackTokens(rstackBin, mainRunId, 'booking-reader', env, tracker, signal)
+    const documentGenerationTokens = await mintRstackTokens(rstackBin, mainRunId, 'document-generation-caller', env, tracker, signal)
     const adapterReaderTokens = await mintRstackTokens(rstackBin, mainRunId, 'adapter-reader', env, tracker, signal)
     const adapterWriterTokens = await mintRstackTokens(rstackBin, mainRunId, 'adapter-writer', env, tracker, signal)
     const evidenceTokens = await mintRstackTokens(rstackBin, evidenceRunId, 'caller', env, tracker, signal)
@@ -1376,7 +1376,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         '/api/breg': mainUrls.breg!,
         '/api/casework': mainUrls.casework!,
         '/api/documents': mainUrls.documents!,
-        '/api/scheduling': mainUrls.scheduling!,
+        '/api/booking': mainUrls.booking!,
         '/api/evidence': evidenceUrl,
       },
       anonymousUpstreams: {
@@ -1393,7 +1393,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     issuer.registerResourceToken('urn:example:local-directory', editorTokens.breg!)
     issuer.registerResourceToken('urn:example:standalone-decision', staffTokens.casework!)
     issuer.registerResourceToken('urn:example:documents', custodianTokens.documents!)
-    issuer.registerResourceToken('urn:example:scheduling', schedulingReaderTokens.scheduling!)
+    issuer.registerResourceToken('urn:example:booking', bookingReaderTokens.booking!)
     issuer.registerResourceToken('urn:example:resource:standalone-evidence', evidenceTokens.evidence!)
 
     const sessionDir = join(root, 'session')
@@ -1438,9 +1438,9 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       '    prefix: /api/documents/',
       '    audience: urn:example:documents',
       '    signIns: [staff]',
-      '  - id: scheduling',
-      '    prefix: /api/scheduling/',
-      '    audience: urn:example:scheduling',
+      '  - id: booking',
+      '    prefix: /api/booking/',
+      '    audience: urn:example:booking',
       '    signIns: [staff]',
       '  - id: evidence',
       '    prefix: /api/evidence/',
@@ -1455,7 +1455,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       '  staff:',
       '    clientId: live-browser-staff',
       '    clientSecretRef: secret:file/staff-secret',
-      '    scopes: [registry:directory:write, casework:staff, documents:custody, scheduling:read]',
+      '    scopes: [registry:directory:write, casework:staff, documents:custody, booking:read]',
       '  evidence:',
       '    clientId: live-browser-evidence',
       '    clientSecretRef: secret:file/evidence-secret',
@@ -1516,9 +1516,9 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         casework: mainUrls.casework!,
         documents: mainUrls.documents!,
         evidence: evidenceUrl,
-        messaging: mainUrls.messaging!,
-        scheduling: mainUrls.scheduling!,
-        render: mainUrls.render!,
+        notifications: mainUrls.notifications!,
+        booking: mainUrls.booking!,
+        documentGeneration: mainUrls['document-generation']!,
         discovery: mainUrls.discovery!,
         adapter: adapterUrl,
         evidenceOid4vp: oid4vpOrigin,
@@ -1532,10 +1532,10 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
         caseworkRequester: requesterTokens.casework!,
         documentsCustodian: custodianTokens.documents!,
         evidenceCaller: evidenceTokens.evidence!,
-        messagingSender: messagingSenderTokens.messaging!,
-        messagingOperator: messagingOperatorTokens.messaging!,
-        schedulingReader: schedulingReaderTokens.scheduling!,
-        renderCaller: renderTokens.render!,
+        notificationsSender: notificationsSenderTokens.notifications!,
+        notificationsOperator: notificationsOperatorTokens.notifications!,
+        bookingReader: bookingReaderTokens.booking!,
+        documentGenerationCaller: documentGenerationTokens['document-generation']!,
         adapterReader: adapterReaderTokens.adapter!,
         adapterWriter: adapterWriterTokens.adapter!,
         oid4vpApplicant,
@@ -1558,7 +1558,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       metadata: {
         issuer: 'https://identity.standalone.example.test',
         caseworkStaffSubject: 'staff',
-        renderDocumentType: 'receipt',
+        documentType: 'receipt',
         oid4vpPolicy,
         oid4vciConfigurationId: evidenceDefinitions.configurationId,
         mcpToolName,
