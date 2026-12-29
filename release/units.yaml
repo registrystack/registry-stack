@@ -154,9 +154,39 @@
       "dependencies": [],
       "candidate": null
     },
+    "notifications": {
+      "display_name": "Registry Notifications",
+      "status": "held",
+      "tag_prefix": "notifications/",
+      "asset_prefix": "registry-notifications",
+      "members": ["notifications", "notificationsctl"],
+      "artifact_patterns": ["notifications-v*-*", "notifications-install.sh", "notificationsctl-v*-*"],
+      "dependencies": [],
+      "candidate": null
+    },
+    "document-generation": {
+      "display_name": "Registry Document Generation",
+      "status": "held",
+      "tag_prefix": "document-generation/",
+      "asset_prefix": "registry-document-generation",
+      "members": ["registry-document-generation"],
+      "artifact_patterns": ["registry-document-generation-v*-*", "registry-document-generation-install.sh"],
+      "dependencies": [],
+      "candidate": null
+    },
+    "booking": {
+      "display_name": "Registry Booking",
+      "status": "held",
+      "tag_prefix": "booking/",
+      "asset_prefix": "registry-booking",
+      "members": ["booking", "bookingctl"],
+      "artifact_patterns": ["booking-v*-*", "booking-install.sh", "bookingctl-v*-*"],
+      "dependencies": [],
+      "candidate": null
+    },
     "messaging": {
       "display_name": "Registry Messaging",
-      "status": "held",
+      "status": "retired",
       "tag_prefix": "messaging/",
       "asset_prefix": "registry-messaging",
       "members": ["messaging", "messagingctl"],
@@ -166,7 +196,7 @@
     },
     "render": {
       "display_name": "Registry Render",
-      "status": "held",
+      "status": "retired",
       "tag_prefix": "render/",
       "asset_prefix": "registry-render",
       "members": ["registry-render"],
@@ -176,7 +206,7 @@
     },
     "scheduling": {
       "display_name": "Registry Scheduling",
-      "status": "held",
+      "status": "retired",
       "tag_prefix": "scheduling/",
       "asset_prefix": "registry-scheduling",
       "members": ["scheduling", "schedulingctl"],

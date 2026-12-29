@@ -173,8 +173,33 @@ LANGUAGE_SERVER_FIRST_RELEASE: tuple[int, int, int] | None = (0, 46, 1)
 
 ALL_PLATFORMS_FIRST_RELEASE = (0, 44, 0)
 
+# These are exact, first-party roster identifiers. Never apply this map to
+# signed payloads, user input, or nightly manifests with a frozen profile.
+PRODUCT_NAMES_FIRST_RELEASE = (0, 63, 0)
+PRODUCT_NAMES = {
+    "scheduling": "booking",
+    "schedulingctl": "bookingctl",
+    "registry-scheduling": "registry-booking",
+    "registry-schedulingctl": "registry-bookingctl",
+    "scheduling-installer": "booking-installer",
+    "messaging": "notifications",
+    "messagingctl": "notificationsctl",
+    "registry-messaging": "registry-notifications",
+    "registry-messagingctl": "registry-notificationsctl",
+    "registry-render": "registry-document-generation",
+    "render": "document-generation",
+}
+
+
+def release_name(version: tuple[int, int, int], historical: str) -> str:
+    """Select a product, crate or executable name for a numbered release."""
+    if tuple(version) < PRODUCT_NAMES_FIRST_RELEASE:
+        return historical
+    return PRODUCT_NAMES.get(historical, historical)
+
+
 # Each pair is built separately to retain the product's feature boundary.
-ADDITIONAL_PLATFORM_BUILDS = (
+_ORIGINAL_PLATFORM_BUILDS = (
     ("registry-scheduling", "scheduling"),
     ("registry-messaging", "messaging"),
     ("registry-messagingctl", "messagingctl"),
@@ -192,14 +217,23 @@ ADDITIONAL_PLATFORM_BUILDS = (
     ("registry-documentsctl", "documentsctl"),
 )
 
-# Only the versioned readers need the retired installer's metadata.
+ADDITIONAL_PLATFORM_BUILDS = tuple(
+    (release_name(PRODUCT_NAMES_FIRST_RELEASE, crate), release_name(PRODUCT_NAMES_FIRST_RELEASE, binary))
+    for crate, binary in _ORIGINAL_PLATFORM_BUILDS
+)
+
+# Only versioned readers need retired installers' metadata.
+PREVIOUS_INSTALLERS = {
+    "messaging": ("registry-messaging", "MESSAGING", ("messaging", "messagingctl")),
+    "registry-render": ("registry-render", "REGISTRY_RENDER", ("registry-render",)),
+}
 COORDINATOR_INSTALLER = ("registry-coordinator", "COORDINATOR", ("coordinator", "coordinatorctl"))
 ADDITIONAL_INSTALLERS = {
     "breg-mcp": ("registry-breg-mcp", "BREG_MCP", ("breg-mcp",)),
     "breg-review": ("registry-breg-review", "BREG_REVIEW", ("breg-review",)),
-    "messaging": ("registry-messaging", "MESSAGING", ("messaging", "messagingctl")),
+    "notifications": ("registry-notifications", "NOTIFICATIONS", ("notifications", "notificationsctl")),
     "discovery": ("registry-discovery", "DISCOVERY", ("discovery", "discoveryctl")),
-    "registry-render": ("registry-render", "REGISTRY_RENDER", ("registry-render",)),
+    "registry-document-generation": ("registry-document-generation", "REGISTRY_DOCUMENT_GENERATION", ("registry-document-generation",)),
     "registry-manifest": ("registry-manifest-cli", "REGISTRY_MANIFEST", ("registry-manifest",)),
     "adapter": ("registry-adapter", "ADAPTER", ("adapter", "adapterctl")),
     "documents": ("registry-documents", "DOCUMENTS", ("documents", "documentsctl")),
@@ -224,7 +258,10 @@ def additional_platform_builds(version: tuple[int, int, int], *, nightly: bool =
         "registry-documents": documents_in_release(version),
         "registry-documentsctl": documents_in_release(version),
     }
-    return tuple((crate, binary) for crate, binary in ADDITIONAL_PLATFORM_BUILDS if enabled.get(crate, True))
+    return tuple(
+        (release_name(version, crate), release_name(version, binary))
+        for crate, binary in _ORIGINAL_PLATFORM_BUILDS if enabled.get(crate, True)
+    )
 
 
 def additional_installers(version: tuple[int, int, int]):
@@ -232,11 +269,16 @@ def additional_installers(version: tuple[int, int, int]):
         return {}
     enabled = {"breg-mcp": breg_services_in_release(version),
                "breg-review": breg_services_in_release(version),
-               "messaging": messaging_in_release(version),
-               "registry-render": render_in_release(version),
+               release_name(version, "messaging"): messaging_in_release(version),
+               release_name(version, "registry-render"): render_in_release(version),
                "adapter": adapter_in_release(version),
                "documents": documents_in_release(version)}
-    installers = {name: spec for name, spec in ADDITIONAL_INSTALLERS.items() if enabled.get(name, True)}
+    specs = ADDITIONAL_INSTALLERS.copy()
+    if tuple(version) < PRODUCT_NAMES_FIRST_RELEASE:
+        for name in PREVIOUS_INSTALLERS:
+            del specs[PRODUCT_NAMES[name]]
+        specs.update(PREVIOUS_INSTALLERS)
+    installers = {name: spec for name, spec in specs.items() if enabled.get(name, True)}
     if coordinator_binaries_in_release(version):
         installers["coordinator"] = COORDINATOR_INSTALLER
     return installers
@@ -650,7 +692,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     relay.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     relay.set_defaults(in_release=relay_in_release)
+    product_names = commands.add_parser("product-names")
+    product_names.add_argument("version", type=version_argument)
     args = parser.parse_args(argv)
+    if args.command == "product-names":
+        print(*(release_name(args.version, item)
+                for item in ("scheduling", "messaging", "registry-render")))
+        return 0
     if args.command == "additional-platform-builds":
         for crate, binary in additional_platform_builds(args.version, nightly=args.nightly):
             print(crate, binary)

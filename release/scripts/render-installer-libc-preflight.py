@@ -39,15 +39,15 @@ class Installer:
 INSTALLERS = (
     Installer("crates/registry-breg/install.sh", "the Base Registry Engine"),
     Installer("crates/registry-casework/install.sh", "Registry Casework"),
-    Installer("crates/registry-scheduling/install.sh", "Registry Scheduling"),
+    Installer("crates/registry-booking/install.sh", "Registry Booking"),
     Installer("crates/registry-evidencectl/install.sh", "the Evidence toolset"),
     Installer("crates/registry-breg-mcp/install.sh", "Registry BReg MCP"),
     Installer("crates/registry-breg-review/install.sh", "Registry BReg Review"),
     Installer("crates/registry-adapter/install.sh", "Registry Adapter"),
     Installer("crates/registry-documents/install.sh", "Registry Document Store"),
     Installer("crates/registry-manifest-cli/install.sh", "Registry Manifest"),
-    Installer("crates/registry-messaging/install.sh", "Registry Messaging"),
-    Installer("crates/registry-render/install.sh", "Registry Render"),
+    Installer("crates/registry-notifications/install.sh", "Registry Notifications"),
+    Installer("crates/registry-document-generation/install.sh", "Registry Document Generation"),
     Installer("crates/registry-rstack/install.sh", "Registry Stack"),
     Installer(
         "crates/registry-discovery/install.sh",

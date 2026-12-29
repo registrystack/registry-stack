@@ -12,7 +12,7 @@ INSTALLERS = (
     "crates/registry-breg/install.sh",
     "crates/registry-evidencectl/install.sh",
     "crates/registry-casework/install.sh",
-    "crates/registry-scheduling/install.sh",
+    "crates/registry-booking/install.sh",
     "release/scripts/discovery-install-template.sh",
 )
 BEGIN = "# BEGIN generated release channel resolver"

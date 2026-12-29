@@ -41,6 +41,9 @@ class ReleaseUnitsTest(TestCase):
                 "evidence-oid4vp",
                 "language-server",
                 "manifest",
+                "booking",
+                "document-generation",
+                "notifications",
                 "messaging",
                 "render",
                 "scheduling",
@@ -48,6 +51,13 @@ class ReleaseUnitsTest(TestCase):
             },
             set(registry.names),
         )
+        for old, new in (("scheduling", "booking"), ("messaging", "notifications"),
+                         ("render", "document-generation")):
+            self.assertEqual("retired", registry.get(old).status)
+            self.assertEqual("held", registry.get(new).status)
+            for unit, version in ((old, "0.62.0"), (new, "0.63.0")):
+                binary = registry.get(unit).members[0]
+                self.assertEqual(unit, registry.artifact_owner(f"{binary}-v{version}-linux-amd64"))
         self.assertEqual("retired", registry.get("coordinator").status)
         self.assertEqual("coordinator", registry.artifact_owner("coordinator-v0.62.0-linux-amd64"))
         self.assertEqual("discovery", registry.require_pilot("discovery").name)

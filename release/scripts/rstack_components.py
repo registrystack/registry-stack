@@ -54,23 +54,23 @@ PRODUCTS = {
         "optional": (),
         "runtime": None,
     },
-    "messaging": {
-        "entrypoint": "messagingctl",
-        "baseline": ("messagingctl", "messaging"),
+    "notifications": {
+        "entrypoint": "notificationsctl",
+        "baseline": ("notificationsctl", "notifications"),
         "optional": (),
-        "runtime": "messaging",
+        "runtime": "notifications",
     },
-    "render": {
-        "entrypoint": "registry-render",
-        "baseline": ("registry-render",),
+    "document-generation": {
+        "entrypoint": "registry-document-generation",
+        "baseline": ("registry-document-generation",),
         "optional": (),
-        "runtime": "registry-render",
+        "runtime": "registry-document-generation",
     },
-    "scheduling": {
-        "entrypoint": "schedulingctl",
-        "baseline": ("schedulingctl",),
-        "optional": ("scheduling",),
-        "runtime": "scheduling",
+    "booking": {
+        "entrypoint": "bookingctl",
+        "baseline": ("bookingctl", "booking"),
+        "optional": (),
+        "runtime": "booking",
     },
     "coordinator": {
         "entrypoint": "coordinatorctl",
@@ -103,6 +103,37 @@ PRODUCTS = {
         "runtime": "registry-compact",
     },
 }
+
+PREVIOUS_PRODUCTS = {
+    "messaging": {
+        "entrypoint": "messagingctl",
+        "baseline": ("messagingctl", "messaging"),
+        "optional": (),
+        "runtime": "messaging",
+    },
+    "render": {
+        "entrypoint": "registry-render",
+        "baseline": ("registry-render",),
+        "optional": (),
+        "runtime": "registry-render",
+    },
+    "scheduling": {
+        "entrypoint": "schedulingctl",
+        "baseline": ("schedulingctl",),
+        "optional": ("scheduling",),
+        "runtime": "scheduling",
+    },
+}
+
+
+def products_for_version(version: tuple[int, int, int]) -> dict:
+    if version >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
+        return PRODUCTS
+    products = PRODUCTS.copy()
+    for name in PREVIOUS_PRODUCTS:
+        del products[release_roster.PRODUCT_NAMES[name]]
+    return products | PREVIOUS_PRODUCTS
+
 
 # These release binaries are consumed directly and are deliberately not
 # installed as product components by rstack.
@@ -166,7 +197,7 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
     parsed_version = tuple(map(int, version.split(".")))
     standalone_session = parsed_version < SESSION_COMPONENT_FIRST_RELEASE
     components: dict[str, dict[str, Any]] = {}
-    for name, spec in PRODUCTS.items():
+    for name, spec in products_for_version(parsed_version).items():
         if name == "coordinator" and not release_roster.coordinator_binaries_in_release(parsed_version):
             continue
         baseline = spec["baseline"]

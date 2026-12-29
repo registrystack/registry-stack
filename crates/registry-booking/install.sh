@@ -2,17 +2,17 @@
 set -euo pipefail
 
 repo="registrystack/registry-stack"
-binaries=(scheduling schedulingctl)
-installer_name="scheduling"
-product_name="Registry Scheduling"
-version_env_name="SCHEDULING_VERSION"
-bootstrap_tmp_prefix="scheduling-bootstrap"
+binaries=(booking bookingctl)
+installer_name="booking"
+product_name="Registry Booking"
+version_env_name="BOOKING_VERSION"
+bootstrap_tmp_prefix="booking-bootstrap"
 # Publication packaging replaces this empty value with the asset's canonical tag.
 default_version=""
 script_name="${BASH_SOURCE[0]:-}"
 script_name="${script_name##*/}"
 filename_version=""
-if [[ "$script_name" =~ ^scheduling-(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-nightly\.[0-9]{8}\.[0-9a-f]{40})?)-install\.sh$ ]]; then
+if [[ "$script_name" =~ ^booking-(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-nightly\.[0-9]{8}\.[0-9a-f]{40})?)-install\.sh$ ]]; then
 	filename_version="${BASH_REMATCH[1]}"
 fi
 if [ -n "$default_version" ] &&
@@ -22,25 +22,24 @@ if [ -n "$default_version" ] &&
 	exit 1
 fi
 default_version="${default_version:-$filename_version}"
-version_override="${SCHEDULING_VERSION:-}"
+version_override="${BOOKING_VERSION:-}"
 version="${version_override:-$default_version}"
 if [ -n "$default_version" ] &&
-	[ -n "${SCHEDULING_VERSION:-}" ] &&
-	[ "$SCHEDULING_VERSION" != "$default_version" ]; then
+	[ -n "${BOOKING_VERSION:-}" ] &&
+	[ "$BOOKING_VERSION" != "$default_version" ]; then
 	echo "Refusing a release override that does not match the released installer asset." >&2
 	exit 1
 fi
-install_dir="${SCHEDULING_INSTALL_DIR:-$HOME/.local/bin}"
-asset_dir="${SCHEDULING_ASSET_DIR:-}"
+install_dir="${BOOKING_INSTALL_DIR:-$HOME/.local/bin}"
+asset_dir="${BOOKING_ASSET_DIR:-}"
 
 usage() {
 	cat <<EOF
-Install the Registry Scheduling runtime and the schedulingctl adopter tooling.
-From v0.44.0 both commands are published for every supported platform.
-Earlier releases install schedulingctl alone on Linux arm64 and macOS arm64.
+Install the Registry Booking runtime and the bookingctl adopter tooling.
+Both commands are published for every supported platform from v0.63.0.
 
 Quick install:
-  curl -fsSL https://github.com/${repo}/releases/latest/download/scheduling-install.sh | bash
+  curl -fsSL https://github.com/${repo}/releases/latest/download/booking-install.sh | bash
 
 Release selection (for the unpinned source installer):
   --channel nightly  Install the latest successfully published nightly build.
@@ -52,22 +51,22 @@ The installer verifies every downloaded release asset against the release's
 SHA256SUMS before anything reaches the install directory, and installs the
 platform's published binaries together or not at all. It does not verify
 release authenticity. For a higher-assurance installation, follow the release
-verification guide for the pinned tag, then rerun with SCHEDULING_ASSET_DIR set
+verification guide for the pinned tag, then rerun with BOOKING_ASSET_DIR set
 to the verified directory:
   https://github.com/${repo}/blob/<version>/release/VERIFY.md
 
 Environment:
-  SCHEDULING_VERSION      Registry Scheduling tag to install. A published installer
+  BOOKING_VERSION      Registry Booking tag to install. A published installer
                     embeds its tag and refuses a different override.
-  SCHEDULING_INSTALL_DIR  Install directory. Defaults to ~/.local/bin.
-  SCHEDULING_ASSET_DIR    Read already-downloaded release assets from this directory
+  BOOKING_INSTALL_DIR  Install directory. Defaults to ~/.local/bin.
+  BOOKING_ASSET_DIR    Read already-downloaded release assets from this directory
                     instead of downloading them.
 EOF
 }
 
 need() {
 	if ! command -v "$1" >/dev/null 2>&1; then
-		echo "Scheduling installer needs '$1'." >&2
+		echo "Booking installer needs '$1'." >&2
 		exit 1
 	fi
 }
@@ -299,8 +298,14 @@ case "$version" in
 esac
 # END generated release channel resolver
 if [[ ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-nightly\.[0-9]{8}\.[0-9a-f]{40})?$ ]]; then
-	echo "Refusing a non-canonical Registry Scheduling tag." >&2
+	echo "Refusing a non-canonical Registry Booking tag." >&2
 	echo "Use vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-nightly.YYYYMMDD.FULL40CHARSHA." >&2
+	exit 1
+fi
+
+IFS=. read -r release_major release_minor _ <<<"${version#v}"
+if ((release_major == 0 && release_minor < 63)); then
+	echo "For $version use the published scheduling-${version}-install.sh." >&2
 	exit 1
 fi
 
@@ -312,8 +317,6 @@ fi
 os="$(uname -s)"
 arch="$(uname -m)"
 
-# Before v0.44.0 the Scheduling runtime was published for Linux amd64 only.
-IFS=. read -r release_major release_minor _ <<<"${version#v}"
 case "$os/$arch" in
 Linux/x86_64 | Linux/amd64)
 	os_label="linux"
@@ -322,19 +325,13 @@ Linux/x86_64 | Linux/amd64)
 Linux/arm64 | Linux/aarch64)
 	os_label="linux"
 	arch_label="arm64"
-	if ((release_major == 0 && release_minor < 44)); then
-		binaries=(schedulingctl)
-	fi
 	;;
 Darwin/arm64 | Darwin/aarch64)
 	os_label="macos"
 	arch_label="arm64"
-	if ((release_major == 0 && release_minor < 44)); then
-		binaries=(schedulingctl)
-	fi
 	;;
 *)
-	printf 'No prebuilt Registry Scheduling asset is published for %s/%s.\n' "$os" "$arch" >&2
+	printf 'No prebuilt Registry Booking asset is published for %s/%s.\n' "$os" "$arch" >&2
 	printf 'Supported platforms: Linux amd64, Linux arm64, and macOS arm64.\n' >&2
 	printf 'Check the published assets at https://github.com/%s/releases/tag/%s\n' \
 		"$repo" "$version" >&2
@@ -399,7 +396,7 @@ if [ "$os_label" = "linux" ]; then
 		fi
 	fi
 	if [ "$musl_system" = 1 ]; then
-		printf 'No musl build of Registry Scheduling is published for this platform.\n' >&2
+		printf 'No musl build of Registry Booking is published for this platform.\n' >&2
 		printf 'Every published Linux binary needs GNU libc %s or newer, so none of them can start here.\n' \
 			"$libc_floor" >&2
 		printf 'Install on a GNU libc distribution, or run the published container images.\n' >&2
@@ -424,7 +421,7 @@ if [ "$os_label" = "linux" ]; then
 			exit !(h[1] > f[1] || (h[1] == f[1] && h[2] >= f[2]))
 		}
 	'; then
-		printf 'This system has GNU libc %s. The published binaries of Registry Scheduling need %s or newer.\n' \
+		printf 'This system has GNU libc %s. The published binaries of Registry Booking need %s or newer.\n' \
 			"$detected_libc" "$libc_floor" >&2
 		printf 'Nothing was installed: the binaries would fail to start with a dynamic linker error.\n' >&2
 		printf 'Upgrade the distribution, or run the published container images.\n' >&2
@@ -435,7 +432,7 @@ fi
 # END generated libc preflight
 base_url="https://github.com/${repo}/releases/download/${version}"
 verify_url="https://github.com/${repo}/blob/${version}/${verification_guide}"
-tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t scheduling)"
+tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t booking)"
 
 cleanup() {
 	rm -rf "$tmpdir"
@@ -459,10 +456,10 @@ download() {
 }
 
 if [ -n "$asset_dir" ]; then
-	printf 'Installing verified local Registry Scheduling %s assets for %s/%s...\n' \
+	printf 'Installing verified local Registry Booking %s assets for %s/%s...\n' \
 		"$version" "$os_label" "$arch_label"
 else
-	printf 'Downloading Registry Scheduling %s for %s/%s...\n' \
+	printf 'Downloading Registry Booking %s for %s/%s...\n' \
 		"$version" "$os_label" "$arch_label"
 fi
 
@@ -505,7 +502,7 @@ printf 'Integrity checks passed: %s binaries matched SHA256SUMS.\n' "${#binaries
 cat <<EOF
 Authenticity check not performed by this installer.
 For a higher-assurance installation, follow the tag-frozen release verification
-guide first, then rerun this installer with SCHEDULING_ASSET_DIR set to
+guide first, then rerun this installer with BOOKING_ASSET_DIR set to
 that verified directory:
   $verify_url
 
@@ -556,8 +553,8 @@ if [ "$macos_bundle" -eq 1 ]; then
 fi
 
 mkdir -p "$install_dir"
-stage_dir="$(mktemp -d "$install_dir/.scheduling-toolset.XXXXXX")"
-link_stage_dir="$(mktemp -d "$install_dir/.scheduling-links.XXXXXX")"
+stage_dir="$(mktemp -d "$install_dir/.booking-toolset.XXXXXX")"
+link_stage_dir="$(mktemp -d "$install_dir/.booking-links.XXXXXX")"
 chmod 0755 "$stage_dir"
 install_complete=0
 transaction_active=0
@@ -623,9 +620,9 @@ replace_path() {
 	fi
 }
 
-current_link="$install_dir/.scheduling-current"
+current_link="$install_dir/.booking-current"
 if [ -e "$current_link" ] && [ ! -L "$current_link" ]; then
-	echo "Refusing to replace a non-symbolic Registry Scheduling toolset pointer." >&2
+	echo "Refusing to replace a non-symbolic Registry Booking toolset pointer." >&2
 	exit 1
 fi
 
@@ -633,7 +630,7 @@ fi
 # before their stable command links are installed. At every point every command
 # therefore resolves to the prior toolset, the new toolset, or neither.
 if [ ! -L "$current_link" ]; then
-	previous_dir="$(mktemp -d "$install_dir/.scheduling-previous.XXXXXX")"
+	previous_dir="$(mktemp -d "$install_dir/.booking-previous.XXXXXX")"
 	chmod 0755 "$previous_dir"
 	previous_count=0
 	for binary in "${binaries[@]}"; do
@@ -661,11 +658,11 @@ for binary in "${binaries[@]}"; do
 		echo "Refusing to replace a directory at $install_dir/$binary." >&2
 		exit 1
 	fi
-	command_target=".scheduling-current/$binary"
+	command_target=".booking-current/$binary"
 	ln -s "$command_target" "$link_stage_dir/$binary"
 	if [ -L "$install_dir/$binary" ] &&
 		[ "$(readlink "$install_dir/$binary")" = "$command_target" ]; then
-		# This command already belongs to Scheduling and changes version through
+		# This command already belongs to Booking and changes version through
 		# the pointer below. Leave it untouched if that pointer switch fails.
 		rm "$link_stage_dir/$binary"
 	elif [ -L "$install_dir/$binary" ]; then
@@ -718,7 +715,7 @@ install_complete=1
 transaction_active=1
 replace_path "$link_stage_dir/current" "$current_link"
 
-# A command not already linked through Scheduling's pointer, such as a shared
+# A command not already linked through Booking's pointer, such as a shared
 # command owned by another product, is linked only now that the switch has made
 # its target real. Installing that link earlier would mutate a working command
 # even when the final pointer switch fails. Its staged link is still in place
@@ -745,15 +742,15 @@ done
 cat <<EOF
 
 Try it:
-  schedulingctl init --help
-  schedulingctl check --help
+  bookingctl init --help
+  bookingctl check --help
 EOF
 case " ${binaries[*]} " in
-*" scheduling "*) echo "  scheduling --help" ;;
+*" booking "*) echo "  booking --help" ;;
 esac
 echo
 
 case ":$PATH:" in
 *":$install_dir:"*) ;;
-*) echo "Add $install_dir to PATH to run Registry Scheduling from any shell." >&2 ;;
+*) echo "Add $install_dir to PATH to run Registry Booking from any shell." >&2 ;;
 esac

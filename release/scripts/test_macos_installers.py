@@ -27,8 +27,7 @@ INSTALLERS = (
     ("registry-breg", "BREG", ("breg", "bregctl")),
     ("registry-casework", "CASEWORK", ("casework", "caseworkctl")),
     ("registry-evidencectl", "EVIDENCECTL", ("evidence", "evidencectl", "evidence-oid4vci")),
-    # The Scheduling runtime is Linux amd64 only; macOS publishes schedulingctl.
-    ("registry-scheduling", "SCHEDULING", ("schedulingctl",)),
+    ("registry-booking", "BOOKING", ("booking", "bookingctl")),
 ) + tuple(spec for name, spec in release_roster.ADDITIONAL_INSTALLERS.items() if name != "registry-manifest")
 LIBRARY = "libaws_lc_fips_0_14_2_crypto.dylib"
 DISCOVERY_NIGHTLY_1 = "v0.44.0-nightly.20261023." + "a" * 40
@@ -37,8 +36,8 @@ DISCOVERY_NIGHTLY_2 = "v0.45.0-nightly.20261024." + "b" * 40
 
 def version_output(binary: str, version: str) -> str:
     output = f"{binary} {version[1:]}"
-    if binary == "registry-render":
-        pin = re.search(r'pub const TYPST_PIN: &str = "([^"]+)"', (ROOT / "crates/registry-render/src/lib.rs").read_text()).group(1)
+    if binary == "registry-document-generation":
+        pin = re.search(r'pub const TYPST_PIN: &str = "([^"]+)"', (ROOT / "crates/registry-document-generation/src/lib.rs").read_text()).group(1)
         output += f" (typst {pin})"
     return output
 
@@ -167,13 +166,13 @@ class MacOSInstallerTest(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(version_output(binary, version) + "\n", result.stdout)
 
-    def test_current_scheduling_installs_runtime_and_ctl_together(self):
-        binaries = ("scheduling", "schedulingctl")
-        assets = self.assets("current-scheduling", binaries, "v0.44.0")
-        destination = self.root / "scheduling-current"
-        result = self.install("registry-scheduling", "SCHEDULING", "v0.44.0", assets, destination)
+    def test_current_booking_installs_runtime_and_ctl_together(self):
+        binaries = ("booking", "bookingctl")
+        assets = self.assets("current-booking", binaries, "v0.63.0")
+        destination = self.root / "booking-current"
+        result = self.install("registry-booking", "BOOKING", "v0.63.0", assets, destination)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assert_commands(destination, binaries, "v0.44.0")
+        self.assert_commands(destination, binaries, "v0.63.0")
 
     def test_manifest_installs_a_plain_macos_binary_without_crypto_libraries(self):
         assets = self.root / "manifest-assets"
@@ -260,7 +259,7 @@ class MacOSInstallerTest(unittest.TestCase):
                 version = (
                     DISCOVERY_NIGHTLY_1
                     if product == "registry-discovery"
-                    else "v0.33.0"
+                    else "v0.63.0"
                 )
                 plain_binaries = (
                     ("discovery",) if product == "registry-discovery" else ()
@@ -298,12 +297,12 @@ class MacOSInstallerTest(unittest.TestCase):
                 initial_version = (
                     DISCOVERY_NIGHTLY_1
                     if product == "registry-discovery"
-                    else "v0.33.0"
+                    else "v0.63.0"
                 )
                 update_version = (
                     DISCOVERY_NIGHTLY_2
                     if product == "registry-discovery"
-                    else "v0.34.0"
+                    else "v0.63.1"
                 )
                 plain_binaries = (
                     ("discovery",) if product == "registry-discovery" else ()
