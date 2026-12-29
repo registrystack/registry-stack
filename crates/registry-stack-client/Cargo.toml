@@ -12,15 +12,15 @@ publish = false
 workspace = true
 
 [dependencies]
+registry-booking-client.workspace = true
 registry-breg-client.workspace = true
 registry-casework-client.workspace = true
 registry-discovery-client.workspace = true
+registry-document-generation-client.workspace = true
 registry-evidence-client.workspace = true
-registry-messaging-client.workspace = true
+registry-notifications-client.workspace = true
 registry-platform-httputil.workspace = true
 registry-record.workspace = true
-registry-render-client.workspace = true
-registry-scheduling-client.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true

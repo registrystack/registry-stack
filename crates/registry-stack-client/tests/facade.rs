@@ -1,5 +1,5 @@
 use registry_stack_client::{
-    auth, breg, casework, discovery, evidence, messaging, record, scheduling,
+    auth, booking, breg, casework, discovery, document_generation, evidence, notifications, record,
 };
 
 #[test]
@@ -15,10 +15,13 @@ fn facade_keeps_every_product_under_its_own_module() {
     assert!(names::<breg::BRegProposalTarget>().contains("registry_breg_client"));
     assert_eq!(breg::Uuid::nil(), casework::Uuid::nil());
     assert!(names::<casework::CaseworkClient>().contains("registry_casework_client"));
-    assert!(names::<messaging::MessagingClient>().contains("registry_messaging_client"));
-    assert!(names::<messaging::ProblemCode>().contains("registry_messaging_core"));
-    assert!(names::<scheduling::SchedulingClient>().contains("registry_scheduling_client"));
-    assert!(names::<scheduling::ProblemCode>().contains("registry_scheduling_core"));
+    assert!(names::<notifications::NotificationsClient>().contains("registry_notifications_client"));
+    assert!(names::<notifications::ProblemCode>().contains("registry_notifications_core"));
+    assert!(names::<booking::BookingClient>().contains("registry_booking_client"));
+    assert!(names::<booking::ProblemCode>().contains("registry_booking_core"));
+    assert!(names::<document_generation::DocumentGenerationClient>()
+        .contains("registry_document_generation_client"));
+    assert_eq!(booking::BOOKING_PATH, "/v1/booking");
     assert!(names::<discovery::DiscoveryClient>().contains("registry_discovery_client"));
     assert!(names::<evidence::EvidenceClient>().contains("registry_evidence_client"));
     assert!(names::<evidence::StatusEntryChange>().contains("registry_evidence_client"));
