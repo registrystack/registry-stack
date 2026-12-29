@@ -7565,7 +7565,7 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "947fcca6c8cfebd31f7a2df5ba1b1232a5f0b6045a9bbc72350e5b0a44e5e2a2"
+        "sha256": "4f1850a7918f444ce9e03c9b321c07a082f62a7a8148de7039f9082d404a5835"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha1.schema.json",
@@ -7583,11 +7583,11 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "947fcca6c8cfebd31f7a2df5ba1b1232a5f0b6045a9bbc72350e5b0a44e5e2a2"
+        "sha256": "4f1850a7918f444ce9e03c9b321c07a082f62a7a8148de7039f9082d404a5835"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha2.schema.json",
-        "sha256": "e0ff26467ee07bb479f4158a15eb488b5cedd107adfb27f13662a415e5c14c6e",
+        "sha256": "d891552ee9693fce244beb674c782f18a2f5e567798126ba9467e425dc90d288",
         "mediaType": "application/schema+json"
       }
     },
@@ -7659,7 +7659,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.v1alpha2.schema.json",
-        "sha256": "2a16e0f0d1a6892d594519065dd8936969570991ba3bf2ded1512acd8fde280c",
+        "sha256": "827d7370fbdc1b549baaac925d81fd0a2eb2a0bbcce407f71fcd728d43ba14c1",
         "mediaType": "application/schema+json"
       }
     },
@@ -7731,7 +7731,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "3a828b623aff36a425c0761e7fb698bd9c1feeafd5a7d90881f7ae7345fc6834",
+        "sha256": "280390ec82f533d705f7ddece32dae9925aff94895d872da968bee5e90d1db38",
         "mediaType": "application/schema+json"
       }
     },
