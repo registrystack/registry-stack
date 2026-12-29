@@ -1,0 +1,382 @@
+---
+title: Author a Booking policy
+description: Close a holiday, read the hold and reminder rules, bind an appointment observer, plan the package, and configure attendance, external references, booking parties, receipts, finite series, and calendar export for Registry Booking.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-17"
+doc_type: how-to
+persona:
+  - operator
+locale: en
+standards_referenced:
+  - json-schema
+tutorial_test:
+  toolset: booking
+  after: tutorials/first-booking
+---
+
+Edit and prove a Registry Booking project offline. This guide continues in `./booking` from
+[Prove your first booking policy](../../tutorials/first-booking/), where the fixture already
+closes `station-2`.
+
+## Read the opening hours
+
+An offering is bookable only inside an [opening](../../reference/glossary/#opening) (inclusive
+local dates, max 3,650 days per opening, times in the location's time zone):
+
+```yaml title="booking/booking.yaml" test-excerpt="booking/booking.yaml"
+openings:
+  bangkok-counter-hours:
+    location: bangkok-counter
+    holidaySet: office-holidays
+    weekdays: [mon, tue, wed, thu, fri]
+    startTime: "09:00"
+    endTime: "12:30"
+    effectiveFrom: "<first-date>"
+    effectiveUntil: "<last-date>"
+```
+
+{/* Evidence: crates/registry-bookingctl/src/templates.rs, date_file();
+    crates/registry-booking-core/src/policy.rs, PatternSpanTooLarge. */}
+
+## Close a public holiday
+
+Dates in an opening's [holiday set](../../reference/glossary/#holiday-set) close the whole day
+with `schedule.unpublished`. Add the Tuesday after the fixture's Monday `now` to `office-holidays`
+with a matching refusal case and rerun `bookingctl test`:
+
+```sh
+python3 - <<'PY'
+from datetime import datetime, timedelta
+from pathlib import Path
+
+project = Path("booking")
+fixture = project / "fixtures/counter-stations.yaml"
+fixture_text = fixture.read_text(encoding="utf-8")
+fixture_now = next(line.split(": ", 1)[1] for line in fixture_text.splitlines()
+                   if line.startswith("now: "))
+holiday = datetime.strptime(fixture_now, "%Y-%m-%dT%H:%M:%SZ").date() + timedelta(days=1)
+
+policy = project / "booking.yaml"
+policy_text = policy.read_text(encoding="utf-8")
+holiday_set = "  office-holidays:\n    revision: 1\n"
+before, after = policy_text.split(holiday_set, 1)
+if after.startswith("    dates:") or "the-holiday-is-not-served" in fixture_text:
+    raise SystemExit("The starter already has holiday dates or has recorded the holiday case.")
+policy.write_text(f'{before}{holiday_set}    dates:\n      - "{holiday}"\n{after}', encoding="utf-8")
+fixture.write_text(fixture_text + f"""\
+  - name: the-holiday-is-not-served
+    request:
+      offering: registry-update-30
+      start: {holiday}T02:00:00Z
+      party:
+        recipients: 1
+        attendees: 1
+      duplicateKey: subject:four
+      policyRevision: 1
+    expect:
+      type: refused
+      code: schedule.unpublished
+""", encoding="utf-8")
+PY
+```
+
+```sh
+bookingctl test ./booking --format json
+```
+
+```json test-excerpt
+{
+  "detail": "refused schedule.unpublished (detailed: schedule.unpublished)",
+  "name": "the-holiday-is-not-served",
+  "status": "pass"
+}
+```
+
+Passing offline tests report `proofBoundary: offline-synthetic` and `productionClosure: false`.
+For part-day closures without a new package, operators apply exception records from `records.yaml`:
+
+```yaml title="booking/records.yaml" test-excerpt="booking/records.yaml"
+exceptions:
+  hall-prep:
+    location: new-york-hall
+    kind: closure
+    date: "<fold-date>"
+    startTime: "00:15"
+    endTime: "00:45"
+```
+
+{/* Evidence: crates/registry-bookingctl/src/project.rs;
+    crates/registry-booking-core/src/policy.rs; crates/registry-booking-core/src/fixture.rs;
+    crates/registry-booking-core/src/model.rs;
+    products/booking/generated/records/records.schema.json. */}
+
+## Read the hold and reminder rules
+
+The global [hold](../../reference/glossary/#hold) policy and offering rules govern expiry,
+cancellation cutoffs, reminders, and active-duplicate limits (every `because` string is part of
+the policy digest):
+
+```yaml title="booking/booking.yaml" test-excerpt="booking/booking.yaml"
+holdPolicy:
+  ttlMinutes: 5
+  maximumPerCaller: 3
+  because: Holds are short because counter capacity is scarce.
+```
+
+```yaml title="booking/booking.yaml" test-excerpt="booking/booking.yaml"
+cancellationCutoffMinutes: 240
+reminders:
+  - offsetMinutes: 1440
+    because: One reminder the day before a counter update.
+  - offsetMinutes: 120
+    because: A second reminder two hours before, when stations are scarce.
+duplicateActiveKey: subject
+```
+
+A change to `holdPolicy` applies to new holds only.
+A change to an offering means its live holds can no longer be confirmed.
+See [Change the policy](../../operate/booking/#change-the-policy).
+
+{/* Evidence: crates/registry-booking-core/src/policy.rs, HoldPolicy, OfferingPolicy,
+    ReminderOffsetPolicy; crates/registry-booking/src/store.rs, check_held_offerings. */}
+
+## Tell another system when an appointment is confirmed
+
+An observer [hook](../../reference/glossary/#booking-hook) sends a signed after-commit event
+without putting endpoints or secrets in `booking.yaml`. Append one and confirm `check` refuses
+the unbound destination:
+
+```yaml title="booking/booking.yaml" test-append
+hooks:
+  appointment-confirmed:
+    phase: after
+    trigger: appointment.confirmed
+    projection:
+      - appointmentId
+      - start
+    handler:
+      type: url
+      destinationId: case-system
+```
+
+```sh test-exit="1"
+bookingctl check ./booking
+```
+
+```text test-excerpt
+error[booking.runtime.unbound-hook-destination] ./booking/runtime.example.yaml:<position> /destinations/hooks
+  destinations.hooks must bind every destination booking.yaml hooks.*.handler.destinationId names
+```
+
+Bind the destination in `runtime.example.yaml` and re-check:
+
+```diff test-edit title="booking/runtime.example.yaml"
+-destinations: {}
++destinations:
++  hooks:
++    case-system:
++      url: https://cases.example.test/booking-events
++      hmacSha256KeyRef: secret:file/case-system-hmac
+```
+
+```sh
+bookingctl check ./booking
+```
+
+```text test-excerpt
+Authoring check passed.
+```
+
+{/* Evidence: crates/registry-booking-core/src/policy.rs; crates/registry-booking/src/hooks.rs;
+    crates/registry-bookingctl/src/project.rs. */}
+
+## Plan the package
+
+Preview the package (`booking.yaml` only, `records.yaml` and runtime files stay outside):
+
+```sh
+bookingctl package ./booking --dry-run --format json
+```
+
+```json test-excerpt
+{
+  "dryRun": true,
+  "runtimeConfigurationIncluded": false,
+  "secretsIncluded": false
+}
+```
+
+{/* Evidence: crates/registry-bookingctl/src/project.rs, package(). */}
+
+## When callers arrive in a window
+
+For unit-capacity arrival windows rather than exact times, inspect `standalone-arrival-window`:
+
+```sh
+bookingctl init ./arrival --template standalone-arrival-window
+bookingctl explain ./arrival --format json
+```
+
+```json test-excerpt
+{
+  "arrival": {
+    "horizonDays": 45,
+    "leadTimeMinutes": 60,
+    "window": "household-morning-window"
+  },
+  "id": "household-morning",
+  "mode": "arrival-window"
+}
+```
+
+Windows are dated records in `records.yaml` with `units`, optional channel `subquotas` (`public`
+or `assisted`, capping one channel without reserving unused units), and optional physical
+`resources` reserved across the whole window span through a parent claim. During `records apply`,
+unchanged windows keep their existing allocations regardless of list position. Removed or
+revised windows release first, and new or revised windows reserve in authored `windows` order (place
+specific-resource windows before flexible ones). To recompute an existing window's allocation,
+increment its `revision` before `records apply` (editing fields without advancing `revision` is
+refused, and any failed reservation rolls back the whole apply).
+
+{/* Evidence: crates/registry-bookingctl/src/templates.rs;
+    crates/registry-booking-core/src/policy.rs; crates/registry-booking/src/store.rs;
+    crates/registry-booking/tests/postgres_commitments/multi_window.rs. */}
+
+## Send reminders and appointment events
+
+Both reminders and observer hooks emit canonical JSON Version 1 hook envelopes signed with Standard
+Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`, rotate with
+`previousHmacSha256KeyRef` following [delivery signing](../../reference/delivery-signing/)).
+Receivers deduplicate by `webhook-id` and cannot mutate bookings (returned proposals are refused).
+
+- Reminders (`type: org.registrystack.booking.<purpose>`, `dataschema:
+  urn:registrystack:booking:reminder-data:<purpose>`, `subject: /v1/appointments/<id>`): four
+  purposes (`confirmation`, `change`, `cancellation`, `reminder`, cancellations carry `reason`).
+  Attempts time out at 5s and retry from 30s doubling up to ~32 minutes before dead-lettering on
+  attempt 8. Cancellations and reschedules supersede unsent reminders. Without a configured
+  `destinations.reminders`, intents remain readable in the outbox marked `local`. Optional
+  `destinations.reminders.purposes` routes specific purposes to distinct same-origin URLs with
+  their own signing keys.
+- Appointment observers (`phase: after`, URL handlers only, conditions, scripts, and extra fields
+  are refused): captured in the booking transaction, audited before sending, and restricted to
+  closed projections (no actor identity, grants, resources, channels, duplicate keys, or
+  cancellation reasons, no operator replay):
+
+| Trigger | Allowed projected fields |
+| --- | --- |
+| `appointment.confirmed`, `appointment.rescheduled` | `appointmentId`, `revision`, `offering`, `start`, `end`, `state`, `policyRevision` |
+| `appointment.cancelled` | `appointmentId`, `revision`, `state` |
+| `appointment.attendance-observed` | `appointmentId`, `appointmentRevision`, `attendanceRevision`, `attendanceState`, `observedAt`, `recordedAt`, `policyRevision` |
+
+Payloads expire under `retention.hookPayloadRetentionDays` and terminal delivery metadata under
+`retention.receiptRetentionDays` ([retention config](../../reference/booking-configuration/#retention)).
+
+{/* Evidence: crates/registry-booking/src/hooks.rs;
+    crates/registry-booking-core/src/policy.rs; crates/registry-booking/src/config.rs;
+    crates/registry-booking/tests/postgres_commitments/attendance.rs;
+    crates/registry-platform-dispatch/src/retry.rs. */}
+
+## Record attendance
+
+`PUT /v1/appointments/{appointmentId}/attendance` (with `Idempotency-Key` and a current task grant
+containing `attendance.record` for the exact service and location) records one appointment-level
+observation (`arrived`, `completed`, or `no-show`) independently of capacity state:
+
+- Send `observedAppointmentRevision` (must match the current booking revision under lock),
+  `observedRevision` (`0` for the first fact on that visit, or the current attendance revision for
+  a correction, mismatches return `revision.mismatch`), `state`, and `observedAt` (must not be in
+  the future, late/backfilled updates on past or cancelled appointments are allowed).
+- Each reschedule mints a fresh visit with no current attendance. Cancellation keeps the visit
+  binding so existing observations stay visible.
+- The write transactionally appends the observation, history entry, receipt, and
+  `appointment.attendance-observed` event. Operational appointment lists omit attendance unless a
+  profile explicitly projects `attendance` (current state only, never correction history).
+
+{/* Evidence: crates/registry-booking/src/service.rs, record_attendance;
+    crates/registry-booking/tests/postgres_commitments/attendance.rs. */}
+
+## External references, parties, and receipts
+
+- `externalReferences`: immutable opaque `{product, recordType, identifier}` tuples (no personal
+  data, grant no authority, omitted on reschedules) stored on holds and copied to appointments.
+  Filter owned appointments via `GET /v1/appointments` passing all three query parameters using a
+  read-scoped token for the same issuer and subject, even after the booking task grant expires.
+- Ownership and retention: by default, claims belong to the booking token's issuer and subject.
+  `retention.claimOwnerRetentionDays` (1 to 365, default 7) replaces raw owner pairs on terminal
+  claims with an inert digest, ending owner reads, listing, and receipt recovery while keeping
+  history and audit.
+- `partyCounts: optional` (exact-time offerings only): lets resource-only bookings omit `party`.
+  `partyReferences` stores up to 16 opaque `beneficiary` or `organization` references (no names,
+  contacts, or authority). Assisted booking can select `manager: bookingManager` from the
+  source grant (see
+  [source-managed assisted bookings](../../reference/booking-task-grants/#source-managed-assisted-bookings)),
+  and staff lists use explicit
+  [operational read profiles](../../reference/booking-configuration/#operational-appointment-read-profiles).
+- `POST /v1/appointments/receipt`: replays the original `200` booking receipt for the exact same
+  `Idempotency-Key`, body (max 1 MiB, authenticated before parsing), and owner read token without
+  repeating the mutation (`409 receipt.unresolved` when missing, expired, changed, or owner-erased,
+  never proves absence of effect).
+
+{/* Evidence: crates/registry-booking/tests/postgres_commitments.rs;
+    crates/registry-booking/src/config.rs; crates/registry-booking-core/src/party.rs;
+    crates/registry-booking-core/src/schema.rs;
+    crates/registry-booking/tests/postgres_commitments/booking_party.rs. */}
+
+## Book a finite weekly series
+
+The reference recipe in `products/booking/integrations/finite-series/` reserves a bounded weekly
+series over the public Python client (`registry_client.booking`) while keeping Registry
+Booking as the sole capacity authority:
+
+- Bounds and civil time: `seriesId` (UUID), IANA `timezone`, `localStart`, `intervalWeeks` (1 to
+  52), `count` or inclusive `throughDate`, `ambiguousTime` (`reject`, `earlier`, or `later`,
+  nonexistent wall times always fail), and optional `exclusionDates`. Default ceilings are 64
+  candidates, 366 days, and 256 total allocation lines. Each candidate gets a deterministic
+  `UUIDv5(seriesId, "occurrence:<ordinal>")` and two opaque `externalReferences`
+  (`reservation-series` and `reservation-occurrence`).
+- Partial results and recovery: `SeriesJournal` (SQLite WAL with file lock and lease generation,
+  port the same invariants to your own transactional DB for multi-node use) commits each command as
+  `dispatched` before HTTP I/O (storing request hash and credential-profile label, never bearer
+  tokens), recovers interrupted creates via `appointment_receipt`, retries interrupted
+  reschedules/cancels only under their original key, and reports per-occurrence outcomes
+  (`succeeded`, `refused`, `excluded`, `unresolved`, `pending`) rather than a single boolean.
+  `prepare_edit` (`one`, `this-and-future`, or `all`, fenced by `expected_revision`) refuses edits
+  to past, excluded or unresolved occurrences. The two wider scopes leave excluded occurrences out.
+
+{/* Evidence: products/booking/integrations/finite-series/finite_series.py;
+    products/booking/integrations/finite-series/test_finite_series.py. */}
+
+## Export appointments as iCalendar
+
+`crates/registry-booking-client/examples/calendar-export.rs` writes a bounded RFC 5545 UTC
+`.ics` snapshot over the Rust client (no calendar sync, recurrence, or `VTIMEZONE`). Pass the
+bearer token in `REGISTRY_BOOKING_TOKEN` (never on the command line):
+
+```sh test-skip="needs a running Registry Booking deployment and a bearer token"
+cargo run --locked -p registry-booking-client --example calendar-export -- \
+  personal --base-url https://booking.example.gov/ \
+  --appointment 03f4f87d-82c1-4e89-9554-620118a560d0 > appointments.ics
+
+cargo run --locked -p registry-booking-client --example calendar-export -- \
+  staff --base-url https://booking.example.gov/ --service registry-update \
+  --location north-counter --start 2026-11-01T00:00:00Z --end 2026-12-01T00:00:00Z \
+  --profile calendar-export > appointments.ics
+```
+
+Each `VEVENT` maps `UID` to the appointment UUID, `SEQUENCE` to its revision, and `STATUS:CANCELLED`
+when cancelled. Default output omits all personal, location, offering, resource, reference, and
+cancellation-reason fields. Staff exports cap at 50 rows/page, 10 pages, and 500 rows (personal
+exports cap at 500 IDs). Exceeding any bound errors rather than truncating, and output buffers
+completely before writing stdout.
+
+{/* Evidence: crates/registry-booking-client/examples/calendar-export.rs;
+    crates/registry-booking-client/tests/calendar_export.rs. */}
+
+## Next
+
+- [Deploy and operate Registry Booking](../../operate/booking/)
+- [Registry Booking task grants](../../reference/booking-task-grants/)
+- [Registry Booking configuration reference](../../reference/booking-configuration/)

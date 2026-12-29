@@ -24,7 +24,7 @@ Declare templates under `taskTemplates.<id>` in `casework.yaml` (immutable `vers
 - **Bounds variants**:
   - `type: evidence`: `requirement` (immediate mode only, because deferred fails `casework.task-template.deferred-evidence` since Evidence checks only the deadline).
   - `type: breg`: `permissions: [{collection, operations: [...]}]` (operations are lowercase local identifiers, refused as `casework.task-template.invalid-operation` otherwise, with wildcards and duplicates refused).
-  - `type: scheduling`: `permissions: [{service, location, actions: [...]}]` (exact grammar in [Registry Scheduling task grants](../scheduling-task-grants/#scheduling-bounds)).
+  - `type: booking`: `permissions: [{service, location, actions: [...]}]` (exact grammar in [Registry Booking task grants](../booking-task-grants/#booking-bounds)).
 - **Subjects and source context**: current-source templates require the source provider's distinct `task-grant-context` capability and `taskGrantProfile` (`casework.task-template.unserved-capability` if absent, with no fallback to display or status profiles). Required fields must be disclosed to the approving human and readable via `task-grant-context` for later checks. Submitted-context grants use the admitted snapshot. Callers never supply subject values.
 - **Lifetime and mode**: omitted `authorizationMode` means `immediate` (max 900 seconds). `authorizationMode: deferred` allows up to 604,800 seconds (7 days hard ceiling, not a default).
 - **Scopes**: explicit approved OAuth scopes copied into the assertion (token exchange accepts only a subset and never infers scopes from operations).
@@ -38,7 +38,7 @@ Declare templates under `taskTemplates.<id>` in `casework.yaml` (immutable `vers
 
 In Casework's `runtime.yaml`, configure `taskAuthority` (`issuer`, `exchangeAudience`, `signingKeyRef` holding an ES256/RS256 private JWK with `kid`, and `statusClients`) and register Casework's `/.well-known/jwks.json` with your token-exchange issuer. The exchange issuer derives `registry_grant_source_issuer` from the verified assertion issuer (never from an assertion claim).
 
-Development Casework stamps `registry_posture: "development"` on every task assertion (production omits it). Production verifiers refuse development assertions: BReg, Scheduling, Evidence, `registry-mcp`, and `breg-mcp` return `401 platform.task-grant.development-assertion` with a `Bearer` challenge, while other products return their standard `401` refusal (and Casework single-target current-source routes conceal it as `404 request.not-found`). See [Deployment posture](../../operate/deployment-posture/#what-production-refuses).
+Development Casework stamps `registry_posture: "development"` on every task assertion (production omits it). Production verifiers refuse development assertions: BReg, Booking, Evidence, `registry-mcp`, and `breg-mcp` return `401 platform.task-grant.development-assertion` with a `Bearer` challenge, while other products return their standard `401` refusal (and Casework single-target current-source routes conceal it as `404 request.not-found`). See [Deployment posture](../../operate/deployment-posture/#what-production-refuses).
 
 Admit agent and status clients in OIDC `allowedClients` (`assertionIssuers` binds each client to permitted `registry_assertion_issuer` authorities; omitting it refuses exchanged tokens carrying that claim while leaving bootstrap tokens unaffected). Register the agent's `private_key_jwt` client for Casework bootstrap (`casework:grants:assert`) and separately for RFC 8693 token exchange on the target resource and scopes.
 
@@ -55,8 +55,8 @@ Admit agent and status clients in OIDC `allowedClients` (`assertionIssuers` bind
 `taskAuthority.statusClients` maps each resource server's service client (scoped to `casework:grants:status` and listed in OIDC `allowedClients`) to one exact `taskTemplates.<id>.resource` audience:
 
 - **BReg templates**: required for any template granting writes or Proposal `get`/`list` (exempt only when limited to Record reads `get`, `lookup`, `list`, `revisions`, `snapshot`). `caseworkctl check --runtime-config`, `serve`, and runtime-loading CLI commands (`plan`, `apply`, `doctor`, `status`, `provision`, `generate identity-facts`) refuse uncovered BReg templates with `casework.runtime.missing-status-client` at `/taskAuthority/statusClients` (deferred in offline `check` only when `/taskAuthority/statusClients` uses an unresolved `${...}` variable). Multiple templates for one resource share a mapping.
-- **Evidence and Scheduling templates**: exempt from Casework's startup check, though Scheduling still requires a `statusClients` entry whenever its `taskGrantStatus` lists Casework. Per-request checks on `GET /v1/task-grants/{grantId}/status` always require `casework:grants:status`, an admitted `statusClients` entry, and an exact resource match.
-- On the resource side, see [BReg task grants](../breg-task-grants/#configure-current-status) and [Scheduling task grants](../scheduling-task-grants/#grant-status).
+- **Evidence and Booking templates**: exempt from Casework's startup check, though Booking still requires a `statusClients` entry whenever its `taskGrantStatus` lists Casework. Per-request checks on `GET /v1/task-grants/{grantId}/status` always require `casework:grants:status`, an admitted `statusClients` entry, and an exact resource match.
+- On the resource side, see [BReg task grants](../breg-task-grants/#configure-current-status) and [Booking task grants](../booking-task-grants/#grant-status).
 
 {/* Evidence: crates/registry-casework/src/auth.rs casework:grants:status;
     crates/registry-casework/src/task_grants.rs task_status, status_clients;
@@ -65,7 +65,7 @@ Admit agent and status clients in OIDC `allowedClients` (`assertionIssuers` bind
     breg_task_template_without_status_client_mapping_is_refused_at_startup_and_check, requires_breg_status_client,
     breg_record_reads_pass_with_or_without_a_status_client_mapping, breg_mixed_permissions_and_proposal_reads_require_a_status_client_mapping,
     shared_status_client_mapping_covers_multiple_breg_task_templates, evidence_only_task_templates_remain_exempt_from_status_client_coverage,
-    scheduling_task_templates_remain_exempt_from_status_client_coverage, deferred_status_client_resource_defers_only_status_client_coverage;
+    booking_task_templates_remain_exempt_from_status_client_coverage, deferred_status_client_resource_defers_only_status_client_coverage;
     crates/registry-casework/src/runtime.rs RuntimeConfig::load;
     crates/registry-caseworkctl/src/project.rs check_runtime_config, load_runtime_config;
     crates/registry-caseworkctl/src/provision.rs RuntimeConfig::load;
@@ -117,7 +117,7 @@ Revoking a grant does not recall tokens already issued. Resource servers learn o
 | Piece of authority | Longest life | What cuts it short |
 |---|---|---|
 | Task assertion | 60 seconds (or earlier grant deadline) | Revoking stops new assertions, while an already-issued assertion expires on its clock. |
-| Exchanged access token | At most 300 seconds (issuer-configured, and BReg refuses tokens issued for more than 900 s) | Shorten issuer lifetime. BReg checks live status on Proposal reads and mutations. Scheduling checks live status when `taskGrantStatus` lists authorities (with `unchecked-final-fifteen-minutes` it skips status in the last 900 s). BReg Record reads and Evidence do not check status. |
+| Exchanged access token | At most 300 seconds (issuer-configured, and BReg refuses tokens issued for more than 900 s) | Shorten issuer lifetime. BReg checks live status on Proposal reads and mutations. Booking checks live status when `taskGrantStatus` lists authorities (with `unchecked-final-fifteen-minutes` it skips status in the last 900 s). BReg Record reads and Evidence do not check status. |
 | Immediate grant | 900 seconds | Revoke grant, change task assignment/decision/subject, or retire template. |
 | Deferred grant | Up to 7 days (604,800 s ceiling on `lifetimeSeconds`) | Same actions as immediate (deciding the task ends it). Set shorter `lifetimeSeconds`. Withdrawing officer source access alone does not end it. |
 | Offline read at Evidence | Grant deadline (checked at admission and right before release, with late results returning `403`) | Deferred grants cannot carry Evidence bounds (900 s cap). |
@@ -133,8 +133,8 @@ Revoking a grant does not recall tokens already issued. Resource servers learn o
     crates/registry-breg/src/runtime_config.rs JWKS cache defaults;
     crates/registry-breg/src/mutation.rs check_task_authority;
     crates/registry-platform-oidc/src/task_grant.rs status check timeouts;
-    crates/registry-scheduling/src/auth.rs unchecked-final-fifteen-minutes;
-    crates/registry-scheduling/src/service.rs status.check;
+    crates/registry-booking/src/auth.rs unchecked-final-fifteen-minutes;
+    crates/registry-booking/src/service.rs status.check;
     crates/registry-breg/src/postgres/proposal.rs admitted_proposal_read_client, list_proposals. */}
 
 ## Resume deferred work
@@ -147,5 +147,5 @@ Persist the grant ID, original deadline, logical operation, and idempotency key.
 
 - [Registry Casework runtime configuration reference](../casework-configuration/)
 - [Task grants and standing agents](../breg-task-grants/)
-- [Registry Scheduling task grants](../scheduling-task-grants/)
+- [Registry Booking task grants](../booking-task-grants/)
 - [Author a Casework policy](../../configure/casework/)

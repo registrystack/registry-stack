@@ -5,12 +5,12 @@
 # standards_referenced and last_reviewed so future current-page reviews cannot
 # rewrite historical metadata.
 repos:
-  registry-render:
+  registry-document-generation:
     remote: https://github.com/registrystack/registry-stack
     ref: HEAD
     version: main source (unreleased)
     local: ../..
-    openapi: products/render/generated/registry-render.openapi.json
+    openapi: products/document-generation/generated/registry-document-generation.openapi.json
 
   # Discovery has its own release identity. Stack candidates select its
   # generated OpenAPI at discovery/vX.Y.Z while the maintained hand-authored
@@ -22,25 +22,25 @@ repos:
     local: ../..
     openapi: crates/registry-discovery/openapi.json
 
-  # Scheduling is unreleased MVP work. Only its product-owned OpenAPI artifact
+  # Booking is unreleased MVP work. Only its product-owned OpenAPI artifact
   # is pulled; the API reference page beside it is hand-authored, and no other
-  # Scheduling doc lane exists yet.
-  registry-scheduling:
+  # Booking doc lane exists yet.
+  registry-booking:
     remote: https://github.com/registrystack/registry-stack
     ref: HEAD
     version: main source (unreleased)
     local: ../..
-    openapi: products/scheduling/generated/registry-scheduling.openapi.json
+    openapi: products/booking/generated/registry-booking.openapi.json
 
-  # Messaging is unreleased work. Only its product-owned OpenAPI artifact is
+  # Notifications is unreleased work. Only its product-owned OpenAPI artifact is
   # pulled; the start, configure, operate, and API reference pages are
   # hand-authored, so the product README is not synced beside them.
-  registry-messaging:
+  registry-notifications:
     remote: https://github.com/registrystack/registry-stack
     ref: HEAD
     version: main source (unreleased)
     local: ../..
-    openapi: products/messaging/generated/registry-messaging.openapi.json
+    openapi: products/notifications/generated/registry-notifications.openapi.json
 
   # Older docsets still select this pinned OpenAPI artifact.
   registry-coordinator:
@@ -205,7 +205,7 @@ repos:
           - docsets: [ v0.62.0 ]
             standards_referenced: [ dcat, bregdcat-ap, cpsv-ap, ogc-api-records, shacl, json-schema, json-ld, odrl ]
             last_reviewed: unreviewed
-        description: Operator and integrator documentation for Registry Manifest.
+        description: Use the Registry Manifest toolkit to check a description offline and publish standard metadata files.
       - src: products/manifest/docs/validate-and-render.md
         archive_src: docs/validate-and-render.md
         dest: products/registry-manifest/validate-and-render

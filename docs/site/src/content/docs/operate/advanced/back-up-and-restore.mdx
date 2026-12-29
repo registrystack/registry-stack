@@ -1,6 +1,6 @@
 ---
 title: Back up, restore, and drill recovery
-description: Back up and restore Base Registry Engine, Registry Casework, Evidence, and Registry Messaging, including databases, audit files, keys, and provider-effect reconciliation, and drill recovery.
+description: Back up and restore Base Registry Engine, Registry Casework, Evidence, and Registry Notifications, including databases, audit files, keys, and provider-effect reconciliation, and drill recovery.
 status: current
 owner: registry-docs
 source_repos:
@@ -20,7 +20,7 @@ What you need to check depends on the service.
   Reading the source again cannot reconstruct lost reviews or decisions.
 - If Registry Evidence uses credential status, recover every committed change before issuing
   credentials or serving lists again.
-- Compare Registry Messaging's queue with the sends and receipts the provider already holds.
+- Compare Registry Notifications's queue with the sends and receipts the provider already holds.
 
 ## Know what a database backup leaves out
 
@@ -106,26 +106,28 @@ up these alongside every database backup, on the same schedule:
   outcome under one opaque exchange identifier; Evidence's journal records its separate
   authorisation and signed-response release.
 
-### Registry Messaging state
+<a id="registry-messaging-state"></a>
+
+### Registry Notifications state
 
 - Regular PostgreSQL backups on a schedule that meets your recovery-point objective, the maximum
   loss window you accept. Also take a stopped, pre-apply `pg_dump` for an upgrade rollback.
-- The active package directory, runtime file, and both matching binaries, `messaging` and
-  `messagingctl`. Inspection with `messagingctl` needs no running send worker.
+- The active package directory, runtime file, and both matching binaries, `notifications` and
+  `notificationsctl`. Inspection with `notificationsctl` needs no running send worker.
 - The referenced secret files, including the audit key (`audit.hashKeyRef`), database credentials,
   and provider credentials and callback secrets. Keep the audit key for as long as correlation
   with known callers or recipients is required.
 
 A full dump contains recipient contacts, rendered parts, and submission receipts. Apply the
-shorter retention periods to archived copies too: a static dump never runs Messaging's sweep.
-[Retire Messaging](../upgrade-and-retire/#retire-messaging) describes replacing retained dumps
+shorter retention periods to archived copies too: a static dump never runs Notifications's sweep.
+[Retire Notifications](../upgrade-and-retire/#retire-notifications) describes replacing retained dumps
 with swept copies through the remaining payload and receipt periods.
 
-{/* Evidence: crates/registry-messagingctl/src/lib.rs, Command, ListArgs, and EraseExpiredArgs;
-    crates/registry-messaging/src/runtime.rs, message_reader();
-    crates/registry-messaging/src/audit.rs, principal_pseudonym() and recipient_reference();
-    crates/registry-messaging/src/retention.rs, erase_expired();
-    crates/registry-messaging/src/config.rs. */}
+{/* Evidence: crates/registry-notificationsctl/src/lib.rs, Command, ListArgs, and EraseExpiredArgs;
+    crates/registry-notifications/src/runtime.rs, message_reader();
+    crates/registry-notifications/src/audit.rs, principal_pseudonym() and recipient_reference();
+    crates/registry-notifications/src/retention.rs, erase_expired();
+    crates/registry-notifications/src/config.rs. */}
 
 ### Audit files
 
@@ -134,13 +136,13 @@ retention guides describe, so the archive, not the host, is the audit record:
 [BReg](../../breg-retention/#keep-the-audit-journal),
 [Casework](../../casework-retention/#keep-the-audit-file),
 [Evidence](../../evidence-audit/#ship-audit-to-append-only-storage), and
-[Messaging](../../messaging/#watch-the-journal-and-metrics). For Messaging, preserve the active file and
-every sealed segment of both `audit.path` and its `messagingctl` sibling. A restore never replaces
+[Notifications](../../notifications/#watch-the-journal-and-metrics). For Notifications, preserve the active file and
+every sealed segment of both `audit.path` and its `notificationsctl` sibling. A restore never replaces
 the live audit directory. Apply the same rule to `evidence-oid4vci` when it uses a file destination;
 when it uses stdout, the collector's retained stream is the journal.
 
 {/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process();
-    crates/registry-messaging/src/runtime.rs, open_audit(). */}
+    crates/registry-notifications/src/runtime.rs, open_audit(). */}
 
 {/* Evidence: crates/registry-breg/src/field_encryption.rs, module docs and
     FieldEncryptionProvider::LocalFile; crates/registry-breg/src/attachment_storage.rs, module docs;
@@ -158,7 +160,7 @@ You start three times: first nothing is sent, then everything except messages, t
 
 This needs `registry-compact` from v0.63.0 or later, which can [hold a product back](../../one-process/#start-after-a-restore).
 Products on their own servers, such as `breg`, have no such option.
-Keep each one stopped until you have done its checks, and start Messaging last.
+Keep each one stopped until you have done its checks, and start Notifications last.
 A hold covers one process, so also stop every other process that uses a restored database.
 
 ### Prepare one start command
@@ -171,7 +173,7 @@ A hold covers one process, so also stop every other process that uses a restored
    ```bash
    registry-compact /etc/registry/service.yaml \
      --only breg --only casework \
-     --only messaging --only scheduling --only documents \
+     --only notifications --only booking --only documents \
      --restore-hold all
    ```
 
@@ -201,26 +203,26 @@ Do not stay in this stage for days: work that waits too long [can be lost for go
 First repeat what the restore undid. Use the audit archive and your own records:
 
 - **Access.** Remove again the people, clients and roles that you removed after the backup, and change again the passwords and keys that you changed.
-- **Appointments.** Repeat cancellations and moves before Scheduling sends again. Otherwise people get a reminder for an appointment that they gave up.
+- **Appointments.** Repeat cancellations and moves before Booking sends again. Otherwise people get a reminder for an appointment that they gave up.
 - **Messages.** Repeat cancellations.
-- **Erasures and removals.** Repeat them for [BReg](#repeat-what-the-backup-undid), [Messaging](../../messaging/#erase-expired-data-on-demand) and the [Document Store](../../documents/#restore-from-a-backup).
+- **Erasures and removals.** Repeat them for [BReg](#repeat-what-the-backup-undid), [Notifications](../../notifications/#erase-expired-data-on-demand) and the [Document Store](../../documents/#restore-from-a-backup).
 
 Then settle what waits:
 
-- **Messaging.** [Settle each marked message](#mark-messages-that-may-have-left).
+- **Notifications.** [Settle each marked message](#mark-messages-that-may-have-left).
   If you cannot find out whether one left, leave it `unknown`. It stays in the list and is not sent. A second message cannot be taken back.
 - **BReg hooks.** [List the waiting deliveries](../../breg-webhooks/#inspect-and-recover-deliveries), compare them with each receiver by `webhook-id`, and discard those it already has.
-- **Casework, Scheduling and the Document Store.** You cannot discard a waiting result, reminder or hook. It goes out again in the next stage with the same `webhook-id`, so make sure that each receiver drops an identifier it already has.
+- **Casework, Booking and the Document Store.** You cannot discard a waiting result, reminder or hook. It goes out again in the next stage with the same `webhook-id`, so make sure that each receiver drops an identifier it already has.
 
 Now decide whether you keep this backup.
 From the next stage on, work leaves the server again.
 
 ### Stage 2: only messages are held
 
-Stop `registry-compact`. In the saved command, replace `--restore-hold all` with `--restore-hold messaging`, and start it.
+Stop `registry-compact`. In the saved command, replace `--restore-hold all` with `--restore-hold notifications`, and start it.
 The other products send again, and can queue new messages.
 
-Look at the queue a second time with `messagingctl messages list --status queued`, and [cancel](../../messaging/#operate-messages) what must not go. If another service can queue messages, check again just before stage 3.
+Look at the queue a second time with `notificationsctl messages list --status queued`, and [cancel](../../notifications/#operate-messages) what must not go. If another service can queue messages, check again just before stage 3.
 
 ### Stage 3: the normal start
 
@@ -235,7 +237,7 @@ Look at the queue a second time with `messagingctl messages list --status queued
     crates/registry-compact/tests/processes.rs, a_hold_is_refused_or_reported_and_never_dropped;
     crates/registry-platform-hooks/src/delivery/service.rs, discard_owned (BReg may discard a pending delivery);
     crates/registry-documents/src/service/recovery.rs, conflict (the Document Store discards only a dead-lettered one);
-    crates/registry-caseworkctl/src/lib.rs, Command; crates/registry-schedulingctl/src/lib.rs, Command (no discard);
+    crates/registry-caseworkctl/src/lib.rs, Command; crates/registry-bookingctl/src/lib.rs, Command (no discard);
     crates/registry-breg/src/instance_claim.rs, adopt_in. */}
 
 ## Restore Base Registry Engine
@@ -606,13 +608,15 @@ An attempted or unfinished exchange can remain in the audit journal even though 
     crates/registry-evidence/src/main.rs, check subcommand;
     crates/registry-evidence-oid4vci/src/store.rs, module docs. */}
 
-## Restore Registry Messaging
+<a id="restore-registry-messaging"></a>
 
-Stop every `messaging` runtime. If the current database survives, preserve it unchanged. Restore
+## Restore Registry Notifications
+
+Stop every `notifications` runtime. If the current database survives, preserve it unchanged. Restore
 the dump into a separate fresh database provisioned as
-[Provision PostgreSQL](../../messaging/#provision-postgresql) describes. Point a copy of the backed-up
+[Provision PostgreSQL](../../notifications/#provision-postgresql) describes. Point a copy of the backed-up
 runtime file at that database, keeping its package and `identity.databaseId`. With the matching
-`messagingctl`, run `status --runtime-config FILE`, `messages list --runtime-config FILE`, and
+`notificationsctl`, run `status --runtime-config FILE`, `messages list --runtime-config FILE`, and
 `messages show --runtime-config FILE MESSAGE_ID` while the restored runtime remains stopped.
 Check that the activation ledger names the backed-up package before you consider serving it.
 
@@ -622,16 +626,19 @@ records, and the current database when it survives. The list is bounded and newe
 from those records for `messages show` rather than treating one list as the complete lost window.
 The same caller and key give the same message id after a restore, also for other content, so one id
 can name two messages. Compare the id, the acceptance time and the attempt time, never the id alone.
-Follow the [Messaging rollback procedure](../upgrade-and-retire/#roll-back) to reconcile eligible
+Follow the [Notifications rollback procedure](../upgrade-and-retire/#roll-back) to reconcile eligible
 states. If the current database survives, fix forward with it when the backup cannot represent
 those effects.
 
-If the current database was lost, settle what is missing before Messaging sends again:
+In an audit archive from an earlier release, look for the original `messaging.` event names.
+Keep the event bytes unchanged when matching attempts and receipts.
+
+If the current database was lost, settle what is missing before Notifications sends again:
 
 - **Queued in the backup:** [mark the messages that may have left](#mark-messages-that-may-have-left).
 - **Submitted after the backup:** these messages are not in the restored database, and no command
-  imports them. The audit archive has one `messaging.message.accepted` entry for each, with
-  `messageId`, `accessProfile` and `correlationId`, and `messaging.attempt.started` if a send was
+  imports them. The audit archive has one `notifications.message.accepted` entry for each, with
+  `messageId`, `accessProfile` and `correlationId`, and `notifications.attempt.started` if a send was
   tried. Tell the team behind each access profile which of its messages are missing. That team
   decides whether to submit one again, after a look at the provider's delivery report.
 - **Changed after the backup:** repeat the cancellations and settlements that the archive shows. A
@@ -640,11 +647,11 @@ If the current database was lost, settle what is missing before Messaging sends 
 
 If part of the audit archive was lost too, you cannot name the missing messages. Give every team the
 whole interval from the end of the backup to the loss, and treat each message of that time as
-possibly sent. Until this is done, keep Messaging stopped or
+possibly sent. Until this is done, keep Notifications stopped or
 [start it without sending](../../one-process/#start-after-a-restore). Never change database rows by hand.
 
 Prevent callers from repeating submissions that are missing from the restored database. The stable
-message id is [a safety net, not a recovery step](../../../reference/apis/registry-messaging/#idempotency-and-receipt-recovery).
+message id is [a safety net, not a recovery step](../../../reference/apis/registry-notifications/#idempotency-and-receipt-recovery).
 If a caller repeated one anyway, `submitted` does not prove delivery: the provider can drop the repeat
 as known and send no new callback, also when it could not deliver the first message. Compare the
 message with the provider's delivery report. Use a new key for a message that the provider did not
@@ -655,17 +662,17 @@ deliver.
 A message that was queued in the backup may have been sent before the restore. The restored
 database cannot show this, and an ordinary start sends the message again.
 
-This step needs `messagingctl` from v0.63.0 or later. If the backup is from v0.61.0 or v0.62.0, use
-the newer `messagingctl` for this step only, with the backed-up runtime file and no upgrade: these
+This step needs `notificationsctl` from v0.63.0 or later. If the backup is from v0.61.0 or v0.62.0, use
+the newer `notificationsctl` for this step only, with the backed-up runtime file and no upgrade: these
 releases have the same database schema. The matching release can run the restored service afterwards.
-For an older backup, upgrade the restored database first, with Messaging stopped, and then run this
+For an older backup, upgrade the restored database first, with Notifications stopped, and then run this
 step.
 
 Before the first start, enter the current time. `FILE` must be the runtime file that points at the
 restored database, because the command cannot tell a restored queue from a live one:
 
 ```sh
-messagingctl messages park-restored --runtime-config FILE \
+notificationsctl messages park-restored --runtime-config FILE \
   --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
@@ -674,7 +681,7 @@ other number means that messages were accepted after the time you entered, for e
 clock of the new database server is behind. Correct that first. Then repeat the command with
 `--apply`.
 
-If Messaging already started on the restored database, stop it first. Then enter the time of that
+If Notifications already started on the restored database, stop it first. Then enter the time of that
 first start instead. The last line now counts the messages accepted since then, which stay as they
 are.
 
@@ -682,14 +689,14 @@ The command marks every other `queued` and `sending` message as `unknown`. This 
 that wait for a later retry and messages past `expiresAt`, because both may have been sent after the
 backup. The output shows counts only.
 
-Settle the marked messages before you start Messaging or end the hold:
+Settle the marked messages before you start Notifications or end the hold:
 
 1. List them with `messages list --status unknown --limit 500`. The last line says when there are more.
-2. Look in the audit archive for a cancellation after the backup: `messaging.dispatch.transition`
+2. Look in the audit archive for a cancellation after the backup: `notifications.dispatch.transition`
    with the disposition `cancelled`. If the provider's log does not show the message, settle it
    `not-sent` and then cancel it with `messages cancel`. An `unknown` message cannot be cancelled.
 3. Compare each other message with the provider's log from its acceptance time on, and
-   [settle it](../../messaging/#settle-an-unknown-outcome) as `sent` or `not-sent`.
+   [settle it](../../notifications/#settle-an-unknown-outcome) as `sent` or `not-sent`.
 4. List again until the answer holds no message that still needs a decision.
 
 A message settled `not-sent` is sent at the next start, or expires if its time has passed. If you run
@@ -701,10 +708,10 @@ restore lost those cancellations. Messages that were already `failed` or `unknow
 not change, but someone may have retried them since. Check the provider's log before you act on
 them.
 
-{/* Evidence: crates/registry-messaging/src/park.rs, candidates() and park();
-    crates/registry-messagingctl/src/lib.rs, ParkRestoredArgs and render_park_restored();
-    crates/registry-messaging/src/store.rs, ready();
-    crates/registry-messagingctl/tests/postgres_messages_cli.rs,
+{/* Evidence: crates/registry-notifications/src/park.rs, candidates() and park();
+    crates/registry-notificationsctl/src/lib.rs, ParkRestoredArgs and render_park_restored();
+    crates/registry-notifications/src/store.rs, ready();
+    crates/registry-notificationsctl/tests/postgres_messages_cli.rs,
     park_restored_marks_what_may_have_left_and_leaves_the_rest(),
     a_parked_message_is_cancelled_after_it_is_settled_not_sent(). */}
 
@@ -712,18 +719,18 @@ them.
 
 Do not start the restored runtime merely to inspect it: the worker resumes queued dispatch as
 soon as it starts. Only `registry-compact` can start it [without sending](../../one-process/#start-after-a-restore).
-End that hold, or start Messaging on its own, only after reconciliation shows the restored state can
+End that hold, or start Notifications on its own, only after reconciliation shows the restored state can
 safely resume.
 Repeat erasures the restore undid with the matching
-[`messagingctl retention erase-expired`](../../messaging/#erase-expired-data-on-demand), and keep
+[`notificationsctl retention erase-expired`](../../notifications/#erase-expired-data-on-demand), and keep
 the audit archive rather than replacing it with older files.
 
-{/* Evidence: crates/registry-messaging/src/runtime.rs, message_reader(), Assembled,
-    and Listeners::serve_until(); crates/registry-messagingctl/src/lib.rs, Command, ListArgs,
-    MessageArgs, and eligible_dispatch(); crates/registry-messaging/src/store.rs, ready();
-    crates/registry-messaging/src/retention.rs, erase_expired();
-    crates/registry-messaging/src/messages.rs, message_id_for(), MessageReader and OperatorAction;
-    crates/registry-messaging/src/dispatch.rs, provider_idempotency_key(). */}
+{/* Evidence: crates/registry-notifications/src/runtime.rs, message_reader(), Assembled,
+    and Listeners::serve_until(); crates/registry-notificationsctl/src/lib.rs, Command, ListArgs,
+    MessageArgs, and eligible_dispatch(); crates/registry-notifications/src/store.rs, ready();
+    crates/registry-notifications/src/retention.rs, erase_expired();
+    crates/registry-notifications/src/messages.rs, message_id_for(), MessageReader and OperatorAction;
+    crates/registry-notifications/src/dispatch.rs, provider_idempotency_key(). */}
 
 ## Run a disaster-recovery drill
 
@@ -733,10 +740,10 @@ backup tooling.
 
 :::danger[Isolate the drill from production]
 An adopted BReg copy delivers the webhooks pending in its backup, a restored Casework reads current context
-from its configured sources it names, Evidence reads the sources in its bundle, and Messaging resumes queued
+from its configured sources it names, Evidence reads the sources in its bundle, and Notifications resumes queued
 sends through its configured providers. Before starting anything, point every event destination,
-Casework source, Evidence source, Messaging provider and callback registration, and OpenID Connect
-client in the drill's runtime files at non-production systems. For Messaging, use local SMTP and
+Casework source, Evidence source, Notifications provider and callback registration, and OpenID Connect
+client in the drill's runtime files at non-production systems. For Notifications, use local SMTP and
 HTTP sinks that capture messages and cannot deliver them externally, with test credentials and
 callback registrations. Keep the drill and its sinks unable to reach real providers, recipients,
 or production systems. Test credentials alone do not prevent delivery to a real recipient.
@@ -753,9 +760,9 @@ Stop that isolated Evidence instance.
    hosts using only what your backup store and secret escrow hold.
    For credential status, restore the base backup and replay the transaction logs through both changes.
    A secret you have to fetch from a production host
-   is a gap in the backup set. When Messaging runs, restore its dump into a fresh drill database,
-   keep `messaging` stopped, and follow [Restore Registry Messaging](#restore-registry-messaging)
-   with the backed-up `messagingctl`. Compare the lost window with the archived audit and provider
+   is a gap in the backup set. When Notifications runs, restore its dump into a fresh drill database,
+   keep `notifications` stopped, and follow [Restore Registry Notifications](#restore-registry-notifications)
+   with the backed-up `notificationsctl`. Compare the lost window with the archived audit and provider
    records, and record whether the supported actions can reconcile the restored dispatch state.
 2. Run `bregctl verify` and `bregctl instance-claim status`. The status reports that the claim names
    another database, or refuses and names the adopt as the next step. Then adopt the copy, and
@@ -763,7 +770,7 @@ Stop that isolated Evidence instance.
    is sound here only because the drill network cannot reach production or its clients.
 3. Run `bregctl doctor`, `caseworkctl doctor`, and `evidence check
    --require-runtime-dependencies`, start BReg, Casework, and Evidence, and wait for `GET /ready`
-   on each. Keep Messaging stopped until step 5.
+   on each. Keep Notifications stopped until step 5.
 4. Read a known record through BReg, a known review task through Casework, and a synthetic assertion
    through Evidence. Read one encrypted field, when the project encrypts one, to prove the
    field-encryption key restored.
@@ -771,12 +778,12 @@ Stop that isolated Evidence instance.
    Bypass caches and [check each recorded index on a fresh signed list](../../../configure/verify-an-evidence-answer/#check-a-credentials-status)
    without submitting either change again.
    Confirm that the first credential is suspended and the second is revoked.
-5. For Messaging, keep the restored runtime stopped until reconciliation succeeds. For an upgrade
+5. For Notifications, keep the restored runtime stopped until reconciliation succeeds. For an upgrade
    rehearsal, first make the project and runtime-file changes the target release's notes list on
-   the drill copy, and build the package again with the target release's `messagingctl package`
+   the drill copy, and build the package again with the target release's `notificationsctl package`
    when they call for it, as v0.40.0 does;
    [Upgrade in this order](../upgrade-and-retire/#upgrade-in-this-order) gives the sequence. Then
-   use that `messagingctl` to run `plan --runtime-config FILE` and `apply --runtime-config FILE`
+   use that `notificationsctl` to run `plan --runtime-config FILE` and `apply --runtime-config FILE`
    on the drill copy, and inspect `status`, `messages list`, and `messages show` again with that
    file. When the notes have you apply to a new database, as the v0.40.0 notes do for a database
    v0.39.0 wrote, the restored copy has no upgrade to rehearse. Configure its providers to use the
@@ -784,20 +791,20 @@ Stop that isolated Evidence instance.
    For a local plaintext SMTP sink, use a loopback listener with `tlsTermination:
    development-loopback`, and set the provider's `tls: development-loopback` and explicit `port`.
    An HTTP sink may use a loopback `http` base URL. After checking the activation, dispatch state,
-   and isolation, start the matching `messaging --runtime-config FILE serve`, require `GET /ready`
+   and isolation, start the matching `notifications --runtime-config FILE serve`, require `GET /ready`
    to answer `200`, then stop it gracefully. Failed reconciliation or readiness makes the drill
    fail; do not record a successful service recovery from stopped-copy inspection alone.
 6. Open the shipped audit archive for the period before the backup, and confirm every file is
-   there and ends with a complete entry, including both Messaging streams when it runs.
+   there and ends with a complete entry, including both Notifications streams when it runs.
 7. Record the backup time, the restore time, the measured recovery time, and every step that
    failed, and destroy the drill hosts and their copies of the secrets.
 
-{/* Evidence: crates/registry-messaging/src/config.rs;
+{/* Evidence: crates/registry-notifications/src/config.rs;
     release/notes/v0.40.0.md, "Rewrite configuration and rebuild packages" (a package the
     previous release built is refused, apply to a new database);
     crates/registry-platform-config/src/blocks.rs, TlsTermination::DevelopmentLoopback;
-    crates/registry-messaging/src/runtime.rs, assemble() and Listeners::serve_until();
-    crates/registry-messaging/src/http.rs, Readiness and ready(). */}
+    crates/registry-notifications/src/runtime.rs, assemble() and Listeners::serve_until();
+    crates/registry-notifications/src/http.rs, Readiness and ready(). */}
 
 ## Next
 

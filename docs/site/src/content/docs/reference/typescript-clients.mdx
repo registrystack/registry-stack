@@ -23,10 +23,13 @@ For Node.js backend services and CLIs, start with the [native Node.js client](..
 
 Each generated module exports one `Client` class and its types (no factory) built on a shared `Transport`:
 
-- **Fixed-API products:** `casework`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `messaging`, `render`, and `scheduling`.
+- **Fixed-API products:** `casework`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `notifications`, `document-generation`, and `booking`.
 - **Sample generated registers and adapters:** `breg-minimal`, `breg-facility`, and `adapter-dhis2-tracker` (examples only: generate a client for your own Base Registry Engine (BReg) projects).
 
-Construct Discovery, Evidence OpenID4VP, and Render clients with a `Transport` for their own origin.
+Import `Client` from `@registrystack/client/products/document-generation` for PDF generation.
+Use `documentGeneration` as the service key. The Document Store uses `documents`.
+Keep `@registrystack/client/products/notifications` in server code.
+Construct Discovery, Evidence OpenID4VP, and Document Generation clients with a `Transport` for their own origin.
 For shared services, use the generated factories under [Construct a client](#construct-a-client).
 Functions that only verify webhooks can import `@registrystack/client/webhook`.
 
@@ -103,7 +106,7 @@ export function serverClient(token: () => Promise<string>) {
 | `Authorization` header | Never sent | `Bearer <token>` on every protected call |
 | Cookies | `credentials: 'same-origin'` | `credentials: 'omit'` |
 | `Registry-Client: page` | Sent on every call | Not sent |
-| Messaging, OID4VCI | Omitted in types and at runtime | Included when installed |
+| Notifications, OID4VCI | Omitted in types and at runtime | Included when installed |
 | Browser document check | Same-origin protected calls only | Refuses construction with a `TypeError` |
 
 Both factories accept `registers.<member>.routePrefix` and `registers.<member>.profile` (default `accessProfile`, overridden per call).
@@ -266,7 +269,7 @@ The client never retries automatically.
 | `reason` | `token`, `input`, `network`, `timeout`, `aborted`, `too-large`, `media`, `schema`, `unsafe-integer`, `status`, `stale`, `sign-in-expired`, `configuration`, `busy`, or `development-peer` |
 | `status`, `code`, `detail`, `traceId`, `problem` | HTTP status and validated problem fields when present (empty Casework 404/410 keep `kind: 'refused'` and `status` with `problem` unset) |
 | `outcomeUnknown` | `true` when a sent write's outcome could not be established |
-| `retryAfterSeconds` | Delay in seconds (1 to 86,400) for validated Messaging 429 or Session busy answers |
+| `retryAfterSeconds` | Delay in seconds (1 to 86,400) for validated Notifications 429 or Session busy answers |
 | `idempotencyKey`, `callId` | Key used by a keyed operation, or `Registry-Call-Id` from a failed function call |
 | `raw` | Copy of response bytes (may reflect request data) |
 

@@ -1,0 +1,109 @@
+---
+title: Registry Booking task grants
+description: How Registry Booking admits task grants for commitments, the booking bounds, how a permission matches, the grant status check, source-managed bookings, and what the audit records.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-27"
+doc_type: reference
+locale: en
+standards_referenced: []
+---
+
+A task grant gives an institutional agent bounded authority to commit Registry Booking capacity under its own principal. It never decides eligibility, carries no catalogue or availability read authority, and never turns the agent into the approving human.
+
+A read scope lets you check the catalogue. It cannot reserve capacity. A commitment needs a valid task grant even if the caller has read access.
+One token can carry both. An incomplete or expired grant [blocks even a read](../apis/registry-booking/#task-grants). There is no guest-booking route.
+
+<a id="claim-set-and-scheduling-bounds"></a>
+
+## Claim set and booking bounds
+
+Every commitment token must carry the complete grant claim set (`registry_grant_id`, `registry_grant_source_issuer`, `registry_grant_client`, `registry_grant_resource`, `registry_grant_exp`, `registry_grant_bounds`, `registry_purpose`, `registry_approver`). Partial sets are refused as malformed. `registry_grant_client` must match the verified OAuth client (`azp`/`client_id`), and `registry_grant_resource` must match the configured OIDC audience. Unknown bounds tags are malformed, so grants minted for other products are refused fail-closed.
+
+<a id="scheduling-bounds"></a>
+
+### Booking bounds
+
+```yaml
+type: booking
+permissions:
+  - service: registry-update
+    location: bangkok-counter
+    actions:
+      - appointment.create
+      - appointment.reschedule
+```
+
+- **Closed action vocabulary**: `hold.create`, `hold.release`, `appointment.create`, `appointment.reschedule`, `appointment.cancel`, `hold.create-for`, `appointment.create-for` (source-managed bookings), `appointment.read` (single appointment by ID), and `attendance.record`.
+- **Cardinality and value limits**: 1 to 64 unique `(service, location)` pairs (each value max 512 bytes, no whitespace, control characters, or `*`), 1 to 32 unique actions per pair (max 128 bytes each), no empty lists, no wildcards, and no unknown fields.
+- **Matching and lock recheck**: a permission matches an offering only on exact `service`, exact `location`, and the route's action (`operation.not-authorized` otherwise). Booking checks bounds before opening the capacity transaction, then rechecks the earlier of token expiry and grant expiry inside the transaction after lock waits and right before commit.
+
+{/* Evidence: crates/registry-booking/src/auth.rs a_grant_naming_another_resource_is_a_profile_refusal, grant_claims_value;
+    crates/registry-platform-oidc/src/authorization_claims.rs any_partial_core_grant_set_is_rejected,
+    MAX_BOOKING_PERMISSIONS, MAX_BOOKING_ACTIONS, booking_permission_cardinality_bounds_are_enforced,
+    booking_value_boundaries_and_unknown_fields_are_enforced,
+    expiry_uses_earlier_token_or_grant_deadline_and_refuses_exact_deadline;
+    crates/registry-booking/src/service.rs HOLD_CREATE_FOR_ACTION, ATTENDANCE_RECORD_ACTION,
+    the_offline_path_tells_a_grant_with_too_much_lifetime_from_an_expired_one;
+    crates/registry-booking/tests/postgres_commitments.rs inactive_mismatched_and_unavailable_task_status_commit_no_capacity. */}
+
+## Grant status
+
+`runtime.yaml` must explicitly set `taskGrantStatus` (`booking.runtime.missing-task-grant-status` if omitted, with keys in [Booking configuration reference](../booking-configuration/#task-grant-status)):
+
+- **Online authorities list (required for deferred grants, assisted bookings, and `appointment.read`)**: before opening the capacity transaction, Booking fetches an uncached status check (10-second total budget including token acquisition) from the authority bound to `sourceIssuer`. It checks the same status on idempotent receipt replays. Active responses must match exact grant ID, source issuer, principal, client, resource, purpose, bounds, signed subjects, and deadline.
+  - Inactive, unlisted, mismatched, or `404` status answers `operation.not-authorized`.
+  - Authority outages, unusable responses, or rejected status credentials (`401`/`403`) answer `service.unavailable`.
+  - Because status checks run outside the transaction, a revocation right after a positive check can race an in-flight commit.
+- **`unchecked-final-fifteen-minutes` (offline path)**: disables online status checks and accepts only unexpired grants with at most 900 seconds remaining at entry (not allowed for `appointment.read` or source-managed operations, though `attendance.record` takes the offline path for any appointment).
+  - Unexpired grants with more than 900 seconds left answer `grant.lifetime-too-long` on hold/appointment creation (after bounds match), but answer `operation.not-authorized` on routes naming an existing hold or appointment ID to conceal whether the ID exists.
+  - Because tokens do not carry `authorizationMode`, the final 15 minutes of a deferred grant would pass here. List authorities whenever a deployment accepts deferred grants.
+
+{/* Evidence: crates/registry-booking/src/service.rs
+    listed_authorities_refuse_an_unlisted_source_and_an_unbound_grant_without_the_offline_path,
+    the_offline_path_tells_a_grant_with_too_much_lifetime_from_an_expired_one;
+    crates/registry-booking/src/config.rs a_missing_task_grant_status_is_refused_naming_both_choices,
+    a_task_grant_status_authority_loads_with_literal_secret_references,
+    a_task_status_casework_resource_is_refused_naming_status_resource;
+    crates/registry-booking/tests/postgres_commitments.rs
+    configured_task_status_is_fresh_for_a_capacity_commit_and_its_replay,
+    inactive_and_unavailable_task_status_refuse_every_mutation_without_changing_capacity;
+    crates/registry-platform-oidc/src/task_grant.rs;
+    crates/registry-platform-oidc/src/task_grant/config.rs configured_status_clients_pin_source_issuer_and_refuse_unsafe_or_duplicate_bindings. */}
+{/* TODO[evidence]: no named test asserts the HTTP 401, 403, and 404 status-endpoint mapping individually; the ten-second limit is a literal in the shared task-grant client. */}
+
+## Source-managed assisted bookings
+
+Omitting `manager` creates a booking owned by the agent's verified issuer and subject. Setting `manager: bookingManager` binds management to the `bookingManager` string in the grant's signed `identity` object (pinned to the grant's `sourceIssuer`, never supplied in the request body). The source issuer must keep manager identifiers stable and never reassign them.
+
+Grant `subjects` are checked only for status verification and `bookingManager`. Caller fields such as beneficiary/organisation references and `duplicateKey` are booking data and are never compared against grant `subjects`.
+
+- **Required actions and online check**: `hold.create-for` (assisted hold), `appointment.create-for` (direct creation or confirming an assisted hold), plus existing release, reschedule, and cancel actions. Every assisted operation requires a listed online status authority, fresh exact status, and the same source-manager binding (never the offline 15-minute path). Confirmation preserves the manager, and rescheduling cannot transfer it.
+- **`appointment.read` boundary**: reads one appointment by ID under its exact `(service, location)` bounds (requires online status). Source-managed appointments require the matching source manager. For self-booked appointments, any caller with an online `appointment.read` grant for that service and location can read by ID (accepted residual risk: grant only to workflows that already select the appointment). Gives no list, history, or catalogue authority.
+- **Idempotency and retention**: retries stay actor-scoped and for assisted bookings require the same source-manager binding (`operation.not-authorized` under another manager's grant). Identity retention erases the raw manager binding alongside ownership fields, closing the management path on expiry.
+
+{/* Evidence: crates/registry-booking/tests/postgres_commitments/booking_party.rs
+    an_assisted_manager_is_selected_only_from_fresh_exact_source_authority,
+    a_current_appointment_read_grant_reads_a_self_booked_appointment_only_within_its_bounds,
+    assisted_manager_authority_is_bound_into_idempotency_and_retention,
+    an_assisted_replay_under_another_managers_grant_is_refused. */}
+
+## Audit and minting
+
+Every commitment writes a `request` audit entry before the transaction opens and a `response` entry (`authorization.allowed` or `authorization.refused`) on commit or rollback (pre-commitment permission refusals write one `response` entry). Principal, client, grant, and approver are keyed pseudonyms, purpose is recorded as presence only, `sourceIssuer` and grant deadline are recorded, and no service, location, action, or bound values appear.
+
+Booking verifies grants as a relying party and does not require Casework at runtime (any authority emitting the closed claim set works). For the maintained in-stack approval and exchange setup (Casework `taskTemplates`, `taskAuthority.statusClients`, `assertionIssuers`, and RFC 8693 exchange), see [Registry Casework task grants](../casework-task-grants/). When registering scopes at the issuer, pair `booking:read` (the default `readsScope`) with your commitment scope if the agent must inspect availability before booking.
+
+{/* Evidence: crates/registry-booking/src/audit.rs;
+    crates/registry-booking/tests/postgres_commitments.rs
+    inactive_and_unavailable_task_status_refuse_every_mutation_without_changing_capacity. */}
+{/* TODO[evidence]: no test asserts that no bound value, service, location, or action appears in the audit entry. */}
+
+## Next
+
+- [Registry Booking configuration reference](../booking-configuration/)
+- [Registry Casework task grants](../casework-task-grants/)
+- [Deploy and operate Registry Booking](../../operate/booking/)
+- [Request an access token from your own code](../../configure/request-an-access-token/)

@@ -1,0 +1,53 @@
+---
+title: Registry Notifications
+description: Send one reviewed email or SMS per request through an operator-configured provider and track dispatch, delivery reports, and uncertain sends.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-20"
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+A permit is ready for collection. Your application needs to text the applicant.
+
+[Registry Notifications](../../reference/glossary/#registry-notifications) fills in a reviewed template and sends one message through your provider.
+You can try it locally with a simulated SMS gateway or a test mailbox.
+
+[Send your first message →](../../tutorials/first-notifications/)
+
+## Has the applicant received the notice?
+
+Your application decides when to send, checks consent and supplies the address.
+Notifications records each attempt. A provider accepting the message does not prove delivery.
+Only an HTTP provider configured to report delivery can confirm it. SMTP email stays marked as submitted.
+
+Notifications erases the content and contact details when retention ends, except for messages still waiting or held for investigation.
+
+{/* Evidence: products/notifications/README.md;
+    crates/registry-notifications-core/src/access.rs, AccessProfile;
+    crates/registry-notifications-core/src/wire.rs, MessageDispatch, MessageReport, derive_status();
+    crates/registry-notifications/src/messages.rs, prepare_submission();
+    crates/registry-notifications/src/callbacks.rs;
+    crates/registry-notifications/src/retention.rs;
+    crates/registry-rstack-dev/src/notifications.rs, start_sinks;
+    products/notifications/scripts/check_dependency_direction.py. */}
+
+## Avoid sending twice
+
+If your application loses the reply, repeat the same request with the same idempotency key while the receipt is available.
+The default window is seven days.
+
+If Notifications loses the provider's reply, it marks the outcome `unknown`.
+By default it pauses retries until an operator [checks with the provider](../../operate/notifications/#settle-an-unknown-outcome).
+
+{/* Evidence: crates/registry-notifications/src/dispatch.rs;
+    products/notifications/generated/registry-notifications.openapi.json, getMessage. */}
+
+## Go further
+
+- [Author a Notifications package](../../configure/notifications/) for templates, locales, sender profiles, and access profiles.
+- [Deploy Registry Notifications](../../operate/notifications/) against PostgreSQL and real providers, and recover `unknown` sends.
+- [Registry Notifications API](../../reference/apis/registry-notifications/) and [security model](../../security/notifications/).

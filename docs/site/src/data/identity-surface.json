@@ -719,56 +719,56 @@
     {
       "name": "registry_purpose",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence, inside a task grant",
+      "readers": "BReg, Booking and Evidence, inside a task grant",
       "purpose": "The purpose stated in a task grant. Required whenever a grant is present.",
       "authority": "Part of the grant's binding. It grants nothing alone."
     },
     {
       "name": "registry_grant_id",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
       "purpose": "The task grant's identifier. Any of the six `registry_grant_*` claims marks a grant, and all six must then be present.",
       "authority": "Carries delegated authority, within the grant's bounds."
     },
     {
       "name": "registry_grant_source_issuer",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
       "purpose": "The issuer of the subject token the grant was exchanged from.",
       "authority": "Part of the grant's binding."
     },
     {
       "name": "registry_grant_client",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
       "purpose": "The client the grant is bound to. It must match the verified client.",
       "authority": "Part of the grant's binding."
     },
     {
       "name": "registry_grant_resource",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
       "purpose": "The resource the grant is bound to. It must match the product's resource.",
       "authority": "Part of the grant's binding."
     },
     {
       "name": "registry_grant_exp",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
       "purpose": "The grant's own deadline. The token is refused after the earlier of this and `exp`.",
       "authority": "Limits the grant."
     },
     {
       "name": "registry_grant_bounds",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
-      "purpose": "The product-specific bounds of the grant, such as BReg collections and operations or Scheduling services, locations and actions.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "purpose": "The product-specific bounds of the grant, such as BReg collections and operations or Booking services, locations and actions.",
       "authority": "Carries delegated authority, limited to these bounds."
     },
     {
       "name": "registry_approver",
       "standard": "registry",
-      "readers": "BReg, Scheduling and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
+      "readers": "BReg, Booking and Evidence accept it. The OID4VCI service refuses any token with grant claims.",
       "purpose": "A pseudonym of the person who approved the grant. Required whenever a grant is present.",
       "authority": "Recorded for accountability. It grants nothing alone."
     },

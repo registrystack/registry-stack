@@ -67,7 +67,7 @@ Authority and authoring bounds:
   Tombstoning the anchor cancels its timer work.
 - A timer Action that would arm another timer (on the anchor or a created Record) refuses atomically and writes nothing.
 - Timers never backfill historical Records (existing Records arm only after a material write to `at`, `notAfter`, or `rearmOn`).
-- Unsupported: force-run commands, payment/Messaging/Proposal/membership scheduling, per-Record timer projections, Studio/App Kit authoring, large-backlog capacity claims, and full backup/downstream-reconciliation claims.
+- Unsupported: force-run commands, payment/Notifications/Proposal/membership booking, per-Record timer projections, Studio/App Kit authoring, large-backlog capacity claims, and full backup/downstream-reconciliation claims.
 
 Control fields, predicates, and inputs:
 

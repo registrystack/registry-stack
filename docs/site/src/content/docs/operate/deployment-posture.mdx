@@ -87,7 +87,7 @@ Explicit production settings are valid in every posture.
 They represent deliberate operator choices that relax a stricter default, such as
 `accessTokenType: JWT`, a custom `scopeClaim`, issuer-level `actorKind` or `clientActorKinds`,
 loopback HTTP issuer URLs, `private-network-plaintext` observer hook destinations in
-Document Store and Registry Scheduling,
+Document Store and Registry Booking,
 `anonymousHttps: operator-approved` in Registry Adapter or
 `secretProviders.file.mountPolicy: compose-native`, which accepts root-owned Docker Compose
 secret mounts at mode `0444`. Registry Evidence and both wallet adapters do not accept that
@@ -137,10 +137,10 @@ A process running in `production` enforces four boundaries:
 - **Development-marked tokens and task grants.** A production runtime refuses a verified token or
   task grant that carries the `registry_posture: "development"` claim, recording
   `task-grant-claims` as the operator-side failed check:
-  - Base Registry Engine, Registry Scheduling, Registry Evidence, `registry-mcp`, and `breg-mcp`
+  - Base Registry Engine, Registry Booking, Registry Evidence, `registry-mcp`, and `breg-mcp`
     answer HTTP 401 with problem code `platform.task-grant.development-assertion` and a `Bearer`
     challenge.
-  - Registry Casework, Registry Messaging, Document Store, Registry Render,
+  - Registry Casework, Registry Notifications, Document Store, Registry Document Generation,
     Registry Adapter, Evidence OID4VCI, and Evidence OID4VP answer HTTP 401 with their standard
     credential-refusal response (`authentication.refused`, `render.unauthorized`, GovStack
     `unauthorized`, `adapter.payment.authentication-required`, or equivalent) and a `Bearer`
@@ -181,7 +181,7 @@ distinguish them from production:
   active development-only setting.
 - **Refusal bodies.** In `development`, a JSON refusal body includes `failedCheck` when the runtime
   identifies a failed authority check.
-  Scheduling restores this field on replay from receipts that record the check.
+  Booking restores this field on replay from receipts that record the check.
   Production refusal bodies omit `failedCheck`.
 - **Audit journal lines.** Every audit entry records `"posture": "production"` or
   `"posture": "development"`.
@@ -197,7 +197,7 @@ delivery keys to development producers.
 
 {/* Evidence: crates/registry-platform-httpsec/src/server.rs, security_headers, posture_mark;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
-    crates/registry-scheduling/src/http.rs, a_replayed_authority_refusal_projects_only_a_stored_check;
+    crates/registry-booking/src/http.rs, a_replayed_authority_refusal_projects_only_a_stored_check;
     crates/registry-platform-config/src/posture.rs, ready_member, log_startup;
     crates/registry-platform-audit/src/writer.rs, AuditWriter;
     crates/registry-casework/src/task_grants.rs, POSTURE_CLAIM;
@@ -238,17 +238,17 @@ depend on posture:
   [Casework configuration reference](../../reference/casework-configuration/#deployment-posture)
 - [Package and run a Registry Discovery index](../../configure/discovery/)
 
-<DocsetProduct product="registry-scheduling">
+<DocsetProduct product="registry-booking">
 
-- [Deploy and operate Scheduling](../scheduling/#declare-the-deployment-posture) and
-  [Scheduling configuration reference](../../reference/scheduling-configuration/#deployment-posture)
+- [Deploy and operate Booking](../booking/#declare-the-deployment-posture) and
+  [Booking configuration reference](../../reference/booking-configuration/#deployment-posture)
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-- [Deploy Messaging](../messaging/#declare-the-deployment-posture) and
-  [Messaging configuration reference](../../reference/messaging-configuration/#deployment-posture)
+- [Deploy Notifications](../notifications/#declare-the-deployment-posture) and
+  [Notifications configuration reference](../../reference/notifications-configuration/#deployment-posture)
 
 </DocsetProduct>
 
@@ -259,9 +259,9 @@ depend on posture:
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-render">
+<DocsetProduct product="registry-document-generation">
 
-- [Deploy Render](../registry-render/)
+- [Deploy Document Generation](../registry-document-generation/)
 
 </DocsetProduct>
 

@@ -82,8 +82,8 @@ test('states each header, schema, check, and stability as the registry records i
     'products/casework/generated/project/project.schema.json',
   );
   assert.equal(
-    formats.get('messaging/runtime').check,
-    'messagingctl check <project> --runtime-config <file>',
+    formats.get('notifications/runtime').check,
+    'notificationsctl check <project> --runtime-config <file>',
   );
   for (const format of formats.values()) {
     assert.ok(['promised', 'experimental', 'unpromised'].includes(format.stability), format.id);
@@ -94,7 +94,7 @@ test('states each header, schema, check, and stability as the registry records i
 test('gates formats by the docset product that publishes them', async () => {
   const document = await buildConfigurationFormats();
   const product = (id) => document.products.find((entry) => entry.id === id);
-  assert.equal(product('messaging').docsetProduct, 'registry-messaging');
+  assert.equal(product('notifications').docsetProduct, 'registry-notifications');
   assert.equal(product('breg').docsetProduct, null);
   const formats = rows(document);
   assert.equal(formats.get('breg/mcp-runtime').docsetProduct, 'registry-breg-services');

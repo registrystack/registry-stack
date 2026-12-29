@@ -105,7 +105,7 @@ Existing bounded multi-audience tokens remain accepted where the owning profile 
 A token without the target audience grants no access to that resource.
 Casework task-client profiles keep their narrower audience rules.
 
-{/* Evidence: crates/registry-messaging/src/auth.rs access_token_profile, AUDIENCE. */}
+{/* Evidence: crates/registry-notifications/src/auth.rs access_token_profile, AUDIENCE. */}
 {/* TODO[evidence]: the multi-audience acceptance rule and the Casework task-client audience rule have no single code anchor. */}
 
 ## Token profile each service accepts
@@ -113,13 +113,13 @@ Casework task-client profiles keep their narrower audience rules.
 Use RFC 9068 `typ: at+jwt` and RS256 or ES256 with public asymmetric signing keys.
 `application/at+jwt` is the equivalent media-type spelling the shared verifier accepts.
 Do not substitute an ID token or a UserInfo JWT.
-Algorithms are resource policy: Casework, Scheduling, and Messaging admit RS256 and ES256.
+Algorithms are resource policy: Casework, Booking, and Notifications admit RS256 and ES256.
 BReg keeps its one explicitly configured algorithm, including its existing product-specific choices.
 Configure RS256 or ES256 for the common profile, rather than widening every product to the union of all supported algorithms.
 
 {/* Evidence: crates/registry-breg/src/runtime_config.rs allowed_typ;
     crates/registry-breg/tests/http_auth.rs application/at+jwt. */}
-{/* TODO[evidence]: the Casework, Scheduling, and Messaging RS256/ES256 admission has no located anchor. */}
+{/* TODO[evidence]: the Casework, Booking, and Notifications RS256/ES256 admission has no located anchor. */}
 
 For each service, request the resource it names and make sure the token carries the audience configured for it:
 
@@ -133,12 +133,12 @@ For each service, request the resource it names and make sure the token carries 
   Task clients use their separate actor profile.
   `exp` and `nbf` are enforced, with an optional `maximumTokenLifetimeSeconds` and zero verifier skew.
   You obtain another per-resource token on expiry.
-- Scheduling: `readsScope` (default `scheduling:read`) and a separate explain scope.
+- Booking: `readsScope` (default `booking:read`) and a separate explain scope.
   Mutations require their task-grant authority.
-  The scope claim defaults to `scope`, and actor and grant validation stay Scheduling-owned.
+  The scope claim defaults to `scope`, and actor and grant validation stay Booking-owned.
   `exp` and `nbf` are enforced, with no additional maximum lifetime or skew configured; task grants have separate deadlines.
   You obtain another per-resource token on expiry.
-- Messaging: one declared access profile selects clients, scopes, and permitted actor kinds.
+- Notifications: one declared access profile selects clients, scopes, and permitted actor kinds.
   The scope claim defaults to `scope`.
   `exp` and `nbf` are enforced, with no additional maximum lifetime or skew configured.
   You obtain another per-resource token on expiry.
@@ -146,8 +146,8 @@ For each service, request the resource it names and make sure the token carries 
 {/* Evidence: crates/registry-breg/src/runtime_config.rs maximum_token_lifetime_seconds, leeway_milliseconds;
     crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
     crates/registry-casework/src/auth.rs required_scopes, registry_actor_kind;
-    crates/registry-scheduling/src/config.rs scheduling:read;
-    crates/registry-scheduling/src/auth.rs reads_scope;
+    crates/registry-booking/src/config.rs booking:read;
+    crates/registry-booking/src/auth.rs reads_scope;
     crates/registry-platform-config/src/caller_issuers.rs default_scope_claim. */}
 
 ## Provider behaviour

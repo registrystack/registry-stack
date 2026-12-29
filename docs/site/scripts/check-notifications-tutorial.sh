@@ -1,0 +1,674 @@
+#!/usr/bin/env bash
+#
+# Execute the current Registry Notifications tutorials from a fresh reader
+# directory, and check that every file excerpt a Notifications page shows is in
+# the file the journey left behind.
+#
+# What this gate is for: proving that the commands the Notifications tutorials
+# document still run, and that a short list of behaviours a successful exit
+# does not already prove still holds: an accepted submission, an SMS the mock
+# provider reports delivered, an email Mailpit received, a run that reports it
+# stopped.
+#
+# What this gate is NOT for: policing what a page says. It pins no fence count,
+# no command string and no documented output. Prose, output blocks and command
+# wording are free to change without touching this file, and a writer may add
+# or remove a command block under a heading the journey already runs with no
+# change here at all. If you find yourself adding an array of strings a page
+# must contain, stop: that is the pinning this file deliberately does not do.
+#
+# The gate builds rstack, notificationsctl and notifications unless the caller
+# supplies all three binaries. It exposes rstack on PATH and replays the
+# registered shell fences from an empty reader directory, as a reader
+# would after a managed install.
+#
+# Usage:
+#   scripts/check-notifications-tutorial.sh              replay every registered tutorial
+#   scripts/check-notifications-tutorial.sh --dry-run    resolve the journeys only
+#
+# The full run needs Docker because `rstack dev` runs PostgreSQL and Mailpit in
+# containers. It keeps every run's state in a directory under the work root and
+# stops the runs a journey leaves behind. The dry run needs neither Docker nor a compiler, which
+# is what lets it run in the docs checks.
+#
+# Registering a tutorial means adding its slug to NOTIFICATIONS_TUTORIALS and a
+# branch to load_spec. Each spec holds up to three things:
+#
+#   SPEC_STEPS    the reader journey, in order. Fences are addressed by the
+#                 heading they sit under, never by position, so inserting a
+#                 command block cannot silently move a step onto the wrong
+#                 command.
+#                   run:<Heading>              execute every sh fence under
+#                                              that heading, in document order
+#                   run:<Heading>|<n>          execute the nth sh fence under
+#                                              that heading
+#                 The |<n> suffix is optional wherever a heading holds a single
+#                 sh fence. Skipping is implicit: a fence under no listed
+#                 heading is simply not run, and the summary names it so a
+#                 reviewer can see the unverified surface.
+#
+#   SPEC_ASSERTS  behaviours the replay transcript must still show. One test
+#                 decides membership: would this regress silently, without any
+#                 command exiting non-zero? The submissions on these pages are
+#                 read with curl --write-out rather than --fail-with-body, and
+#                 the status polls stop after a bounded number of tries rather
+#                 than failing, so they exit zero whatever Notifications answers,
+#                 which is exactly the kind of regression only an assertion
+#                 catches. Do not grow this into a transcript pin.
+#
+#   SPEC_READER   the reader directory the journey runs in, under the work
+#                 root. It defaults to the page's own name. A page that
+#                 continues in another page's project names that page's
+#                 reader, and is registered after it in NOTIFICATIONS_TUTORIALS.
+#
+# A fence whose opener carries test-excerpt="PATH" shows part of a file. After
+# the page's journey runs, the gate checks it against PATH, relative to the
+# page's reader directory, with tutorial-runner/excerpt.mjs: a JSON fence by
+# structure, any other as a run of consecutive lines at one indentation. The
+# gate reads the paths, never the excerpts' text, so this pins nothing about a
+# page: it fails only when a page shows a file as it no longer is.
+#
+# Renaming a heading breaks the steps that name it, by name, in --dry-run. That
+# is the trade: a renamed heading is a structural edit to the journey, it fails
+# loudly rather than replaying the wrong command, and it is exactly when the
+# journey is worth walking again.
+#
+# Configuration:
+#   RSTACK_BIN, NOTIFICATIONSCTL_BIN, NOTIFICATIONS_BIN
+#                                              run these exact binaries instead
+#                                              of building from source; set all
+#                                              three or none
+#   NOTIFICATIONS_TUTORIAL_CARGO_PROFILE           ci (default) or release
+#   NOTIFICATIONS_TUTORIAL_DOCS_ROOT               docs content directory override (tests)
+
+set -euo pipefail
+
+SITE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$SITE_ROOT/../.." && pwd)"
+DOCS_ROOT="${NOTIFICATIONS_TUTORIAL_DOCS_ROOT:-$SITE_ROOT/src/content/docs}"
+BUILD_PROFILE="${NOTIFICATIONS_TUTORIAL_CARGO_PROFILE:-ci}"
+TARGET_DIR="$REPO_ROOT/target/notifications-tutorial-source"
+
+# ---------------------------------------------------------------------------
+# Registered tutorials
+# ---------------------------------------------------------------------------
+
+# The docs directories this gate is responsible for. Notifications shares these
+# directories with every other product, so membership is decided by what a
+# page runs, not by where it sits: see page_runs_notifications_commands.
+NOTIFICATIONS_DOC_SECTIONS=(
+	start
+	tutorials
+	configure
+	operate
+)
+
+NOTIFICATIONS_TUTORIALS=(
+	tutorials/first-notifications
+	configure/notifications
+	operate/notifications
+)
+
+# Every other page that runs Registry Notifications commands, and the reason it is
+# not replayed here. check_tutorial_coverage below fails by name on a page in
+# neither list, so a new Notifications tutorial cannot ship unreplayed and
+# unexplained.
+EXCLUDED_NOTIFICATIONS_TUTORIALS=(
+	configure/api-connections # requires an operator-provisioned remote connection
+)
+
+in_list() {
+	local needle="$1"
+	shift
+	local item
+	for item in "$@"; do
+		[[ "$item" == "$needle" ]] && return 0
+	done
+	return 1
+}
+
+# Decide whether a page belongs to this gate: does any of its sh fences invoke
+# Registry Notifications?
+#
+# A command name is followed by whitespace or the end of the line and preceded
+# by neither a path separator nor a word character, so `notifications.yaml`,
+# `registry-notificationsctl` and `notifications_url` read as the filename, package and
+# shell variable they are rather than as an invocation.
+page_runs_notifications_commands() {
+	awk '
+        in_fence == 0 && /^```sh$/ { in_fence = 1; next }
+        in_fence && /^```$/ { in_fence = 0; next }
+        in_fence && /(^|[^[:alnum:]_.\/-])(notificationsctl|notifications)([[:space:]]|$)/ { found = 1; exit }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
+# Assert that every page running Registry Notifications commands is either
+# registered for replay or named in EXCLUDED_NOTIFICATIONS_TUTORIALS with a reason.
+check_tutorial_coverage() {
+	local file section slug
+	local -a unregistered=()
+	for slug in ${EXCLUDED_NOTIFICATIONS_TUTORIALS[@]+"${EXCLUDED_NOTIFICATIONS_TUTORIALS[@]}"}; do
+		if in_list "$slug" "${NOTIFICATIONS_TUTORIALS[@]}"; then
+			printf 'coverage error in %s: %s is both registered in NOTIFICATIONS_TUTORIALS and excluded in EXCLUDED_NOTIFICATIONS_TUTORIALS\n' \
+				"${BASH_SOURCE[0]}" "$slug" >&2
+			exit 2
+		fi
+		if [[ ! -f "$DOCS_ROOT/$slug.mdx" ]]; then
+			printf 'coverage error in %s: %s.mdx in EXCLUDED_NOTIFICATIONS_TUTORIALS does not exist under %s\n' \
+				"${BASH_SOURCE[0]}" "$slug" "$DOCS_ROOT" >&2
+			exit 2
+		fi
+		if ! page_runs_notifications_commands "$DOCS_ROOT/$slug.mdx"; then
+			printf 'coverage error in %s: %s.mdx no longer runs Registry Notifications commands, so its entry in EXCLUDED_NOTIFICATIONS_TUTORIALS says nothing; remove it\n' \
+				"${BASH_SOURCE[0]}" "$slug" >&2
+			exit 2
+		fi
+	done
+	for section in "${NOTIFICATIONS_DOC_SECTIONS[@]}"; do
+		for file in "$DOCS_ROOT/$section"/*.mdx; do
+			[[ -e "$file" ]] || continue
+			slug="$section/$(basename "$file" .mdx)"
+			page_runs_notifications_commands "$file" || continue
+			if ! in_list "$slug" "${NOTIFICATIONS_TUTORIALS[@]}" &&
+				! in_list "$slug" ${EXCLUDED_NOTIFICATIONS_TUTORIALS[@]+"${EXCLUDED_NOTIFICATIONS_TUTORIALS[@]}"}; then
+				unregistered+=("$slug")
+			fi
+		done
+	done
+	if ((${#unregistered[@]} > 0)); then
+		printf 'tutorial coverage gap: the following pages run Registry Notifications commands and are neither registered in NOTIFICATIONS_TUTORIALS nor excluded in EXCLUDED_NOTIFICATIONS_TUTORIALS:\n' >&2
+		for slug in "${unregistered[@]}"; do
+			printf '  %s.mdx\n' "$slug" >&2
+		done
+		printf 'add each to NOTIFICATIONS_TUTORIALS (with a load_spec branch) or to EXCLUDED_NOTIFICATIONS_TUTORIALS with a reason, in %s\n' \
+			"${BASH_SOURCE[0]}" >&2
+		exit 1
+	fi
+}
+
+check_tutorial_coverage
+
+load_spec() {
+	SPEC_STEPS=()
+	SPEC_ASSERTS=()
+	SPEC_READER="$(basename "$1")"
+
+	case "$1" in
+	tutorials/first-notifications)
+		# The page opens with a release installation, which this source gate
+		# replaces with a managed generation around the binaries under test.
+		# The run it starts keeps going until the page stops it.
+		SPEC_STEPS=(
+			"run:Create a package"
+			"run:Start the run"
+			"run:Send an SMS"
+			"run:Send an email"
+			"run:Stop the run"
+		)
+		# The status polls give up quietly after ten one-second tries, so the
+		# transcript holds the provider outcomes the page promises.
+		SPEC_ASSERTS=(
+			'"status": "delivered"'
+			'"status": "submitted"'
+			"Subject: Votre rendez-vous du 01/10/2026"
+			"send-a-reminder-sms: passed"
+			"stopped"
+		)
+		;;
+	configure/notifications)
+		# The page continues in the tutorial's project, after its run
+		# stopped: it edits a template, previews it, and packages the
+		# project. Every command fails on a refusal, so no assertion is
+		# needed.
+		SPEC_READER=first-notifications
+		SPEC_STEPS=(
+			"run:Check the project"
+			"run:Add a French SMS"
+			"run:Package the project"
+		)
+		;;
+	operate/notifications)
+		# Every command on the page needs a production host: PostgreSQL over
+		# TLS, an issuer, and secrets under /run. The journey runs none of
+		# them; the gate checks the page's runtime-file excerpts against the
+		# example the tutorial's project carries.
+		SPEC_READER=first-notifications
+		;;
+	*)
+		printf '%s is not a registered Registry Notifications tutorial in %s\n' \
+			"$1" "${BASH_SOURCE[0]}" >&2
+		exit 2
+		;;
+	esac
+}
+
+# ---------------------------------------------------------------------------
+# Arguments
+# ---------------------------------------------------------------------------
+
+DRY_RUN=0
+while (($# > 0)); do
+	case "$1" in
+	--dry-run)
+		DRY_RUN=1
+		shift
+		;;
+	*)
+		printf 'unknown argument: %s (expected --dry-run)\n' "$1" >&2
+		exit 2
+		;;
+	esac
+done
+
+# The system temporary directory is a link wherever /tmp or TMPDIR is one.
+# Resolving the work root once keeps every path this gate records on the
+# physical path the runner reports.
+WORK_ROOT="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/notifications-tutorial.XXXXXX")" && pwd -P)"
+READER_DIR="$WORK_ROOT/reader"
+SHIM_DIR="$WORK_ROOT/bin"
+# Where `rstack dev` keeps its runs for this gate, so the cleanup stops exactly
+# the runs the journey started.
+DEV_STATE_DIR="$WORK_ROOT/rstack-dev"
+
+# Stop every development run the replay started, which removes its PostgreSQL
+# and Mailpit containers. A journey that fails halfway leaves its run going,
+# and deleting the work root alone would orphan the containers. Stopping is
+# idempotent, so a journey that already stopped its run costs nothing here.
+# Returns non-zero when a run could not be stopped, which is what keeps its
+# state under the work root for `rstack dev stop RUN --recover`.
+stop_dev_runs() {
+	local directory run status=0
+	[[ -d "$DEV_STATE_DIR" ]] || return 0
+	# The glob skips the hidden bookkeeping directories the runner keeps here.
+	for directory in "$DEV_STATE_DIR"/*/; do
+		[[ -d "$directory" ]] || continue
+		run="$(basename "$directory")"
+		if ! RSTACK_DEV_STATE_DIR="$DEV_STATE_DIR" "$SHIM_DIR/rstack" dev stop "$run" >/dev/null; then
+			printf 'could not stop the rstack dev run %s\n' "$run" >&2
+			status=1
+		fi
+	done
+	return "$status"
+}
+
+cleanup() {
+	local exit_code=$?
+	set +e
+	if stop_dev_runs; then
+		chmod -R u+w "$WORK_ROOT" 2>/dev/null
+		rm -rf "$WORK_ROOT"
+	else
+		# The run's state under the work root is what `rstack dev stop RUN
+		# --recover` reads, so removing the work root now would leave the
+		# containers with nothing that says which run they belong to.
+		printf 'keeping %s: run RSTACK_DEV_STATE_DIR=%s rstack dev stop RUN --recover for each run in it\n' \
+			"$WORK_ROOT" "$DEV_STATE_DIR" >&2
+	fi
+	if ((exit_code == 0)); then
+		printf 'Registry Notifications tutorial gate: PASS\n'
+	else
+		printf 'Registry Notifications tutorial gate: FAIL (exit %d)\n' "$exit_code" >&2
+	fi
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+
+# ---------------------------------------------------------------------------
+# Toolset under test
+# ---------------------------------------------------------------------------
+
+resolve_profile_dir() {
+	case "$BUILD_PROFILE" in
+	ci | release) printf '%s' "$BUILD_PROFILE" ;;
+	*)
+		printf 'unsupported tutorial Cargo profile: %s (expected ci or release)\n' \
+			"$BUILD_PROFILE" >&2
+		exit 1
+		;;
+	esac
+}
+
+prepare_toolset() {
+	local supplied=0
+	[[ -n "${RSTACK_BIN:-}" ]] && supplied=$((supplied + 1))
+	[[ -n "${NOTIFICATIONSCTL_BIN:-}" ]] && supplied=$((supplied + 1))
+	[[ -n "${NOTIFICATIONS_BIN:-}" ]] && supplied=$((supplied + 1))
+	if ((supplied > 0 && supplied < 3)); then
+		printf 'set RSTACK_BIN, NOTIFICATIONSCTL_BIN, and NOTIFICATIONS_BIN, or none of them to build from source\n' >&2
+		exit 1
+	fi
+	if ((supplied == 0)); then
+		local profile_dir
+		profile_dir="$(resolve_profile_dir)"
+		# On macOS the FIPS crypto library is a dynamic library a directly
+		# executed binary cannot find; the helper records where Cargo built
+		# it in REGISTRY_CARGO_RUNTIME_LIBRARY_PATH.
+		# shellcheck source=scripts/cargo-runtime-library-path.sh
+		. "$REPO_ROOT/scripts/cargo-runtime-library-path.sh"
+		CARGO_TARGET_DIR="$TARGET_DIR" \
+			registry_cargo_build "$REPO_ROOT" --manifest-path "$REPO_ROOT/Cargo.toml" \
+			--locked --profile "$BUILD_PROFILE" -p registry-notificationsctl \
+			-p registry-notifications -p registry-rstack --bins
+		NOTIFICATIONSCTL_BIN="$TARGET_DIR/$profile_dir/notificationsctl"
+		NOTIFICATIONS_BIN="$TARGET_DIR/$profile_dir/notifications"
+		RSTACK_BIN="$TARGET_DIR/$profile_dir/rstack"
+	fi
+	# Absoluteness first: the reader journey runs from its own directory and
+	# reaches the binary through the shim, so a relative path resolves
+	# against the wrong directory and would otherwise surface much later,
+	# mid-journey, as "command not found".
+	local binary
+	for binary in "$RSTACK_BIN" "$NOTIFICATIONSCTL_BIN" "$NOTIFICATIONS_BIN"; do
+		if [[ "$binary" != /* ]]; then
+			printf 'toolset binary path must be absolute: %s\n' "$binary" >&2
+			exit 1
+		fi
+		if [[ ! -x "$binary" ]]; then
+			printf 'toolset binary not executable: %s\n' "$binary" >&2
+			exit 1
+		fi
+	done
+
+	# A managed install exposes only rstack. Its wrappers carry the runtime
+	# library directory because macOS strips DYLD_* variables when it runs
+	# a protected executable such as /usr/bin/env.
+	local managed_args=(
+		"$SITE_ROOT/scripts/managed-rstack.mjs"
+		--repo-root "$REPO_ROOT"
+		--work-root "$WORK_ROOT"
+		--bin-dir "$SHIM_DIR"
+		--rstack-bin "$RSTACK_BIN"
+		--component notifications=notificationsctl
+		--binary "notificationsctl=$NOTIFICATIONSCTL_BIN"
+		--binary "notifications=$NOTIFICATIONS_BIN"
+	)
+	if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
+		managed_args+=(--library-dir "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH")
+	fi
+	node "${managed_args[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# Journey assembly
+# ---------------------------------------------------------------------------
+
+# Resolve a heading address to the sh fence numbers it names, in document order,
+# space separated.
+#
+# An address is a heading, optionally followed by |<occurrence> to name one
+# fence under it. Addressing by heading rather than by position is what lets a
+# writer add or remove a command block without touching a spec, and it is what
+# stops an inserted block from silently moving a later step onto the wrong
+# command.
+resolve_fences() {
+	local slug="$1" address="$2" fence_dir="$3"
+	local heading="$address" occurrence=""
+	if [[ "$address" == *'|'* ]]; then
+		heading="${address%%|*}"
+		occurrence="${address##*|}"
+		if [[ ! "$occurrence" =~ ^[1-9][0-9]*$ ]]; then
+			printf 'tutorial spec error in %s: fence occurrence must be a positive integer: %s\n' \
+				"$slug" "$address" >&2
+			exit 2
+		fi
+	fi
+	local matched
+	matched="$(awk -F '\t' -v want="$heading" -v want_occurrence="$occurrence" '
+        $3 != want { next }
+        want_occurrence != "" && $2 != want_occurrence + 0 { next }
+        { printf "%s ", $1 }
+    ' "$fence_dir/index.tsv")"
+	matched="${matched% }"
+	if [[ -z "$matched" ]]; then
+		printf 'tutorial drift in %s: no sh fence answers to "%s"\n' "$slug" "$address" >&2
+		printf 'A step names a heading the page no longer carries, or an occurrence under it that no longer exists.\n' >&2
+		printf 'Renaming a heading is a structural edit to the journey; walk it again, then name the new heading in %s.\n' \
+			"${BASH_SOURCE[0]}" >&2
+		printf 'The page currently holds these sh fences:\n' >&2
+		awk -F '\t' '{ printf "  fence %s, occurrence %s under \"%s\"\n", $1, $2, $3 }' \
+			"$fence_dir/index.tsv" >&2
+		exit 1
+	fi
+	printf '%s\n' "$matched"
+}
+
+# Emit the sh fences named by a run: step, in document order.
+emit_run_step() {
+	local slug="$1" address="$2" fence_dir="$3"
+	local matched
+	matched="$(resolve_fences "$slug" "$address" "$fence_dir")" || exit $?
+	local -a numbers
+	read -r -a numbers <<<"$matched"
+	local number
+	for number in "${numbers[@]}"; do
+		printf '\nprintf "==> %s fence %s\\n"\n' "$slug" "$number"
+		cat "$fence_dir/fence-$number.sh"
+	done
+}
+
+emit_journey() {
+	local slug="$1" fence_dir="$2"
+	printf 'set -euo pipefail\n'
+	printf 'trap "exit 130" HUP INT TERM\n'
+	local step
+	for step in ${SPEC_STEPS[@]+"${SPEC_STEPS[@]}"}; do
+		case "$step" in
+		run:*) emit_run_step "$slug" "${step#run:}" "$fence_dir" ;;
+		*)
+			printf 'tutorial spec error in %s: unknown step: %s\n' "$slug" "$step" >&2
+			exit 2
+			;;
+		esac
+	done
+}
+
+# Resolve every fence-addressing step into EXECUTED_FENCES, in step order.
+#
+# This runs before the replay and in --dry-run, so a heading a spec names but
+# the page no longer carries fails by name in seconds, without a toolchain.
+resolve_journey_fences() {
+	local slug="$1" fence_dir="$2"
+	EXECUTED_FENCES=()
+	local step matched number
+	local -a numbers
+	for step in ${SPEC_STEPS[@]+"${SPEC_STEPS[@]}"}; do
+		case "$step" in
+		run:*) matched="$(resolve_fences "$slug" "${step#run:}" "$fence_dir")" || exit $? ;;
+		*)
+			printf 'tutorial spec error in %s: unknown step: %s\n' "$slug" "$step" >&2
+			exit 2
+			;;
+		esac
+		read -r -a numbers <<<"$matched"
+		for number in "${numbers[@]}"; do
+			if ! in_list "$number" ${EXECUTED_FENCES[@]+"${EXECUTED_FENCES[@]}"}; then
+				EXECUTED_FENCES+=("$number")
+			fi
+		done
+	done
+}
+
+# Name the sh fences the journey never runs.
+#
+# This is information for a reviewer, not a rule: a source build that reaches
+# the network is documented and unverified, and saying so is more use than
+# pinning its text would be.
+report_unexecuted_fences() {
+	local slug="$1" fence_dir="$2"
+	local number occurrence heading first_line
+	while IFS=$'\t' read -r number occurrence heading; do
+		if in_list "$number" ${EXECUTED_FENCES[@]+"${EXECUTED_FENCES[@]}"}; then
+			continue
+		fi
+		first_line=""
+		IFS= read -r first_line <"$fence_dir/fence-$number.sh" || true
+		printf '  not executed: fence %s under "%s": %s\n' "$number" "$heading" "$first_line"
+	done <"$fence_dir/index.tsv"
+}
+
+# Hold the behaviours a successful exit does not already prove.
+#
+# Read the SPEC_ASSERTS note in the header before adding an entry here. This
+# holds outcomes, never the transcript: a page is free to reword everything
+# around the line, and the line itself is only here because losing it would
+# leave the journey green.
+assert_transcript() {
+	local slug="$1" run_log="$2"
+	local expected
+	for expected in ${SPEC_ASSERTS[@]+"${SPEC_ASSERTS[@]}"}; do
+		if ! grep -F -q -- "$expected" "$run_log"; then
+			printf 'tutorial behaviour drift in %s: the replay ran, but its transcript never showed "%s"\n' \
+				"$slug" "$expected" >&2
+			printf 'Every command exited zero, so this is the kind of regression only this assertion catches.\n' >&2
+			exit 1
+		fi
+	done
+}
+
+# Check every file excerpt the page shows against the file it names, in the
+# reader directory the journey left behind.
+check_excerpts() {
+	local slug="$1" fence_dir="$2" reader_dir="$3"
+	local number language path format failed=0
+	while IFS=$'\t' read -r number language path; do
+		case "$path" in
+		/* | ../* | */../*)
+			printf 'excerpt drift in %s: excerpt %s names %s, which is not inside the reader directory\n' \
+				"$slug" "$number" "$path" >&2
+			failed=1
+			continue
+			;;
+		esac
+		if [[ ! -f "$reader_dir/$path" ]]; then
+			printf 'excerpt drift in %s: excerpt %s shows %s, which the journey did not leave behind\n' \
+				"$slug" "$number" "$path" >&2
+			failed=1
+			continue
+		fi
+		format=text
+		[[ "$language" == json ]] && format=json
+		if ! node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { pathToFileURL } from "node:url";
+            const [module, format, excerpt, source] = process.argv.slice(1);
+            const { checkExcerpt } = await import(pathToFileURL(module).href);
+            const problem = checkExcerpt(format, readFileSync(excerpt, "utf8"), readFileSync(source, "utf8"));
+            if (problem) {
+                console.error(problem);
+                process.exit(1);
+            }
+        ' "$SITE_ROOT/scripts/tutorial-runner/excerpt.mjs" "$format" \
+			"$fence_dir/excerpt-$number.txt" "$reader_dir/$path"; then
+			printf 'excerpt drift in %s: excerpt %s is not in %s\n' "$slug" "$number" "$path" >&2
+			failed=1
+		fi
+	done <"$fence_dir/excerpts.tsv"
+	return "$failed"
+}
+
+# ---------------------------------------------------------------------------
+# Replay
+# ---------------------------------------------------------------------------
+
+if ((DRY_RUN == 0)) && ((${#NOTIFICATIONS_TUTORIALS[@]} > 0)); then
+	prepare_toolset
+	mkdir -m 700 "$DEV_STATE_DIR"
+fi
+
+for slug in "${NOTIFICATIONS_TUTORIALS[@]}"; do
+	load_spec "$slug"
+	tutorial_file="$DOCS_ROOT/$slug.mdx"
+	if [[ ! -f "$tutorial_file" ]]; then
+		printf 'Registry Notifications tutorial not found: %s\n' "$tutorial_file" >&2
+		exit 1
+	fi
+
+	# Extract every sh fence, in order, into numbered files, and index each one
+	# by the heading it sits under and its occurrence there. A level-2 heading
+	# opens a section, so a fence under a deeper heading answers to the level-2
+	# heading above it, and occurrences are counted per heading.
+	#
+	# A fence whose opener carries test-excerpt="PATH" is saved beside them
+	# and indexed by its language and PATH, for check_excerpts.
+	fence_dir="$WORK_ROOT/fences/$slug"
+	mkdir -p "$fence_dir"
+	: >"$fence_dir/index.tsv"
+	: >"$fence_dir/excerpts.tsv"
+	fence_count="$(awk -v outdir="$fence_dir" -v index_file="$fence_dir/index.tsv" \
+		-v excerpt_file="$fence_dir/excerpts.tsv" '
+        in_fence == 0 && /^##[ \t]+/ {
+            heading = $0
+            sub(/^##[ \t]+/, "", heading)
+            sub(/[ \t]+$/, "", heading)
+            next
+        }
+        in_fence == 0 && /^```[A-Za-z0-9_-]+([ \t].*)?$/ {
+            in_fence = 1
+            capture = ($0 == "```sh")
+            excerpt = 0
+            if (capture) {
+                count += 1
+                occurrence[heading] += 1
+                printf "%02d\t%d\t%s\n", count, occurrence[heading], heading > index_file
+            }
+            if (match($0, /test-excerpt="[^"]+"/)) {
+                path = substr($0, RSTART + 14, RLENGTH - 15)
+                language = substr($0, 4)
+                sub(/[ \t].*/, "", language)
+                excerpts += 1
+                excerpt = excerpts
+                printf "%02d\t%s\t%s\n", excerpt, language, path > excerpt_file
+                printf "" > (outdir "/excerpt-" sprintf("%02d", excerpt) ".txt")
+            }
+            next
+        }
+        in_fence && /^```$/ { in_fence = 0; capture = 0; excerpt = 0; next }
+        in_fence && capture { print > (outdir "/fence-" sprintf("%02d", count) ".sh") }
+        in_fence && excerpt { print > (outdir "/excerpt-" sprintf("%02d", excerpt) ".txt") }
+        END { print count + 0 }
+    ' "$tutorial_file")"
+
+	resolve_journey_fences "$slug" "$fence_dir"
+
+	printf '%s: %s sh fences, %s executed\n' \
+		"$slug" "$fence_count" "${#EXECUTED_FENCES[@]}"
+	report_unexecuted_fences "$slug" "$fence_dir"
+	excerpt_count="$(wc -l <"$fence_dir/excerpts.tsv" | tr -d ' ')"
+	if ((excerpt_count > 0)); then
+		printf '  file excerpts: %s, checked after the journey\n' "$excerpt_count"
+	fi
+
+	if ((DRY_RUN)); then
+		continue
+	fi
+
+	# Replay the journey in one shell so variables persist exactly as a
+	# reader's second terminal keeps them, from the empty directory the page
+	# tells them to change to.
+	reader_dir="$READER_DIR/$SPEC_READER"
+	mkdir -p "$reader_dir"
+	run_name="${slug//\//-}"
+	run_script="$WORK_ROOT/run-$run_name.sh"
+	emit_journey "$slug" "$fence_dir" >"$run_script"
+
+	run_log="$WORK_ROOT/run-$run_name.log"
+	if ! (
+		unset CARGO_TARGET_DIR
+		cd "$reader_dir"
+		RSTACK_DEV_STATE_DIR="$DEV_STATE_DIR" PATH="$SHIM_DIR:$PATH" bash "$run_script"
+	) 2>&1 | tee "$run_log"; then
+		printf 'tutorial %s failed; the transcript ends just before this line\n' \
+			"$slug" >&2
+		exit 1
+	fi
+
+	assert_transcript "$slug" "$run_log"
+	check_excerpts "$slug" "$fence_dir" "$reader_dir"
+done
+
+if ((${#NOTIFICATIONS_TUTORIALS[@]} == 1)); then
+	printf 'Checked 1 tutorial.\n'
+else
+	printf 'Checked %d tutorials.\n' "${#NOTIFICATIONS_TUTORIALS[@]}"
+fi

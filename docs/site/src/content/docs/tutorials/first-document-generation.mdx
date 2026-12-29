@@ -1,0 +1,267 @@
+---
+title: Render your first document
+description: Scaffold a Registry Document Generation bundle, render a letter offline, package it, serve it on loopback, and confirm the served PDF is the same bytes.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-09-17"
+doc_type: tutorial
+persona:
+  - operator
+locale: en
+standards_referenced: []
+---
+
+import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+
+Render one letter twice with Registry Document Generation: once in a terminal and once over HTTP.
+Then confirm both PDFs have identical bytes.
+
+<QuickstartMeta
+  outcome="One letter rendered offline and by a local service, with identical PDF bytes."
+  time="About 15 minutes"
+  level="Local evaluation only"
+  prerequisites={['Linux amd64 or arm64 with GNU libc 2.34 or later, or macOS arm64', 'curl 7.76 or later, jq and openssl', 'A free loopback port 64123']}
+/>
+
+<a id="install-registry-render"></a>
+
+## Install registry-document-generation
+
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) lists `registry-document-generation-install.sh` and supports your platform.
+If it uses the earlier product name, choose its documentation in the version picker.
+
+To verify the publisher first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+In the verified directory, run `REGISTRY_DOCUMENT_GENERATION_ASSET_DIR="$PWD" bash registry-document-generation-install.sh`.
+
+For a first install with file checksums alone, run this in an empty directory.
+
+```sh test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/registry-document-generation-install.sh &&
+  bash registry-document-generation-install.sh
+```
+
+If your shell cannot find `registry-document-generation`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version before continuing.
+
+```sh
+registry-document-generation --version
+```
+
+```text test-expect
+registry-document-generation <version> (typst 0.15.1)
+```
+
+For an upgrade, [install a specific release](../../operate/registry-document-generation/#install-the-binary).
+
+{/* Evidence: crates/registry-document-generation/install.sh, default_version, REGISTRY_DOCUMENT_GENERATION_INSTALL_DIR and
+    REGISTRY_DOCUMENT_GENERATION_ASSET_DIR; crates/registry-document-generation/src/lib.rs, display_version and TYPST_PIN. */}
+
+## Render offline
+
+Scaffold a bundle:
+
+```sh
+registry-document-generation init document-generation-work/bundle
+```
+
+The bundle holds `document-generation.yaml` (declaring one document type, `letter`), a Typst template, a JSON Schema for its data, an English label table, fonts and a fixture.
+Render the fixture offline with a fixed issuance time:
+
+```sh
+registry-document-generation compile \
+  --bundle document-generation-work/bundle \
+  --type letter \
+  --data document-generation-work/bundle/fixtures/data.json \
+  --issued-at 2026-09-16T10:32:00Z \
+  --output document-generation-work/letter.pdf
+```
+
+```text test-expect
+wrote document-generation-work/letter.pdf (13292 bytes, pdf sha256 1e2dc9c981d19ef62549c3100395a106bc8fb30e01bef21c26844e45a0c29f9f, data sha256 685d9fbcaac74fea3e7ea7839e79da9f0ceb56e9cf218f9ae1fe9d0d0d09e9fa)
+```
+
+`--issued-at` sets the document's issuance time and is the only clock the template sees, so your hashes match these.
+`pdf sha256` identifies the output file, and `data sha256` identifies the input rendered into it.
+
+{/* Evidence: crates/registry-document-generation/src/init.rs, scaffold;
+    crates/registry-document-generation/src/cli.rs, Compile and parse_issued_at. */}
+
+## Package the bundle
+
+The service serves only a package: a copy of the bundle with a checksum file. Build one and check
+it:
+
+```sh
+registry-document-generation package \
+  --bundle document-generation-work/bundle \
+  --output document-generation-work/package \
+  --revision tutorial-1
+registry-document-generation check --bundle document-generation-work/package
+```
+
+```text test-expect
+packaged document-generation-work/package as sha256:<package-digest>
+document letter           v1  entry templates/letter.typ  labels [en]  pdf plain
+bundle document-generation-work/package v1 hash <digest-prefix> (19 fonts, 1 documents, 9 governed files)
+0 errors, 0 warnings in 3 files
+```
+
+The `sha256:` digest names this package. A later change to any file in it is refused by name.
+
+{/* Evidence: crates/registry-document-generation/src/cli.rs, Package;
+    crates/registry-document-generation/src/check.rs, run. */}
+
+## Serve the package
+
+Use explicit development posture for this loopback exercise. Create the API key callers present, and a runtime file that names the package, the key, and an
+audit file. Its paths are absolute:
+
+```sh
+mkdir -p document-generation-work/deploy
+openssl rand -hex 32 > document-generation-work/deploy/api.key
+chmod 600 document-generation-work/deploy/api.key
+here="$(pwd -P)/document-generation-work"
+cat > document-generation-work/deploy/runtime.yaml <<EOF
+apiVersion: id.registrystack.org/formats/document-generation/runtime/v1alpha1
+kind: DocumentGenerationRuntimeConfig
+listener:
+  bind: 127.0.0.1:64123
+package:
+  root: $here/package
+secretProviders:
+  file:
+    root: $here/deploy
+authentication:
+  apiKeyRef: secret:file/api.key
+audit:
+  path: $here/audit/document-generation.jsonl
+  retentionDays: 90
+EOF
+registry-document-generation check --posture development --runtime-config "$here/deploy/runtime.yaml"
+```
+
+```text test-excerpt
+0 errors, 1 warning in 1 file
+```
+
+The `document-generation.posture.shared-api-key` warning records that the runtime uses a development-only shared key.
+Start the service and leave it running in this terminal:
+
+```sh test-background="http://127.0.0.1:64123/health"
+registry-document-generation serve --posture development --runtime-config "$here/deploy/runtime.yaml"
+```
+
+It logs JSON lines to standard error. Open a second terminal in the same directory and run the
+rest of the tutorial there:
+
+```sh
+curl -s http://127.0.0.1:64123/health
+```
+
+```text test-expect
+{"bundleHash":"<package-digest>","projectVersion":"1","rendererVersion":"<version> (typst 0.15.1)","status":"ok","typstPin":"0.15.1"}
+```
+
+`bundleHash` is the package digest without `sha256:`, so you can tell which package is live.
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs, DocumentGenerationRuntime and validate_bind;
+    crates/registry-document-generation/src/server.rs, serve and health. */}
+
+## Render over HTTP
+
+Send the fixture data with the same issuance time. The key goes in a header file, which keeps it
+out of curl's command line, where `ps` would show it to other local users:
+
+```sh
+(umask 077; printf 'Authorization: Bearer %s\n' "$(cat document-generation-work/deploy/api.key)" \
+  > document-generation-work/deploy/auth.header)
+jq -c '{issuedAt: "2026-09-16T10:32:00Z", data: .}' document-generation-work/bundle/fixtures/data.json \
+  > document-generation-work/request.json
+curl -s -X POST http://127.0.0.1:64123/v1/render/letter \
+  -H @document-generation-work/deploy/auth.header \
+  -H "Content-Type: application/json" \
+  -d @document-generation-work/request.json \
+  -o document-generation-work/served.pdf -D document-generation-work/headers.txt
+grep -i '^x-registry' document-generation-work/headers.txt
+```
+
+```text test-expect
+x-registry-pdf-digest: sha256:1e2dc9c981d19ef62549c3100395a106bc8fb30e01bef21c26844e45a0c29f9f
+x-registry-data-digest: sha256:685d9fbcaac74fea3e7ea7839e79da9f0ceb56e9cf218f9ae1fe9d0d0d09e9fa
+x-registry-package-digest: sha256:<package-digest>
+x-registry-request-digest: sha256:fd1638559adbd76c09eb5e9ec483903a0ec14b36c59168d3dd5d17900b63b0f0
+x-registry-warning-count: 0
+x-registry-document-version: letter v1
+```
+
+The PDF and data digests match the hashes `compile` printed.
+The package digest identifies the package you built, and the request digest identifies the exact JSON bytes curl sent.
+Compare the files themselves:
+
+```sh
+cmp document-generation-work/letter.pdf document-generation-work/served.pdf && echo identical
+```
+
+```text test-expect
+identical
+```
+
+Two processes rendered the letter, and the bytes are the same.
+
+{/* Evidence: crates/registry-document-generation/src/server.rs, render_route and respond_rendered;
+    crates/registry-document-generation/tests/serve.rs, render_returns_pdf_with_hash_headers_matching_golden. */}
+
+## See two refusals
+
+A wrong key, then a request without an issuance time:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:64123/v1/render/letter \
+  -H "Authorization: Bearer wrong-key-0000000000000000000000000000" \
+  -H "Content-Type: application/json" \
+  -d @document-generation-work/request.json
+curl -s -X POST http://127.0.0.1:64123/v1/render/letter \
+  -H @document-generation-work/deploy/auth.header \
+  -H "Content-Type: application/json" \
+  -d '{"data":{}}'
+```
+
+```text test-expect
+401
+{"code":"document-generation.issued-at-missing","detail":"The request was refused; use the problem code and the operator diagnostics to correct it.","status":400,"title":"issued-at-missing","traceId":"<trace-id>","type":"https://document-generation.registrystack.org/problems/issued-at-missing"}
+```
+
+Document Generation never supplies the issuance time for you. Use `traceId` to find the refusal in the
+service logs.
+
+{/* Evidence: crates/registry-document-generation/src/problem.rs, ProblemKind;
+    crates/registry-document-generation/tests/serve.rs, unauthorized_requests_are_refused_and_audited. */}
+
+## Read the audit file
+
+```sh
+jq -c '{phase, outcome: .record.outcome, problem: .record.problem}' document-generation-work/audit/document-generation.jsonl
+```
+
+```text test-expect
+{"phase":"request","outcome":null,"problem":null}
+{"phase":"response","outcome":"rendered","problem":null}
+{"phase":"response","outcome":"refused","problem":"unauthorized"}
+{"phase":"response","outcome":"refused","problem":"issued-at-missing"}
+```
+
+The render wrote a `request` entry before it started and a `response` entry with both hashes
+before the PDF left. Each refusal wrote one entry. Entries carry hashes, versions, and a
+fingerprint of the caller's key, never the letter's data.
+
+{/* Evidence: crates/registry-document-generation/src/audit.rs, DocumentGenerationAuditEvent;
+    crates/registry-document-generation/tests/serve.rs, a_render_writes_a_request_entry_then_a_response_entry_sharing_correlation. */}
+
+When you are done, press Ctrl+C in the first terminal and delete `document-generation-work`.
+
+## Next
+
+- [Registry Document Generation overview](../../start/registry-document-generation/)
+- [Deploy Registry Document Generation](../../operate/registry-document-generation/)

@@ -23,6 +23,31 @@ For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up 
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
+## Match the product names in your release
+
+Check the [verified release files](../check-a-release/) before changing a project.
+If the release still uses an earlier name, follow that version's instructions.
+Move the three components, their clients and their callers together.
+
+| Earlier component | Component to install | Project file and kind | Service key |
+| --- | --- | --- | --- |
+| `scheduling` | [`booking`](../../booking/) | `booking.yaml` with `BookingProject` | `booking` |
+| `render` | [`document-generation`](../../registry-document-generation/) | `document-generation.yaml` with `DocumentGenerationProject` | `documentGeneration` |
+| `messaging` | [`notifications`](../../notifications/) | `notifications.yaml` with `NotificationsProject` | `notifications` |
+
+Use `registry-document-generation` for both local generation and serving. The Document Store still uses `documents.yaml`.
+Keep `/v1/render/{documentType}`, `/v1/seal/{documentType}` and `/v1/messages` in your clients.
+Read the booking policy at `GET /v1/booking`. Its `projectId` identifies the project. Flow's `bookingId` identifies a reservation.
+
+Keep the original packages, signed files, identifiers and audit history with the backup.
+Do not rename values inside them. Review scopes, grants and subscriptions with each caller before restarting writers.
+For Registry Evidence, only the display name changes.
+
+{/* Evidence: products/booking/generated/registry-booking.openapi.json;
+    products/document-generation/generated/registry-document-generation.openapi.json;
+    products/notifications/generated/registry-notifications.openapi.json;
+    products/platform/config-formats.yaml. */}
+
 ## Run one release everywhere
 
 If you [share a serving image](../../#choose-a-serving-image), verify its digest again for the target release.
@@ -57,23 +82,23 @@ Keep the original database untouched when a fresh installation is required.
     docs/site/src/content/docs/reference/api-stability.mdx, "Upgrades and state";
     docs/site/src/content/docs/operate/breg-changes.mdx, "Activate the successor";
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.62.0);
-    CONTRIBUTING.md, the BReg, Casework, Evidence, Messaging, and Scheduling fresh baselines;
+    CONTRIBUTING.md, the BReg, Casework, Evidence, Notifications, and Booking fresh baselines;
     products/breg/CHANGELOG.md, Unreleased (v0.42.0), "Apply this release to a fresh database; it
     carries no state migration from 0.41";
     products/casework/CHANGELOG.md, Unreleased (v0.42.0), baseline version 100;
     crates/registry-casework/src/store.rs, refuse_unsupported_schema() and StoreError::Pre1_0Schema;
-    products/scheduling/CHANGELOG.md, Unreleased (v0.42.0), fresh baseline;
-    crates/registry-scheduling/src/store.rs, refuse_pre_1_0_schema();
-    products/messaging/CHANGELOG.md, Unreleased (v0.42.0), fresh baseline;
-    crates/registry-messaging/src/store.rs, StoreError::Pre1_0Schema;
+    products/booking/CHANGELOG.md, Unreleased (v0.42.0), fresh baseline;
+    crates/registry-booking/src/store.rs, refuse_pre_1_0_schema();
+    products/notifications/CHANGELOG.md, Unreleased (v0.42.0), fresh baseline;
+    crates/registry-notifications/src/store.rs, StoreError::Pre1_0Schema;
     products/evidence/CHANGELOG.md, Unreleased (v0.42.0), normalized evidence.yaml project;
     crates/registry-breg/src/migration.rs, MigrationError::UnrecognizedDatabase (refuses only a
     database from before the activation ledger, which a v0.41.0 database is not);
     crates/registry-casework/migrations/0200_reviews.sql and
-    crates/registry-scheduling/migrations/0200_scheduling.sql, baseline version 200;
+    crates/registry-booking/migrations/0200_scheduling.sql, baseline version 200;
     crates/registry-breg/src/startup.rs, StartupError::Pre1_0Schema, and
     crates/registry-bregctl/src/doctor.rs, startup.database.pre-1-0-schema;
-    crates/registry-messaging/migrations/0101_dispatch_lease_expiry.sql (forward migration). */}
+    crates/registry-notifications/migrations/0101_dispatch_lease_expiry.sql (forward migration). */}
 
 ## Upgrade workflows that submit reviews
 
@@ -142,7 +167,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
    Keep the original seals. A binary upgrade alone can leave an older package active.
 2. Pause new work. [Settle outstanding reviews](#upgrade-workflows-that-submit-reviews)
    before stopping either side of a review handoff.
-   Drain senders and [check unresolved deliveries](#retire-messaging) before switching databases.
+   Drain senders and [check unresolved deliveries](#retire-notifications) before switching databases.
    Keep callbacks available through the provider's reporting window or reconcile late reports with the provider.
    Stop the wallet adapter before Evidence. Drain Evidence calls that read BReg before stopping BReg.
    After the last write, refresh your backups.
@@ -158,7 +183,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
    Run `evidence check --runtime-config FILE --require-runtime-dependencies` before starting Evidence.
    Verify a synthetic assertion and match its Evidence ID and signing key ID to the disclosure audit record.
    Restart the matching wallet adapter only after that check passes.
-5. Upgrade [Scheduling](../../scheduling/) and [Messaging](../../messaging/) independently.
+5. Upgrade [Booking](../../booking/) and [Notifications](../../notifications/) independently.
    On a fresh database, account for outstanding appointments before reopening capacity.
    A callback for a message missing from the new database can return `204` without recording the report.
 6. Confirm each service is ready and test a request with the matching client before resuming traffic.
@@ -168,8 +193,8 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
     release/notes/v0.42.0.md; release/notes/v0.49.0.md;
     release/scripts/rehearse-upgrade.py, rehearse_evidence;
     crates/registry-casework-breg/src/lib.rs, BregContextProvider;
-    crates/registry-messaging/src/receipts.rs, ReceiptOutcome::Unmatched;
-    crates/registry-messaging/src/http.rs, receiveProviderCallback;
+    crates/registry-notifications/src/receipts.rs, ReceiptOutcome::Unmatched;
+    crates/registry-notifications/src/http.rs, receiveProviderCallback;
     docs/site/src/content/docs/configure/evidence-oid4vci.mdx, Operational limits. */}
 
 ## Upgrade from v0.61.0 to v0.62.0
@@ -587,7 +612,7 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-breg/src/compiler/review_context.rs,
     crates/registry-adapter/src/facade.rs, crates/registry-adapter/src/payments/http.rs,
     crates/registry-evidence/src/config.rs, SourceAcquisitionConfig::limits, crates/registry-evidencectl/src/check.rs, deploymentInputs,
-    crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs,
+    crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-booking/src/http.rs, crates/registry-document-generation/src/server.rs,
     crates/registry-session/src/store_postgres/migrations/grants.rs, TablePrivilege, crates/registry-breg/src/idempotency.rs,
     crates/registry-breg/src/correlation.rs, constraintId, crates/registry-casework-core/src/config.rs, resume-without-correctable,
     deploy/helm/registry-stack/templates/service-runtime.yaml,
@@ -949,25 +974,25 @@ If BReg submits reviews to Casework, you do the Casework row [before you start B
 | --- | --- | --- | --- | --- |
 | [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | `activation.schemaVersion` | 207 |
 | [Document Store](../../documents/#check-apply-and-start) | `documentsctl apply --runtime-config FILE` | `documentsctl status --runtime-config FILE` | `schema version` | 104 |
-| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl --format json status --runtime-config FILE` | `schemaVersion` | 104 |
+| [Messaging](../../notifications/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl --format json status --runtime-config FILE` | `schemaVersion` | 104 |
 
-[Scheduling](../../scheduling/#upgrade) stays at 201. Run `schedulingctl status --runtime-config FILE` and check `schemaVersion`.
+[Scheduling](../../booking/#upgrade) stays at 201. Run `schedulingctl status --runtime-config FILE` and check `schemaVersion`.
 If the ledger is unreadable, restore grants with `schedulingctl apply --runtime-config FILE` and check again.
 After an unacknowledged swap, repeat `schedulingctl records apply --runtime-config FILE RECORDS` with the same records file.
 Handle `409 booking.duplicate-active` when confirming an arrival-window hold. The hold stays active.
 
 If you change or remove a hook destination in the same window, Scheduling and Document Store no longer refuse it. They block the events that still wait for the old destination and send them nowhere.
-For [Scheduling](../../scheduling/#change-a-hook-destination), run `schedulingctl plan --runtime-config FILE` before `apply` and stop if `blockedHookDeliveries` is not empty.
+For [Scheduling](../../booking/#change-a-hook-destination), run `schedulingctl plan --runtime-config FILE` before `apply` and stop if `blockedHookDeliveries` is not empty.
 For [Document Store](../../documents/#move-a-hook), look for `hooks.delivery.retained_blocked` in the log after the start.
 To send these events, restore the old destination and restart.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, crates/registry-documents-core/src/project.rs,
     crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql,
     crates/registry-casework/src/{store,activation}.rs, crates/registry-documents/src/{store,activation}.rs,
-    crates/registry-documents/migrations/0104_verification_job_part.sql, crates/registry-messaging/src/{store,activation}.rs,
-    crates/registry-scheduling/src/store.rs, crates/registry-scheduling/src/store/activation.rs,
+    crates/registry-documents/migrations/0104_verification_job_part.sql, crates/registry-notifications/src/{store,activation}.rs,
+    crates/registry-booking/src/store.rs, crates/registry-booking/src/store/activation.rs,
     crates/registry-caseworkctl/src/{lib,report}.rs, crates/registry-documentsctl/src/lib.rs,
-    crates/registry-messagingctl/src/lib.rs, crates/registry-schedulingctl/src/{lib,activation,records}.rs,
+    crates/registry-notificationsctl/src/lib.rs, crates/registry-bookingctl/src/{lib,activation,records}.rs,
     crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries. */}
 
 ### Check the remaining services before reopening traffic
@@ -1426,16 +1451,16 @@ schedulingctl records apply --runtime-config ABSOLUTE_RUNTIME_FILE PROJECT/recor
 Apply the complete converted supply document. `records apply` refuses list-form input for the
 converted collections with `config.invalid-type` before opening the database.
 
-{/* Evidence: products/scheduling/CHANGELOG.md, Unreleased, id-keyed supply records;
-    products/scheduling/generated/records/records.schema.json (window revision, subquota map);
-    products/scheduling/examples/standalone-exact-time/records.yaml and
-    products/scheduling/examples/standalone-arrival-window/records.yaml;
-    crates/registry-schedulingctl/src/records.rs, apply() (records checked against the bound
+{/* Evidence: products/booking/CHANGELOG.md, Unreleased, id-keyed supply records;
+    products/booking/generated/records/records.schema.json (window revision, subquota map);
+    products/booking/examples/standalone-exact-time/records.yaml and
+    products/booking/examples/standalone-arrival-window/records.yaml;
+    crates/registry-bookingctl/src/records.rs, apply() (records checked against the bound
     policy, refused unless the configured package digest is the active one);
-    crates/registry-scheduling/tests/postgres_commitments/multi_window.rs,
+    crates/registry-booking/tests/postgres_commitments/multi_window.rs,
     authored_window_order_decides_reservations_and_reverse_rolls_back;
     crates/registry-cli-docs/catalog.json, schedulingctl check, test and records apply;
-    docs/site/src/content/docs/configure/scheduling.mdx, window list order. */}
+    docs/site/src/content/docs/configure/booking.mdx, window list order. */}
 
 ## Read HTTP responses in v0.52.0
 
@@ -1483,7 +1508,7 @@ type and whenever a Problem with an unfamiliar type supplies either trace field.
 In Rust, match `DiscoveryClientError::UnrecognizedProblem { status, .. }` if you only use the
 status. Persisted selections keep their closed shape, including supported legacy Evidence
 selections. Explicitly accept a selection locally before using it. See
-[Discovery and Render errors](../../../reference/errors/#discovery-and-render).
+[Discovery and Render errors](../../../reference/errors/#discovery-and-document-generation).
 
 Before 1.0, a breaking change still requires a minor release, a `BREAKING:` note, and concrete
 migration steps. See [API stability and versioning](../../../reference/api-stability/#versioning).
@@ -1912,7 +1937,7 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   Do not cancel a message that may have left: `cancelled` says that it was never sent.
   Compare the id, the acceptance time and the attempt time, never the id alone. Retry only eligible failed sends.
   Prevent callers from repeating submissions that are missing from the restored database.
-  The stable message id is [a safety net, not a recovery step](../../../reference/apis/registry-messaging/#idempotency-and-receipt-recovery), and releases before v0.63.0 do not have it.
+  The stable message id is [a safety net, not a recovery step](../../../reference/apis/registry-notifications/#idempotency-and-receipt-recovery), and releases before v0.63.0 do not have it.
 - For Scheduling, rebook missing appointments through their owning product or reduce the affected supply.
   Check which bookings already exist before rebooking. Tell affected people about any change.
 - For Scheduling and Document Store, restore the pre-upgrade database, because v0.60.0 refuses to start on one that retains
@@ -1938,9 +1963,9 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
 
 Restore compatible clients and verify readiness and a synthetic request before reopening traffic.
 
-{/* Evidence: crates/registry-messagingctl/src/lib.rs, eligible_dispatch;
-    crates/registry-messaging/tests/postgres_migrate.rs, a_store_carrying_an_unknown_version_is_not_ready;
-    products/scheduling/README.md, records apply;
+{/* Evidence: crates/registry-notificationsctl/src/lib.rs, eligible_dispatch;
+    crates/registry-notifications/tests/postgres_migrate.rs, a_store_carrying_an_unknown_version_is_not_ready;
+    products/booking/README.md, records apply;
     crates/registry-session/src/store_postgres/migrations.rs, SchemaVersion;
     crates/registry-breg/src/migration.rs, MigrationError::PackageBinding;
     crates/registry-casework-breg/src/lib.rs, BregContextProvider;
@@ -1957,56 +1982,60 @@ you have removed. Retiring a product leaves records behind: signatures others st
 decisions others may challenge, and audit entries your retention policy holds. None of the products
 has a decommission command, so the steps below are yours.
 
-### Retire Messaging
+<a id="retire-messaging"></a>
 
-1. Stop routing new submissions to Messaging. Let the runtime drain queued work. Run
-   `messagingctl messages list --runtime-config FILE --status unknown --limit 500`,
-   [settle each returned message](../../messaging/#settle-an-unknown-outcome) from the provider's
+### Retire Notifications
+
+1. Stop routing new submissions to Notifications. Let the runtime drain queued work. Run
+   `notificationsctl messages list --runtime-config FILE --status unknown --limit 500`,
+   [settle each returned message](../../notifications/#settle-an-unknown-outcome) from the provider's
    record, and repeat until the filtered list is empty. Settling `not-sent` queues another send,
    so drain that work too. When the metrics listener runs, require the `pending`, `leased`, and
-   `unknown` `messaging_dispatch_jobs` gauges all to reach zero. Without metrics, check that
+   `unknown` `notifications_dispatch_jobs` gauges all to reach zero. Without metrics, check that
    `messages list --status queued`, `--status sending`, and `--status unknown`, each with
    `--runtime-config FILE`, return empty.
 2. For each callback provider, keep its callback endpoint live through the provider's documented
-   reporting cutoff. Compare the provider's records with `messagingctl messages show`, and record
+   reporting cutoff. Compare the provider's records with `notificationsctl messages show`, and record
    any submitted messages whose delivery report remains unresolved at the cutoff. Empty dispatch
    gauges prove sends have finished, not that every delivery report has arrived. SMTP has no
    delivery receipts, so its messages remain `submitted`.
-3. Stop `messaging` gracefully. It claims no more messages and finishes sends already in flight;
+3. Stop `notifications` gracefully. It claims no more messages and finishes sends already in flight;
    give it time to finish before the service manager kills it.
 4. After final provider reconciliation and shutdown, remove callback registrations for this
    deployment and revoke its dedicated outbound provider credentials. When a credential is shared
    with a system that remains live, rebind that system to another credential before revoking the
    retired one.
-5. Ship the active file and every sealed segment for both `audit.path` and its `messagingctl`
+5. Ship the active file and every sealed segment for both `audit.path` and its `notificationsctl`
    sibling. Keep the secret named by `audit.hashKeyRef` securely through the final archive sweep
    and for as long as your policy requires correlation with known callers or recipients. Destroying
    that secret permanently
    prevents recomputing their audit pseudonyms.
-6. Messaging has no export command. After the process stops, take a final `pg_dump`, and retain
-   the active package, runtime file, and both matching binaries, `messaging` and `messagingctl`,
+6. Notifications has no export command. After the process stops, take a final `pg_dump`, and retain
+   the active package, runtime file, and both matching binaries, `notifications` and `notificationsctl`,
    while your policy holds the records. A full dump also holds recipient contacts, rendered parts,
    and submission receipts; a stopped dump never runs the retention sweep. At each remaining
    payload or receipt expiry, restore the dump into an isolated database with the runtime stopped.
    Point a copy of the retained runtime file at that database, keeping its retention values.
-   Preview and apply the matching `messagingctl retention erase-expired --runtime-config FILE
+   Preview and apply the matching `notificationsctl retention erase-expired --runtime-config FILE
    --before TIMESTAMP`, using an RFC 3339 cutoff no later than the operator host's or database's
    clock. Make a replacement dump and destroy the superseded copies. See
-   [Erase expired data on demand](../../messaging/#erase-expired-data-on-demand) for the preview
+   [Erase expired data on demand](../../notifications/#erase-expired-data-on-demand) for the preview
    and `--apply` procedure. Ship the tool's active audit file and every sealed segment after each
    applied sweep. Repeat only through the remaining payload and receipt periods; the content-free
    archive can then remain for the applicable record period.
 
-### Retire Scheduling
+<a id="retire-scheduling"></a>
+
+### Retire Booking
 
 1. Stop booking requests, including those from workflows and public services.
    Tell the callers holding appointments how
    those appointments will be honoured.
-2. Stop `scheduling`. Reminder and observer-hook deliveries are outbox work its own workers send,
+2. Stop `booking`. Reminder and observer-hook deliveries are outbox work its own workers send,
    so every delivery still pending stops with it and is not sent.
-3. Scheduling has no export command. Keep a final `pg_dump` for as long as your policy holds its
+3. Booking has no export command. Keep a final `pg_dump` for as long as your policy holds its
    appointment records.
-4. Ship the final audit file, its sealed files, and the `schedulingctl` sibling of `audit.path`.
+4. Ship the final audit file, its sealed files, and the `bookingctl` sibling of `audit.path`.
 
 ### Retire Evidence
 
@@ -2066,18 +2095,18 @@ has a decommission command, so the steps below are yours.
 {/* Evidence: crates/registry-evidence/src/config.rs, maximumAssertionValiditySeconds bounds;
     docs/site/src/content/docs/reference/api-stability.mdx, JWKS served by the process;
     products/evidence/OPERATOR-CONTRACT.md, predecessor key retention and audit master retention;
-    docs/site/src/content/docs/operate/messaging.mdx, "Operate messages", "Watch the journal and metrics", and
-    "Record and serve the package"; crates/registry-messagingctl/src/lib.rs, Command,
-    ListArgs, and EraseExpiredArgs; crates/registry-messaging/src/retention.rs, TERMINAL and
-    erase_expired(); crates/registry-messaging/src/receipts.rs, ReceiptOutcome;
-    crates/registry-messaging/src/audit.rs, principal_pseudonym() and recipient_reference();
+    docs/site/src/content/docs/operate/notifications.mdx, "Operate messages", "Watch the journal and metrics", and
+    "Record and serve the package"; crates/registry-notificationsctl/src/lib.rs, Command,
+    ListArgs, and EraseExpiredArgs; crates/registry-notifications/src/retention.rs, TERMINAL and
+    erase_expired(); crates/registry-notifications/src/receipts.rs, ReceiptOutcome;
+    crates/registry-notifications/src/audit.rs, principal_pseudonym() and recipient_reference();
     crates/registry-platform-audit/src/writer.rs, for_process();
-    crates/registry-messaging/src/config.rs; crates/registry-messaging/src/http.rs,
+    crates/registry-notifications/src/config.rs; crates/registry-notifications/src/http.rs,
     receiveProviderCallback;
-    crates/registry-messaging/src/runtime.rs, Listeners::serve_until();
+    crates/registry-notifications/src/runtime.rs, Listeners::serve_until();
     crates/registry-casework/src/review/maintenance.rs; products/casework/README.md;
-    crates/registry-schedulingctl/src/lib.rs, no export command; crates/registry-scheduling/src/runtime.rs,
-    outbox workers spawned by the runtime; products/scheduling/README.md, the schedulingctl audit file;
+    crates/registry-bookingctl/src/lib.rs, no export command; crates/registry-booking/src/runtime.rs,
+    outbox workers spawned by the runtime; products/booking/README.md, the bookingctl audit file;
     crates/registry-bregctl/src/lib.rs, DataCommand::Export, ImportAuthorityCommand,
     HookCommand; crates/registry-breg/src/field_encryption.rs, module docs. */}
 

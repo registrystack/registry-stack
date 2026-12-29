@@ -20,7 +20,7 @@ This contract applies to these senders:
 
 - [Base Registry Engine](../../operate/breg-webhooks/) event destinations and proposal hooks.
 - [Registry Document Store](../../security/documents/) hooks.
-- [Registry Scheduling](../../security/scheduling/) hooks and reminders.
+- [Registry Booking](../../security/booking/) hooks and reminders.
 - [Registry Casework](../../security/casework/) completion wakes.
 
 | Request part | Value |
@@ -92,7 +92,7 @@ signed with a key two destinations share could be replayed to the other one.
 
 Accept timestamps up to 300 seconds before or after your receiver clock.
 Keep your receiver clock synchronised.
-Base Registry Engine, Document Store, and Scheduling stamp each attempt when they take its lease.
+Base Registry Engine, Document Store, and Booking stamp each attempt when they take its lease.
 Casework stamps each attempt when it sends it.
 Base Registry Engine and the client helpers apply the same window.
 

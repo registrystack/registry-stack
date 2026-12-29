@@ -20,10 +20,11 @@ test('positional project commands require the release that introduced them', asy
   for (const [product, slug] of [
     ['discovery', 'tutorials/publish-and-consume-discovery-index'],
     ['documents', 'tutorials/first-documents'],
-    ['messaging', 'configure/messaging'],
+    ['notifications', 'configure/notifications'],
     ['adapter', 'configure/adapter'],
   ]) {
-    assert.ok(change.products.includes(product));
+    // The positional syntax first shipped under the original release name.
+    assert.ok(change.products.includes(product === 'notifications' ? 'messaging' : product));
     const source = await page(slug);
     const check = source.search(new RegExp(`^(?:rstack ${product}|${product}ctl) check [^-\\s]`, 'mu'));
     assert.ok(check >= 0, slug);

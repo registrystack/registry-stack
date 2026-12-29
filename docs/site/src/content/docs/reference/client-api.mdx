@@ -27,6 +27,9 @@ For browsers and edge functions, use the Fetch-based [TypeScript client](../type
 ## Install a native client
 
 Match the client version to the service you call.
+Use `booking` for appointments<DocsetProduct product="registry-notifications"> and `notifications` for sending notices</DocsetProduct>.
+For PDF generation, Rust uses `document_generation` and `DocumentGenerationClient`.
+The default Node.js and Python packages omit the Document Generation bindings.
 For a local project, run `rstack breg --version` or `rstack evidence --version` and replace `<version>` with the version number.
 
 <Tabs syncKey="native-client">
@@ -119,12 +122,12 @@ Never cache it in a session or save the trace with a queued command.
 A response trace ID cannot replace the inbound context.
 Node.js and Python have no equivalent option.
 
-{/* Evidence: Cargo.toml; crates/registry-stack-client/src/lib.rs, SchedulingClient;
+{/* Evidence: Cargo.toml; crates/registry-stack-client/src/lib.rs, BookingClient;
     crates/registry-platform-httpsec/Cargo.toml;
     crates/registry-platform-httpsec/src/lib.rs, TraceContext;
     crates/registry-platform-httpsec/src/client.rs, from_inbound, apply;
-    crates/registry-scheduling-client/src/client.rs, with_trace_context;
-    crates/registry-scheduling-client/tests/trace_context.rs */}
+    crates/registry-booking-client/src/client.rs, with_trace_context;
+    crates/registry-booking-client/tests/trace_context.rs */}
 
 ## Compatibility and namespaces
 
@@ -141,34 +144,34 @@ Keep each client on the same release as the service it calls unless a release no
 Import only the namespaces your application calls.
 Nothing crosses a namespace, and a Discovery selection grants no authority.
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
 ```python
-from registry_client import breg, casework, discovery, evidence, messaging, scheduling
+from registry_client import breg, casework, discovery, evidence, notifications, booking
 ```
 
 ```js
-const { breg, casework, discovery, evidence, messaging, scheduling } = require('@registrystack/client-node');
+const { breg, casework, discovery, evidence, notifications, booking } = require('@registrystack/client-node');
 ```
 
 ```rust
-use registry_stack_client::{breg, casework, discovery, evidence, messaging, scheduling};
+use registry_stack_client::{breg, casework, discovery, evidence, notifications, booking};
 ```
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-messaging" absent>
+<DocsetProduct product="registry-notifications" absent>
 
 ```python
-from registry_client import breg, casework, discovery, evidence, scheduling
+from registry_client import breg, casework, discovery, evidence, booking
 ```
 
 ```js
-const { breg, casework, discovery, evidence, scheduling } = require('@registrystack/client-node');
+const { breg, casework, discovery, evidence, booking } = require('@registrystack/client-node');
 ```
 
 ```rust
-use registry_stack_client::{breg, casework, discovery, evidence, scheduling};
+use registry_stack_client::{breg, casework, discovery, evidence, booking};
 ```
 
 </DocsetProduct>
@@ -229,7 +232,7 @@ Only TypeScript exposes `answer.developmentPeer` on successful answers.
 
 ### Unknown outcomes and the same-key retry
 
-A keyed mutation on Base Registry Engine (BReg), Casework<DocsetProduct product="registry-messaging">, Messaging,</DocsetProduct> or Scheduling has an unknown outcome after:
+A keyed mutation on Base Registry Engine (BReg), Casework<DocsetProduct product="registry-notifications">, Notifications,</DocsetProduct> or Booking has an unknown outcome after:
 
 - any `5xx` response, except BReg's `500 action.handler-failed` and `500 statistical-dataset.domain-violation` (both roll back before returning),
 - a timeout or broken connection after sending the request, or
@@ -238,7 +241,7 @@ A keyed mutation on Base Registry Engine (BReg), Casework<DocsetProduct product=
 Clients classify an attempt as settled (`is_outcome_unknown()` is `false`) after local input or configuration errors, token failures, and typed `4xx` refusals.
 Connections that fail before send, including TLS and connect timeouts, are settled too.
 A `410 idempotency.expired` stops retries. The key stays spent, but the original receipt is gone.
-In Scheduling even a refusal can spend the key. [Check the appointment](../apis/registry-scheduling/#recover-an-unknown-outcome) before assuming someone is booked.
+In Booking even a refusal can spend the key. [Check the appointment](../apis/registry-booking/#recover-an-unknown-outcome) before assuming someone is booked.
 
 By default, native clients resend the exact request (same key, headers, and body) up to twice on a `5xx` unknown outcome, timeout, broken exchange, or `5xx` protocol failure.
 Waits are 250 ms then 500 ms, or the server's delta-seconds `Retry-After` if longer and at most 5 seconds.
@@ -249,7 +252,7 @@ Check the outcome classification with `is_outcome_unknown()` (Rust), `outcome_un
 
 Clients never resend reads or unkeyed writes.
 
-- **Scheduling** retries hold creation, booking, rescheduling, cancellation and attendance recording. Hold release and receipt lookup get one attempt.
+- **Booking** retries hold creation, booking, rescheduling, cancellation and attendance recording. Hold release and receipt lookup get one attempt.
 - **Casework** retries keyed task and Directory changes. It waits five seconds for `Retry-After: 5` on a `503`. It never retries producer review request creation or cancellation, grant revocation or previews. An unknown outcome has `mutation_class()` of `Ambiguous`.
 
 If retries run out, keep the original request and key. Only retry within `retention.receiptRetentionDays`.
@@ -257,15 +260,15 @@ If a retry is refused, the first request may still have succeeded.
 Before sending another message or booking again, look up the original receipt with the original key and request body.
 These lookups do not repeat the write.
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-- **Messaging:** call `message_receipt(token, key, request)` in Python, `messageReceipt(token, key, request)` in Node.js or `message_receipt(&token, &key, &request).await` in Rust.
-  Use a [current token for the original issuer and principal](../apis/registry-messaging/#idempotency-and-receipt-recovery).
+- **Notifications:** call `message_receipt(token, key, request)` in Python, `messageReceipt(token, key, request)` in Node.js or `message_receipt(&token, &key, &request).await` in Rust.
+  Use a [current token for the original issuer and principal](../apis/registry-notifications/#idempotency-and-receipt-recovery).
 
 </DocsetProduct>
 
-- **Scheduling:** call `appointment_receipt(token, key, request)` in Python, `appointmentReceipt(token, key, request)` in Node.js or `appointment_receipt(SchedulingAuth::new(&token), &key, &request).await` in Rust.
-  Use a [read token for the same issuer and subject without a task grant](../apis/registry-scheduling/#recover-an-unknown-outcome).
+- **Booking:** call `appointment_receipt(token, key, request)` in Python, `appointmentReceipt(token, key, request)` in Node.js or `appointment_receipt(BookingAuth::new(&token), &key, &request).await` in Rust.
+  Use a [read token for the same issuer and subject without a task grant](../apis/registry-booking/#recover-an-unknown-outcome).
 
 A `409 receipt.unresolved` leaves the outcome unknown.
 After receipt expiry, check the resource itself where possible.
@@ -278,9 +281,9 @@ A new key can apply a change twice.
     crates/registry-breg/src/mutation/action.rs, execute_immediate_action_after_attempt;
     crates/registry-breg/src/postgres/statistics.rs, map_statistics_error;
     crates/registry-breg/src/idempotency.rs, IdempotencyPolicy and lock_and_load;
-    crates/registry-scheduling-core/src/problem.rs, IdempotencyExpired, IdempotencyKeyReused, ReceiptUnresolved;
-    crates/registry-scheduling/src/store.rs, appointment_receipt, record_refused_attempt, replay_stored_attempt;
-    crates/registry-scheduling/tests/postgres_commitments.rs,
+    crates/registry-booking-core/src/problem.rs, IdempotencyExpired, IdempotencyKeyReused, ReceiptUnresolved;
+    crates/registry-booking/src/store.rs, appointment_receipt, record_refused_attempt, replay_stored_attempt;
+    crates/registry-booking/tests/postgres_commitments.rs,
     original_appointment_receipt_is_readable_without_a_grant_and_never_creates_capacity,
     a_refused_attempt_never_resolves_an_original_appointment_receipt;
     crates/registry-casework/src/http.rs, IdempotencyKeyReused, Retry-After on 503;
@@ -289,25 +292,25 @@ A new key can apply a change twice.
     crates/registry-breg-client/tests/mutation_retry.rs;
     crates/registry-breg-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
     `crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi`, maximum_mutation_retries, outcome_unknown;
-    crates/registry-scheduling-client/src/error.rs, is_outcome_unknown;
-    crates/registry-scheduling-client/src/model.rs, SchedulingAuth;
-    crates/registry-stack-client-node/scheduling/client.d.ts, appointmentReceipt;
-    `crates/registry-scheduling-client-py/python/registry_scheduling_client/__init__.pyi`, appointment_receipt;
-    crates/registry-scheduling-client/src/client.rs, create_hold, release_hold, create_appointment, appointment_receipt, reschedule_appointment, cancel_appointment, record_attendance, mutation_json, send_keyed_json;
+    crates/registry-booking-client/src/error.rs, is_outcome_unknown;
+    crates/registry-booking-client/src/model.rs, BookingAuth;
+    crates/registry-stack-client-node/booking/client.d.ts, appointmentReceipt;
+    `crates/registry-booking-client-py/python/registry_booking_client/__init__.pyi`, appointment_receipt;
+    crates/registry-booking-client/src/client.rs, create_hold, release_hold, create_appointment, appointment_receipt, reschedule_appointment, cancel_appointment, record_attendance, mutation_json, send_keyed_json;
     crates/registry-casework-client/src/error.rs, is_outcome_unknown, resend_may_settle, mutation_class;
     crates/registry-casework-client/src/client.rs, send_keyed_json, send_keyed_empty, create_or_recover_review_request, cancel_review_request;
     crates/registry-platform-httputil/src/client/outbound.rs, send_failure_kind. */}
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-{/* Evidence: crates/registry-messaging-client/src/error.rs, is_outcome_unknown;
-    crates/registry-messaging/src/config.rs, default_receipt_retention_days;
-    crates/registry-messaging-core/src/problem.rs, IdempotencyExpired;
-    crates/registry-messaging/src/messages.rs, replay();
-    crates/registry-messaging/src/retention.rs, delete_records();
-    crates/registry-messaging-client/tests/mutation_retry.rs;
-    crates/registry-messaging-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
-    crates/registry-messaging-client-py/tests/python/test_mutation_retry.py */}
+{/* Evidence: crates/registry-notifications-client/src/error.rs, is_outcome_unknown;
+    crates/registry-notifications/src/config.rs, default_receipt_retention_days;
+    crates/registry-notifications-core/src/problem.rs, IdempotencyExpired;
+    crates/registry-notifications/src/messages.rs, replay();
+    crates/registry-notifications/src/retention.rs, delete_records();
+    crates/registry-notifications-client/tests/mutation_retry.rs;
+    crates/registry-notifications-client-node/client.d.ts, maximumMutationRetries, outcomeUnknown;
+    crates/registry-notifications-client-py/tests/python/test_mutation_retry.py */}
 
 </DocsetProduct>
 
@@ -857,40 +860,44 @@ Calling the shared Rust Review client directly returns `ReviewClientError::Probl
     crates/registry-casework-client-node/client.d.ts, CaseworkClientError, SupervisoryReviewTaskQuery;
     `crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi`. */}
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-## Registry Messaging
+<a id="registry-messaging"></a>
 
-The Messaging client covers caller operations and excludes operator and provider callback routes.
+## Registry Notifications
+
+The Notifications client covers caller operations and excludes operator and provider callback routes.
 Pass a bearer token on every authenticated call. The client retains no credentials.
 
 ```rust
-use registry_messaging_client::{MessagingClient, MessagingClientConfig, PeerPolicy};
+use registry_notifications_client::{NotificationsClient, NotificationsClientConfig, PeerPolicy};
 use url::Url;
 
-let client = MessagingClient::new(MessagingClientConfig::new(
-    Url::parse("https://messaging.example.invalid/")?,
+let client = NotificationsClient::new(NotificationsClientConfig::new(
+    Url::parse("https://notifications.example.invalid/")?,
     PeerPolicy::AcceptDevelopmentPeer,
 ))?;
 ```
 
 ```python
-from registry_client import messaging
+from registry_client import notifications
 
-client = messaging.MessagingClient("https://messaging.example.invalid/")
+client = notifications.NotificationsClient("https://notifications.example.invalid/")
 ```
 
 ```js
-const { messaging } = require('@registrystack/client-node');
+const { notifications } = require('@registrystack/client-node');
 
-const client = new messaging.MessagingClient({
-  baseUrl: 'https://messaging.example.invalid/',
+const client = new notifications.NotificationsClient({
+  baseUrl: 'https://notifications.example.invalid/',
 });
 ```
 
 Configuration supports timeouts, trusted roots, user agent, mutation retry ceiling (for `submit`), and response cap (default 4 MiB, max 16 MiB).
 
-### Messaging operations
+<a id="messaging-operations"></a>
+
+### Notifications operations
 
 Rust and Python use `snake_case`, and Node.js uses `camelCase`.
 
@@ -918,58 +925,60 @@ receipt = client.submit(
 view = client.message(token, receipt["value"]["id"])
 ```
 
-Successful calls return `MessagingComplete<T>` (Rust) or `{ kind: "complete", value, traceId / trace_id }`.
-Failures raise `messaging.MessagingClientError` with `kind` (`configuration`, `invalid-request`, `transport`, `problem`, `protocol`), `outcomeUnknown`/`outcome_unknown`, and optional `status`, `code`, `title`, `detail`, `traceId`/`trace_id`, `retryAfterSeconds`/`retry_after_seconds` (429 only, 1 to 86,400 seconds, never auto-waited), `transportKind`/`transport_kind`, and `protocolFailure`/`protocol_failure`.
-Unrecognised codes become `protocol` failures because the Messaging problem catalogue is closed.
-See the [Messaging API](../apis/registry-messaging/) for idempotency replay rules, limits, and problem codes.
+Successful calls return `NotificationsComplete<T>` (Rust) or `{ kind: "complete", value, traceId / trace_id }`.
+Failures raise `notifications.NotificationsClientError` with `kind` (`configuration`, `invalid-request`, `transport`, `problem`, `protocol`), `outcomeUnknown`/`outcome_unknown`, and optional `status`, `code`, `title`, `detail`, `traceId`/`trace_id`, `retryAfterSeconds`/`retry_after_seconds` (429 only, 1 to 86,400 seconds, never auto-waited), `transportKind`/`transport_kind`, and `protocolFailure`/`protocol_failure`.
+Unrecognised codes become `protocol` failures because the Notifications problem catalogue is closed.
+See the [Notifications API](../apis/registry-notifications/) for idempotency replay rules, limits, and problem codes.
 
-{/* Evidence: crates/registry-messaging-client/src/config.rs, MessagingClientConfig,
+{/* Evidence: crates/registry-notifications-client/src/config.rs, NotificationsClientConfig,
     DEFAULT_MAXIMUM_RESPONSE_BYTES, MAXIMUM_RESPONSE_BYTES;
-    crates/registry-messaging-client/src/client.rs, MessagingClient, submit(), message_receipt(), message(), cancel(), preview(), domain_problem();
-    crates/registry-messaging-client/src/error.rs, MessagingClientError, MessagingProtocolFailure;
-    `crates/registry-messaging-client-py/python/registry_messaging_client/__init__.pyi`;
-    crates/registry-messaging-client-node/client.d.ts, MessagingClient, MessagingClientError. */}
+    crates/registry-notifications-client/src/client.rs, NotificationsClient, submit(), message_receipt(), message(), cancel(), preview(), domain_problem();
+    crates/registry-notifications-client/src/error.rs, NotificationsClientError, NotificationsProtocolFailure;
+    `crates/registry-notifications-client-py/python/registry_notifications_client/__init__.pyi`;
+    crates/registry-notifications-client-node/client.d.ts, NotificationsClient, NotificationsClientError. */}
 
 </DocsetProduct>
 
-## Registry Scheduling
+<a id="registry-scheduling"></a>
 
-The Scheduling client reads the catalogue and availability, explains availability, manages holds, and books, reschedules, cancels, and reads appointments.
+## Registry Booking
+
+The Booking client reads the catalogue and availability, explains availability, manages holds, and books, reschedules, cancels, and reads appointments.
 It also records and corrects attendance.
 Hold create, appointment create, reschedule, cancel, and attendance recording take a caller-chosen idempotency key that the client never generates.
-See the [Registry Scheduling API](../apis/registry-scheduling/) for authority profiles, task grants, recovery, and problem codes.
+See the [Registry Booking API](../apis/registry-booking/) for authority profiles, task grants, recovery, and problem codes.
 
 ```rust
-use registry_scheduling_client::{SchedulingClient, SchedulingClientConfig, PeerPolicy};
+use registry_booking_client::{BookingClient, BookingClientConfig, PeerPolicy};
 use url::Url;
 
-let client = SchedulingClient::new(SchedulingClientConfig::new(
-    Url::parse("https://scheduling.example.invalid/")?,
+let client = BookingClient::new(BookingClientConfig::new(
+    Url::parse("https://booking.example.invalid/")?,
     PeerPolicy::AcceptDevelopmentPeer,
 ))?;
 ```
 
 ```python
-from registry_client import scheduling
+from registry_client import booking
 
-client = scheduling.SchedulingClient("https://scheduling.example.invalid/")
+client = booking.BookingClient("https://booking.example.invalid/")
 ```
 
 ```js
-const { scheduling } = require('@registrystack/client-node');
+const { booking } = require('@registrystack/client-node');
 
-const client = new scheduling.SchedulingClient({
-  baseUrl: 'https://scheduling.example.invalid/',
+const client = new booking.BookingClient({
+  baseUrl: 'https://booking.example.invalid/',
 });
 ```
 
 Configuration accepts timeouts, response cap, user agent, trusted roots, and mutation retry ceiling.
 
-{/* Evidence: crates/registry-scheduling-client/src/config.rs, SchedulingClientConfig;
-    crates/registry-scheduling-client/src/client.rs, SchedulingClient;
-    crates/registry-stack-client/src/lib.rs, scheduling;
-    `crates/registry-scheduling-client-py/python/registry_scheduling_client/__init__.pyi`,
-    SchedulingClient; crates/registry-scheduling-client-node/client.d.ts, SchedulingClientConfig */}
+{/* Evidence: crates/registry-booking-client/src/config.rs, BookingClientConfig;
+    crates/registry-booking-client/src/client.rs, BookingClient;
+    crates/registry-stack-client/src/lib.rs, booking;
+    `crates/registry-booking-client-py/python/registry_booking_client/__init__.pyi`,
+    BookingClient; crates/registry-booking-client-node/client.d.ts, BookingClientConfig */}
 
 ## Related reference
 

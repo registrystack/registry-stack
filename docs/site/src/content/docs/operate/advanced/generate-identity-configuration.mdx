@@ -186,7 +186,7 @@ The launcher merges the facts and uses your deployment file to generate the issu
   across every record type, action and proposal it is granted, and each claim a verified-claim
   lookup reads. BReg refuses to write facts when a row boundary or verified-claim lookup compares
   a claim with a boolean, integer, coordinate or structured field, naming the field and its type,
-  because the issuer writes each claim value as a string or a list of strings. Casework and Messaging list a principal claim other
+  because the issuer writes each claim value as a string or a list of strings. Casework and Notifications list a principal claim other
   than `sub`. Evidence lists `registry_actor_kind`, `evidence_audience`, its requester-tags claim,
   and a principal claim other than `sub`. A machine client or user granted the profile without a
   value for each listed claim is refused with `identity.deployment.required-claim-missing`, and a
@@ -448,10 +448,10 @@ Pass each instance's facts with `--facts FILE` for the Session checks.
 - With `--session-runtime-config FILE` alone, the command exits 1 with `identity.facts.none`
   at `facts` before reading the runtime file. Add `--facts FILE` for each instance.
 
-For example, check a deployment against BReg and Messaging facts.
+For example, check a deployment against BReg and Notifications facts.
 
 ```bash
-rstack identity check identity-deployment.yaml --facts breg-facts.yaml --facts messaging-facts.yaml
+rstack identity check identity-deployment.yaml --facts breg-facts.yaml --facts notifications-facts.yaml
 ```
 
 The command exits 0 when no error is reported, 1 when the file is refused, 2 for a usage error and
@@ -476,11 +476,11 @@ You can combine both sources. Each product's flags select at most one instance.
 For additional instances, repeat `--facts` as in
 [several instances of one product](#several-instances-of-one-product).
 
-The command covers BReg, Casework, Evidence, Messaging, Scheduling, Document Store, Render,
+The command covers BReg, Casework, Evidence, Notifications, Booking, Document Store, Document Generation,
 Adapter, Evidence OID4VCI, both roles of Evidence OID4VP, BReg MCP and Registry MCP.
 Run `rstack identity generate thunderid --help` for the configuration flags. For Document Store, omit `--documents-project` to read
-the package named by its runtime configuration. Supply Render's
-package with `--render-package` and the Adapter's payment configuration with
+the package named by its runtime configuration. Supply Document Generation's
+package with `--document-generation-package` and the Adapter's payment configuration with
 `--adapter-payments-config` when it applies.
 
 Set `--issuer ID` to select that issuer entry in each product the launcher runs. A product's
@@ -520,7 +520,7 @@ rstack identity generate thunderid \
   --deployment identity-deployment.yaml \
   --output identity-out \
   --breg-project ./registry --breg-runtime-config ./runtime.yaml \
-  --messaging-runtime-config ./messaging-runtime.yaml
+  --notifications-runtime-config ./notifications-runtime.yaml
 ```
 
 Use a fresh output directory for this example too.

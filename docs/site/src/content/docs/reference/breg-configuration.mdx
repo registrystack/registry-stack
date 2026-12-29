@@ -96,7 +96,7 @@ BReg uses one product-neutral predicate grammar across `commitGuards.targets[].w
 ## Authored values, display, and indexes
 
 - **Inspect defaults:** `bregctl --format json explain model <project>` emits `authoring.documents` with `bindings` (`explanationPointer` to `sourcePointer`) and `authoredPaths` so tools can distinguish authored values from defaults or fallback `apiName` Action labels.
-- **Labels:** `label` and `description` are display-only single strings (for multilingual documents, use [Render label tables](../render-configuration/)). Keep IDs visible beside labels in approval UIs. Duplicate access-profile labels in one namespace warn in `check` and fail `--deny-warnings`.
+- **Labels:** `label` and `description` are display-only single strings (for multilingual documents, use [Document Generation label tables](../document-generation-configuration/)). Keep IDs visible beside labels in approval UIs. Duplicate access-profile labels in one namespace warn in `check` and fail `--deny-warnings`.
 - **Indexes:** the compiler automatically appends record ID to every index under `recordTypes.<id>.indexes` (max 31 authored fields: `breg.index.fields-too-many`) and creates an index on every `reference` field unless a declared index or unconditional unique constraint already leads with it. Unindexed filterable/sortable list fields warn (`breg.record-type.list-unindexed-filter`, `breg.record-type.list-unindexed-sort`) and fail `--deny-warnings`.
 
 {/* Evidence: crates/registry-bregctl/src/check.rs, Authoring and authored_paths();

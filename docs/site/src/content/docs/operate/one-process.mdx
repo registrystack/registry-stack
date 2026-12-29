@@ -46,8 +46,8 @@ Stop one layout before you start the other.
 
 | Placement | Products and services |
 | --- | --- |
-| In the shared process | Base Registry Engine (BReg), Casework, Messaging, Evidence, Scheduling, Document Store, Discovery and the Adapter record facade |
-| In a process of its own, started with `--process` | Render, Session, `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` and, if you choose, Evidence |
+| In the shared process | Base Registry Engine (BReg), Casework, Notifications, Evidence, Booking, Document Store, Discovery and the Adapter record facade |
+| In a process of its own, started with `--process` | Document Generation, Session, `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` and, if you choose, Evidence |
 | Run it yourself | Adapter payments, the Functions host, and further instances of the same product |
 
 All products from the first row that `service.yaml` declares share the process, including Evidence.
@@ -218,7 +218,7 @@ It stays held when `registry-compact` restarts it after a failure.
 
 | Product | With `--restore-hold` |
 | --- | --- |
-| BReg, Casework, Messaging, Scheduling, Document Store | Held for as long as you give the option. The security page of each product says what waits and what still runs. |
+| BReg, Casework, Notifications, Booking, Document Store | Held for as long as you give the option. The security page of each product says what waits and what still runs. |
 | Evidence with `credentialStatus` | Refused beside any hold, because it signs and publishes status from its database. An old database can show a revoked credential as valid. Keep it stopped until that database is recovered through its last change. |
 | Evidence without `credentialStatus`, Discovery, Adapter | Not held, and refused by name, because they send nothing on their own. An Adapter with declared writes still erases the stored answers that have expired. |
 
@@ -234,7 +234,7 @@ The log repeats `HELD AFTER A RESTORE` with the names of the held products at th
 The gauge `<product>_sending_held` is `1`.
 To end the hold, stop `registry-compact` and start it without `--restore-hold`.
 
-Read what waits in the security pages of [BReg](../../security/breg/), [Casework](../../security/casework/), [Messaging](../../security/messaging/), [Scheduling](../../security/scheduling/) and the [Document Store](../../security/documents/).
+Read what waits in the security pages of [BReg](../../security/breg/), [Casework](../../security/casework/), [Notifications](../../security/notifications/), [Booking](../../security/booking/) and the [Document Store](../../security/documents/).
 
 {/* Evidence: crates/registry-compact/src/main.rs, SENDING, inspect, next_start, remind_of_hold,
     a_hold_reaches_only_products_that_are_served_and_send;
@@ -340,10 +340,10 @@ Repeating the signal does not shorten this.
 | --- | --- |
 | BReg, Discovery | The shutdown grace in its `runtime.yaml` |
 | Casework | 30 seconds |
-| Messaging, Adapter | 65 seconds |
+| Notifications, Adapter | 65 seconds |
 | Document Store | Its transfer deadline for the largest document it accepts |
-| Scheduling, Session | 35 seconds |
-| Render | Twice its shutdown grace, or three times with a metrics listener, plus 5 seconds |
+| Booking, Session | 35 seconds |
+| Document Generation | Twice its shutdown grace, or three times with a metrics listener, plus 5 seconds |
 | `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` | 30 seconds |
 | Evidence | No limit |
 

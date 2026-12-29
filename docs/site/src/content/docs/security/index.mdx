@@ -56,21 +56,21 @@ Each product model states its trust boundaries, operator obligations, and accept
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-scheduling">
+<DocsetProduct product="registry-booking">
 
-- [Registry Scheduling security model](scheduling/)
-
-</DocsetProduct>
-
-<DocsetProduct product="registry-render">
-
-- [Registry Render security model](render/)
+- [Registry Booking security model](booking/)
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-document-generation">
 
-- [Registry Messaging security model](messaging/)
+- [Registry Document Generation security model](document-generation/)
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-notifications">
+
+- [Registry Notifications security model](notifications/)
 
 </DocsetProduct>
 
@@ -101,7 +101,7 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 The reference Helm chart uses separate product images by default.
 To share a serving image, [verify the release and pin `registry-service-runtime` by digest](../operate/#choose-a-serving-image).
 You can also verify a local build under your own policy.
-It contains the servers for BReg, Casework, Evidence and Messaging.
+It contains the servers for BReg, Casework, Evidence and Notifications.
 Each container runs one selected server in its own process.
 
 The product name selects the server, but the container can still read any credentials you mount in it.
@@ -167,7 +167,7 @@ Every product validating OIDC access tokens shares one issuer network policy (se
 - **Sender constraints and delegation**: the shared verifier refuses `cnf` claims (`401`, `failedCheck: sender-constraint`) and refuses `act`/`may_act` by default (`401`, `failedCheck: delegation`). Only BReg and Casework's delegated staff reader accept a bound single-hop `act` (nested `act` and `may_act` are always refused).
 
 {/* Evidence: crates/registry-evidence/src/config.rs, jwksSource and allowInsecureHttp validation;
-    crates/registry-render/src/auth.rs; crates/registry-evidence-oid4vp/src/auth.rs;
+    crates/registry-document-generation/src/auth.rs; crates/registry-evidence-oid4vp/src/auth.rs;
     crates/registry-platform-oidc/src/lib.rs, IssuerNetworkPolicy, fetch_discovery_for_issuer,
     non_loopback_http_requires_the_named_opt_in_while_loopback_does_not,
     declared_loopback_http_jwks_under_an_https_issuer_is_accepted_without_the_opt_in,
@@ -181,9 +181,9 @@ Every product validating OIDC access tokens shares one issuer network policy (se
     crates/registry-casework/src/config.rs, loopback_issuer_http_needs_no_setting_in_production,
     an_insecure_http_issuer_is_refused_in_production_and_accepted_on_loopback_in_development;
     crates/registry-documents/src/config.rs, allow_insecure_http;
-    crates/registry-messaging/src/config.rs, default_posture_refuses_all_selected_development_settings,
+    crates/registry-notifications/src/config.rs, default_posture_refuses_all_selected_development_settings,
     runtime_reads_the_explicit_http_issuer_opt_in;
-    crates/registry-scheduling/src/config.rs, runtime_reads_the_explicit_http_issuer_opt_in. */}
+    crates/registry-booking/src/config.rs, runtime_reads_the_explicit_http_issuer_opt_in. */}
 
 ### Refused requests
 
@@ -205,8 +205,8 @@ Services using the shared refusal recorder increment `<product>_request_refusals
     crates/registry-casework/src/auth.rs, verify_delegated_caller;
     crates/registry-platform-httpsec/src/refusal_detail.rs, name_failed_check;
     crates/registry-breg/tests/golden/authentication_refusals.json;
-    crates/registry-messaging/tests/golden/refusals.json;
-    crates/registry-scheduling/tests/golden/refusal-answers.json;
+    crates/registry-notifications/tests/golden/refusals.json;
+    crates/registry-booking/tests/golden/refusal-answers.json;
     crates/registry-adapter/src/serve.rs, run_configured, run_facade;
     crates/registry-adapter/src/payments/http.rs, payment_router, run_only;
     crates/registry-mcp-edge/src/server.rs, router(), require_resource_host;

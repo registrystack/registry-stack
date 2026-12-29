@@ -33,7 +33,7 @@ See [Flow activities and configuration](../flow-configuration/) for the files th
 
 ## How a runtime reads its file
 
-Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `casework`, `scheduling`, `registry-render`, `discovery`, `registry-session`<DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, `registry-mcp`</DocsetProduct><DocsetProduct product="registry-adapter">, `adapter`, `adapter-job`</DocsetProduct><DocsetProduct product="registry-messaging">, `messaging`</DocsetProduct><DocsetProduct product="registry-documents">, `documents`</DocsetProduct>) and every product's offline `check` command (except formats marked External format or Exchange model).
+Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `casework`, `booking`, `registry-document-generation`, `discovery`, `registry-session`<DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, `registry-mcp`</DocsetProduct><DocsetProduct product="registry-adapter">, `adapter`, `adapter-job`</DocsetProduct><DocsetProduct product="registry-notifications">, `notifications`</DocsetProduct><DocsetProduct product="registry-documents">, `documents`</DocsetProduct>) and every product's offline `check` command (except formats marked External format or Exchange model).
 
 - **Headers:** files carry plain-text top-level `apiVersion` and `kind` (never substituted from environment variables). Runtimes refuse unknown pairs before decoding.
 - **Paths and ownership:** runtimes require an absolute, lexically normalised path of at most 4096 bytes to a regular file that does not change while the runtime reads it, with no `.`, `..`, or symlink along the path (<DocsetProduct product="registry-adapter">`adapter-job check`</DocsetProduct><DocsetProduct product="registry-breg-services">, `breg-mcp`, `breg-review`, and `registry-mcp` `check`</DocsetProduct> also accept relative paths with the same segment and symlink checks).
@@ -219,11 +219,11 @@ Before YAML decoding, the runtime loader reports shared path, ownership, and ava
 {/* Evidence: crates/registry-platform-yaml/src/diagnostic.rs, Diagnostic, Severity, render_human(), to_json_value();
     crates/registry-platform-yaml/src/messages.rs, CODES, unknown_key(), unknown_variant(), too_many_problems(), deprecated_api_version();
     crates/registry-discovery/src/runtime_config.rs, REMOVED_RUNTIME_KEYS;
-    crates/registry-scheduling/src/config.rs, SCHEDULING_RETIRED_RUNTIME_API_VERSIONS. */}
+    crates/registry-booking/src/config.rs, BOOKING_RETIRED_RUNTIME_API_VERSIONS. */}
 
 ## Accept an intentional project warning
 
-To accept a project warning intentionally, place `check-acceptances.yaml` at the project root (bundle root for Render, or beside the [metadata manifest](../glossary/#metadata-manifest) for Manifest) before building a deployable [package](../glossary/#package).
+To accept a project warning intentionally, place `check-acceptances.yaml` at the project root (bundle root for Document Generation, or beside the [metadata manifest](../glossary/#metadata-manifest) for Manifest) before building a deployable [package](../glossary/#package).
 Run `check --format json` and copy the warning's exact `code` and `scope` (relative `file` and identifier-based `path`, no wildcards):
 
 ```yaml
@@ -245,7 +245,7 @@ Acceptances persist until edited or deleted and change reporting only, never run
     crates/registry-platform-config/src/check_acceptances.rs, apply_check_acceptances();
     crates/registry-platform-yaml/tests/check_acceptances.rs;
     crates/registry-bregctl/tests/cli.rs; crates/registry-evidencectl/src/file_check.rs;
-    crates/registry-render/src/check.rs; crates/registry-manifest-cli/src/main.rs. */}
+    crates/registry-document-generation/src/check.rs; crates/registry-manifest-cli/src/main.rs. */}
 
 ## Check a file before you deploy it
 
@@ -256,11 +256,11 @@ Each applies the document and semantic rules. [Offline runtime file checks](#off
 - **JSON output (`--format json`):** prints `ok`, `command`, `status`, counts, and `diagnostics[]` (`severity`, `code`, `artifact`, `path`, `message`, `suggestedAction`, `source`, optional `related`).
 - **Editor schemas:** copy a format's JSON Schema from its Source copy path and map it in `.vscode/settings.json` (`yaml.schemas`) or a `# yaml-language-server: $schema=./schemas/runtime.schema.json` comment (`evidencectl tooling editor` writes Evidence mappings). Schemas catch shape mistakes only and never replace `check`.
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-For example, `requesterClients: ["*"]` in Messaging passes with warning `messaging.project.wildcard-spelled-item` (because `*` matches only the literal string `*`) and exits `1` under `--deny-warnings`.
+For example, `requesterClients: ["*"]` in Notifications passes with warning `notifications.project.wildcard-spelled-item` (because `*` matches only the literal string `*`) and exits `1` under `--deny-warnings`.
 
-{/* Evidence: crates/registry-messaging-core/src/finding.rs, WildcardSpelledItem. */}
+{/* Evidence: crates/registry-notifications-core/src/finding.rs, WildcardSpelledItem. */}
 
 </DocsetProduct>
 

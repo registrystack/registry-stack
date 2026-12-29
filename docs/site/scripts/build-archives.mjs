@@ -23,10 +23,10 @@ import { isCandidateSourceProduct, loadDocsets } from './docsets.mjs';
 import { generateBRegConfiguration } from './generate-breg-configuration.mjs';
 import { generateConfigurationFormats } from './generate-configuration-formats.mjs';
 import { generateEvidenceConfiguration } from './generate-evidence-configuration.mjs';
-import { generateSchedulingConfiguration } from './generate-scheduling-configuration.mjs';
+import { generateBookingConfiguration } from './generate-booking-configuration.mjs';
 import { generateCaseworkConfiguration } from './generate-casework-configuration.mjs';
-import { generateRenderConfiguration } from './generate-render-configuration.mjs';
-import { generateMessagingConfiguration } from './generate-messaging-configuration.mjs';
+import { generateDocumentGenerationConfiguration } from './generate-document-generation-configuration.mjs';
+import { generateNotificationsConfiguration } from './generate-notifications-configuration.mjs';
 import { generateDocumentsConfiguration } from './generate-documents-configuration.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -61,10 +61,10 @@ const archiveExecutionEnvironmentKeys = Object.freeze([
 const configurationGenerators = new Map([
   ['docs/site/src/data/generated/evidence-configuration.json', generateEvidenceConfiguration],
   ['docs/site/src/data/generated/breg-configuration.json', generateBRegConfiguration],
-  ['docs/site/src/data/generated/scheduling-configuration.json', generateSchedulingConfiguration],
+  ['docs/site/src/data/generated/booking-configuration.json', generateBookingConfiguration],
   ['docs/site/src/data/generated/casework-configuration.json', generateCaseworkConfiguration],
-  ['docs/site/src/data/generated/render-configuration.json', generateRenderConfiguration],
-  ['docs/site/src/data/generated/messaging-configuration.json', generateMessagingConfiguration],
+  ['docs/site/src/data/generated/document-generation-configuration.json', generateDocumentGenerationConfiguration],
+  ['docs/site/src/data/generated/notifications-configuration.json', generateNotificationsConfiguration],
   ['docs/site/src/data/generated/documents-configuration.json', generateDocumentsConfiguration],
   ['docs/site/src/data/generated/configuration-formats.json', generateConfigurationFormats],
 ]);

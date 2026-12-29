@@ -93,13 +93,13 @@ These are the claim names the products declare in source:
 ### Task-grant claim names
 
 The task-grant and contextual claim names are fixed. No product lets you rename them.
-BReg, Evidence, the OID4VCI service, Scheduling, Casework, Documents, Render, Adapter and the MCP edge read only the `registry_*` names.
+BReg, Evidence, the OID4VCI service, Booking, Casework, Documents, Document Generation, Adapter and the MCP edge read only the `registry_*` names.
 The Casework task-grant signer and the generated exchange always write these names.
 An issuer that maps the attributes itself must write them under the same names.
 
 {/* Evidence: crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames;
     crates/registry-breg/src/auth.rs, crates/registry-evidence/src/auth.rs, crates/registry-evidence-oid4vci/src/authorizer.rs,
-    crates/registry-scheduling/src/auth.rs, crates/registry-documents/src/auth.rs, crates/registry-render/src/auth.rs,
+    crates/registry-booking/src/auth.rs, crates/registry-documents/src/auth.rs, crates/registry-document-generation/src/auth.rs,
     crates/registry-adapter/src/serve.rs, crates/registry-mcp-edge/src/inbound.rs, ClaimNames;
     crates/registry-casework/src/task_grants.rs, registry_grant_id;
     crates/registry-thunderid-tooling/src/description.rs, GRANT_ATTRIBUTES. */}

@@ -11,12 +11,12 @@ the workflow; read it before changing that area.
 
 The maintained runtime products are **Base Registry Engine** (BReg, a
 PostgreSQL-backed writable registry compiled from a declared registry
-project), **Evidence** (signed, minimum-disclosure assertions from fixed
+project), **Registry Evidence** (signed, minimum-disclosure assertions from fixed
 requests to authoritative sources), **Registry Casework** (policy-bound human
 review tasks from trusted producers, with correlated results), **Registry
-Scheduling** (bookable services over anchored supply, with holds and
+Booking** (bookable services over anchored supply, with holds and
 appointments decided inside one capacity transaction under a task grant),
-**Registry Messaging** (one message to one destination over one channel for
+**Registry Notifications** (one message to one destination over one channel for
 an authorized caller, from a reviewed template through an operator-configured
 provider), **Registry Flow** (a single-office development preview for checked
 processes and decisions), **Document Store** (document bytes held
@@ -26,8 +26,8 @@ Discovery** (a curated, immutable index over public provider descriptions),
 and **Registry Adapter** (a governed facade exposing a standard registry API
 over a source an institution already operates, from reviewed, digest-pinned
 packs as a bounded port of Apache Camel concepts).
-Registry Manifest describes sources portably; `registry-platform-*` crates are
-shared primitives. Integration maintainers own `registry-mcp`, a supporting
+Registry Manifest is an offline publishing toolkit. Discovery can index independently published DCAT.
+The `registry-platform-*` crates are shared primitives. Integration maintainers own `registry-mcp`, a supporting
 composition service over explicit product bindings and the Live Adapter HTTP
 contract. Platform owns its neutral `registry-mcp-edge` primitive; product
 maintainers own each provider's authority and disclosure semantics.
@@ -86,23 +86,23 @@ not products of their own.
 | `crates/registry-casework-client-py` | Internal PyO3 binding used to assemble the unified Python client |
 | `crates/registry-review-protocol` | Runtime-free wire contract between review producers and providers such as Casework |
 | `crates/registry-review-client` | Product-neutral bounded client for the review handoff protocol, shared by the Casework client and BReg |
-| `crates/registry-scheduling-core` | Source-neutral Scheduling policy model, wire DTOs, problem codes, and authoring checks |
-| `crates/registry-scheduling` | PostgreSQL-backed Scheduling runtime and the `scheduling` binary |
-| `crates/registry-schedulingctl` | Scheduling authoring and local operator tooling and the `schedulingctl` binary |
-| `crates/registry-scheduling-client` | Bounded Rust Scheduling client over the runtime's HTTP contract |
-| `crates/registry-scheduling-client-node` | Internal napi-rs binding used to assemble the unified Node.js client |
-| `crates/registry-scheduling-client-py` | Internal PyO3 binding used to assemble the unified Python client |
-| `crates/registry-messaging-core` | Source-neutral Messaging access decisions, package model, wire DTOs, and problem codes |
-| `crates/registry-messaging` | PostgreSQL-backed Messaging runtime and the `messaging` binary |
-| `crates/registry-messagingctl` | Messaging operator tooling and the `messagingctl` binary |
-| `crates/registry-messaging-client` | Bounded Rust Messaging client over the runtime's HTTP contract |
-| `crates/registry-messaging-client-node` | Internal napi-rs binding used to assemble the unified Node.js client |
-| `crates/registry-messaging-client-py` | Internal PyO3 binding used to assemble the unified Python client |
+| `crates/registry-booking-core` | Source-neutral Booking policy model, wire DTOs, problem codes, and authoring checks |
+| `crates/registry-booking` | PostgreSQL-backed Booking runtime and the `booking` binary |
+| `crates/registry-bookingctl` | Booking authoring and local operator tooling and the `bookingctl` binary |
+| `crates/registry-booking-client` | Bounded Rust Booking client over the runtime's HTTP contract |
+| `crates/registry-booking-client-node` | Internal napi-rs binding used to assemble the unified Node.js client |
+| `crates/registry-booking-client-py` | Internal PyO3 binding used to assemble the unified Python client |
+| `crates/registry-notifications-core` | Source-neutral Notifications access decisions, package model, wire DTOs, and problem codes |
+| `crates/registry-notifications` | PostgreSQL-backed Notifications runtime and the `notifications` binary |
+| `crates/registry-notificationsctl` | Notifications operator tooling and the `notificationsctl` binary |
+| `crates/registry-notifications-client` | Bounded Rust Notifications client over the runtime's HTTP contract |
+| `crates/registry-notifications-client-node` | Internal napi-rs binding used to assemble the unified Node.js client |
+| `crates/registry-notifications-client-py` | Internal PyO3 binding used to assemble the unified Python client |
 | `crates/registry-record` | Product-neutral Registry Record v1 response DTOs used by the Base Registry Engine clients |
-| `crates/registry-render` | Registry Render: governed, byte-stable PDF documents from registry data, rendered with Typst, and the `registry-render` binary |
+| `crates/registry-document-generation` | Registry Document Generation: governed, byte-stable PDF documents from registry data, rendered with Typst, and the `registry-document-generation` binary |
 | `crates/registry-compact` | Shared-process host and `registry-compact` binary: several maintained products in one production or development process, each on its own runtime with its own authentication, storage and audit; adds no product authority |
-| `crates/registry-render-client` | Bounded HTTP client for the optional Render serving adapter |
-| `crates/registry-render-client-node`, `crates/registry-render-client-py` | Internal Render bindings for explicit local candidates; release readiness remains held |
+| `crates/registry-document-generation-client` | Bounded HTTP client for the optional Document Generation serving adapter |
+| `crates/registry-document-generation-client-node`, `crates/registry-document-generation-client-py` | Internal Document Generation bindings for explicit local candidates; release readiness remains held |
 | `crates/registry-stack-client` | Rust facade over the maintained Registry Stack product clients |
 | `crates/registry-stack-client-node` | Public `@registrystack/client-node` facade and platform package definitions |
 | `crates/registry-stack-client-py` | Public `registry-stack-client` Python facade assembled with all native bindings |
@@ -144,10 +144,10 @@ Before editing an area, read its owning guide:
   `products/evidence/AGENTS.md`
 - `registry-casework*`, `registry-caseworkctl`, `registry-review-*`:
   `products/casework/AGENTS.md`
-- `registry-scheduling*`, `registry-schedulingctl`:
-  `products/scheduling/AGENTS.md`
-- `registry-messaging*`, `registry-messagingctl`:
-  `products/messaging/AGENTS.md`
+- `registry-booking*`, `registry-bookingctl`:
+  `products/booking/AGENTS.md`
+- `registry-notifications*`, `registry-notificationsctl`:
+  `products/notifications/AGENTS.md`
 - `registry-flow*`: `products/flow/README.md` and the owning crate README
 - `registry-documents*`, `registry-documentsctl`:
   `products/documents/AGENTS.md`
@@ -273,29 +273,29 @@ depend on BReg protocol types, and BReg must not depend on Casework.
 `registry-review-protocol` and `registry-review-client` are the runtime-free
 handoff contract between review producers and providers.
 
-**Registry Scheduling** (`registry-scheduling`, `registry-scheduling-core`,
-`registry-schedulingctl`, its clients) owns its capacity ledger absolutely.
+**Registry Booking** (`registry-booking`, `registry-booking-core`,
+`registry-bookingctl`, its clients) owns its capacity ledger absolutely.
 Supply is operator-anchored runtime records the policy references by
 identifier; a hold or appointment is created, moved, or released only inside
 the runtime's own capacity transaction, under a task grant matched against the
 offering's service, location, and action before the transaction opens and
 re-checked inside it; no other product may write to that ledger, directly or
 through a shared database. Reminders, observer-hook delivery, and retention
-are outbox work. For the MVP, no scheduling crate reaches a BReg, Casework,
-Document Store, Evidence, or Messaging crate in either direction; the
+are outbox work. For the MVP, no booking crate reaches a BReg, Casework,
+Document Store, Evidence, or Notifications crate in either direction; the
 dependency-direction gate enforces that on the whole forward closure, and the
 sentence is relaxed only by the change that adds an adapter crate, in the gate
 and here together. Task-grant status checks over HTTP through
 `registry-platform-oidc` are a protocol call, not such a reach.
 
-**Registry Messaging** (`registry-messaging`, `registry-messaging-core`,
-`registry-messagingctl`, its clients) owns rendering, its dispatch queue,
+**Registry Notifications** (`registry-notifications`, `registry-notifications-core`,
+`registry-notificationsctl`, its clients) owns rendering, its dispatch queue,
 provider calls, receipts, attempt history, payload retention, and its audit
 journal. Why and when to send, who the recipient is, and consent stay with the
-caller's source of record. No Messaging crate reaches a BReg, Casework,
-Scheduling, or Evidence crate, and no product crate reaches the
-Messaging runtime or `messagingctl`: products call Messaging over its public
-HTTP contract like any external caller. Messaging inherits no authorization
+caller's source of record. No Notifications crate reaches a BReg, Casework,
+Booking, or Evidence crate, and no product crate reaches the
+Notifications runtime or `notificationsctl`: products call Notifications over its public
+HTTP contract like any external caller. Notifications inherits no authorization
 from a caller product; its own access profile decides.
 
 **Registry Flow** checks a process offline and runs a reviewed package on a
@@ -312,7 +312,7 @@ it stay with the owning system. Its binaries and installer ship from v0.57.0
 under `DOCUMENTS_FIRST_RELEASE` in `release/scripts/release_roster.py`, and
 its image ships from v0.57.0 under `DOCUMENTS_IMAGE_FIRST_RELEASE`. No
 Document Store crate reaches a BReg, Casework, Evidence,
-Messaging, or Scheduling crate, and no product crate reaches the Document
+Notifications, or Booking crate, and no product crate reaches the Document
 Store runtime or `documentsctl`: products reach it over its public HTTP
 contract like any external caller, and its dependency-direction gate enforces
 that on the whole forward closure. The source-neutral core depends on no other
@@ -370,7 +370,7 @@ lives, and the service audits each signed admission and swap before it answers.
 Unsigned public pages (`public: true`) and public functions (`callers.public: {}`)
 never inherit a browser cookie or caller authority: a public function uses only
 its dedicated `asService` role and issuer client reserved for public functions
-to reach declared BReg and Scheduling modules. Public routes emit no external
+to reach declared BReg and Booking modules. Public routes emit no external
 `Registry-Call-Id`, no Envoy access-log line, and no per-call `function-admit`,
 `function-swap` or `function-end` record; instead Session writes value-free
 UTC-minute aggregate outcome counts under `registry-session-public-audit/v1`
@@ -419,10 +419,10 @@ Each owning guide lists its own gates. The entry points:
 | BReg | `products/breg/scripts/check-contracts.sh`, `products/breg/scripts/test-postgres.sh` | `products/breg/AGENTS.md` |
 | Evidence | `products/evidence/scripts/check-contracts.sh`, `check-source-neutrality.sh`, `check-verifier-portability.sh`, `check-config-key-paths.sh`, `check-authoring-schema.sh`, `check-authoring-no-io.sh`, the status ledger and OID4VCI store PostgreSQL suites | `products/evidence/AGENTS.md` |
 | Casework | `products/casework/scripts/check-checkpoint.sh`, then `products/casework/README.md` for PostgreSQL | `products/casework/AGENTS.md` |
-| Scheduling | `products/scheduling/scripts/check-checkpoint.sh`, `check-contracts.sh`, the `postgres_commitments` suite | `products/scheduling/AGENTS.md`, `products/scheduling/README.md` |
-| Messaging | `products/messaging/scripts/check-checkpoint.sh`, `check-contracts.sh`, the `postgres_migrate` suite | `products/messaging/AGENTS.md`, `CONTRIBUTING.md` |
+| Booking | `products/booking/scripts/check-checkpoint.sh`, `check-contracts.sh`, the `postgres_commitments` suite | `products/booking/AGENTS.md`, `products/booking/README.md` |
+| Notifications | `products/notifications/scripts/check-checkpoint.sh`, `check-contracts.sh`, the `postgres_migrate` suite | `products/notifications/AGENTS.md`, `CONTRIBUTING.md` |
 | Flow | `products/flow/scripts/check_dependency_direction.py`, both Cargo workspaces and hosted journeys | `products/flow/README.md` |
-| Document Store | `products/documents/scripts/check-checkpoint.sh`, `check-contracts.sh`, the PostgreSQL suites (`postgres_journey` also needs `REGISTRY_RENDER_BIN`) | `products/documents/AGENTS.md`, `products/documents/README.md` |
+| Document Store | `products/documents/scripts/check-checkpoint.sh`, `check-contracts.sh`, the PostgreSQL suites (`postgres_journey` also needs `REGISTRY_DOCUMENT_GENERATION_BIN`) | `products/documents/AGENTS.md`, `products/documents/README.md` |
 | Discovery | `products/discovery/scripts/check-contracts.sh`, `test-http.sh` | `products/discovery/AGENTS.md` |
 | Adapter | `products/adapter/scripts/check-contracts.sh`, `check-port-table.py`, `check_dependency_direction.py`, `test-postgres.sh` | `products/adapter/AGENTS.md` |
 | Clients, bindings, unified packages | per-binding `npm test` and `unittest` runs, `release/scripts/sync-registry-client-node.py --check` | `crates/CLIENTS.md` |
@@ -431,7 +431,7 @@ Each owning guide lists its own gates. The entry points:
 
 Identifier references shared across products are checked by
 `python3 products/identifiers/scripts/generate.py --check-references`; run it
-after a Scheduling or Messaging contract change.
+after a Booking or Notifications contract change.
 
 A PostgreSQL suite needs a separate disposable database and the
 `postgres-test` feature. A test binary that skips because its database URL is
@@ -463,7 +463,7 @@ that still resolves in the pull request, not a rewritten or squashed SHA.
   operator obligation, or an accepted residual, update the product's security
   model page on the docs site
   (`docs/site/src/content/docs/security/<product>.mdx`; BReg, Casework,
-  Documents, Evidence, Messaging, Render, and Scheduling keep one)
+  Documents, Evidence, Notifications, Document Generation, and Booking keep one)
   or, for other products, its security invariant matrix in the same change.
 - Generated outputs (site references, OpenAPI, release artifacts) must be
   reproduced by their documented generator commands, never hand-edited, and

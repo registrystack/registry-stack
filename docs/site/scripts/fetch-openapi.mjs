@@ -43,11 +43,11 @@ const cacheRoot = resolve(root, '.repo-docs-cache');
 // Repo id -> the spec path within the repo. Only repos listed here publish an
 // aggregated API reference; others are skipped.
 const SPEC_SOURCES = {
-  'registry-render': 'products/render/generated/registry-render.openapi.json',
+  'registry-document-generation': 'products/document-generation/generated/registry-document-generation.openapi.json',
   'registry-discovery': 'crates/registry-discovery/openapi.json',
   'registry-casework': 'products/casework/generated/registry-casework.openapi.json',
-  'registry-scheduling': 'products/scheduling/generated/registry-scheduling.openapi.json',
-  'registry-messaging': 'products/messaging/generated/registry-messaging.openapi.json',
+  'registry-booking': 'products/booking/generated/registry-booking.openapi.json',
+  'registry-notifications': 'products/notifications/generated/registry-notifications.openapi.json',
   'registry-coordinator': 'products/coordinator/generated/openapi/coordinator.openapi.json',
   'registry-documents': 'products/documents/generated/registry-documents.openapi.json',
   'registry-evidence': 'products/evidence/generated/registry-evidence.openapi.json',
@@ -81,7 +81,7 @@ const evidenceOid4vciOpenApiFloor = [0, 20, 0];
 // The OpenID4VP verifier is in no release yet; v0.45.0 predates it, so the
 // floor is the next release line.
 const evidenceOid4vpOpenApiFloor = [0, 46, 0];
-const renderOpenApiFloor = [0, 49, 0];
+const documentGenerationOpenApiFloor = [0, 49, 0];
 
 /**
  * The current docset publishes every document; a release docset publishes a
@@ -132,9 +132,9 @@ export function docsetPublishesEvidenceOid4vpOpenApi(docset, currentId) {
  * @param {{ id: string, products?: Record<string, unknown> }} docset
  * @param {string} currentId
  */
-export function docsetPublishesRenderOpenApi(docset, currentId) {
-  return Boolean(docset.products?.['registry-render'])
-    && docsetPublishesFrom('registry-render', renderOpenApiFloor, docset, currentId);
+export function docsetPublishesDocumentGenerationOpenApi(docset, currentId) {
+  return Boolean(docset.products?.['registry-document-generation'])
+    && docsetPublishesFrom('registry-document-generation', documentGenerationOpenApiFloor, docset, currentId);
 }
 
 function fail(message) {
@@ -215,14 +215,14 @@ async function main() {
       console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
       continue;
     }
-    // Casework, Scheduling, Messaging, the Coordinator, and the Document Store
+    // Casework, Booking, Notifications, the Coordinator, and the Document Store
     // first enter the docset line after the archives that predate them, so a
     // docset without the product pins no spec for it.
-    if ((repoId === 'registry-casework' || repoId === 'registry-scheduling' || repoId === 'registry-messaging' || repoId === 'registry-coordinator' || repoId === 'registry-documents') && !docset.products[repoId]) {
+    if ((repoId === 'registry-casework' || repoId === 'registry-booking' || repoId === 'registry-notifications' || repoId === 'registry-coordinator' || repoId === 'registry-documents') && !docset.products[repoId]) {
       console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
       continue;
     }
-    if (repoId === 'registry-render' && !docsetPublishesRenderOpenApi(docset, docsets.current)) {
+    if (repoId === 'registry-document-generation' && !docsetPublishesDocumentGenerationOpenApi(docset, docsets.current)) {
       console.log(`Skipped ${repoId} OpenAPI spec absent from docset ${docset.id}.`);
       continue;
     }

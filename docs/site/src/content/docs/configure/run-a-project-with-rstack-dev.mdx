@@ -95,14 +95,14 @@ Use `rstack --format json dev status <run-id>` to get a `registry.rstack.dev.v1`
 
 - `runtimeConfigs` maps each product to the runtime configuration path generated for the run (for example `<run>/evidence-candidate/runtime.yaml` for `evidencectl request prepare --runtime-config`).
 - `bregHookSink` gives the loopback URL for reading captured BReg hooks (raw synthetic payloads and signatures).
-- `sinks` maps each Registry Messaging provider to its loopback Mailpit (`smtp`) or mock gateway (`http`, with `GET /sent`) sink.
-- `hookSinks` gives `receivedUrl` for captured Document Store and Registry Scheduling webhook deliveries.
+- `sinks` maps each Registry Notifications provider to its loopback Mailpit (`smtp`) or mock gateway (`http`, with `GET /sent`) sink.
+- `hookSinks` gives `receivedUrl` for captured Document Store and Registry Booking webhook deliveries.
 
 ### Other products on their own
 
 - Registry Casework: copy `products/casework/examples/standalone-decision` and run `rstack dev start`. No BReg binary is needed.
 - Registry Evidence: start from the [age check tutorial](../../tutorials/first-evidence-assertion/) or copy `products/evidence/examples/standalone`. To test definition discovery alone, remove `sourceMocks` and `askOnStart` in `dev.yaml` and set `journeyFile: dev-discovery-journeys.yaml`.
-- Registry Messaging: copy `products/messaging/examples/starter`. `rstack dev` never contacts a real provider: `smtp` providers route to a loopback Mailpit container (which requires Docker even with an external PostgreSQL URL), and `http` providers route to a supervisor mock gateway that posts a signed `delivered` callback.
+- Registry Notifications: copy `products/notifications/examples/starter`. `rstack dev` never contacts a real provider: `smtp` providers route to a loopback Mailpit container (which requires Docker even with an external PostgreSQL URL), and `http` providers route to a supervisor mock gateway that posts a signed `delivered` callback.
 
 ### Preview a lookup-only directory
 
@@ -116,7 +116,7 @@ See [eSignet authentication over BReg](../../explanation/esignet-authentication-
     products/breg/examples/lookup-only-directory/registry.yaml;
     crates/registry-rstack-dev/src/bindings.rs report_client_credentials, issue_token;
     crates/registry-rstack-dev/src/lib.rs runtimeConfigs, registry.rstack.dev.v1;
-    crates/registry-rstack-dev/src/messaging.rs mailpit;
+    crates/registry-rstack-dev/src/notifications.rs mailpit;
     crates/registry-rstack-dev/src/sinks.rs. */}
 
 ## Install or update rstack
@@ -206,7 +206,7 @@ Use `apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1` and `kind: RS
 Key fields in `dev.yaml`:
 
 - `issuer`: the token issuer URI for local test tokens, or `run` when using a browser preview, declared application, Evidence plan, Casework run-issuer binding, or [Document Store policy with representation](#document-store-mandate-checks). Fixed HTTP issuers are refused.
-- `audiences`: distinct token audience URIs keyed by project ID. Optional `personAudience` names a shared page audience (BReg only, because Casework, Messaging, and Evidence cannot share it).
+- `audiences`: distinct token audience URIs keyed by project ID. Optional `personAudience` names a shared page audience (BReg only, because Casework, Notifications, and Evidence cannot share it).
   If you run more than one instance of a product, use each project ID in the role's `accessProfiles` and the function's `asCaller`.
   For [hosted identity generation](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product), use the same IDs under `audiences` in the deployment file.
   To preview those functions, set `preview.actors`.
@@ -367,12 +367,12 @@ Recovery checks PostgreSQL's cluster identifier before dropping anything.
 Set `issuer` and `externalJwksUri` to numeric loopback HTTP addresses with explicit ports, set `journeys: []`, and drive requests with tokens from your issuer (BReg expects RS256).
 Tokens from an external issuer carry no development mark, so use an issuer trusted only by this run.
 Store fixture keys and `externalBreg.schemaTestHeaders` as `chmod 600` files under `fixture/` referenced via `secret:file/NAME`.
-Optional external bindings include `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `externalScheduling.taskGrant` (with separate Casework status clients per product).
+Optional external bindings include `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `externalBooking.taskGrant` (with separate Casework status clients per product).
 
 In a `taskGrant`, `sourceIssuer` is the `https://` issuer name that the task grant carries, such as `https://casework.example.gov`.
 For BReg, copy it from the access profile's `taskGrant.sourceIssuer` in `registry.yaml`.
 The run compares this name and never calls it.
-`statusUrl` and `tokenEndpoint` are the addresses BReg or Scheduling calls, so they must be numeric loopback HTTP addresses with explicit ports.
+`statusUrl` and `tokenEndpoint` are the addresses BReg or Booking calls, so they must be numeric loopback HTTP addresses with explicit ports.
 
 {/* Evidence: crates/registry-rstack-dev/src/external_breg.rs TaskGrant;
     crates/registry-platform-config/src/blocks.rs is_https_task_grant_source_issuer;
@@ -393,7 +393,7 @@ Set `externalBreg.hooks` to bind each declared BReg destination ID to its numeri
 You can keep the runner's built-in issuer when attaching hooks alone.
 Run `rstack dev check` before starting, emit an event, and confirm your receiver verifies the signature.
 
-{/* Evidence: crates/registry-rstack-dev/src/plan.rs a_fixed_external_hook_may_use_the_managed_development_issuer, managed_scheduling_requires_the_exact_external_grant_binding;
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs a_fixed_external_hook_may_use_the_managed_development_issuer, managed_booking_requires_the_exact_external_grant_binding;
     crates/registry-rstack-dev/src/external_breg.rs Hook, TaskGrant. */}
 
 ### Bind an existing Casework producer to a run
@@ -842,7 +842,7 @@ Stopping and starting the whole run creates a new Session database, so sign in a
 
 ### Serve a public search
 
-Give a public function `callers: { public: {} }` as its sole caller kind and a dedicated `asService` role pointing at read-only BReg profiles (`get`, `list`, or `lookup`) or Scheduling's `availability` profile.
+Give a public function `callers: { public: {} }` as its sole caller kind and a dedicated `asService` role pointing at read-only BReg profiles (`get`, `list`, or `lookup`) or Booking's `availability` profile.
 Assign the unsigned page its own prefix in `session.yaml` (`public: true`), and set `match: exact` on a root `/` page.
 
 - Bind `requesterClients` on the BReg profile to `<serviceId>-functions-<role>` and require at least one dedicated scope in `requiredScopes` used by no other profile.
@@ -943,7 +943,7 @@ export RSTACK_BREGCTL_BIN="$PWD/target/debug/bregctl"
 export RSTACK_BREG_BIN="$PWD/target/debug/breg"
 ```
 
-For other products, use `RSTACK_<PRODUCT>CTL_BIN` and `RSTACK_<PRODUCT>_BIN`. Render uses `RSTACK_RENDER_BIN` for both.
+For other products, use `RSTACK_<PRODUCT>CTL_BIN` and `RSTACK_<PRODUCT>_BIN`. Document Generation uses `RSTACK_DOCUMENT_GENERATION_BIN` for both.
 If a managed release is also selected, pass `--install-root "$PWD/.rstack-source"` (an empty directory) so `rstack dev` accepts source overrides.
 Otherwise `rstack dev` refuses conflicting binary paths.
 On macOS builds that link a dynamic AWS-LC FIPS library (such as Evidence), source `scripts/cargo-runtime-library-path.sh` and build with `registry_cargo_build "$PWD" ...` so `DYLD_FALLBACK_LIBRARY_PATH` resolves in that shell.

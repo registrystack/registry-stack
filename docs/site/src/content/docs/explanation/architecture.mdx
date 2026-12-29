@@ -52,14 +52,14 @@ The office can [verify answers in its application](../../tutorials/request-evide
 - Registry Evidence evaluates predefined requirements against fixed sources and returns
   minimum-disclosure assertions. An assertion is signed unless the package and the caller's grant
   allow unsigned JSON and the caller asks for it.
-- [Registry Manifest](../../reference/glossary/#registry-manifest) validates and renders portable static metadata.
-- Registry Discovery serves a curated public index. Current contracts index Evidence providers.
+- [Registry Manifest](../../reference/glossary/#registry-manifest) is a toolkit for checking and publishing metadata offline.
+- [Registry Discovery](../../start/discovery/) builds a read-only index from approved sources. A publisher can use its own DCAT files.
 - Registry Casework coordinates human review while mutations remain with the source system.
-- Registry Messaging delivers one operational message per request through operator-configured
+- Registry Notifications delivers one operational message per request through operator-configured
   providers. The caller decides why, when, and to whom.
-- Registry Scheduling keeps one capacity ledger in PostgreSQL. Holds and appointments are
-  created only inside Scheduling.
-- Registry Render produces byte-stable PDF documents from registry data using embedded Typst.
+- Registry Booking keeps one capacity ledger in PostgreSQL. Holds and appointments are
+  created only inside Booking.
+- Registry Document Generation produces byte-stable PDF documents from registry data using embedded Typst.
 - Registry Adapter serves a declared API over an existing source system, or ingests source
   pages into a reviewed projection.
 - Registry Document Store holds document bytes in custody and releases an exact, verified
@@ -78,12 +78,12 @@ In a live procedure, each product authorises its own operations.
 
 </DocsetProduct>
 
-{/* Evidence: crates/registry-messaging/Cargo.toml;
-    crates/registry-scheduling/Cargo.toml; crates/registry-render/Cargo.toml;
+{/* Evidence: crates/registry-notifications/Cargo.toml;
+    crates/registry-booking/Cargo.toml; crates/registry-document-generation/Cargo.toml;
     crates/registry-adapter/Cargo.toml; crates/registry-documents/Cargo.toml;
     release/scripts/release_roster.py, DOCUMENTS_FIRST_RELEASE;
-    products/messaging/README.md; products/scheduling/README.md;
-    products/render/README.md; products/adapter/README.md; products/documents/README.md;
+    products/notifications/README.md; products/booking/README.md;
+    products/document-generation/README.md; products/adapter/README.md; products/documents/README.md;
     crates/registry-platform-sqlite/src/schema.rs (SQLITE_OPEN_READ_ONLY);
     crates/registry-platform-sqlite/src/statement.rs (install_authorizer, authorize). */}
 

@@ -2,7 +2,7 @@
 // Replay a tutorial page the way a reader follows it.
 //
 //   node scripts/run-tutorial.mjs [--dry-run] [--keep-failed] [--toolset breg|casework|evidence|none] <page.mdx>...
-//   node scripts/run-tutorial.mjs [--dry-run] [--keep-failed] --gate breg|casework|discovery|evidence|scheduling [--shard I/N]
+//   node scripts/run-tutorial.mjs [--dry-run] [--keep-failed] --gate breg|casework|discovery|evidence|booking [--shard I/N]
 //
 // The page is the specification (see tutorial-runner/page.mjs): its sh fences
 // run in document order in one bash shell, from an empty reader directory
@@ -64,7 +64,7 @@ import { readJourney } from './tutorial-runner/page.mjs';
 import { TOOLSETS, ToolsetError } from './tutorial-runner/toolsets.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const USAGE = 'usage: run-tutorial.mjs [--dry-run] [--keep-failed] [--toolset breg|casework|discovery|evidence|scheduling|none] <page.mdx>...\n       run-tutorial.mjs [--dry-run] [--keep-failed] --gate breg|casework|discovery|evidence|scheduling';
+const USAGE = 'usage: run-tutorial.mjs [--dry-run] [--keep-failed] [--toolset breg|casework|discovery|evidence|booking|none] <page.mdx>...\n       run-tutorial.mjs [--dry-run] [--keep-failed] --gate breg|casework|discovery|evidence|booking';
 const DOCS_ROOT = process.env.TUTORIAL_DOCS_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), '../src/content/docs');
 const APPLY_EDIT = join(dirname(fileURLToPath(import.meta.url)), 'tutorial-runner/apply-edit.mjs');
 const BACKGROUND = join(dirname(fileURLToPath(import.meta.url)), 'tutorial-runner/background.mjs');

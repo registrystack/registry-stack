@@ -13,6 +13,7 @@ import remarkGfm from 'remark-gfm';
 import { discoveryHeaderForBase } from './src/lib/page-markdown.ts';
 import { cliReferenceSidebar } from './src/lib/cli-reference-sidebar.mjs';
 import { flattenSidebarGroups } from './src/lib/sidebar.mjs';
+import { productNameRedirects } from './src/lib/product-name-redirects.mjs';
 import { coordinatorRetirementRedirects } from './src/lib/coordinator-retirement-redirects.mjs';
 import { buildNotaryRetirementRedirects } from './src/lib/notary-retirement-redirects.mjs';
 import { buildRelayRetirementRedirects } from './src/lib/relay-retirement-redirects.mjs';
@@ -20,7 +21,7 @@ import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
   docsetPublishesEvidenceOid4vpOpenApi,
-  docsetPublishesRenderOpenApi,
+  docsetPublishesDocumentGenerationOpenApi,
 } from './scripts/fetch-openapi.mjs';
 import { omittedCliBinaries, productRoutes, remarkDocsetProducts } from './src/lib/docset-products.mjs';
 
@@ -73,16 +74,16 @@ export function resolveDocsetBuildContext(docsets, env = process.env) {
   const isSearchExcludedBuild =
     isHistoricalArchiveBuild || selectedDocset.availability === 'unreleased';
   const hasCasework = Boolean(selectedDocset.products?.['registry-casework']);
-  const hasScheduling = Boolean(selectedDocset.products?.['registry-scheduling']);
-  const hasRender = Boolean(selectedDocset.products?.['registry-render']);
-  const hasMessaging = Boolean(selectedDocset.products?.['registry-messaging']);
+  const hasBooking = Boolean(selectedDocset.products?.['registry-booking']);
+  const hasDocumentGeneration = Boolean(selectedDocset.products?.['registry-document-generation']);
+  const hasNotifications = Boolean(selectedDocset.products?.['registry-notifications']);
   const hasBregServices = Boolean(selectedDocset.products?.['registry-breg-services']);
   const hasCoordinator = Boolean(selectedDocset.products?.['registry-coordinator']);
   const hasDocuments = Boolean(selectedDocset.products?.['registry-documents']);
   const hasAdapter = Boolean(selectedDocset.products?.['registry-adapter']);
   const currentDocset = docsets.docsets.find((entry) => entry.id === docsets.current);
   if (!currentDocset) throw new Error(`current docs docset "${docsets.current}" not found`);
-  const currentHasMessaging = Boolean(currentDocset.products?.['registry-messaging']);
+  const currentHasNotifications = Boolean(currentDocset.products?.['registry-notifications']);
   const currentHasCoordinator = Boolean(currentDocset.products?.['registry-coordinator']);
   const currentHasDocuments = Boolean(currentDocset.products?.['registry-documents']);
   /** @param {string} path */
@@ -101,14 +102,14 @@ export function resolveDocsetBuildContext(docsets, env = process.env) {
     isHistoricalArchiveBuild,
     isSearchExcludedBuild,
     hasCasework,
-    hasScheduling,
-    hasRender,
-    hasMessaging,
+    hasBooking,
+    hasDocumentGeneration,
+    hasNotifications,
     hasBregServices,
     hasCoordinator,
     hasDocuments,
     hasAdapter,
-    currentHasMessaging,
+    currentHasNotifications,
     currentHasCoordinator,
     currentHasDocuments,
     selectedDocset,
@@ -123,14 +124,14 @@ const {
   isHistoricalArchiveBuild,
   isSearchExcludedBuild,
   hasCasework,
-  hasScheduling,
-  hasRender,
-  hasMessaging,
+  hasBooking,
+  hasDocumentGeneration,
+  hasNotifications,
   hasBregServices,
   hasCoordinator,
   hasDocuments,
   hasAdapter,
-  currentHasMessaging,
+  currentHasNotifications,
   currentHasCoordinator,
   currentHasDocuments,
   selectedDocset,
@@ -140,7 +141,7 @@ const {
 const hasBregOpenApi = docsetPublishesBregOpenApi(selectedDocset, docsetsManifest.current);
 const hasEvidenceOid4vciOpenApi = docsetPublishesEvidenceOid4vciOpenApi(selectedDocset, docsetsManifest.current);
 const hasEvidenceOid4vpOpenApi = docsetPublishesEvidenceOid4vpOpenApi(selectedDocset, docsetsManifest.current);
-const hasRenderOpenApi = docsetPublishesRenderOpenApi(selectedDocset, docsetsManifest.current);
+const hasDocumentGenerationOpenApi = docsetPublishesDocumentGenerationOpenApi(selectedDocset, docsetsManifest.current);
 const hasDiscovery = Boolean(selectedDocset.products?.['registry-discovery']);
 const productSidebar = loadProductSidebar();
 
@@ -217,46 +218,46 @@ const caseworkOpenApiSchema = {
     operations: { labels: /** @type {'path'} */ ('path'), badges: true },
   },
 };
-const schedulingOpenApiSidebarGroup = createOpenAPISidebarGroup();
-const schedulingOpenApiSchema = {
-  base: 'reference/apis/scheduling',
-  schema: './openapi/registry-scheduling.render.openapi.json',
+const bookingOpenApiSidebarGroup = createOpenAPISidebarGroup();
+const bookingOpenApiSchema = {
+  base: 'reference/apis/booking',
+  schema: './openapi/registry-booking.render.openapi.json',
   sidebar: {
-    group: schedulingOpenApiSidebarGroup,
+    group: bookingOpenApiSidebarGroup,
     label: 'API operations',
     collapsed: true,
     operations: { labels: /** @type {'path'} */ ('path'), badges: true },
   },
 };
-// The Scheduling and Render pages are gated out of the docs collection of a
+// The Booking and Document Generation pages are gated out of the docs collection of a
 // docset that does not publish the product (src/lib/docset-products.mjs), so
 // their routes and Markdown twins redirect to the current docset, which
 // publishes both.
-const schedulingRoutes = productRoutes('registry-scheduling');
+const bookingRoutes = productRoutes('registry-booking');
 /**
- * @param {boolean} hasScheduling
+ * @param {boolean} hasBooking
  * @param {(path: string) => string} currentDocsetRedirect
  */
-export function schedulingRedirects(hasScheduling, currentDocsetRedirect) {
-  if (hasScheduling) return {};
-  return Object.fromEntries(schedulingRoutes.flatMap((route) => [
+export function bookingRedirects(hasBooking, currentDocsetRedirect) {
+  if (hasBooking) return {};
+  return Object.fromEntries(bookingRoutes.flatMap((route) => [
     [route, currentDocsetRedirect(route)],
     [`${route.slice(0, -1)}.md`, currentDocsetRedirect(route)],
   ]));
 }
-const renderRoutes = productRoutes('registry-render');
+const documentGenerationRoutes = productRoutes('registry-document-generation');
 /**
- * @param {boolean} hasRender
+ * @param {boolean} hasDocumentGeneration
  * @param {(path: string) => string} currentDocsetRedirect
  */
-export function renderRedirects(hasRender, currentDocsetRedirect) {
-  if (hasRender) return {};
-  return Object.fromEntries(renderRoutes.flatMap((route) => [
+export function documentGenerationRedirects(hasDocumentGeneration, currentDocsetRedirect) {
+  if (hasDocumentGeneration) return {};
+  return Object.fromEntries(documentGenerationRoutes.flatMap((route) => [
     [route, currentDocsetRedirect(route)],
     [`${route.slice(0, -1)}.md`, currentDocsetRedirect(route)],
   ]));
 }
-// The Registry Adapter pages follow the Scheduling and Render rule: the
+// The Registry Adapter pages follow the Booking and Document Generation rule: the
 // current docset publishes them, so a docset without them redirects each
 // route to the same route of the current docset.
 const adapterRoutes = productRoutes('registry-adapter');
@@ -271,32 +272,32 @@ export function adapterRedirects(hasAdapter, currentDocsetRedirect) {
     [`${route.slice(0, -1)}.md`, currentDocsetRedirect(route)],
   ]));
 }
-const messagingOpenApiSidebarGroup = createOpenAPISidebarGroup();
-const messagingOpenApiSchema = {
-  base: 'reference/apis/messaging',
-  schema: './openapi/registry-messaging.render.openapi.json',
+const notificationsOpenApiSidebarGroup = createOpenAPISidebarGroup();
+const notificationsOpenApiSchema = {
+  base: 'reference/apis/notifications',
+  schema: './openapi/registry-notifications.render.openapi.json',
   sidebar: {
-    group: messagingOpenApiSidebarGroup,
+    group: notificationsOpenApiSidebarGroup,
     label: 'API operations',
     collapsed: true,
     operations: { labels: /** @type {'path'} */ ('path'), badges: true },
   },
 };
-// The Messaging pages are gated out of the docs collection of a docset that
-// does not publish Messaging (src/lib/docset-products.mjs), so their routes
-// redirect instead. While the current docset does not publish Messaging
-// either, there is no Messaging page to send a reader to, so every route lands
+// The Notifications pages are gated out of the docs collection of a docset that
+// does not publish Notifications (src/lib/docset-products.mjs), so their routes
+// redirect instead. While the current docset does not publish Notifications
+// either, there is no Notifications page to send a reader to, so every route lands
 // on the current docset's home page rather than on itself.
-const messagingRoutes = productRoutes('registry-messaging');
+const notificationsRoutes = productRoutes('registry-notifications');
 /**
- * @param {boolean} hasMessaging
- * @param {boolean} currentHasMessaging
+ * @param {boolean} hasNotifications
+ * @param {boolean} currentHasNotifications
  * @param {(path: string) => string} currentDocsetRedirect
  */
-export function messagingRedirects(hasMessaging, currentHasMessaging, currentDocsetRedirect) {
-  if (hasMessaging) return {};
-  return Object.fromEntries(messagingRoutes.flatMap((route) => {
-    const target = currentDocsetRedirect(currentHasMessaging ? route : '/');
+export function notificationsRedirects(hasNotifications, currentHasNotifications, currentDocsetRedirect) {
+  if (hasNotifications) return {};
+  return Object.fromEntries(notificationsRoutes.flatMap((route) => {
+    const target = currentDocsetRedirect(currentHasNotifications ? route : '/');
     return [
       [route, target],
       [`${route.slice(0, -1)}.md`, target],
@@ -340,18 +341,18 @@ const discoveryOpenApiSchema = {
     operations: { labels: /** @type {'path'} */ ('path'), badges: true },
   },
 };
-const renderOpenApiSidebarGroup = createOpenAPISidebarGroup();
-const renderOpenApiSchema = {
-  base: 'reference/apis/render',
-  schema: './openapi/registry-render.render.openapi.json',
+const documentGenerationOpenApiSidebarGroup = createOpenAPISidebarGroup();
+const documentGenerationOpenApiSchema = {
+  base: 'reference/apis/document-generation',
+  schema: './openapi/registry-document-generation.render.openapi.json',
   sidebar: {
-    group: renderOpenApiSidebarGroup,
+    group: documentGenerationOpenApiSidebarGroup,
     label: 'API operations',
     collapsed: true,
     operations: { labels: /** @type {'path'} */ ('path'), badges: true },
   },
 };
-// The Coordinator pages follow the Messaging rule: a docset that does not
+// The Coordinator pages follow the Notifications rule: a docset that does not
 // publish the Coordinator gates its pages out and redirects their routes, to
 // the same route of the current docset when that docset publishes the
 // Coordinator and to its home page otherwise.
@@ -489,10 +490,10 @@ const foldedPageMoves = [
   ['/tutorials/send-registry-events-to-a-webhook/', '/operate/breg-webhooks/#build-the-receiver-against-a-sample'],
   ['/explanation/how-casework-works/', '/start/casework/'],
   ['/explanation/how-coordinator-works/', '/start/coordinator/'],
-  ['/explanation/how-messaging-works/', '/start/messaging/'],
-  ['/explanation/how-scheduling-works/', '/start/scheduling/'],
+  ['/explanation/how-messaging-works/', '/start/notifications/'],
+  ['/explanation/how-scheduling-works/', '/start/booking/'],
   ['/explanation/discovery-as-an-index/', '/start/discovery/'],
-  ['/explanation/render-determinism/', '/start/registry-render/'],
+  ['/explanation/render-determinism/', '/start/registry-document-generation/'],
   ['/explanation/evidence-deployment-patterns/', '/operate/evidence-audit/#production-configuration-decisions'],
   ['/explanation/records-stay-home/', '/start/concepts/'],
   ['/explanation/trusted-context-constraints/', '/explanation/where-each-rule-lives/'],
@@ -543,9 +544,9 @@ export default defineConfig({
     ...buildNotaryRetirementRedirects(currentDocsetRedirect),
     ...buildRelayRetirementRedirects(currentDocsetRedirect),
     ...caseworkRedirects(hasCasework, currentDocsetRedirect),
-    ...schedulingRedirects(hasScheduling, currentDocsetRedirect),
-    ...renderRedirects(hasRender, currentDocsetRedirect),
-    ...messagingRedirects(hasMessaging, currentHasMessaging, currentDocsetRedirect),
+    ...bookingRedirects(hasBooking, currentDocsetRedirect),
+    ...documentGenerationRedirects(hasDocumentGeneration, currentDocsetRedirect),
+    ...notificationsRedirects(hasNotifications, currentHasNotifications, currentDocsetRedirect),
     ...coordinatorRedirects(hasCoordinator, currentHasCoordinator, currentDocsetRedirect),
     ...documentsRedirects(hasDocuments, currentHasDocuments, currentDocsetRedirect),
     ...adapterRedirects(hasAdapter, currentDocsetRedirect),
@@ -586,6 +587,7 @@ export default defineConfig({
     ...bregRewriteRedirects(internalRedirect),
     ...foldedPageRedirects(internalRedirect),
     // A retired alias also appears in foldedPageRedirects for older docsets.
+    ...productNameRedirects(selectedDocset, internalRedirect),
     ...coordinatorRetirementRedirects(selectedDocset, internalRedirect),
     // One client package documents the retained namespaces in one reference.
     '/reference/breg-client-api/': internalRedirect('/reference/client-api/'),
@@ -700,11 +702,11 @@ export default defineConfig({
           ...[evidenceOid4vciOpenApiSchema].filter(() => hasEvidenceOid4vciOpenApi),
           ...[evidenceOid4vpOpenApiSchema].filter(() => hasEvidenceOid4vpOpenApi),
           ...[caseworkOpenApiSchema].filter(() => hasCasework),
-          ...[schedulingOpenApiSchema].filter(() => hasScheduling),
-          ...[messagingOpenApiSchema].filter(() => hasMessaging),
+          ...[bookingOpenApiSchema].filter(() => hasBooking),
+          ...[notificationsOpenApiSchema].filter(() => hasNotifications),
           ...[coordinatorOpenApiSchema].filter(() => hasCoordinator),
           ...[documentsOpenApiSchema].filter(() => hasDocuments),
-          ...[renderOpenApiSchema].filter(() => hasRenderOpenApi),
+          ...[documentGenerationOpenApiSchema].filter(() => hasDocumentGenerationOpenApi),
           ...[discoveryOpenApiSchema].filter(() => hasDiscovery),
           ...[bregOpenApiSchema].filter(() => hasBregOpenApi),
         ]),
@@ -957,47 +959,47 @@ export default defineConfig({
             { label: 'Security model', slug: 'security/casework' },
           ],
         }] : []),
-        ...(hasScheduling ? [{
-          label: 'Registry Scheduling',
+        ...(hasBooking ? [{
+          label: 'Registry Booking',
           collapsed: true,
           items: [
-            { label: 'Overview', slug: 'start/scheduling' },
-            { label: 'Prove your first booking policy', slug: 'tutorials/first-scheduling' },
-            { label: 'Author a policy', slug: 'configure/scheduling' },
-            { label: 'Deploy and operate Scheduling', slug: 'operate/scheduling' },
-            { label: 'Configuration reference', slug: 'reference/scheduling-configuration' },
-            { label: 'Task grants', slug: 'reference/scheduling-task-grants' },
-            { label: 'API contract', slug: 'reference/apis/registry-scheduling' },
-            schedulingOpenApiSidebarGroup,
-            { label: 'Security model', slug: 'security/scheduling' },
+            { label: 'Overview', slug: 'start/booking' },
+            { label: 'Prove your first booking policy', slug: 'tutorials/first-booking' },
+            { label: 'Author a policy', slug: 'configure/booking' },
+            { label: 'Deploy and operate Booking', slug: 'operate/booking' },
+            { label: 'Configuration reference', slug: 'reference/booking-configuration' },
+            { label: 'Task grants', slug: 'reference/booking-task-grants' },
+            { label: 'API contract', slug: 'reference/apis/registry-booking' },
+            bookingOpenApiSidebarGroup,
+            { label: 'Security model', slug: 'security/booking' },
           ],
         }] : []),
-        ...(hasRender ? [{
-          label: 'Registry Render',
+        ...(hasDocumentGeneration ? [{
+          label: 'Registry Document Generation',
           collapsed: true,
           items: [
-            { label: 'Overview', slug: 'start/registry-render' },
-            { label: 'Render your first document', slug: 'tutorials/first-render-document' },
-            { label: 'Deploy Render', slug: 'operate/registry-render' },
-            { label: 'Configuration reference', slug: 'reference/render-configuration' },
-            { label: 'What a template receives', slug: 'reference/render-payload' },
-            ...(hasRenderOpenApi ? [renderOpenApiSidebarGroup] : []),
-            { label: 'Security model', slug: 'security/render' },
+            { label: 'Overview', slug: 'start/registry-document-generation' },
+            { label: 'Render your first document', slug: 'tutorials/first-document-generation' },
+            { label: 'Deploy Document Generation', slug: 'operate/registry-document-generation' },
+            { label: 'Configuration reference', slug: 'reference/document-generation-configuration' },
+            { label: 'What a template receives', slug: 'reference/document-generation-payload' },
+            ...(hasDocumentGenerationOpenApi ? [documentGenerationOpenApiSidebarGroup] : []),
+            { label: 'Security model', slug: 'security/document-generation' },
           ],
         }] : []),
-        ...(hasMessaging ? [{
-          label: 'Registry Messaging',
+        ...(hasNotifications ? [{
+          label: 'Registry Notifications',
           collapsed: true,
           items: [
-            { label: 'Overview', slug: 'start/messaging' },
-            { label: 'Send your first message', slug: 'tutorials/first-messaging' },
-            { label: 'Author a package', slug: 'configure/messaging' },
-            { label: 'Deploy Messaging', slug: 'operate/messaging' },
-            { label: 'Configuration reference', slug: 'reference/messaging-configuration' },
-            { label: 'API contract', slug: 'reference/apis/registry-messaging' },
-            messagingOpenApiSidebarGroup,
+            { label: 'Overview', slug: 'start/notifications' },
+            { label: 'Send your first message', slug: 'tutorials/first-notifications' },
+            { label: 'Author a package', slug: 'configure/notifications' },
+            { label: 'Deploy Notifications', slug: 'operate/notifications' },
+            { label: 'Configuration reference', slug: 'reference/notifications-configuration' },
+            { label: 'API contract', slug: 'reference/apis/registry-notifications' },
+            notificationsOpenApiSidebarGroup,
             { label: 'Client API reference', slug: 'reference/client-api' },
-            { label: 'Security model', slug: 'security/messaging' },
+            { label: 'Security model', slug: 'security/notifications' },
           ],
         }] : []),
         ...(hasCoordinator ? [{

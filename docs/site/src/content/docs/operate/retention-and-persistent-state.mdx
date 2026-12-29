@@ -25,14 +25,14 @@ It never sets legal retention periods, erases external source systems, or turns 
 | --- | --- | --- |
 | Base Registry Engine (BReg) | PostgreSQL records, history, Proposals, access logs, outbox, ingestion runs, external attachments | [BReg retention](../breg-retention/): `execution.proposal.retention.mode`, `retention.receiptRetentionDays`, 24-hour Evidence expiry, and operator erasure commands |
 | Registry Casework | PostgreSQL review requests, snapshots, tasks, decisions, history, clocks | [Casework retention](../casework-retention/): `terminalRetentionDays`, `accountabilityRetentionDays`, `receiptRetentionDays` (automatic worker only, no `caseworkctl` command) |
-| Registry Messaging | PostgreSQL message records, payloads, delivery attempts, receipts | [Messaging retention](../messaging/#erase-expired-data-on-demand): `payloadRetentionDays`, `recordRetentionDays`, `receiptRetentionDays` |
-| Registry Scheduling | PostgreSQL supply, holds, appointments, outbox, hook payloads | [Scheduling retention](../scheduling/#retention): `receiptRetentionDays`, `hookPayloadRetentionDays`, `claimOwnerRetentionDays` |
+| Registry Notifications | PostgreSQL message records, payloads, delivery attempts, receipts | [Notifications retention](../notifications/#erase-expired-data-on-demand): `payloadRetentionDays`, `recordRetentionDays`, `receiptRetentionDays` |
+| Registry Booking | PostgreSQL supply, holds, appointments, outbox, hook payloads | [Booking retention](../booking/#retention): `receiptRetentionDays`, `hookPayloadRetentionDays`, `claimOwnerRetentionDays` |
 | Registry Evidence | Authority store, signing configuration, audit files and, when credential status is enabled, a PostgreSQL ledger | `audit.retentionDays` covers [audit files](../evidence-audit/). Keep the [status ledger and key rings](../advanced/back-up-and-restore/#evidence-state) from the moment you enable credential status. A source can report a withdrawal before you issue the first credential. |
-| Registry Render | No application DB. Sealed template bundles, audit file | [Render audit](../registry-render/#keep-the-audit-file): `audit.retentionDays` (archive pre-2026-09-25 chained logs separately, `directory`, `integrityKeyRef`, `maxSegmentBytes`, and `audit-verify` are removed) |
+| Registry Document Generation | No application DB. Sealed template bundles, audit file | [Document Generation audit](../registry-document-generation/#keep-the-audit-file): `audit.retentionDays` (archive pre-2026-09-25 chained logs separately, `directory`, `integrityKeyRef`, `maxSegmentBytes`, and `audit-verify` are removed) |
 
 Operator-owned packages, runtime files, checkpoints, exports, backups, and secret material are never expired by any product and stay under platform lifecycle policy.
 
-{/* Evidence: crates/registry-render/src/runtime.rs, audit.integrityKeyRef and audit.maxSegmentBytes;
+{/* Evidence: crates/registry-document-generation/src/runtime.rs, audit.integrityKeyRef and audit.maxSegmentBytes;
     crates/registry-evidence/tests/status_transitions.rs, a_new_allocation_inherits_a_withdrawal_captured_after_its_source_read();
     crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at();
     crates/registry-casework-core/src/review.rs, ReviewRetentionPolicy;
@@ -40,7 +40,7 @@ Operator-owned packages, runtime files, checkpoints, exports, backups, and secre
 
 ## Audit retention
 
-Evidence, Render, BReg, Casework, Scheduling, and the Adapter facade share the per-process audit writer (`audit.rotateBytes`, default 100 MiB, and required `audit.retentionDays`, 1 to 36,500 days, for `destination: file`).
+Evidence, Document Generation, BReg, Casework, Booking, and the Adapter facade share the per-process audit writer (`audit.rotateBytes`, default 100 MiB, and required `audit.retentionDays`, 1 to 36,500 days, for `destination: file`).
 A `stdout` destination delegates rotation and retention to your log collector.
 
 File writer rules:
@@ -63,8 +63,8 @@ Upgrading pre-v0.40 Casework or Scheduling PostgreSQL audit-outbox databases req
 
 {/* Evidence: crates/registry-platform-audit/src/writer.rs, STREAM_WRITE_DEADLINE, STREAM_QUEUE_LINES,
     AuditUnavailableReason::Stalled, LineStream::append, StreamState::run;
-    crates/registry-casework/src/store.rs; crates/registry-scheduling/src/store.rs;
-    products/casework/CHANGELOG.md; products/scheduling/CHANGELOG.md. */}
+    crates/registry-casework/src/store.rs; crates/registry-booking/src/store.rs;
+    products/casework/CHANGELOG.md; products/booking/CHANGELOG.md. */}
 
 ## Base Registry Engine retention
 
@@ -93,9 +93,9 @@ Additional BReg state behaviours operators must plan for:
 
 ## Spent idempotency keys
 
-BReg, Messaging, and Scheduling all store one row per spent idempotency key per caller.
+BReg, Notifications, and Booking all store one row per spent idempotency key per caller.
 Inside `retention.receiptRetentionDays`, the row holds the response plus raw issuer, subject, and key.
-Past that horizon (via `bregctl idempotency-retention erase-expired --apply` in BReg, or automatic sweeps in Messaging and Scheduling), raw caller details and response bodies are cleared while a digest keeps the key spent: exact retries return `410 idempotency.expired`, and mismatched retries return `409` (in Messaging, deleting the message after `recordRetentionDays` turns any retry into `410`).
+Past that horizon (via `bregctl idempotency-retention erase-expired --apply` in BReg, or automatic sweeps in Notifications and Booking), raw caller details and response bodies are cleared while a digest keeps the key spent: exact retries return `410 idempotency.expired`, and mismatched retries return `409` (in Notifications, deleting the message after `recordRetentionDays` turns any retry into `410`).
 
 {/* Evidence: crates/registry-breg/src/idempotency.rs, drop_expired_receipts();
     crates/registry-breg/src/idempotency_retention.rs, erase_expired. */}

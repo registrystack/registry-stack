@@ -133,8 +133,8 @@ test('installed renderer generates examples from every maintained product schema
   const site = resolve(import.meta.dirname, '..');
   const sources = [
     ['casework', 'products/casework/generated/registry-casework.openapi.json'],
-    ['scheduling', 'products/scheduling/generated/registry-scheduling.openapi.json'],
-    ['messaging', 'products/messaging/generated/registry-messaging.openapi.json'],
+    ['booking', 'products/booking/generated/registry-booking.openapi.json'],
+    ['notifications', 'products/notifications/generated/registry-notifications.openapi.json'],
     ['evidence', 'products/evidence/generated/registry-evidence.openapi.json'],
     ['evidence-oid4vci', 'products/evidence/generated/registry-evidence-oid4vci.openapi.json'],
     ['evidence-oid4vp', 'products/evidence/generated/registry-evidence-oid4vp.openapi.json'],

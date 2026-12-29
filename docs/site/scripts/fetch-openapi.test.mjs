@@ -11,14 +11,14 @@ import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
   docsetPublishesEvidenceOid4vpOpenApi,
-  docsetPublishesRenderOpenApi,
+  docsetPublishesDocumentGenerationOpenApi,
 } from './fetch-openapi.mjs';
 
 const run = promisify(execFile);
 const fetchOpenapi = resolve(import.meta.dirname, 'fetch-openapi.mjs');
 const caseworkPath = 'products/casework/generated/registry-casework.openapi.json';
 const discoveryPath = 'crates/registry-discovery/openapi.json';
-const renderPath = 'products/render/generated/registry-render.openapi.json';
+const documentGenerationPath = 'products/document-generation/generated/registry-document-generation.openapi.json';
 const evidencePath = 'products/evidence/generated/registry-evidence.openapi.json';
 const oid4vciPath = 'products/evidence/generated/registry-evidence-oid4vci.openapi.json';
 const oid4vpPath = 'products/evidence/generated/registry-evidence-oid4vp.openapi.json';
@@ -45,31 +45,31 @@ function docset(id, availability, evidenceRef, caseworkRef) {
   };
 }
 
-test('Render OpenAPI requires a product selection and a docset at the publication floor', () => {
+test('Document Generation OpenAPI requires a product selection and a docset at the publication floor', () => {
   for (const [id, selected, publishes] of [
     ['latest', true, true], ['latest', false, false], ['beta-archive', true, false],
     ['v0.48.0', true, false], ['v0.49.0', false, false], ['v0.49.0', true, true], ['v1.0.0', true, true],
   ]) {
-    const products = selected ? { 'registry-render': { ref: 'fixture' } } : {};
-    assert.equal(docsetPublishesRenderOpenApi({ id, products }, 'latest'), publishes, id);
+    const products = selected ? { 'registry-document-generation': { ref: 'fixture' } } : {};
+    assert.equal(docsetPublishesDocumentGenerationOpenApi({ id, products }, 'latest'), publishes, id);
   }
 });
 
-test('OpenAPI uses the selected Discovery tag and pins the archived Render spec', async () => {
+test('OpenAPI uses the selected Discovery tag and pins the archived Document Generation spec', async () => {
   const source = await mkdtemp(join(tmpdir(), 'discovery-openapi-source-'));
   const root = join(source, 'docs/site');
   const data = join(root, 'src/data');
   const output = join(root, 'openapi/registry-discovery.openapi.json');
-  const renderOutput = join(root, 'openapi/registry-render.openapi.json');
+  const renderOutput = join(root, 'openapi/registry-document-generation.openapi.json');
   try {
     await mkdir(join(source, 'crates/registry-discovery'), { recursive: true });
-    await mkdir(join(source, 'products/render/generated'), { recursive: true });
+    await mkdir(join(source, 'products/document-generation/generated'), { recursive: true });
     await mkdir(join(source, 'products/evidence/generated'), { recursive: true });
     await mkdir(join(source, 'products/breg/generated/facility/generated'), { recursive: true });
     await mkdir(data, { recursive: true });
     await run('git', ['init', '--quiet', source]);
     await writeFile(join(source, discoveryPath), '{"info":{"version":"selected"}}\n');
-    await writeFile(join(source, renderPath), '{"info":{"version":"render-released"}}\n');
+    await writeFile(join(source, documentGenerationPath), '{"info":{"version":"document-generation-released"}}\n');
     await writeFile(join(source, evidencePath), '{"info":{"version":"evidence"}}\n');
     await writeFile(join(source, oid4vciPath), '{"info":{"version":"oid4vci"}}\n');
     await writeFile(join(source, oid4vpPath), '{"info":{"version":"oid4vp"}}\n');
@@ -81,10 +81,10 @@ test('OpenAPI uses the selected Discovery tag and pins the archived Render spec'
     const { stdout } = await run('git', ['-C', source, 'rev-parse', 'HEAD']);
     const releasedRef = stdout.trim();
     await writeFile(join(source, discoveryPath), '{"info":{"version":"ambient-stack"}}\n');
-    await writeFile(join(source, renderPath), '{"info":{"version":"render-development"}}\n');
+    await writeFile(join(source, documentGenerationPath), '{"info":{"version":"document-generation-development"}}\n');
 
     await writeFile(join(data, 'repo-docs.yaml'), YAML.stringify({ repos: {
-      'registry-render': { ref: 'HEAD', local: '../..', remote: source, openapi: renderPath },
+      'registry-document-generation': { ref: 'HEAD', local: '../..', remote: source, openapi: documentGenerationPath },
       'registry-discovery': {
         ref: 'HEAD', local: '../..', remote: source, openapi: discoveryPath,
       },
@@ -102,12 +102,12 @@ test('OpenAPI uses the selected Discovery tag and pins the archived Render spec'
       docsets: [
         { ...latest, products: { ...latest.products,
           'registry-stack': stackProduct('main source', 'HEAD'),
-          'registry-render': stackProduct('main source', 'HEAD'),
+          'registry-document-generation': stackProduct('main source', 'HEAD'),
           'registry-discovery': stackProduct('main source', 'HEAD') } },
         { ...docset('v1.0.0', 'released', releasedRef), products: {
           ...docset('v1.0.0', 'released', releasedRef).products,
           'registry-stack': stackProduct('v1.0.0', releasedRef),
-          'registry-render': stackProduct('v1.0.0', releasedRef) } },
+          'registry-document-generation': stackProduct('v1.0.0', releasedRef) } },
         { ...docset('v2.0.0', 'candidate', 'v2.0.0'), repo_docs_source: 'monorepo',
           products: {
             ...docset('v2.0.0', 'candidate', 'v2.0.0').products,
@@ -135,12 +135,12 @@ test('OpenAPI uses the selected Discovery tag and pins the archived Render spec'
       cwd: root,
       env: { ...process.env, DOCS_DOCSET: 'v1.0.0' },
     });
-    assert.equal(JSON.parse(await readFile(renderOutput, 'utf8')).info.version, 'render-released');
+    assert.equal(JSON.parse(await readFile(renderOutput, 'utf8')).info.version, 'document-generation-released');
     await run(process.execPath, [fetchOpenapi], {
       cwd: root,
       env: { ...process.env, DOCS_DOCSET: 'latest' },
     });
-    assert.equal(JSON.parse(await readFile(renderOutput, 'utf8')).info.version, 'render-development');
+    assert.equal(JSON.parse(await readFile(renderOutput, 'utf8')).info.version, 'document-generation-development');
   } finally {
     await rm(source, { recursive: true, force: true });
   }

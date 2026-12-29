@@ -73,8 +73,8 @@ views {
       Three credentials carry different authority: bootstrap access token, Casework task
       assertion and exchanged access token. The approved grant is a retained Casework
       record, not another bearer token. Immediate grants last at most 900 seconds; explicit
-      deferred BReg or Scheduling grants last at most seven days. Deferred execution checks
-      fresh status; Scheduling may explicitly permit unchecked execution only in the final
+      deferred BReg or Booking grants last at most seven days. Deferred execution checks
+      fresh status; Booking may explicitly permit unchecked execution only in the final
       fifteen minutes. Evidence grants remain immediate. Each assertion lasts at most 60 seconds, capped at
       the original grant deadline. The maintained
       ThunderID setup issues 300-second access tokens; other issuer registrations own
