@@ -56,8 +56,10 @@ fn document_generation_starter_names_the_service_and_its_operation() {
     assert!(read("document-generation.yaml").contains("kind: DocumentGenerationProject\n"));
     assert!(!dir.join("render.yaml").exists());
     assert!(read("service.yaml").contains("  documentGeneration:\n    path: ."));
-    assert!(read("service.yaml").contains("      documentGeneration: [render]"));
-    assert!(read("dev.yaml").contains("  documentGeneration: "));
+    // Access profiles and audiences are keyed by product ID, unlike products.
+    registry_platform_config::service_roles::read_service_roles(&dir.join("service.yaml")).unwrap();
+    assert!(read("service.yaml").contains("      document-generation: [render]"));
+    assert!(read("dev.yaml").contains("  document-generation: "));
     assert!(read("dev-journeys.yaml").contains("product: document-generation\n"));
     let check = run(&[
         "check",

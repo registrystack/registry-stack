@@ -3,7 +3,7 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.starter.example.test
 audiences:
-  documentGeneration: "urn:example:document-generation"
+  document-generation: "urn:example:document-generation"
 people:
   reader:
     subject: starter-reader

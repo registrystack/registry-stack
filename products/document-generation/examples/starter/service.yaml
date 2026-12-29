@@ -8,4 +8,4 @@ roles:
   reader:
     actorKind: service
     accessProfiles:
-      documentGeneration: [render]
+      document-generation: [render]

@@ -38,9 +38,10 @@
      Use the same product segment change in their `apiVersion` values
      (`formats/document-generation/labels/v1alpha1` and
      `formats/document-generation/runtime/v1alpha1`) and schema URLs.
-     Change the fixed `render` key to `documentGeneration` under `products`,
-     `accessProfiles` and `audiences`. For example, `render: [render]` becomes
-     `documentGeneration: [render]`. Use `product: document-generation` in journeys.
+     Change the fixed `render` key to `documentGeneration` under `products`.
+     Under `accessProfiles` and `audiences`, use the product ID `document-generation`.
+     For example, `render: [render]` becomes `document-generation: [render]`.
+     Use `product: document-generation` in journeys.
 
      In the source copy only, review `check-acceptances.yaml` against
      `registry-document-generation check --bundle letters --format json`.
