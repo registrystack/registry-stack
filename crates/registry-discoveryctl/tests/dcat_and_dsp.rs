@@ -536,6 +536,19 @@ origins:
     );
 
     for directory in [&listed, &approved, &revised] {
+        let export = directory
+            .search_catalog("serviceKind=data-service")
+            .unwrap();
+        let snapshot = serde_json::to_string(&export.to_dcat()).unwrap();
+        assert!(!snapshot.contains("createEvidence"));
+        assert!(!snapshot.contains("operationId"));
+        // An observation has no default-graph provider links to re-index.
+        let observed = registry_manifest_core::dcat_reader::parse_dcat_catalog(
+            snapshot.as_bytes(),
+            "https://directory.example/v1/catalog.jsonld",
+        )
+        .unwrap();
+        assert!(observed.services.is_empty());
         assert_eq!(
             directory
                 .search_catalog("serviceId=urn:example:service:evidence")
@@ -2227,8 +2240,6 @@ origins:
         dataset.dataset_iri == format!("{base}/protocol/catalog/request#page2")
     }));
     let index_text = fs::read_to_string(out.join(INDEX_FILE)).unwrap();
-    assert!(!index_text.contains("secret-continuation-canary"));
-    assert!(!index_text.contains("hasPolicy"));
     let exported = serde_json::to_string(
         &Directory::new(pkg.index, 100, 10)
             .unwrap()
@@ -2237,8 +2248,15 @@ origins:
             .to_dcat(),
     )
     .unwrap();
-    assert!(!exported.contains("secret-continuation-canary"));
-    assert!(!exported.contains("hasPolicy"));
+    for excluded in [
+        "secret-continuation-canary",
+        "hasPolicy",
+        "urn:offer:",
+        "permission",
+    ] {
+        assert!(!index_text.contains(excluded), "index retained {excluded}");
+        assert!(!exported.contains(excluded), "export retained {excluded}");
+    }
 
     // 2. Negative cases.
     for (case_mode, expect_pagination) in [

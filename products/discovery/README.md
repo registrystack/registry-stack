@@ -1,17 +1,25 @@
 # Registry Discovery
 
-Registry Discovery is a curated, read-only index of public service and dataset
-descriptions. It helps an application find providers. It does not establish
-provider trust, authorize a caller, proxy a native request, issue a credential,
-or carry credentials.
+## Publication and Discovery
+
+Registry Discovery is a technical building block for finding providers.
+An operator selects public sources and builds an immutable index. Applications
+query it without contacting those sources. Each listing records what one
+source described and when Discovery read it. The application decides which
+provider to trust. The provider authorizes each call.
+
+Start with [independently authored DCAT and OpenAPI](examples/evidence-dcat/)
+or a [publication from Registry Manifest](../manifest/examples/README.md#publish-a-service-and-its-verification-api).
+The publishing toolkit is optional. Discovery serves metadata without
+proxying provider requests or carrying credentials.
 
 ## Origin profiles
 
 `origins.yaml` approves each origin under one of three explicit profiles:
 
-- `registry-discovery-v1`: closed JSON-LD profile for Evidence services. The
-  public profile resources are in `profile/`; standards alignment, security
-  traceability, and the Definition of Done contract are in `contracts/`.
+- `registry-discovery-v1`: closed JSON-LD profile for Registry Evidence
+  services. Find the public resources in [the profile](profile/README.md)
+  and the standards and security contracts in `contracts/`.
 - `dcat-jsonld`: public DCAT 3 JSON-LD from Manifest or another publisher.
   Use inline contexts or full IRIs. Link services by IRI from exactly one
   `dcat:Catalog` in the default graph using `dcat:service`. Each service needs
@@ -40,9 +48,11 @@ or carry credentials.
   continuation URLs. Only top-level services and datasets on each page are
   indexed. Changes to offer IDs can change the response digest. Use
   `discoveryctl dsp-dataset` to fetch and verify one dataset from
-  `GET <base>/catalog/datasets/{id}`. Multi-page `POST`
-  continuation is verified against local fixtures; interoperability against a
-  single-page third-party DSP 2025-1 connector is verified separately.
+  `GET <base>/catalog/datasets/{id}`. The
+  [local tests](../../crates/registry-discoveryctl/tests/dcat_and_dsp.rs)
+  cover paging, dataset reads and refusal of invalid or protected responses.
+  These fixtures establish no third-party compatibility or certification.
+  Negotiation, access decisions and transfers stay with the participants.
 
 Use a DSP origin for connectors. A DCAT service declaring the DSP profile
 (`https://w3id.org/dspace/2025/1`) cannot be indexed as an ordinary API.
@@ -75,9 +85,15 @@ under separate deployment control.
   distributions and their referenced connector `dcat:DataService` nodes, with
   zero ODRL offers or policies. This export claims no DCAT-AP or BRegDCAT-AP
   conformance and implements no Dataspace Protocol negotiation or transfer.
-  Read it with an RDF dataset reader. To populate another Discovery index,
-  configure the original sources. The export has no default-graph
-  `dcat:service` links for the `dcat-jsonld` reader.
+  Save a snapshot with
+  `curl --fail "$ORIGIN/v1/catalog.jsonld?serviceKind=data-service" -o snapshot.jsonld`,
+  where `ORIGIN` is your Discovery base URL. Use an RDF dataset reader. For
+  each `dcat:record` in the default graph, keep its `dct:source` and
+  `prov:generatedAtTime`. Open the graph named by the record IRI and follow
+  `foaf:primaryTopic` to the service there. Resolve `dcat:servesDataset` in that
+  same graph. Two sources can use the same identifiers for different claims.
+  The snapshot omits operation lists. To build another index, configure the
+  original sources. The export has no default-graph `dcat:service` links.
 
 `catalogRevision` covers Evidence services, data services, DSP connectors, DSP
 datasets, origin publisher and participant claims, and approved operation sets
@@ -87,9 +103,10 @@ keep their exact v1 `catalogRevision`.
 
 ## Publish, refresh, withdraw, and rollback
 
-1. Author `origins.yaml` (and optional `mappings/*.yaml` and local
-   `contractFile` OpenAPI JSON documents), then run offline verification:
-   `discoveryctl check <project-dir> --runtime-config <runtime.yaml>`.
+1. Write `origins.yaml` and create a `mappings/` directory beside it. Leave
+   the directory empty if there are no requirement mappings. Add any reviewed
+   local OpenAPI files referenced by `contractFile`. Run the offline check
+   with `discoveryctl check <project-dir>`.
 2. Build a new immutable package directory (never overwrite an existing one):
    `discoveryctl package <project-dir> --output <new-package-dir>`.
    Any fetch, schema, contract, pagination, or bound failure leaves the previous
@@ -139,13 +156,10 @@ origins and mapping files, remove any Relay origins, and build a fresh package.
 Point the v1 runtime configuration at that package and update any
 `package.expectedDigest` pin before starting the runtime.
 
-Use the SDK version selected by the recommended Stack distribution. For v0.49.0
+Use the Discovery binaries and SDK versions named by the same Stack distribution. For v0.49.0
 and later, install the Node.js package as `@registrystack/client-node@<version>`.
 The unified Python package is `registry-stack-client==<version>` from v0.26.1.
-Discovery and `discoveryctl` can also ship together under an independent
-`discovery/vX.Y.Z` release. A newer compatible Discovery patch does not require
-republishing the SDK; use a combination named in the distribution or release
-notes. The Python distribution imports as `registry_client`.
+The Python distribution imports as `registry_client`.
 
 Run `scripts/check-contracts.sh` to validate the resources and their
 traceability. The normal operator flow, owned by `discoveryctl`, is offline
@@ -172,13 +186,13 @@ follow the shared
 
 ## Start a development run
 
-Install the product with `rstack install` or set the binary overrides for a
-source build. See
+Install the product with `rstack install discovery` or set the binary overrides
+for a source build. See
 [Build from source](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#build-from-source)
 for the override names.
 
 ```sh
-discoveryctl init ./discovery
+rstack discovery init ./discovery
 rstack dev start ./discovery
 ```
 
@@ -193,15 +207,12 @@ rstack dev stop "$RUN"
 
 ## Install a deployment you operate
 
-For a published Discovery unit release, download its
-`discovery-vX.Y.Z-install.sh` from the `discovery/vX.Y.Z` GitHub Release,
-authenticate its checksum chain as explained in
-[release verification](../../release/VERIFY.md), then run it. The installer
-installs both `discovery` and `discoveryctl` on Linux amd64. Set
-`DISCOVERY_INSTALL_DIR` to choose the destination and `DISCOVERY_ASSET_DIR` to
-use already verified offline assets. It requires an explicit version or the
-version embedded in a release installer, because GitHub's latest release names
-the recommended Stack distribution.
+Use the matching `discoveryctl` and `discovery` binaries from a
+[verified Stack distribution](../../release/VERIFY.md). With a managed
+installation, invoke the tool as `rstack discovery` and start the runtime
+with `rstack discovery serve --runtime-config <absolute-file>`. Follow the
+[package and restart procedure](#publish-refresh-withdraw-and-rollback)
+for every refresh.
 
 The client accepts additive HTTP response members while rejecting duplicate
 members, invalid known values, and unsupported service kinds. Persisted
