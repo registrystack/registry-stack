@@ -627,6 +627,23 @@ Pairing refusals retain `casework.provider-pair.contract-mismatch`,
 policy's contract path, the provider's capabilities path, or `--bregctl-bin`, with a
 specific corrective action. Peer command output and secret values are excluded.
 
+After the BReg Action changes what reviewers see, compare it with the project
+and then copy the change:
+
+```sh
+caseworkctl provider refresh ./review --provider-id correct-address-context \
+  --breg-project ./facility --action-id correct-address
+caseworkctl provider refresh ./review --provider-id correct-address-context \
+  --breg-project ./facility --action-id correct-address --apply
+```
+
+The first command lists the fields that reviewers gain and lose and writes
+nothing. `--apply` writes the context pins, the display schema file and the
+retained export, all of them or none, and keeps every other byte of
+`casework.yaml`. Stages, outcomes, queues, producers and people never change.
+The report warns when the policy keeps its version and when the BReg project
+selects the policy by an exact digest that must change too.
+
 The offline check compares the export's exact source, action, context contract,
 and schema bytes with the Casework package. The registry revision is diagnostic
 metadata; unrelated package changes do not alter the accepted context binding. Set

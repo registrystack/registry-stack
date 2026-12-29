@@ -1324,6 +1324,142 @@ fn external_policy_ids_receive_an_actionable_local_compatibility_refusal() {
     }
 }
 
+/// The author changes what reviewers see, reads the refusal and follows its
+/// advice to the letter. The advice must lead back to an agreeing project.
+#[test]
+#[ignore = "requires the matching BREGCTL_BIN from the Casework checkpoint"]
+fn a_changed_review_context_is_repaired_by_the_printed_advice() {
+    let bregctl = matching_bregctl();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let source = root.join("facility");
+    copy_tree(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples/facility"),
+        &source,
+    );
+    let registry_path = source.join("registry.yaml");
+    let mut registry = read_yaml(&registry_path);
+    bind_human_review_client(&mut registry);
+    fs::write(&registry_path, serde_norway::to_string(&registry).unwrap()).unwrap();
+    let project = root.join("review");
+    let add = || {
+        caseworkctl(&[
+            "--format",
+            "json",
+            "provider",
+            "add",
+            project.to_str().unwrap(),
+            "--posture",
+            "development",
+            "--breg-project",
+            source.to_str().unwrap(),
+            "--action",
+            "correct-address",
+            "--pattern",
+            "single-reviewer-approval",
+            "--bregctl-bin",
+            bregctl.to_str().unwrap(),
+        ])
+    };
+    let created = add();
+    assert!(created.status.success(), "{}", json(&created));
+
+    // Reviewers now see the city on record and no longer the address line.
+    let fields = registry["actions"]["correct-address"]["execution"]["proposal"]["reviewContext"]
+        ["fields"]
+        .as_object_mut()
+        .unwrap();
+    fields.remove("currentAddressLine").unwrap();
+    fields.insert(
+        "currentCity".into(),
+        json!({"type":"record","input":"facility","field":"city"}),
+    );
+    let readable = registry["accessProfiles"]["proposal-reviewer"]["permissions"]["proposals"][0]
+        ["readableContextFields"]
+        .as_array_mut()
+        .unwrap();
+    readable.retain(|name| name != "currentAddressLine");
+    readable.push(json!("currentCity"));
+    fs::write(&registry_path, serde_norway::to_string(&registry).unwrap()).unwrap();
+
+    let refused = json(&add());
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"], "casework.provider-add.existing-project-mismatch",
+        "{refused}"
+    );
+    let advice = diagnostic["suggestedAction"].as_str().unwrap();
+    let command = advice
+        .split('`')
+        .nth(1)
+        .unwrap_or_else(|| panic!("the advice names one command to run: {advice}"));
+    let follow = |extra: &[&str]| {
+        let words = command
+            .split(' ')
+            .skip(1)
+            .map(|word| match word {
+                "PROJECT" => project.to_str().unwrap(),
+                "BREG_PROJECT" => source.to_str().unwrap(),
+                "PROVIDER_ID" => "correct-address-context",
+                "ACTION_ID" => "correct-address",
+                word => word,
+            })
+            .chain(["--bregctl-bin", bregctl.to_str().unwrap()])
+            .chain(extra.iter().copied());
+        let mut arguments = vec!["--format", "json"];
+        arguments.extend(words);
+        caseworkctl(&arguments)
+    };
+
+    let before = files(&project);
+    let source_before = files(&source);
+    let preview = follow(&[]);
+    let report = json(&preview);
+    assert!(preview.status.success(), "{report}");
+    assert_eq!(report["outcome"], "refresh-needed", "{report}");
+    assert_eq!(
+        report["policies"][0]["fieldsGained"],
+        json!(["currentCity"])
+    );
+    assert_eq!(
+        report["policies"][0]["fieldsLost"],
+        json!(["currentAddressLine"])
+    );
+    assert_eq!(files(&project), before, "a preview writes nothing");
+
+    let applied = follow(&["--apply"]);
+    let report = json(&applied);
+    assert!(applied.status.success(), "{report}");
+    assert_eq!(report["outcome"], "refreshed", "{report}");
+    assert_eq!(
+        files(&source),
+        source_before,
+        "the BReg project is read only"
+    );
+
+    let agreed = add();
+    assert_eq!(
+        json(&agreed)["outcome"],
+        "in-agreement",
+        "{}",
+        json(&agreed)
+    );
+    let after = files(&project);
+    let repeated = json(&follow(&["--apply"]));
+    assert_eq!(repeated["outcome"], "in-agreement", "{repeated}");
+    assert_eq!(files(&project), after);
+
+    // The register can name the refreshed policy by its exact digest, and the
+    // policy stays in agreement with the register that names it.
+    registry["actions"]["correct-address"]["execution"]["proposal"]["review"]["policy"] =
+        report["policies"][0]["policy"].clone();
+    fs::write(&registry_path, serde_norway::to_string(&registry).unwrap()).unwrap();
+    let pinned = json(&follow(&[]));
+    assert_eq!(pinned["outcome"], "in-agreement", "{pinned}");
+    assert_eq!(pinned["diagnostics"], json!([]), "{pinned}");
+    assert_eq!(json(&add())["outcome"], "in-agreement");
+}
+
 #[test]
 fn init_resolves_declared_posture_before_writing() {
     let root = tempfile::tempdir().unwrap();

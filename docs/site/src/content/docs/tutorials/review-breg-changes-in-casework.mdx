@@ -96,7 +96,7 @@ rstack casework provider pair "$casework_project" \
 
 The report now includes `"applied": true`.
 On mismatch, the command exits `1` with `casework.provider-pair.contract-mismatch`.
-Review the context changes and update the authored pins before pairing again (`rstack` gives `caseworkctl` the matching `bregctl`).
+[See what reviewers gain and lose, then refresh the project](../../configure/casework/#refresh-the-review-after-its-action-changes) before pairing again (`rstack` gives `caseworkctl` the matching `bregctl`).
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, pair and native_export;
     crates/registry-caseworkctl/src/lib.rs, classify_failure and DOMAIN_REFUSAL_EXIT. */}
