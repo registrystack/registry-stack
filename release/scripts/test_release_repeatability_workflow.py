@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+import textwrap
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +49,27 @@ class ReleaseRepeatabilityWorkflowTest(unittest.TestCase):
         self.assertIn("silver_claim_valid_through", self.workflow)
         self.assertIn("30 * 24 * 60 * 60", self.workflow)
         self.assertIn("retention-days: 30", self.workflow)
+
+    def test_compare_includes_the_release_specific_product_names(self):
+        script = textwrap.dedent(self.workflow.split("""python3 - "source" "${TAG}" <<'PY'\n""", 1)[1]
+                                 .split("\n          PY", 1)[0])
+        for tag, binaries in [
+            ("v0.62.0", ("scheduling", "schedulingctl", "messaging", "messagingctl", "registry-render")),
+            ("v0.63.0", ("booking", "bookingctl", "notifications", "notificationsctl",
+                         "registry-document-generation")),
+        ]:
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "verifier").symlink_to(ROOT, target_is_directory=True)
+                source = root / "source/release/manifests"
+                source.mkdir(parents=True)
+                (source / "registry-stack-test.yaml").write_text(json.dumps({
+                    "stack": {"version": tag[1:]}, "artifacts": dict.fromkeys(binaries, tag[1:]),
+                }))
+                result = subprocess.run([sys.executable, "-", "source", tag], cwd=root,
+                                        input=script, text=True, capture_output=True, check=True)
+                self.assertEqual(result.stdout.splitlines(),
+                                 sorted(f"{name}-{tag}-linux-amd64" for name in binaries))
 
     def test_clean_proof_compares_binaries_and_images(self) -> None:
         self.assertIn("Build canonical Linux payload from clean state", self.workflow)

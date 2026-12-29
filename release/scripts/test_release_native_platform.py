@@ -200,7 +200,7 @@ binaries = {
 for package in packages:
     name = args[args.index("--bin") + 1] if "--bin" in args else binaries[package]
     reported_version = version if name == "registry-language-server" else binary_version
-    suffix = " (typst " + os.environ["FAKE_TYPST_PIN"] + ")" if name == "registry-render" else ""
+    suffix = " (typst " + os.environ["FAKE_TYPST_PIN"] + ")" if name in ("registry-render", "registry-document-generation") else ""
     body = f'''#!/usr/bin/env bash
 if [[ "${{1:-}}" == --version ]]; then
   printf '%s\\n' "{name}" >>"$FAKE_BINARY_SMOKE_LOG"
@@ -340,7 +340,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 "FAKE_CARGO_LOG": str(log),
                 "FAKE_BINARY_SMOKE_LOG": str(self.root / f"{stem}-smoke.log"),
                 "FAKE_VERSION": version,
-                "FAKE_TYPST_PIN": re.search(r'pub const TYPST_PIN: &str = "([^"]+)"', (ROOT / "crates/registry-render/src/lib.rs").read_text()).group(1),
+                "FAKE_TYPST_PIN": re.search(r'pub const TYPST_PIN: &str = "([^"]+)"', (ROOT / "crates/registry-document-generation/src/lib.rs").read_text()).group(1),
                 "PATH": f"{self.root}{os.pathsep}{environment['PATH']}",
             }
         )
@@ -369,6 +369,11 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 "breg-review",
                 "casework",
                 "caseworkctl",
+                "booking",
+                "bookingctl",
+                "notifications",
+                "notificationsctl",
+                "registry-document-generation",
                 "scheduling",
                 "schedulingctl",
                 "messaging",
@@ -643,6 +648,14 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 ],
                 package.getnames(),
             )
+
+    def test_booking_shard_stages_the_current_mac_toolset(self):
+        result, output, calls = self.build("booking", version="0.63.0")
+        self.assertEqual(0, result.returncode, result.stderr)
+        expected = {"booking-v0.63.0-macos-arm64.tar.gz", "bookingctl-v0.63.0-macos-arm64.tar.gz"}
+        self.assertEqual(expected, set(MODULE.rosters("0.63.0")["booking"]))
+        self.assertEqual(expected, {item.name for item in (output / "platform").iterdir()})
+        self.assertEqual([call[call.index("--bin") + 1] for call in calls], ["booking", "bookingctl"])
 
     def test_v0_44_scheduling_shard_contains_both_installer_payloads(self):
         result, output, calls = self.build("scheduling", version="0.44.0")

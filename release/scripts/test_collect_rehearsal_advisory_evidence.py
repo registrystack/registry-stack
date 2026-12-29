@@ -367,7 +367,8 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             ),
             (
                 "1.0.0",
-                tools | {"documents": "documentsctl"},
+                {"breg": "bregctl", "casework": "caseworkctl", "booking": "bookingctl",
+                 "notifications": "notificationsctl", "documents": "documentsctl"},
             ),
         ):
             with self.subTest(version=version):
@@ -407,8 +408,8 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             held = release_candidate._candidate_image_names("0.61.0")
         self.assertNotIn("registry-compact", held)
         self.assertEqual(held, set(MODULE.parse_roster("\n".join(held))))
-        # Only historical Coordinator evidence extends the current roster.
-        self.assertEqual(MODULE.IMAGE_NAMES - {"coordinator"}, set(MODULE.parse_roster(current)))
+        historical = {"coordinator", "messaging", "scheduling", "registry-render"}
+        self.assertEqual(MODULE.IMAGE_NAMES - historical, set(MODULE.parse_roster(current)))
 
     def test_each_operator_tool_gets_its_own_exposure_report(self) -> None:
         tools = {"breg": "bregctl"}

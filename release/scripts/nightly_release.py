@@ -197,6 +197,21 @@ V2_10_PAYLOAD_TEMPLATES = tuple(
     name for name in V2_8_PAYLOAD_TEMPLATES
     if not name.startswith(("coordinator-", "coordinatorctl-"))
 )
+# This profile freezes new asset stems without reinterpreting v2.10.
+V2_11_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.11"
+V2_11_NAMES = {
+    "messaging": "notifications",
+    "messagingctl": "notificationsctl",
+    "registry-render": "registry-document-generation",
+    "scheduling": "booking",
+    "schedulingctl": "bookingctl",
+}
+V2_11_IMAGES = tuple(sorted(V2_11_NAMES.get(name, name) for name in V2_IMAGES))
+V2_11_INSTALLERS = tuple(sorted(V2_11_NAMES.get(name, name) for name in V2_10_INSTALLERS))
+V2_11_PAYLOAD_TEMPLATES = tuple(sorted(
+    V2_11_NAMES.get(stem, stem) + separator + rest
+    for stem, separator, rest in (name.partition("-{tag}") for name in V2_10_PAYLOAD_TEMPLATES)
+))
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -209,7 +224,10 @@ V2_ROSTER_PROFILES = {
     V2_8_ROSTER_PROFILE: (V2_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
     V2_9_ROSTER_PROFILE: (V2_1_IMAGES, V2_8_INSTALLERS, V2_8_PAYLOAD_TEMPLATES),
     V2_10_ROSTER_PROFILE: (V2_IMAGES, V2_10_INSTALLERS, V2_10_PAYLOAD_TEMPLATES),
+    V2_11_ROSTER_PROFILE: (V2_11_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
 }
+INSTALLERS["booking"] = ("registry-booking", "BOOKING", ("bookingctl", "booking"))
+INSTALLERS.update(release_roster.PREVIOUS_INSTALLERS)
 INSTALLERS.update(release_roster.ADDITIONAL_INSTALLERS)
 INSTALLERS["coordinator"] = release_roster.COORDINATOR_INSTALLER
 
@@ -407,6 +425,8 @@ def current_roster(version: str, tag: str) -> dict:
     if base != version:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
+    if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
+        return frozen_roster(V2_11_ROSTER_PROFILE, tag)
     if parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
         return frozen_roster(V2_10_ROSTER_PROFILE, tag)
     if parsed >= release_roster.ALL_PLATFORMS_FIRST_RELEASE:
@@ -816,13 +836,13 @@ def smoke(directory: Path) -> None:
             continue
         binary = name.removesuffix(f"-{manifest['tag']}-linux-amd64")
         expected = f"{binary} {expected_binary_version(binary, manifest['version'])}"
-        if binary == "registry-render":
-            source = (ROOT / "crates/registry-render/src/lib.rs").read_text()
+        if binary in {"registry-render", "registry-document-generation"}:
+            source = (ROOT / "crates/registry-document-generation/src/lib.rs").read_text()
             match = re.search(
                 r'^pub const TYPST_PIN: &str = "([^" ]+)";$', source, re.MULTILINE
             )
             if match is None:
-                raise NightlyError("Registry Render's Typst version pin is missing")
+                raise NightlyError("Registry Document Generation's Typst version pin is missing")
             expected += f" (typst {match[1]})"
         if run(str((directory / name).resolve()), "--version") != expected:
             raise NightlyError(f"nightly {binary} reports another build identity")
@@ -850,15 +870,15 @@ def smoke(directory: Path) -> None:
                     f"{binary} "
                     f"{expected_binary_version(binary, manifest['version'])}"
                 )
-                if binary == "registry-render":
+                if binary in {"registry-render", "registry-document-generation"}:
                     pin = re.search(
                         r'^pub const TYPST_PIN: &str = "([^" ]+)";$',
-                        (ROOT / "crates/registry-render/src/lib.rs").read_text(),
+                        (ROOT / "crates/registry-document-generation/src/lib.rs").read_text(),
                         re.MULTILINE,
                     )
                     if pin is None:
                         raise NightlyError(
-                            "Registry Render's Typst version pin is missing"
+                            "Registry Document Generation's Typst version pin is missing"
                         )
                     expected += f" (typst {pin[1]})"
                 if run(str(destination / binary), "--version") != expected:

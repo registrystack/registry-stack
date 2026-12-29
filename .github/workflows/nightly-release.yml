@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, breg, casework, scheduling, messaging]
+        group: [core, breg, casework, booking, notifications]
     steps:
       - name: Checkout selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, breg, bregctl, casework, scheduling]
+        group: [core, breg, bregctl, casework, booking]
     steps:
       - name: Checkout selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -319,8 +319,8 @@ jobs:
           release/scripts/merge-release-binary-shards.py \
             --version "${BASE_VERSION}" --nightly-tag "${NIGHTLY_TAG}" --source-sha "${SOURCE_SHA}" \
             --core "shards/nightly-linux-core-${suffix}" --breg "shards/nightly-linux-breg-${suffix}" \
-            --casework "shards/nightly-linux-casework-${suffix}" --scheduling "shards/nightly-linux-scheduling-${suffix}" \
-            --messaging "shards/nightly-linux-messaging-${suffix}" --output dist --builder-image "${RELEASE_BUILDER_IMAGE}"
+            --casework "shards/nightly-linux-casework-${suffix}" --booking "shards/nightly-linux-booking-${suffix}" \
+            --notifications "shards/nightly-linux-notifications-${suffix}" --output dist --builder-image "${RELEASE_BUILDER_IMAGE}"
       - name: Set up pinned Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -398,8 +398,8 @@ jobs:
             test "$(crane digest "${reference}")" = "${digest}"
             observed="$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "${reference}" --version)"
             expected="${name} $(python3 release/scripts/nightly_release.py expected-version "${name}" "${NIGHTLY_VERSION}")"
-            if [[ "${name}" == registry-render ]]; then
-              typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^" ]*\)";$/\1/p' crates/registry-render/src/lib.rs)"
+            if [[ "${name}" == registry-document-generation ]]; then
+              typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^" ]*\)";$/\1/p' crates/registry-document-generation/src/lib.rs)"
               test -n "${typst_pin}"
               expected="${expected} (typst ${typst_pin})"
             fi
@@ -450,7 +450,7 @@ jobs:
             --version "${BASE_VERSION}" --nightly-tag "${NIGHTLY_TAG}" --source-sha "${SOURCE_SHA}" --purpose review_only \
             --core "inputs/nightly-macos-core-${suffix}" --breg "inputs/nightly-macos-breg-${suffix}" \
             --bregctl "inputs/nightly-macos-bregctl-${suffix}" --casework "inputs/nightly-macos-casework-${suffix}" \
-            --scheduling "inputs/nightly-macos-scheduling-${suffix}" --output macos
+            --booking "inputs/nightly-macos-booking-${suffix}" --output macos
       - name: Assemble and smoke complete nightly installers
         run: |
           suffix="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"

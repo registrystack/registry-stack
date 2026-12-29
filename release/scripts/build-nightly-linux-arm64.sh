@@ -46,7 +46,7 @@ cargo build --release --locked -p registry-breg --bin breg --features runtime --
 cargo build --release --locked -p registry-bregctl --target "${target}"
 cargo build --release --locked -p registry-casework --bin casework --target "${target}"
 cargo build --release --locked -p registry-caseworkctl --target "${target}"
-cargo build --release --locked -p registry-schedulingctl --bin schedulingctl --target "${target}"
+cargo build --release --locked -p registry-bookingctl --bin bookingctl --target "${target}"
 rstack_in_release="$(python3 release/scripts/release_roster.py rstack-in-release "${version}")"
 if [[ "${rstack_in_release}" == true ]]; then
   cargo build --release --locked -p registry-rstack --bin rstack --target "${target}"
@@ -76,10 +76,10 @@ for asset, kind in _release_payload_inventory(version, nightly=True).items():
     destination.chmod(0o755)
     observed = subprocess.check_output([str(destination), '--version'], text=True).strip()
     expected = f'{binary} {tag[1:]}'
-    if binary == 'registry-render':
-        pin = re.search(r'pub const TYPST_PIN: &str = "([^"]+)"', Path('crates/registry-render/src/lib.rs').read_text())
+    if binary == 'registry-document-generation':
+        pin = re.search(r'pub const TYPST_PIN: &str = "([^"]+)"', Path('crates/registry-document-generation/src/lib.rs').read_text())
         if pin is None:
-            raise SystemExit('Registry Render Typst pin is missing')
+            raise SystemExit('Registry Document Generation Typst pin is missing')
         expected += f' (typst {pin[1]})'
     if observed != expected:
         raise SystemExit(f'wrong nightly identity for {binary}')

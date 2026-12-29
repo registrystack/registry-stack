@@ -133,7 +133,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
 
         binary_job = document["jobs"]["canonical-linux-binaries"]
         self.assertEqual(
-            "${{ inputs.unit == 'discovery' && fromJSON('[\"discovery\"]') || fromJSON('[\"core\",\"breg\",\"casework\",\"scheduling\",\"messaging\"]') }}",
+            "${{ inputs.unit == 'discovery' && fromJSON('[\"discovery\"]') || fromJSON('[\"core\",\"breg\",\"casework\",\"booking\",\"notifications\"]') }}",
             binary_job["strategy"]["matrix"]["group"],
         )
 
@@ -202,6 +202,12 @@ class ReleaseRehearsalTest(unittest.TestCase):
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, destination)
+        # Recreate only the file names and dispatch case of the frozen 0.39 tree.
+        for name in ("messaging", "scheduling", "registry-render"):
+            (root / f"release/docker/Dockerfile.{name}").write_text("FROM scratch\n")
+        recipe = root / "release/scripts/build-release-image.sh"
+        recipe.write_text(recipe.read_text().replace(
+            " | booking | notifications |", " | scheduling | messaging | registry-render |"))
         baseline = root / "release/security/casework-advisory-baseline.json"
         baseline.unlink(missing_ok=True)
         document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
@@ -229,7 +235,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertEqual(steps.index(strict) + 1, steps.index(sources))
         self.assertIn("release/scripts/check_advisory_baseline_sources.py", sources["run"])
         self.assertIn('--unit "${REHEARSAL_UNIT}"', sources["run"])
-        # Exercise the current post-retirement inventory.
+        # Exercise the versioned v0.39 inventory.
         env = {
             **os.environ,
             "REHEARSAL_UNIT": "stack",
@@ -464,7 +470,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertNotIn("if", binary_job)
         self.assertFalse(binary_job["strategy"]["fail-fast"])
         self.assertIn(
-            'fromJSON(\'["core","breg","casework","scheduling","messaging"]\')',
+            'fromJSON(\'["core","breg","casework","booking","notifications"]\')',
             binary_job["strategy"]["matrix"]["group"],
         )
         self.assertEqual(
@@ -507,7 +513,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertIn("breg-v${REHEARSAL_VERSION}-linux-amd64", merge)
         self.assertIn("bregctl-v${REHEARSAL_VERSION}-linux-amd64", merge)
         self.assertIn("--casework binary-shards/casework", merge)
-        self.assertIn("--scheduling binary-shards/scheduling", merge)
+        self.assertIn("--booking binary-shards/booking", merge)
         self.assertIn("casework-v${REHEARSAL_VERSION}-linux-amd64", merge)
         self.assertIn("caseworkctl-v${REHEARSAL_VERSION}-linux-amd64", merge)
         self.assertIn(
@@ -520,28 +526,28 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertIn(
             "if (( release_major > 0 || release_minor >= 33 )); then", merge
         )
-        self.assertIn("dist/image-bin/scheduling --version", merge)
+        self.assertIn("dist/image-bin/booking --version", merge)
         self.assertIn(
             "if (( release_major > 0 || release_minor >= 36 )); then", merge
         )
-        self.assertIn("schedulingctl-v${REHEARSAL_VERSION}-linux-amd64", merge)
-        self.assertIn("for operator_tool in bregctl caseworkctl schedulingctl", merge)
+        self.assertIn("bookingctl-v${REHEARSAL_VERSION}-linux-amd64", merge)
+        self.assertIn("for operator_tool in bregctl caseworkctl bookingctl", merge)
         self.assertIn('"dist/image-bin/${operator_tool}" --version', merge)
-        self.assertIn("--messaging binary-shards/messaging", merge)
+        self.assertIn("--notifications binary-shards/notifications", merge)
         self.assertIn(
-            'messaging_in_release="$(python3 release/scripts/release_roster.py \\\n'
+            'notifications_in_release="$(python3 release/scripts/release_roster.py \\\n'
             '  messaging-in-release "${REHEARSAL_VERSION}")"\n'
-            'if [[ "${messaging_in_release}" == true ]]; then\n',
+            'if [[ "${notifications_in_release}" == true ]]; then\n',
             merge,
         )
-        self.assertIn("messaging-v${REHEARSAL_VERSION}-linux-amd64", merge)
-        self.assertIn("messagingctl-v${REHEARSAL_VERSION}-linux-amd64", merge)
-        # The Messaging image's operator tool is checked only inside the
-        # hold-out gate, so a release without Messaging never stages it.
-        messaging_smoke = merge.split(
-            'if [[ "${messaging_in_release}" == true ]]; then\n', 1
-        )[1].split("fi", 1)[0]
-        self.assertIn("dist/image-bin/messagingctl --version", messaging_smoke)
+        self.assertIn("notifications-v${REHEARSAL_VERSION}-linux-amd64", merge)
+        self.assertIn("notificationsctl-v${REHEARSAL_VERSION}-linux-amd64", merge)
+        # The Notifications image's operator tool is checked only inside the
+        # hold-out gate, so a release without Notifications never stages it.
+        notifications_smoke = merge.split(
+            'if [[ "${notifications_in_release}" == true ]]; then\n', 1
+        )[1].split("\nfi", 1)[0]
+        self.assertIn("dist/image-bin/notificationsctl --version", notifications_smoke)
         self.assertNotIn("coordinator", merge)
         breg_services = merge.split(
             'breg_services_in_release="$(python3 release/scripts/release_roster.py \\\n'
@@ -558,9 +564,9 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertIn('dist/image-bin/${breg_service}" --version', merge)
         self.assertNotIn("${{ inputs.", merge)
         self.assertIn(
-            '--output "${RUNNER_TEMP}/release-render-letter.pdf"', merge
+            '--output "${RUNNER_TEMP}/release-document-generation-letter.pdf"', merge
         )
-        self.assertNotIn('--out "${RUNNER_TEMP}/release-render-letter.pdf"', merge)
+        self.assertNotIn('--out "${RUNNER_TEMP}/release-document-generation-letter.pdf"', merge)
         for forbidden in (
             "npm publish",
             "gh release",
@@ -647,9 +653,9 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertNotIn("registry-relay", build)
         self.assertIn('for client in "${clients[@]}"', build)
         self.assertIn('messaging-in-release "${CLIENT_VERSION}"', build)
-        self.assertIn("clients+=(messaging)", build)
+        self.assertIn("clients+=(notifications)", build)
         self.assertIn('scheduling-client-in-release "${CLIENT_VERSION}"', build)
-        self.assertIn("clients+=(scheduling)", build)
+        self.assertIn("clients+=(booking)", build)
         self.assertNotIn("coordinator", build)
         helper_call = "release/scripts/build-linux-node-client"
         self.assertIn(helper_call, build)

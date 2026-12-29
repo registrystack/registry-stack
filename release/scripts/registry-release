@@ -134,12 +134,12 @@ NODE_CLIENT_RELEASE_SURFACES = (
         "@registrystack/casework-client-native",
     ),
     (
-        "crates/registry-messaging-client-node",
-        "@registrystack/messaging-client-native",
+        "crates/registry-notifications-client-node",
+        "@registrystack/notifications-client-native",
     ),
     (
-        "crates/registry-scheduling-client-node",
-        "@registrystack/scheduling-client-native",
+        "crates/registry-booking-client-node",
+        "@registrystack/booking-client-native",
     ),
 )
 PYTHON_CLIENT_RELEASE_SURFACES = (
@@ -164,14 +164,14 @@ PYTHON_CLIENT_RELEASE_SURFACES = (
         "casework-client-sdk",
     ),
     (
-        "crates/registry-messaging-client-py",
-        "registry-messaging-client-native",
-        "messaging-client-sdk",
+        "crates/registry-notifications-client-py",
+        "registry-notifications-client-native",
+        "notifications-client-sdk",
     ),
     (
-        "crates/registry-scheduling-client-py",
-        "registry-scheduling-client-native",
-        "scheduling-client-sdk",
+        "crates/registry-booking-client-py",
+        "registry-booking-client-native",
+        "booking-client-sdk",
     ),
 )
 FUZZ_LOCK_RELEASE_SURFACE_PATHS = (
@@ -307,16 +307,18 @@ def artifact_inventory_errors(version: str, artifacts: dict[Any, Any]) -> list[s
                     "casework-installer",
                 }
             )
+        booking = release_roster.release_name(parsed_version, "scheduling")
+        notifications = release_roster.release_name(parsed_version, "messaging")
         if parsed_version >= SCHEDULING_RELEASE_MINIMUM_VERSION:
-            expected_inventory.add("scheduling")
+            expected_inventory.add(booking)
         if parsed_version >= SCHEDULINGCTL_RELEASE_MINIMUM_VERSION:
-            expected_inventory.add("schedulingctl")
+            expected_inventory.add(f"{booking}ctl")
         if release_roster.scheduling_installer_in_release(parsed_version):
-            expected_inventory.add("scheduling-installer")
+            expected_inventory.add(f"{booking}-installer")
         if release_roster.messaging_in_release(parsed_version):
-            expected_inventory.update({"messaging", "messagingctl"})
+            expected_inventory.update({notifications, f"{notifications}ctl"})
         if release_roster.render_in_release(parsed_version):
-            expected_inventory.add("registry-render")
+            expected_inventory.add(release_roster.release_name(parsed_version, "registry-render"))
         if release_roster.coordinator_binaries_in_release(parsed_version):
             expected_inventory.update({"coordinator", "coordinatorctl"})
         if release_roster.session_in_release(parsed_version):

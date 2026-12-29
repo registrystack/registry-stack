@@ -2604,9 +2604,16 @@ class RegistryReleaseTest(TestCase):
         self.assertEqual([], module.artifact_inventory_errors("0.62.0", previous))
         retired = {"coordinator", "coordinatorctl", "coordinator-installer"}
         self.assertLessEqual(retired, set(previous))
-        current = {name: "0.63.0" for name in previous if name not in retired}
+        renamed = {
+            "scheduling": "booking", "schedulingctl": "bookingctl", "scheduling-installer": "booking-installer",
+            "messaging": "notifications", "messagingctl": "notificationsctl",
+            "messaging-installer": "notifications-installer",
+            "registry-render": "registry-document-generation",
+            "registry-render-installer": "registry-document-generation-installer",
+        }
+        current = {renamed.get(name, name): "0.63.0" for name in previous if name not in retired}
         self.assertEqual([], module.artifact_inventory_errors("0.63.0", current))
-        for name in retired:
+        for name in retired | set(renamed):
             with self.subTest(name=name):
                 errors = module.artifact_inventory_errors("0.63.0", {**current, name: "0.63.0"})
                 self.assertIn(f"unexpected {name}", " ".join(errors))
@@ -2671,11 +2678,11 @@ class RegistryReleaseTest(TestCase):
                 "breg-contracts",
                 "breg-postgres-18",
                 "casework-postgres",
-                "scheduling-contracts",
-                "scheduling-postgres",
-                "messaging-contracts",
-                "messaging-postgres",
-                "messaging-smtp",
+                "booking-contracts",
+                "booking-postgres",
+                "notifications-contracts",
+                "notifications-postgres",
+                "notifications-smtp",
                 "documents-contracts",
                 "documents-postgres",
                 "adapter-contracts",
@@ -3019,7 +3026,23 @@ class RegistryReleaseTest(TestCase):
 
 
 
-    def test_release_builds_installs_and_smokes_scheduling_from_v0_42(self) -> None:
+    def test_product_name_warnings_have_matching_notes_and_checks(self):
+        module = load_registry_release()
+        warnings = yaml.safe_load((ROOT / "release/exercises/product-name-warnings.yaml").read_text())
+        self.assertEqual([entry["products"] for entry in warnings],
+                         [["booking"], ["document-generation"], ["notifications"]])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "release/notes").mkdir(parents=True)
+            shutil.copy2(ROOT / "release/notes/v0.63.0.md", root / "release/notes")
+            for warning in warnings:
+                product = root / "products" / warning["products"][0]
+                product.mkdir(parents=True)
+                (product / "CHANGELOG.md").write_text(
+                    "## Unreleased\n\n- BREAKING: " + warning["detail"] + "\n")
+            self.assertEqual([], module.warnings_errors("0.63.0", warnings, root))
+
+    def test_release_builds_installs_and_smokes_booking(self) -> None:
         workflow = (ROOT / ".github/workflows/release-candidate.yml").read_text(
             encoding="utf-8"
         )
@@ -3027,41 +3050,41 @@ class RegistryReleaseTest(TestCase):
         macos = workflow.split("\n  build-macos-platforms:", 1)[1].split(
             "\n  clients:", 1
         )[0]
-        installer = ROOT / "crates/registry-scheduling/install.sh"
+        installer = ROOT / "crates/registry-booking/install.sh"
         installer_text = installer.read_text(encoding="utf-8")
 
         self.assertIn("scheduling-installer-in-release", assemble)
         self.assertIn(
-            'scheduling_installer="scheduling-${{ needs.validate.outputs.tag }}-install.sh"',
+            'booking_installer="booking-${{ needs.validate.outputs.tag }}-install.sh"',
             assemble,
         )
-        self.assertIn("' crates/registry-scheduling/install.sh \\\n", assemble)
+        self.assertIn("' crates/registry-booking/install.sh \\\n", assemble)
         self.assertIn(
-            "candidate/bundle-root/scheduling-install.sh", assemble
+            "candidate/bundle-root/booking-install.sh", assemble
         )
         self.assertIn(
-            '"schedulingctl-${{ needs.validate.outputs.tag }}-linux-amd64" \\\n'
+            '"bookingctl-${{ needs.validate.outputs.tag }}-linux-amd64" \\\n'
             "                > SHA256SUMS",
             assemble,
         )
-        self.assertIn('SCHEDULING_ASSET_DIR="${GITHUB_WORKSPACE}/candidate/bundle-root"', assemble)
-        self.assertIn('SCHEDULING_INSTALL_DIR="${scheduling_install_dir}"', assemble)
+        self.assertIn('BOOKING_ASSET_DIR="${GITHUB_WORKSPACE}/candidate/bundle-root"', assemble)
+        self.assertIn('BOOKING_INSTALL_DIR="${booking_install_dir}"', assemble)
         self.assertIn(
-            "for scheduling_binary in scheduling schedulingctl; do", assemble
+            "for booking_binary in booking bookingctl; do", assemble
         )
         self.assertIn("--template standalone-exact-time", assemble)
-        self.assertIn('schedulingctl" check', assemble)
-        self.assertIn('schedulingctl" test', assemble)
-        self.assertIn('schedulingctl" package', assemble)
-        # The macOS scheduling shard is the complete macOS Scheduling toolset,
+        self.assertIn('bookingctl" check', assemble)
+        self.assertIn('bookingctl" test', assemble)
+        self.assertIn('bookingctl" package', assemble)
+        # The macOS booking shard is the complete macOS Booking toolset,
         # so its installer joins the relocated-bytes smoke beside core and
         # casework.
-        self.assertIn('"${{ matrix.group }}" == scheduling', macos)
-        self.assertIn('SCHEDULING_ASSET_DIR="${installer_assets}"', macos)
-        self.assertIn("bash crates/registry-scheduling/install.sh", macos)
-        self.assertIn("binaries=(scheduling schedulingctl)", installer_text)
+        self.assertIn('"${{ matrix.group }}" == booking', macos)
+        self.assertIn('BOOKING_ASSET_DIR="${installer_assets}"', macos)
+        self.assertIn("bash crates/registry-booking/install.sh", macos)
+        self.assertIn("binaries=(booking bookingctl)", installer_text)
         self.assertIn(
-            "releases/latest/download/scheduling-install.sh", installer_text
+            "releases/latest/download/booking-install.sh", installer_text
         )
 
         os_name = subprocess.run(
@@ -3072,10 +3095,10 @@ class RegistryReleaseTest(TestCase):
         ).stdout.strip()
         if os_name == "Linux" and architecture in {"x86_64", "amd64"}:
             platform_name = "linux-amd64"
-            binaries = ("scheduling", "schedulingctl")
+            binaries = ("booking", "bookingctl")
         elif os_name == "Linux" and architecture in {"arm64", "aarch64"}:
             platform_name = "linux-arm64"
-            binaries = ("schedulingctl",)
+            binaries = ("booking", "bookingctl")
         else:
             # The macOS bundle path is covered by test_macos_installers.
             raise SkipTest(
@@ -3088,26 +3111,26 @@ class RegistryReleaseTest(TestCase):
             assets.mkdir()
             checksums = []
             for binary in binaries:
-                name = f"{binary}-v0.42.0-{platform_name}"
+                name = f"{binary}-v0.63.0-{platform_name}"
                 # The installer starts each staged Linux binary, so the fixture
                 # is a script that starts.
                 body = f"#!/bin/sh\necho '{binary} fixture'\n".encode()
                 (assets / name).write_bytes(body)
                 checksums.append(f"{hashlib.sha256(body).hexdigest()}  {name}\n")
             (assets / "SHA256SUMS").write_text("".join(checksums), encoding="utf-8")
-            stamped = root / "scheduling-v0.42.0-install.sh"
+            stamped = root / "booking-v0.63.0-install.sh"
             stamped.write_text(
                 installer_text.replace(
-                    'default_version=""', 'default_version="v0.42.0"', 1
+                    'default_version=""', 'default_version="v0.63.0"', 1
                 ),
                 encoding="utf-8",
             )
             environment = os.environ.copy()
-            environment.pop("SCHEDULING_VERSION", None)
+            environment.pop("BOOKING_VERSION", None)
             environment.update(
                 {
-                    "SCHEDULING_ASSET_DIR": str(assets),
-                    "SCHEDULING_INSTALL_DIR": str(destination),
+                    "BOOKING_ASSET_DIR": str(assets),
+                    "BOOKING_INSTALL_DIR": str(destination),
                 }
             )
             result = subprocess.run(
@@ -3124,8 +3147,8 @@ class RegistryReleaseTest(TestCase):
                     f"#!/bin/sh\necho '{binary} fixture'\n", installed.read_text()
                 )
                 self.assertTrue(installed.stat().st_mode & stat.S_IXUSR)
-            if "scheduling" not in binaries:
-                self.assertFalse((destination / "scheduling").exists())
+            if "booking" not in binaries:
+                self.assertFalse((destination / "booking").exists())
 
     def test_release_image_scans_are_policy_enforced_and_preserved(self) -> None:
         workflow = (ROOT / ".github/workflows/release-candidate.yml").read_text(
@@ -3267,7 +3290,7 @@ class RegistryReleaseTest(TestCase):
         snippet = "\n".join(
             line.strip() for line in scan_body[start:end].splitlines()
         ).replace("${{ needs.validate.outputs.version }}", "0.38.0")
-        lib = (ROOT / "crates/registry-render/src/lib.rs").read_text(encoding="utf-8")
+        lib = (ROOT / "crates/registry-document-generation/src/lib.rs").read_text(encoding="utf-8")
         pin = lib.split('pub const TYPST_PIN: &str = "', 1)[1].split('"', 1)[0]
 
         def check(name: str, observed: str) -> int:
@@ -3280,10 +3303,10 @@ class RegistryReleaseTest(TestCase):
             ).returncode
 
         self.assertEqual(
-            0, check("registry-render", f"registry-render 0.38.0 (typst {pin})")
+            0, check("registry-document-generation", f"registry-document-generation 0.38.0 (typst {pin})")
         )
-        self.assertNotEqual(0, check("registry-render", "registry-render 0.38.0"))
-        for name in ("relay", "evidence-oid4vci", "breg-mcp", "messaging"):
+        self.assertNotEqual(0, check("registry-document-generation", "registry-document-generation 0.38.0"))
+        for name in ("relay", "evidence-oid4vci", "breg-mcp", "notifications"):
             self.assertEqual(0, check(name, f"{name} 0.38.0"))
             self.assertNotEqual(0, check(name, f"{name} 0.38.0 (typst {pin})"))
 
@@ -3473,8 +3496,8 @@ class RegistryReleaseTest(TestCase):
                 "breg-mcp",
                 "breg-review",
                 "casework",
-                "scheduling",
-                "messaging",
+                "booking",
+                "notifications",
                 "registry-session",
             )
         }
@@ -3498,8 +3521,8 @@ class RegistryReleaseTest(TestCase):
             "breg-mcp",
             "breg-review",
             "casework",
-            "scheduling",
-            "messaging",
+            "booking",
+            "notifications",
             "registry-session",
         ):
             self.assertIn(
@@ -3511,7 +3534,7 @@ class RegistryReleaseTest(TestCase):
                 f"/workspace/runtime-root/usr/local/bin/{name}",
                 release_dockerfiles[name],
             )
-        for tool in ("bregctl", "caseworkctl", "schedulingctl"):
+        for tool in ("bregctl", "caseworkctl", "bookingctl"):
             runtime = tool.removesuffix("ctl")
             self.assertIn(
                 f"cp target/release/{tool} dist/image-bin/{tool}",
@@ -3536,8 +3559,8 @@ class RegistryReleaseTest(TestCase):
             "breg-mcp",
             "breg-review",
             "casework",
-            "scheduling",
-            "messaging",
+            "booking",
+            "notifications",
             "registry-session",
         ):
             self.assertIn(
@@ -3552,7 +3575,7 @@ class RegistryReleaseTest(TestCase):
             )
         self.assertNotIn("THIRD_PARTY_NOTICES", release_dockerfiles["discovery"])
         self.assertIn(
-            "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | breg-mcp | breg-review | casework | scheduling | messaging | adapter | documents | registry-session | registry-compact)",
+            "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-document-generation | breg | breg-mcp | breg-review | casework | booking | notifications | adapter | documents | registry-session | registry-compact)",
             image_recipe,
         )
         self.assertNotIn("registry-relay)", image_recipe)
@@ -3888,9 +3911,9 @@ class RegistryReleaseTest(TestCase):
         recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn("-p registry-scheduling --bin scheduling", recipe)
-        self.assertIn('"scheduling-${tag}-linux-amd64"', recipe)
-        self.assertIn("image_bin_binaries+=(scheduling)", recipe)
+        self.assertIn('-p "registry-${booking}" --bin "${booking}"', recipe)
+        self.assertIn('"${booking}-${tag}-linux-amd64"', recipe)
+        self.assertIn('image_bin_binaries+=("${booking}")', recipe)
 
     def test_schedulingctl_release_surface_begins_after_published_v0_35(
         self,
@@ -3931,9 +3954,9 @@ class RegistryReleaseTest(TestCase):
         recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn("-p registry-schedulingctl --bin schedulingctl", recipe)
-        self.assertIn('"schedulingctl-${tag}-linux-amd64"', recipe)
-        self.assertIn("image_bin_binaries+=(schedulingctl)", recipe)
+        self.assertIn('-p "registry-${booking}ctl" --bin "${booking}ctl"', recipe)
+        self.assertIn('"${booking}ctl-${tag}-linux-amd64"', recipe)
+        self.assertIn('image_bin_binaries+=("${booking}ctl")', recipe)
 
     def test_scheduling_installer_release_surface_begins_at_v0_42(self) -> None:
         module = load_registry_release()
@@ -4039,7 +4062,8 @@ class RegistryReleaseTest(TestCase):
             if version_tuple >= (0, 39, 0):
                 inventory = {name: value for name, value in inventory.items() if not name.startswith("relay")}
             inventory.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
-            return inventory
+            return {module.release_roster.release_name(version_tuple, name): value
+                    for name, value in inventory.items()}
 
         # No version ships Messaging while the roster names no first release.
         with mock.patch.object(
@@ -4087,12 +4111,12 @@ class RegistryReleaseTest(TestCase):
         recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn("RELEASE_INCLUDE_MESSAGING", recipe)
-        self.assertIn("-p registry-messaging --bin messaging", recipe)
-        self.assertIn("-p registry-messagingctl --bin messagingctl", recipe)
-        self.assertIn('"messaging-${tag}-linux-amd64"', recipe)
-        self.assertIn('"messagingctl-${tag}-linux-amd64"', recipe)
-        self.assertIn("image_bin_binaries+=(messaging)", recipe)
+        self.assertIn("RELEASE_INCLUDE_NOTIFICATIONS", recipe)
+        self.assertIn('-p "registry-${notifications}" --bin "${notifications}"', recipe)
+        self.assertIn('-p "registry-${notifications}ctl" --bin "${notifications}ctl"', recipe)
+        self.assertIn('"${notifications}-${tag}-linux-amd64"', recipe)
+        self.assertIn('"${notifications}ctl-${tag}-linux-amd64"', recipe)
+        self.assertIn('image_bin_binaries+=("${notifications}")', recipe)
 
     def test_document_store_release_surface_begins_at_its_first_release(self) -> None:
         module = load_registry_release()
@@ -4198,7 +4222,8 @@ class RegistryReleaseTest(TestCase):
             if roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             inventory.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
-            return inventory
+            return {module.release_roster.release_name(version_tuple, name): value
+                    for name, value in inventory.items()}
 
         historical = released("0.40.0")
         self.assertNotIn("coordinator", historical)
@@ -4302,7 +4327,7 @@ class RegistryReleaseTest(TestCase):
         self.assertIn('"coordinatorctl-${tag}-linux-amd64"', recipe)
         self.assertIn("image_bin_binaries+=(coordinator coordinatorctl)", recipe)
 
-    def test_release_candidate_smokes_messaging_assets_from_its_first_release(
+    def test_release_candidate_smokes_notifications_assets_from_its_first_release(
         self,
     ) -> None:
         workflow = (ROOT / ".github/workflows/release-candidate.yml").read_text(
@@ -4310,29 +4335,29 @@ class RegistryReleaseTest(TestCase):
         )
         assemble = workflow.split("\n  assemble:", 1)[1].split("\n  attest:", 1)[0]
         gate = (
-            '          messaging_in_release="$(python3 release/scripts/release_roster.py \\\n'
+            '          notifications_in_release="$(python3 release/scripts/release_roster.py \\\n'
             '            messaging-in-release "${version}")"\n'
-            '          if [[ "${messaging_in_release}" == true ]]; then\n'
+            '          if [[ "${notifications_in_release}" == true ]]; then\n'
         )
         self.assertIn(gate, assemble)
         smoke = assemble.split(gate, 1)[1].split("\n          fi\n", 1)[0]
-        self.assertIn("for messaging_binary in messaging messagingctl; do", smoke)
+        self.assertIn("for notifications_binary in notifications notificationsctl; do", smoke)
         self.assertIn(
-            '"candidate/bundle-root/${messaging_binary}-'
+            '"candidate/bundle-root/${notifications_binary}-'
             '${{ needs.validate.outputs.tag }}-linux-amd64" --version',
             smoke,
         )
         self.assertIn(
-            '"${messaging_binary} ${{ needs.validate.outputs.version }}"', smoke
+            '"${notifications_binary} ${{ needs.validate.outputs.version }}"', smoke
         )
-        self.assertIn('init "${messaging_project}"', smoke)
-        self.assertIn('check "${messaging_project}"', smoke)
+        self.assertIn('init "${notifications_project}"', smoke)
+        self.assertIn('check "${notifications_project}"', smoke)
         self.assertNotIn("--project", smoke)
         self.assertIn(
-            'package "${messaging_project}" --output "${messaging_project}-installed"',
+            'package "${notifications_project}" --output "${notifications_project}-installed"',
             smoke,
         )
-        self.assertIn('check --package "${messaging_project}-installed"', smoke)
+        self.assertIn('check --package "${notifications_project}-installed"', smoke)
 
     @mock.patch.object(load_release_roster(), "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_breg_services_release_surface_begins_at_their_first_release(
@@ -4398,6 +4423,8 @@ class RegistryReleaseTest(TestCase):
                     if module.release_roster.scheduling_installer_in_release(version_tuple):
                         current["scheduling-installer"] = version
                     current.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
+                    current = {module.release_roster.release_name(version_tuple, name): value
+                               for name, value in current.items()}
                     if version_tuple >= (0, 39, 0):
                         current = {name: value for name, value in current.items() if not name.startswith("relay")}
                     self.assertEqual(
@@ -6998,6 +7025,8 @@ def write_manifest(
         artifacts["registry-compact"] = version
     if load_release_roster().scheduling_installer_in_release(version_tuple):
         artifacts["scheduling-installer"] = version
+    roster = load_release_roster()
+    artifacts = {roster.release_name(version_tuple, name): value for name, value in artifacts.items()}
     if version_tuple >= (0, 39, 0):
         artifacts = {name: value for name, value in artifacts.items() if not name.startswith("relay")}
     artifacts.update({f"{name}-installer": version for name in load_release_roster().additional_installers(version_tuple)})
@@ -7257,7 +7286,7 @@ def _warnings_fixture_repo(
     *,
     version: str = "0.60.0",
     release_id: str = "beta-74",
-    products: tuple[str, ...] = ("breg", "casework", "evidence", "scheduling", "render", "platform"),
+    products: tuple[str, ...] = ("breg", "casework", "evidence", "booking", "document-generation", "platform"),
     changelogs: dict[str, str] | None = None,
     notes_body: str | None = None,
     warnings: object = _WARNINGS_OMITTED,
@@ -7319,7 +7348,7 @@ def _synthetic_breaking_warning(**overrides: object) -> dict[str, object]:
         "code": "runtime-config-file-permissions",
         "classification": "breaking-change",
         "surface": "configuration",
-        "products": ["breg", "casework", "evidence", "scheduling", "render"],
+        "products": ["breg", "casework", "evidence", "booking", "document-generation"],
         "detail": (
             "BReg, Casework, Evidence, Scheduling and Render refuse a production "
             "runtime configuration file that another local user can write. "
@@ -7807,7 +7836,7 @@ class WarningsValidationTest(TestCase):
                 record_source_ref=True,
             )
             (repo / "release/notes/v0.60.0.md").write_text("# Registry Stack v0.60.0\n", encoding="utf-8")
-            shutil.rmtree(repo / "products/render")
+            shutil.rmtree(repo / "products/document-generation")
 
             recorded = run_tool("validate", str(manifest_path))
             self.assertEqual(0, recorded.returncode, recorded.stderr)
@@ -7819,7 +7848,7 @@ class WarningsValidationTest(TestCase):
             manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
             working = run_tool("validate", str(manifest_path))
             self.assertEqual(1, working.returncode, working.stdout)
-            self.assertIn("render", working.stderr)
+            self.assertIn("document-generation", working.stderr)
             self.assertIn("Compatibility and upgrade", working.stderr)
 
             # Local tag v0.60.0 binds the active manifest back to source_sha.

@@ -217,6 +217,29 @@ class ReleaseCandidateTest(TestCase):
         roster_patch.start()
         self.addCleanup(roster_patch.stop)
 
+    def current_onboarding_fixture(self, root: Path) -> None:
+        # Simulate completed onboarding only inside a test repository. Production
+        # must still reject missing reviews and unbootstrapped candidate packages.
+        self.assertTrue(root.is_relative_to(self.root))
+        cleanup = root / "release/scripts/cleanup-release-candidates.py"
+        names = ("booking", "notifications", "registry-document-generation")
+        entries = "".join(f'    "{name}-candidate",\n' for name in names)
+        cleanup.write_text(cleanup.read_text().replace(
+            "CANDIDATE_PACKAGES = (\n", "CANDIDATE_PACKAGES = (\n" + entries))
+        for name in names:
+            (root / f"release/security/{name}-advisory-baseline.json").write_text(
+                json.dumps({"version": 4, "service": name}))
+
+    def current_onboarding_repository(self) -> Path:
+        root = self.root / "current-onboarding"
+        for directory in ("release/security", "release/docker", "deploy/examples/business-registration"):
+            shutil.copytree(ROOT / directory, root / directory)
+        (root / "release/scripts").mkdir()
+        for script in ("build-release-binaries.sh", "build-release-image.sh", "cleanup-release-candidates.py"):
+            shutil.copy2(ROOT / "release/scripts" / script, root / "release/scripts" / script)
+        self.current_onboarding_fixture(root)
+        return root
+
     def onboarding_repository(self) -> Path:
         root = self.root / "onboarding"
         paths = [
@@ -225,13 +248,21 @@ class ReleaseCandidateTest(TestCase):
             "release/scripts/cleanup-release-candidates.py",
         ]
         for image_name in self.module._candidate_image_names("0.39.0"):
-            paths.append(f"release/docker/Dockerfile.{image_name}")
+            if image_name not in {"messaging", "scheduling", "registry-render"}:
+                paths.append(f"release/docker/Dockerfile.{image_name}")
             paths.append(f"release/security/{image_name}-advisory-baseline.json")
         for relative_path in paths:
             source = ROOT / relative_path
             destination = root / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
+        # These historical tests exercise roster membership and staging. The
+        # retired Dockerfile names belong only to the disposable release tree.
+        for name in ("messaging", "scheduling", "registry-render"):
+            (root / f"release/docker/Dockerfile.{name}").write_text("FROM scratch\n")
+        recipe = root / "release/scripts/build-release-image.sh"
+        recipe.write_text(recipe.read_text().replace(
+            " | booking | notifications |", " | scheduling | messaging | registry-render |"))
         return root
 
     def without_candidate_packages(self, root: Path, *names: str) -> None:
@@ -1184,9 +1215,9 @@ class ReleaseCandidateTest(TestCase):
                     {
                         "breg": "bregctl",
                         "casework": "caseworkctl",
-                        "scheduling": "schedulingctl",
-                        "messaging": "messagingctl",
-                        **({"coordinator": "coordinatorctl"} if version == "0.57.0" else {}),
+                        **({"scheduling": "schedulingctl", "messaging": "messagingctl",
+                            "coordinator": "coordinatorctl"} if version == "0.57.0" else
+                           {"booking": "bookingctl", "notifications": "notificationsctl"}),
                         "documents": "documentsctl",
                     },
                     self.module.image_operator_tools(version),
@@ -1289,6 +1320,9 @@ class ReleaseCandidateTest(TestCase):
                         )
                     if self.module.release_roster.documents_image_in_release(parsed):
                         expected_images |= self.module.DOCUMENTS_RUNTIME_IMAGE_NAMES
+                    if version == "1.0.0":
+                        expected_images = {self.module.release_roster.PRODUCT_NAMES.get(item, item)
+                                           for item in expected_images}
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1432,6 +1466,11 @@ class ReleaseCandidateTest(TestCase):
                     expected_tools = held_tools | (
                         {"documents": "documentsctl"} if version == "1.0.0" else {}
                     )
+                    if version == "1.0.0":
+                        rename = self.module.release_roster.PRODUCT_NAMES
+                        expected_images = {rename.get(item, item) for item in expected_images}
+                        expected_tools = {rename.get(key, key): rename.get(value, value)
+                                          for key, value in expected_tools.items()}
                     self.assertEqual(
                         expected_images, self.module._candidate_image_names(version)
                     )
@@ -1637,12 +1676,13 @@ class ReleaseCandidateTest(TestCase):
                 )
             else:
                 paths.append(f"release/docker/Dockerfile.{image_name}")
-            if image_name != "documents":
+            if image_name not in {"documents", "booking", "notifications", "registry-document-generation"}:
                 paths.append(f"release/security/{image_name}-advisory-baseline.json")
         for relative_path in paths:
             destination = root / relative_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative_path, destination)
+        self.current_onboarding_fixture(root)
         self.assertEqual(
             names,
             self.module.check_image_onboarding(
@@ -1798,6 +1838,9 @@ class ReleaseCandidateTest(TestCase):
                         )
                     if self.module.release_roster.documents_image_in_release(parsed):
                         expected_images |= self.module.DOCUMENTS_RUNTIME_IMAGE_NAMES
+                    if version == "1.0.0":
+                        expected_images = {self.module.release_roster.PRODUCT_NAMES.get(item, item)
+                                           for item in expected_images}
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1901,12 +1944,27 @@ class ReleaseCandidateTest(TestCase):
             )
         )
 
+    def test_product_images_require_their_own_onboarding(self) -> None:
+        for name in ("booking", "notifications", "registry-document-generation"):
+            with self.subTest(image=name):
+                self.assertIn(name, self.module._candidate_image_names("0.63.0"))
+                self.assertIn(name, self.module._supported_release_image_names(
+                    ROOT / "release/scripts/build-release-image.sh"))
+                self.assertIn(name, self.module._literal_string_roster(
+                    ROOT / "release/scripts/cleanup-release-candidates.py", "PUBLIC_PACKAGES"))
+                self.assertTrue((ROOT / f"release/docker/Dockerfile.{name}").is_file())
+        with self.assertRaisesRegex(self.module.CandidateError, "booking advisory baseline is missing"):
+            self.module.check_image_onboarding(ROOT, "0.63.0")
+        with self.assertRaisesRegex(self.module.CandidateError, "must contain booking-candidate"):
+            self.module.check_image_onboarding(ROOT, "0.63.0", allow_missing_baseline=True)
+
     def test_image_onboarding_accepts_every_current_version_roster(self) -> None:
         for version in ("0.39.0", "0.63.0"):
             with self.subTest(version=version):
                 self.assertEqual(
                     self.module._candidate_image_names(version),
-                    self.module.check_image_onboarding(ROOT, version),
+                    self.module.check_image_onboarding(self.onboarding_repository() if version == "0.39.0"
+                                                       else self.current_onboarding_repository(), version),
                 )
 
     def test_image_onboarding_after_0_30_0_requires_reviewed_casework_baseline(self) -> None:
@@ -1934,10 +1992,6 @@ class ReleaseCandidateTest(TestCase):
     def test_v0_33_scheduling_onboarding_requires_baseline_and_cleanup_entry(self) -> None:
         root = self.onboarding_repository()
         (root / "release/security/scheduling-advisory-baseline.json").unlink()
-        shutil.copy2(
-            ROOT / "release/docker/Dockerfile.scheduling",
-            root / "release/docker/Dockerfile.scheduling",
-        )
         with self.assertRaisesRegex(
             self.module.CandidateError,
             "scheduling advisory baseline is missing",
@@ -1968,10 +2022,6 @@ class ReleaseCandidateTest(TestCase):
         self,
     ) -> None:
         root = self.onboarding_repository()
-        shutil.copy2(
-            ROOT / "release/docker/Dockerfile.scheduling",
-            root / "release/docker/Dockerfile.scheduling",
-        )
         self.assertEqual(
             self.module._candidate_image_names("0.39.0"),
             self.module.check_image_onboarding(
@@ -2004,11 +2054,6 @@ class ReleaseCandidateTest(TestCase):
         root = self.onboarding_repository()
         self.without_candidate_packages(root, "messaging")
         (root / "release/security/messaging-advisory-baseline.json").unlink()
-        for image_name in ("scheduling", "messaging"):
-            shutil.copy2(
-                ROOT / f"release/docker/Dockerfile.{image_name}",
-                root / f"release/docker/Dockerfile.{image_name}",
-            )
         shutil.copy2(
             ROOT / "release/security/scheduling-advisory-baseline.json",
             root / "release/security/scheduling-advisory-baseline.json",
@@ -2047,10 +2092,8 @@ class ReleaseCandidateTest(TestCase):
         self.without_candidate_packages(root, "evidence-oid4vci", "registry-render")
         (root / "release/security/evidence-oid4vci-advisory-baseline.json").unlink()
         for relative_path in (
-            "release/docker/Dockerfile.scheduling",
             "release/security/scheduling-advisory-baseline.json",
             "release/docker/Dockerfile.evidence-oid4vci",
-            "release/docker/Dockerfile.registry-render",
         ):
             shutil.copy2(ROOT / relative_path, root / relative_path)
 
@@ -2084,17 +2127,16 @@ class ReleaseCandidateTest(TestCase):
             ),
         )
 
-    def test_coordinator_retirement_removes_only_its_payloads_images_and_evidence(self):
+    def test_retirement_and_renames_change_exactly_their_images_and_evidence(self):
         before = self.module._candidate_image_names("0.62.0")
         after = self.module._candidate_image_names("0.63.0")
         self.assertIn("coordinator", before)
-        self.assertEqual(after, before - {"coordinator"})
-        self.assertEqual(
-            self.module._security_evidence_required_files(before)
-            - self.module._security_evidence_required_files(after),
-            {"image-sbom/coordinator.spdx.json", "syft/coordinator.syft.json",
-             "grype/coordinator.grype.json"},
-        )
+        removed = {"coordinator", "scheduling", "messaging", "registry-render"}
+        added = {"booking", "notifications", "registry-document-generation"}
+        self.assertEqual(after, before - removed | added)
+        files = self.module._security_evidence_required_files
+        self.assertEqual(files(before) - files(after), files(removed) - files(set()))
+        self.assertEqual(files(after) - files(before), files(added) - files(set()))
         self.assertNotIn("coordinator", self.module.image_operator_tools("0.63.0"))
         for version, count in (("0.62.0", 8), ("0.63.0", 0)):
             inventory = self.module._release_payload_inventory(version)
@@ -2110,7 +2152,6 @@ class ReleaseCandidateTest(TestCase):
         self.without_candidate_packages(root, "breg-mcp", "breg-review")
         (root / "release/security/breg-mcp-advisory-baseline.json").unlink()
         for relative_path in (
-            "release/docker/Dockerfile.scheduling",
             "release/security/scheduling-advisory-baseline.json",
             "release/docker/Dockerfile.breg-mcp",
             "release/docker/Dockerfile.breg-review",
@@ -2221,7 +2262,7 @@ class ReleaseCandidateTest(TestCase):
             self.assertEqual(images - {name}, self.module._candidate_image_names("0.61.0"))
             self.assertEqual({asset: "binary"}, payloads("0.61.0"))
             # Holding the image takes no baseline, package or recipe with it.
-            root = Path(__file__).resolve().parents[2]
+            root = self.current_onboarding_repository()
             self.assertEqual(
                 self.module._candidate_image_names("0.63.0"), self.module.check_image_onboarding(root, "0.63.0")
             )
@@ -2401,9 +2442,7 @@ class ReleaseCandidateTest(TestCase):
         recipe = root / "release/scripts/build-release-image.sh"
         recipe.write_text(
             recipe.read_text(encoding="utf-8").replace(
-                "discovery | evidence | evidence-oid4vci | evidence-oid4vp | registry-render | breg | "
-                "breg-mcp | breg-review | casework | scheduling | messaging",
-                "discovery|evidence",
+                " | breg | ", " | ",
             ),
             encoding="utf-8",
         )

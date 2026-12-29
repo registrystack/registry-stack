@@ -32,16 +32,23 @@ done
 if [[ "$#" -eq 1 ]]; then
   version="$1"
 else
-  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|scheduling|messaging|discovery|service-runtime] <release-version>\n' "$0" >&2
+  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|booking|notifications|discovery|service-runtime] <release-version>\n' "$0" >&2
   exit 2
 fi
 if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
   ("${group}" != all && "${group}" != core && "${group}" != breg &&
-  "${group}" != casework && "${group}" != scheduling &&
-  "${group}" != messaging && "${group}" != discovery && "${group}" != service-runtime) ]]; then
-  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|scheduling|messaging|discovery|service-runtime] <release-version>\n' "$0" >&2
+  "${group}" != casework && "${group}" != booking &&
+  "${group}" != scheduling && "${group}" != messaging &&
+  "${group}" != notifications && "${group}" != discovery && "${group}" != service-runtime) ]]; then
+  printf 'usage: %s [--include-casework] [--exclude-unit discovery] [--nightly-tag TAG] [--group core|breg|casework|booking|notifications|discovery|service-runtime] <release-version>\n' "$0" >&2
   exit 2
 fi
+names="$(python3 "${script_dir}/release_roster.py" product-names "${version}")"
+read -r booking notifications generation <<<"${names}"
+case "${group}" in
+  booking | scheduling) [[ "${group}" == "${booking}" ]] || exit 2 ;;
+  notifications | messaging) [[ "${group}" == "${notifications}" ]] || exit 2 ;;
+esac
 if [[ "${group}" == service-runtime && (-n "${nightly_tag}" || -n "${exclude_unit}" || "${include_casework_override}" -ne 0) ]]; then
   printf 'service-runtime is a standalone local image build only\n' >&2
   exit 2
@@ -119,37 +126,37 @@ if ((version_major > 0 || version_minor >= 30)) \
   || [[ "${include_casework_override}" -eq 1 ]]; then
   include_casework=1
 fi
-include_scheduling=0
+include_booking=0
 if ((version_major > 0 || version_minor >= 33)); then
-  include_scheduling=1
+  include_booking=1
 fi
-include_scheduling_binary=0
-scheduling_binary_in_release="$(python3 "${script_dir}/release_roster.py" \
+include_booking_binary=0
+booking_binary_in_release="$(python3 "${script_dir}/release_roster.py" \
   scheduling-binary-in-release "${version}")"
-if [[ "${scheduling_binary_in_release}" == true ]]; then
-  include_scheduling_binary=1
+if [[ "${booking_binary_in_release}" == true ]]; then
+  include_booking_binary=1
 fi
-# From 0.36.0 schedulingctl is a release binary and each stateful product
+# From 0.36.0 the operator CLI is a release binary and each stateful product
 # image carries its operator tool beside the runtime binary.
 include_operator_tools=0
 if ((version_major > 0 || version_minor >= 36)); then
   include_operator_tools=1
 fi
-# release_roster.py names the first release that ships Messaging; until it
-# does, no version builds or stages the Messaging binaries.
-include_messaging=0
-messaging_in_release="$(python3 "${script_dir}/release_roster.py" \
+# release_roster.py names the first release that ships Notifications; until it
+# does, no version builds or stages the Notifications binaries.
+include_notifications=0
+notifications_in_release="$(python3 "${script_dir}/release_roster.py" \
   messaging-in-release "${version}")"
-if [[ "${messaging_in_release}" == true ]]; then
-  include_messaging=1
+if [[ "${notifications_in_release}" == true ]]; then
+  include_notifications=1
 fi
-# Registry Render first ships as both a release binary and image in the release
+# Registry Document Generation first ships as both a release binary and image in the release
 # named by release_roster.py.
-include_render=0
+include_document_generation=0
 render_in_release="$(python3 "${script_dir}/release_roster.py" \
   render-in-release "${version}")"
 if [[ "${render_in_release}" == true ]]; then
-  include_render=1
+  include_document_generation=1
 fi
 # The Evidence OID4VCI binary predates its image. Keep publishing the binary for
 # historical versions and stage it as image input only from its first image
@@ -427,12 +434,16 @@ build_payload() {
       cp target/release/evidence-oid4vp dist/image-bin/evidence-oid4vp
     fi
 
-    if [[ "${include_render}" -eq 1 ]]; then
+    if [[ "${include_document_generation}" -eq 1 ]]; then
       cargo build --release --locked \
-        -p registry-render --bin registry-render
-      cp target/release/registry-render \
-        "dist/bin/registry-render-${RELEASE_TAG}-linux-amd64"
-      cp target/release/registry-render dist/image-bin/registry-render
+        -p "${generation}" --bin "${generation}"
+      cp "target/release/${generation}" \
+        "dist/bin/${generation}-${RELEASE_TAG}-linux-amd64"
+      if [[ "${generation}" == registry-document-generation ]]; then
+        cp target/release/registry-document-generation dist/image-bin/registry-document-generation
+      else
+        cp target/release/registry-render dist/image-bin/registry-render
+      fi
     fi
 
     if [[ "${include_coordinator}" -eq 1 ]]; then
@@ -551,33 +562,49 @@ build_payload() {
     fi
   fi
 
-  if [[ ("${group}" == all || "${group}" == scheduling) && "${include_scheduling}" -eq 1 ]]; then
+  if [[ ("${group}" == all || "${group}" == "${booking}") && "${include_booking}" -eq 1 ]]; then
     cargo build --release --locked \
-      -p registry-scheduling --bin scheduling
-    cp target/release/scheduling dist/image-bin/scheduling
-    if [[ "${group}" == scheduling || "${include_scheduling_binary}" -eq 1 ]]; then
-      cp target/release/scheduling \
-        "dist/bin/scheduling-${RELEASE_TAG}-linux-amd64"
+      -p "registry-${booking}" --bin "${booking}"
+    if [[ "${booking}" == booking ]]; then
+      cp target/release/booking dist/image-bin/booking
+    else
+      cp target/release/scheduling dist/image-bin/scheduling
+    fi
+    if [[ "${group}" == "${booking}" || "${include_booking_binary}" -eq 1 ]]; then
+      cp "target/release/${booking}" \
+        "dist/bin/${booking}-${RELEASE_TAG}-linux-amd64"
     fi
     if [[ "${include_operator_tools}" -eq 1 ]]; then
       cargo build --release --locked \
-        -p registry-schedulingctl --bin schedulingctl
-      cp target/release/schedulingctl \
-        "dist/bin/schedulingctl-${RELEASE_TAG}-linux-amd64"
-      cp target/release/schedulingctl dist/image-bin/schedulingctl
+        -p "registry-${booking}ctl" --bin "${booking}ctl"
+      cp "target/release/${booking}ctl" \
+        "dist/bin/${booking}ctl-${RELEASE_TAG}-linux-amd64"
+      if [[ "${booking}" == booking ]]; then
+        cp target/release/bookingctl dist/image-bin/bookingctl
+      else
+        cp target/release/schedulingctl dist/image-bin/schedulingctl
+      fi
     fi
   fi
 
-  if [[ ("${group}" == all || "${group}" == messaging) && "${include_messaging}" -eq 1 ]]; then
+  if [[ ("${group}" == all || "${group}" == "${notifications}") && "${include_notifications}" -eq 1 ]]; then
     cargo build --release --locked \
-      -p registry-messaging --bin messaging
+      -p "registry-${notifications}" --bin "${notifications}"
     cargo build --release --locked \
-      -p registry-messagingctl --bin messagingctl
-    cp target/release/messaging "dist/bin/messaging-${RELEASE_TAG}-linux-amd64"
-    cp target/release/messagingctl "dist/bin/messagingctl-${RELEASE_TAG}-linux-amd64"
-    cp target/release/messaging dist/image-bin/messaging
+      -p "registry-${notifications}ctl" --bin "${notifications}ctl"
+    cp "target/release/${notifications}" "dist/bin/${notifications}-${RELEASE_TAG}-linux-amd64"
+    cp "target/release/${notifications}ctl" "dist/bin/${notifications}ctl-${RELEASE_TAG}-linux-amd64"
+    if [[ "${notifications}" == notifications ]]; then
+      cp target/release/notifications dist/image-bin/notifications
+    else
+      cp target/release/messaging dist/image-bin/messaging
+    fi
     if [[ "${include_operator_tools}" -eq 1 ]]; then
-      cp target/release/messagingctl dist/image-bin/messagingctl
+      if [[ "${notifications}" == notifications ]]; then
+        cp target/release/notificationsctl dist/image-bin/notificationsctl
+      else
+        cp target/release/messagingctl dist/image-bin/messagingctl
+      fi
     fi
   fi
 
@@ -731,11 +758,11 @@ docker run --rm \
   --env RELEASE_INCLUDE_BREG="${include_breg}" \
   --env RELEASE_INCLUDE_BREG_SERVICES="${include_breg_services}" \
   --env RELEASE_INCLUDE_CASEWORK="${include_casework}" \
-  --env RELEASE_INCLUDE_SCHEDULING="${include_scheduling}" \
-  --env RELEASE_INCLUDE_SCHEDULING_BINARY="${include_scheduling_binary}" \
+  --env RELEASE_INCLUDE_BOOKING="${include_booking}" \
+  --env RELEASE_INCLUDE_BOOKING_BINARY="${include_booking_binary}" \
   --env RELEASE_INCLUDE_OPERATOR_TOOLS="${include_operator_tools}" \
-  --env RELEASE_INCLUDE_MESSAGING="${include_messaging}" \
-  --env RELEASE_INCLUDE_RENDER="${include_render}" \
+  --env RELEASE_INCLUDE_NOTIFICATIONS="${include_notifications}" \
+  --env RELEASE_INCLUDE_DOCUMENT_GENERATION="${include_document_generation}" \
   --env RELEASE_INCLUDE_COORDINATOR="${include_coordinator}" \
   --env RELEASE_INCLUDE_COORDINATOR_IMAGE="${include_coordinator_image}" \
   --env RELEASE_INCLUDE_ADAPTER="${include_adapter}" \
@@ -812,26 +839,26 @@ if [[ ("${group}" == all || "${group}" == casework) && "${include_casework}" -eq
     image_bin_binaries+=(caseworkctl)
   fi
 fi
-if [[ ("${group}" == scheduling || ("${group}" == all && "${include_scheduling_binary}" -eq 1)) && "${include_scheduling}" -eq 1 ]]; then
-  bin_assets+=("scheduling-${tag}-linux-amd64")
+if [[ ("${group}" == "${booking}" || ("${group}" == all && "${include_booking_binary}" -eq 1)) && "${include_booking}" -eq 1 ]]; then
+  bin_assets+=("${booking}-${tag}-linux-amd64")
 fi
-if [[ ("${group}" == all || "${group}" == scheduling) && "${include_operator_tools}" -eq 1 ]]; then
-  bin_assets+=("schedulingctl-${tag}-linux-amd64")
+if [[ ("${group}" == all || "${group}" == "${booking}") && "${include_operator_tools}" -eq 1 ]]; then
+  bin_assets+=("${booking}ctl-${tag}-linux-amd64")
 fi
-if [[ "${group}" == all && "${include_scheduling}" -eq 1 ]]; then
-  image_bin_binaries+=(scheduling)
+if [[ "${group}" == all && "${include_booking}" -eq 1 ]]; then
+  image_bin_binaries+=("${booking}")
   if [[ "${include_operator_tools}" -eq 1 ]]; then
-    image_bin_binaries+=(schedulingctl)
+    image_bin_binaries+=("${booking}ctl")
   fi
 fi
-if [[ ("${group}" == all || "${group}" == messaging) && "${include_messaging}" -eq 1 ]]; then
+if [[ ("${group}" == all || "${group}" == "${notifications}") && "${include_notifications}" -eq 1 ]]; then
   bin_assets+=(
-    "messaging-${tag}-linux-amd64"
-    "messagingctl-${tag}-linux-amd64"
+    "${notifications}-${tag}-linux-amd64"
+    "${notifications}ctl-${tag}-linux-amd64"
   )
-  image_bin_binaries+=(messaging)
+  image_bin_binaries+=("${notifications}")
   if [[ "${include_operator_tools}" -eq 1 ]]; then
-    image_bin_binaries+=(messagingctl)
+    image_bin_binaries+=("${notifications}ctl")
   fi
 fi
 if [[ "${group}" == all || "${group}" == core ]]; then
@@ -855,9 +882,9 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     bin_assets+=("evidence-oid4vp-${tag}-linux-amd64")
     image_bin_binaries+=(evidence-oid4vp)
   fi
-  if [[ "${include_render}" -eq 1 ]]; then
-    bin_assets+=("registry-render-${tag}-linux-amd64")
-    image_bin_binaries+=(registry-render)
+  if [[ "${include_document_generation}" -eq 1 ]]; then
+    bin_assets+=("${generation}-${tag}-linux-amd64")
+    image_bin_binaries+=("${generation}")
   fi
   if [[ "${include_coordinator}" -eq 1 ]]; then
     bin_assets+=(

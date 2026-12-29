@@ -200,6 +200,12 @@ def manifest(version: str, release_id: str, source_ref: str, status: str) -> dic
         f"{name}-installer"
         for name in REGISTRY_RELEASE.release_roster.additional_installers(version_tuple)
     )
+    if version_tuple >= REGISTRY_RELEASE.release_roster.PRODUCT_NAMES_FIRST_RELEASE:
+        inventory = tuple(
+            "booking-installer" if name == "scheduling-installer"
+            else REGISTRY_RELEASE.release_roster.release_name(version_tuple, name)
+            for name in inventory
+        )
     data = {
         "stack": {
             "release": release_id,
@@ -480,12 +486,12 @@ version = "1.1.0"
                 "@registrystack/casework-client-native",
             ),
             (
-                "crates/registry-messaging-client-node",
-                "@registrystack/messaging-client-native",
+                "crates/registry-notifications-client-node",
+                "@registrystack/notifications-client-native",
             ),
             (
-                "crates/registry-scheduling-client-node",
-                "@registrystack/scheduling-client-native",
+                "crates/registry-booking-client-node",
+                "@registrystack/booking-client-native",
             ),
         ):
             client_root = self.root / relative_root
@@ -577,14 +583,14 @@ version = "1.1.0"
                 "casework-client-sdk",
             ),
             (
-                "crates/registry-messaging-client-py",
-                "registry-messaging-client-native",
-                "messaging-client-sdk",
+                "crates/registry-notifications-client-py",
+                "registry-notifications-client-native",
+                "notifications-client-sdk",
             ),
             (
-                "crates/registry-scheduling-client-py",
-                "registry-scheduling-client-native",
-                "scheduling-client-sdk",
+                "crates/registry-booking-client-py",
+                "registry-booking-client-native",
+                "booking-client-sdk",
             ),
         ):
             client_root = self.root / relative_root
@@ -903,12 +909,12 @@ class RegistryReleasePlanTest(unittest.TestCase):
             "crates/registry-evidence-client-node/index.js",
             "crates/registry-casework-client-node/package.json",
             "crates/registry-casework-client-node/index.js",
-            "crates/registry-messaging-client-node/package.json",
-            "crates/registry-messaging-client-node/index.js",
-            "crates/registry-messaging-client-py/pyproject.toml",
-            "crates/registry-scheduling-client-node/package.json",
-            "crates/registry-scheduling-client-node/index.js",
-            "crates/registry-scheduling-client-py/pyproject.toml",
+            "crates/registry-notifications-client-node/package.json",
+            "crates/registry-notifications-client-node/index.js",
+            "crates/registry-notifications-client-py/pyproject.toml",
+            "crates/registry-booking-client-node/package.json",
+            "crates/registry-booking-client-node/index.js",
+            "crates/registry-booking-client-py/pyproject.toml",
             "crates/registry-breg-client-py/pyproject.toml",
             "products/evidence/fuzz/Cargo.lock",
             "products/manifest/fuzz/Cargo.lock",
@@ -985,7 +991,7 @@ version = "1.0.0"
         )
 
     def test_prepare_rejects_stale_loader_diagnostics_with_current_guards(self) -> None:
-        for client in ("discovery", "evidence", "breg", "casework", "messaging"):
+        for client in ("discovery", "evidence", "breg", "casework", "notifications"):
             with self.subTest(client=client):
                 loader = self.repo.root / f"crates/registry-{client}-client-node/index.js"
                 write(
@@ -1016,7 +1022,7 @@ version = "1.0.0"
         self.assertIn("expected-version diagnostics", result.stderr)
 
     def test_prepare_accepts_the_maintained_generated_loaders(self) -> None:
-        for client in ("discovery", "evidence", "breg", "casework", "messaging"):
+        for client in ("discovery", "evidence", "breg", "casework", "notifications"):
             relative_root = Path(f"crates/registry-{client}-client-node")
             package = json.loads((ROOT / relative_root / "package.json").read_text())
             loader = (ROOT / relative_root / "index.js").read_text()

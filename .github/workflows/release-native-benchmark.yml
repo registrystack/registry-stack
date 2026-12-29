@@ -76,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, breg, bregctl, casework, scheduling]
+        group: [core, breg, bregctl, casework, booking]
     steps:
       - name: Checkout exact benchmark source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,11 +156,11 @@ jobs:
           name: release-native-benchmark-${{ needs.validate.outputs.version }}-casework-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: native-shards/casework
 
-      - name: Download review-only Scheduling shard
+      - name: Download review-only Booking shard
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-scheduling-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shards/scheduling
+          name: release-native-benchmark-${{ needs.validate.outputs.version }}-booking-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: native-shards/booking
 
       - name: Merge review-only native macOS shards
         shell: bash
@@ -174,7 +174,7 @@ jobs:
             --breg native-shards/breg \
             --bregctl native-shards/bregctl \
             --casework native-shards/casework \
-            --scheduling native-shards/scheduling \
+            --booking native-shards/booking \
             --output native-benchmark
           printf '%s\npurpose=review_only\nsource_sha=%s\nversion=%s\ntarget=%s\ngroup=merged\nrun_id=%s\nrun_attempt=%s\n' \
             registry-stack.release-native-benchmark.v1 \

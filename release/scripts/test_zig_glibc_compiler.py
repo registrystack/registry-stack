@@ -298,6 +298,7 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             "for binary in ('registry-manifest', 'rstack', 'relay', 'relayctl', 'evidence', "
             "'evidencectl', 'evidence-oid4vci', 'discovery', 'discoveryctl', 'breg', 'bregctl', "
             "'breg-mcp', 'breg-review', 'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
+            "'booking', 'bookingctl', 'notifications', 'notificationsctl', 'registry-document-generation', "
             "'messagingctl', 'registry-render', 'coordinator', 'coordinatorctl', "
             "'adapter', 'adapterctl', 'documents', 'documentsctl', 'evidence-oid4vp', "
             "'registry-language-server', 'registry-session', 'registry-service-runtime', 'registry-compact'):\n"
@@ -917,6 +918,20 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
                             "fixture binary\n",
                             (self.root / "dist/image-bin" / name).read_text(),
                         )
+
+    def test_current_release_uses_the_new_product_groups(self):
+        for group in ("booking", "notifications"):
+            with self.subTest(group=group):
+                result, calls = self.run_payload(version="0.63.0", group=group)
+                self.assertEqual(0, result.returncode, result.stderr)
+                tools = [group, group + "ctl"]
+                self.assertEqual([call["args"][-4:] for call in calls],
+                                 [["-p", "registry-" + tool, "--bin", tool] for tool in tools])
+                self.assertEqual(self.staged(), ([f"{tool}-v0.63.0-linux-amd64" for tool in tools], tools))
+        for group in ("scheduling", "messaging"):
+            result, calls = self.run_payload(version="0.63.0", group=group)
+            self.assertNotEqual(0, result.returncode)
+            self.assertEqual([], calls)
 
     def test_historical_versions_do_not_build_messaging(self) -> None:
         for version in ("0.35.0", "0.36.0", "0.37.99"):

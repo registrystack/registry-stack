@@ -14,25 +14,30 @@ ADD --checksum=sha256:0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be7707
 ADD --checksum=sha256:23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75 https://snapshot.debian.org/archive/debian-security/20261124T215723Z/pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb /workspace/runtime-packages/libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb
 ADD --checksum=sha256:ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08 https://snapshot.debian.org/archive/debian-security/20261124T215723Z/pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_arm64.deb /workspace/runtime-packages/libzstd1_1.5.7+dfsg-1+deb13u1_arm64.deb
 
-# The verified template package, runtime configuration, and secrets are
-# deployment inputs mounted read-only. The binary embeds its deterministic
-# baseline fonts, so the image installs no host font packages. Only the audit
-# directory needs writable persistent storage.
+# The policy package, the runtime configuration, and secrets are deployment
+# inputs. The image carries the runtime binary, the bookingctl operator
+# tool, and their licenses. The runtime stays the entrypoint; an operator runs
+# bookingctl by overriding it. Booking
+# stores its capacity ledger in PostgreSQL; only its local append-only audit
+# chain needs a writable persistent directory.
+# Every release stages bookingctl beside the runtime, and the candidate
+# refuses a build whose staged copy is missing.
 RUN --mount=type=bind,source=dist/image-bin,target=/workspace/image-bin \
     --mount=type=bind,source=LICENSE,target=/workspace/LICENSE \
     --mount=type=bind,source=THIRD_PARTY_NOTICES,target=/workspace/THIRD_PARTY_NOTICES,readonly \
     --mount=type=bind,source=release/scripts/install-runtime-packages.sh,target=/workspace/install-runtime-packages.sh,readonly \
     /workspace/install-runtime-packages.sh /workspace/runtime-root /workspace/runtime-packages \
     && mkdir -p \
-        /workspace/runtime-root/etc/registry-render \
-        /workspace/runtime-root/licenses/registry-render \
+        /workspace/runtime-root/etc/registry-booking \
+        /workspace/runtime-root/licenses/booking \
         /workspace/runtime-root/usr/local/bin \
-        /workspace/runtime-root/var/lib/registry-render/audit \
-    && install -m 0755 /workspace/image-bin/registry-render /workspace/runtime-root/usr/local/bin/registry-render \
-    && install -m 0644 /workspace/LICENSE /workspace/runtime-root/licenses/registry-render/LICENSE \
-    && install -m 0644 /workspace/THIRD_PARTY_NOTICES /workspace/runtime-root/licenses/registry-render/THIRD_PARTY_NOTICES \
-    && chown -R 65532:65532 /workspace/runtime-root/var/lib/registry-render \
-    && chmod 0700 /workspace/runtime-root/var/lib/registry-render/audit \
+        /workspace/runtime-root/var/lib/registry-booking/audit \
+    && install -m 0755 /workspace/image-bin/booking /workspace/runtime-root/usr/local/bin/booking \
+    && install -m 0755 /workspace/image-bin/bookingctl /workspace/runtime-root/usr/local/bin/bookingctl \
+    && install -m 0644 /workspace/LICENSE /workspace/runtime-root/licenses/booking/LICENSE \
+    && install -m 0644 /workspace/THIRD_PARTY_NOTICES /workspace/runtime-root/licenses/booking/THIRD_PARTY_NOTICES \
+    && chown -R 65532:65532 /workspace/runtime-root/var/lib/registry-booking \
+    && chmod 0700 /workspace/runtime-root/var/lib/registry-booking/audit \
     && find /workspace/runtime-root -exec touch -h --date="@${SOURCE_DATE_EPOCH}" {} +
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
@@ -42,11 +47,11 @@ LABEL org.registrystack.runtime.uid="65532" \
 
 COPY --from=runtime-root /workspace/runtime-root/ /
 
-WORKDIR /var/lib/registry-render
+WORKDIR /var/lib/registry-booking
 
-EXPOSE 8080
+EXPOSE 8105
 
-# Registry Render serves GET /health and GET /ready. Distroless has no shell or
+# Booking serves GET /health and GET /ready. Distroless has no shell or
 # HTTP client, so the deployment platform owns the probe.
-ENTRYPOINT ["/usr/local/bin/registry-render"]
-CMD ["serve", "--runtime-config", "/etc/registry-render/runtime.yaml"]
+ENTRYPOINT ["/usr/local/bin/booking"]
+CMD ["--runtime-config", "/etc/registry-booking/runtime.yaml", "serve"]

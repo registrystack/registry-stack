@@ -15,12 +15,12 @@ ADD --checksum=sha256:23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee32
 ADD --checksum=sha256:ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08 https://snapshot.debian.org/archive/debian-security/20261124T215723Z/pool/updates/main/libz/libzstd/libzstd1_1.5.7+dfsg-1+deb13u1_arm64.deb /workspace/runtime-packages/libzstd1_1.5.7+dfsg-1+deb13u1_arm64.deb
 
 # The package, the runtime configuration, and secrets are deployment inputs.
-# The image carries the runtime binary, the messagingctl operator tool, and
+# The image carries the runtime binary, the notificationsctl operator tool, and
 # their licenses. The runtime stays the entrypoint; an operator runs
-# messagingctl by overriding it.
-# Messaging stores messages and dispatch state in PostgreSQL; only its local
+# notificationsctl by overriding it.
+# Notifications stores messages and dispatch state in PostgreSQL; only its local
 # append-only audit stream needs a writable persistent directory.
-# Every release that carries Messaging stages messagingctl beside the runtime,
+# Every release that carries Notifications stages notificationsctl beside the runtime,
 # and the candidate refuses a build whose staged copy is missing.
 RUN --mount=type=bind,source=dist/image-bin,target=/workspace/image-bin \
     --mount=type=bind,source=LICENSE,target=/workspace/LICENSE \
@@ -28,16 +28,16 @@ RUN --mount=type=bind,source=dist/image-bin,target=/workspace/image-bin \
     --mount=type=bind,source=release/scripts/install-runtime-packages.sh,target=/workspace/install-runtime-packages.sh,readonly \
     /workspace/install-runtime-packages.sh /workspace/runtime-root /workspace/runtime-packages \
     && mkdir -p \
-        /workspace/runtime-root/etc/registry-messaging \
-        /workspace/runtime-root/licenses/messaging \
+        /workspace/runtime-root/etc/registry-notifications \
+        /workspace/runtime-root/licenses/notifications \
         /workspace/runtime-root/usr/local/bin \
-        /workspace/runtime-root/var/lib/registry-messaging/audit \
-    && install -m 0755 /workspace/image-bin/messaging /workspace/runtime-root/usr/local/bin/messaging \
-    && install -m 0755 /workspace/image-bin/messagingctl /workspace/runtime-root/usr/local/bin/messagingctl \
-    && install -m 0644 /workspace/LICENSE /workspace/runtime-root/licenses/messaging/LICENSE \
-    && install -m 0644 /workspace/THIRD_PARTY_NOTICES /workspace/runtime-root/licenses/messaging/THIRD_PARTY_NOTICES \
-    && chown -R 65532:65532 /workspace/runtime-root/var/lib/registry-messaging \
-    && chmod 0700 /workspace/runtime-root/var/lib/registry-messaging/audit \
+        /workspace/runtime-root/var/lib/registry-notifications/audit \
+    && install -m 0755 /workspace/image-bin/notifications /workspace/runtime-root/usr/local/bin/notifications \
+    && install -m 0755 /workspace/image-bin/notificationsctl /workspace/runtime-root/usr/local/bin/notificationsctl \
+    && install -m 0644 /workspace/LICENSE /workspace/runtime-root/licenses/notifications/LICENSE \
+    && install -m 0644 /workspace/THIRD_PARTY_NOTICES /workspace/runtime-root/licenses/notifications/THIRD_PARTY_NOTICES \
+    && chown -R 65532:65532 /workspace/runtime-root/var/lib/registry-notifications \
+    && chmod 0700 /workspace/runtime-root/var/lib/registry-notifications/audit \
     && find /workspace/runtime-root -exec touch -h --date="@${SOURCE_DATE_EPOCH}" {} +
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
@@ -47,11 +47,11 @@ LABEL org.registrystack.runtime.uid="65532" \
 
 COPY --from=runtime-root /workspace/runtime-root/ /
 
-WORKDIR /var/lib/registry-messaging
+WORKDIR /var/lib/registry-notifications
 
 EXPOSE 8107
 
-# Messaging serves GET /health. Distroless has no shell or HTTP client, so the
+# Notifications serves GET /health. Distroless has no shell or HTTP client, so the
 # deployment platform owns the probe.
-ENTRYPOINT ["/usr/local/bin/messaging"]
-CMD ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"]
+ENTRYPOINT ["/usr/local/bin/notifications"]
+CMD ["--runtime-config", "/etc/registry-notifications/runtime.yaml", "serve"]
