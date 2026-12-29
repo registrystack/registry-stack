@@ -311,6 +311,37 @@ The classification label alone grants no access.
 ## Grant the Record types the SQL reads
 
 A derived field runs a reviewed SQL `SELECT` over rows the reader can see.
+Write it in a [module](#extend-a-record-type-with-a-module), because `registry.yaml` cannot bring SQL files.
+This module adds `urgent` to a Record type called `contact`:
+
+```yaml title="modules/contact-priority/module.yaml"
+apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: contact-priority
+version: 0.1.0
+extendRecordTypes:
+  contact:
+    derived:
+      - id: contact-priority
+        sql: sql/contact-priority.sql
+        key: id
+        fields:
+          - id: urgent
+            type: boolean
+            classification: internal
+```
+
+```sql title="modules/contact-priority/sql/contact-priority.sql"
+SELECT
+  contact.id AS id,
+  (contact.priority <= 3 AND contact.kind IN ('office', 'branch')) AS urgent
+FROM registry_source.contact AS contact
+```
+
+Read each Record type as `registry_source.` and its ID.
+Return the `key` and each declared field under its own name, with underscores in place of hyphens.
+Add `urgent` to `readableFields` on the Record grant, then run `rstack breg project lock` for the project.
+
 Grant a read operation on every other Record type the query uses.
 Match the owner's `rowBoundaries` in the same order and allow every purpose the owner allows.
 A `reference` grant alone cannot read rows.
@@ -319,7 +350,10 @@ Check `breg.disclosure.derived-reads-withheld-source-rows` before trusting a cou
 Consent, membership or other disclosure rules can hide rows from the calculation.
 Test the result as each reader against known totals.
 
-{/* Evidence: crates/registry-breg/src/compiler/disclosure/reach.rs, validate_derived_source_grants;
+{/* Evidence: products/breg/fixtures/restored-definitions/registry.yaml;
+    products/breg/fixtures/restored-definitions/modules/contact-priority/module.yaml;
+    crates/registry-breg/src/derived_sql.rs, validate_derived_sql;
+    crates/registry-breg/src/compiler/disclosure/reach.rs, validate_derived_source_grants;
     crates/registry-breg/tests/disclosure_compile.rs. */}
 
 ## Optional transfer example
