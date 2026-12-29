@@ -51,7 +51,7 @@ for (const [status, title, code] of [
 ] as const) {
   test('Document Generation inventory preserves the ' + code + ' refusal and trace', async () => {
     const traceId = 'a'.repeat(32)
-    const problem = { type: 'https://document-generation.registrystack.org/problems/' + title,
+    const problem = { type: 'https://render.registrystack.org/problems/' + title,
       title, status, detail: 'Request refused.', code, traceId }
     const client = new Client(new Transport({
       baseUrl: 'https://document-generation.example', token: () => 'fixture',
@@ -64,7 +64,7 @@ for (const [status, title, code] of [
 }
 
 test('Document Generation decodes an invalid render request to RegistryError', async () => {
-  const problem = { type: 'https://document-generation.registrystack.org/problems/invalid-argument',
+  const problem = { type: 'https://render.registrystack.org/problems/invalid-argument',
     title: 'invalid-argument', status: 400, detail: 'Check the request.',
     code: 'document-generation.invalid-argument', traceId: 'a'.repeat(32) }
   const client = new Client(new Transport({
