@@ -26,10 +26,10 @@ on:
       - crates/registry-caseworkctl/**
       - crates/registry-evidence/**
       - crates/registry-evidencectl/**
-      - crates/registry-messaging/**
-      - crates/registry-messagingctl/**
-      - crates/registry-scheduling/**
-      - crates/registry-schedulingctl/**
+      - crates/registry-notifications/**
+      - crates/registry-notificationsctl/**
+      - crates/registry-booking/**
+      - crates/registry-bookingctl/**
       - crates/registry-platform-activation/**
       - crates/registry-platform-postgres/**
       - products/breg/contracts/rebuild-requests.yaml
@@ -92,9 +92,9 @@ jobs:
           set -euo pipefail
           cargo build --locked --profile ci \
             -p registry-evidence -p registry-evidencectl \
-            -p registry-messaging -p registry-messagingctl \
+            -p registry-notifications -p registry-notificationsctl \
             -p registry-casework -p registry-caseworkctl \
-            -p registry-scheduling -p registry-schedulingctl \
+            -p registry-booking -p registry-bookingctl \
             -p registry-breg -p registry-bregctl --features registry-breg/runtime --bins
 
       - name: Rehearse the upgrade from verified release assets
@@ -137,11 +137,16 @@ jobs:
                 ($report.from | version) != ($report.toWorkspaceVersion | version)
               then . == "passed" else test("^not compared: .") end) and
             (.legs | del(.["breg-answers"])) == {
-              evidence: "passed", messaging: "passed", breg: "passed",
-              casework: "passed", scheduling: "passed", "casework-v053-migration": "passed"
+              evidence: "passed", notifications: "passed", breg: "passed",
+              casework: "passed", booking: "passed", "casework-v053-migration": "passed"
             } and
-            ([.evidence, .messaging, .breg, .casework, .scheduling] |
+            ([.evidence, .notifications, .breg, .casework, .booking] |
               all(type == "object" and length > 0)) and
+            .booking.liveHoldsRetained == 1 and .booking.holdConfirmations == 1 and
+            .booking.unsafePlanRefused and .booking.secondPlanClean and .booking.lastPlaceProtected and
+            .notifications.providerRequests == 2 and .notifications.uncertainSettled == 1 and
+            .notifications.rollbackVerified and
+            .notifications.queuedRetained == 2 and .notifications.callbacksReplayed == 1 and
             .caseworkV053Migration.from == "v0.53.0" and
             .caseworkV053Migration.fromProvenance == "cosign, checksum provenance, and SHA256SUMS verified"
           ' "${RUNNER_TEMP}/upgrade-rehearsal-report.json"

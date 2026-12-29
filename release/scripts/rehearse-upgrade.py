@@ -6,16 +6,16 @@ The rehearsal downloads the previous release's published Evidence, Messaging,
 BReg, Casework and Scheduling binaries and authenticates them as
 release/VERIFY.md describes.
 Evidence continues the predecessor's installed deployment and checks its
-authority and audit while verifying a signed disclosure. Messaging continues its
+authority and audit while verifying a signed disclosure. Notifications continues its
 database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
 predecessor and reads a Record written before the upgrade. Casework checks the
 active package, completes a retained review and checks audit continuity.
-Scheduling restores the predecessor's ledger into a second database, converts
+Booking restores the predecessor's ledger into a second database, converts
 list-form supply under the active package, activates a successor with the same
 policy, reapplies the converted records, and checks that a retained
 appointment and the availability view still agree and no table lost a row.
-Messaging checks the corrected dispatch job shape after the upgrade. A product
+Notifications checks the corrected dispatch job shape after the upgrade. A product
 that publishes no asset for the platform is omitted, and the report says why.
 
 The forward state path floor only ever names a published release, so a run
@@ -35,6 +35,7 @@ import collections
 import contextlib
 import functools
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -114,9 +115,9 @@ COMPACT_BINARIES = (
     "messaging", "messagingctl", "registry-session",
 )
 PLATFORMS = ("linux-amd64", "macos-arm64")
-PRODUCTS = ("evidence", "messaging", "breg", "casework", "scheduling")
+PRODUCTS = ("evidence", "notifications", "breg", "casework", "booking")
 # Download each product only for the platforms that publish its binaries.
-PRODUCT_PLATFORMS = {"messaging": ("linux-amd64",)}
+PRODUCT_PLATFORMS = {"notifications": ("linux-amd64",)}
 POSTGRES_IMAGE = (
     "docker.io/library/postgres:17.11@sha256:"
     "67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675"
@@ -296,10 +297,19 @@ def select_products(requested: list[str] | None, platform: str,
     return products, omitted
 
 
-def product_binaries(products: list[str]) -> tuple[str, ...]:
-    """The runtime and tool binaries the named products' legs run."""
+def product_binaries(products: list[str], version: tuple[int, int, int] =
+                     release_roster.PRODUCT_NAMES_FIRST_RELEASE) -> tuple[str, ...]:
+    """Select canonical legs, then resolve their tools for just this side."""
+    return tuple(release_roster.release_name(version, binary) for binary in BINARIES
+                 if release_roster.PRODUCT_NAMES.get(binary.removesuffix("ctl"),
+                                                     binary.removesuffix("ctl")) in products)
 
-    return tuple(binary for binary in BINARIES if binary.removesuffix("ctl") in products)
+
+def compact_binaries(version: tuple[int, int, int]) -> tuple[str, ...]:
+    binaries = tuple(release_roster.release_name(version, name) for name in COMPACT_BINARIES)
+    if release_roster.coordinator_binaries_in_release(version):
+        binaries += ("coordinator", "coordinatorctl")
+    return binaries
 
 
 def asset_names(tag: str, platform: str,
@@ -686,18 +696,20 @@ class Keys:
 class Side:
     """One side of the upgrade: the previous release or this source."""
 
-    def __init__(self, label: str, bin_dir: Path, ca_file: Path) -> None:
+    def __init__(self, label: str, bin_dir: Path, ca_file: Path,
+                 version: tuple[int, int, int] = FORWARD_PATH_FLOOR) -> None:
+        self.version = version
         self.label = label
         self.bin_dir = bin_dir
         self.ca_file = ca_file
 
     def path(self, binary: str) -> str:
-        return str(self.bin_dir / binary)
+        return str(self.bin_dir / release_roster.release_name(self.version, binary))
 
     def env(self) -> dict[str, str]:
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(("DYLD_", "REGISTRY_", "CASEWORK_", "BREG_",
-                                      "MESSAGING_", "SCHEDULING_"))}
+                                      "MESSAGING_", "SCHEDULING_", "NOTIFICATIONS_", "BOOKING_"))}
         env["SSL_CERT_FILE"] = str(self.ca_file)
         # Tools that delegate to a runtime (evidencectl to evidence) must reach
         # this side's binary, never one from the caller's environment.
@@ -1044,6 +1056,58 @@ MESSAGING_RETENTION_ERASED = "messaging.retention.erased"
 MESSAGING_UPGRADED_AUDIT_RECORDS = {MESSAGING_AUDIT: 7, MESSAGING_OPERATOR_AUDIT: 2}
 
 
+def check_gateway_attempts(attempts: list[str], uncertain: str, accepted: str) -> None:
+    if attempts != [uncertain, accepted] or uncertain == accepted:
+        raise RehearsalError("notification provider received missing, repeated or unexpected sends")
+
+
+class SmsGateway:
+    """A loopback gateway that takes two messages but loses its first acknowledgement."""
+
+    def __init__(self) -> None:
+        self.attempts: list[str] = []
+        self.callback_key = secrets.token_hex(32)
+        attempts = self.attempts
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                attempts.append(self.headers.get("x-request-id", ""))
+                self.send_response(500 if len(attempts) == 1 else 200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{}' if len(attempts) == 1 else b'{"id":"gateway-accepted"}')
+
+            def log_message(self, *_args: Any) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def config(self, directory: Path) -> dict[str, Any]:
+        write_secret(directory / "gateway-callback-key", self.callback_key)
+        return {"type": "http", "baseUrl": f"http://127.0.0.1:{self.server.server_port}/v1/",
+                "attemptTimeoutMilliseconds": 3000, "maximumResponseBytes": 65536,
+                "maximumConcurrentRequests": 1, "redirects": "deny",
+                "authentication": {"type": "none"},
+                "callbackVerifier": {"type": "hmac-sha256-body", "header": "x-signature",
+                                     "encoding": "hex", "secretRef": "secret:file/gateway-callback-key"}}
+
+    def deliver(self, port: int) -> None:
+        body = {"id": "gateway-accepted", "status": "delivered"}
+        signature = hmac.new(self.callback_key.encode(), json.dumps(body).encode(),
+                             hashlib.sha256).hexdigest()
+        status, _, response = http("POST", f"http://127.0.0.1:{port}/v1/provider-callbacks/sms-gateway",
+                                   headers={"x-signature": signature}, body=body)
+        expect_status("verified delivery report", status, response, 204)
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+
 class Messaging:
     def __init__(self, work: Path, keys: Keys, postgres: Postgres) -> None:
         self.work = private_directory(work)
@@ -1054,9 +1118,9 @@ class Messaging:
         self.project = work / "project"
         self.package = work / "package"
         self.runtime = work / "runtime.yaml"
+        self.product = "messaging"
         self.port = free_port()
-        # Every message is scheduled a day out, so no dispatch attempt can
-        # change what the previous release served before the upgrade.
+        # Keep the queued messages out of dispatch while the two immediate sends run.
         now = time.time()
         self.not_before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 86400))
         self.expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 2 * 86400))
@@ -1086,8 +1150,13 @@ class Messaging:
         write_secret(self.secrets / "jwks.json",
                      json.dumps({"keys": [self.keys.rsa_jwk(MESSAGING_KID)]}))
 
-    def author(self, side: Side) -> None:
+    def author(self, side: Side, gateway: SmsGateway) -> None:
         side.run("messagingctl", "init", str(self.project))
+        self.product = release_roster.release_name(side.version, "messaging")
+        source = self.project / f"{self.product}.yaml"
+        project = load_yaml(source)
+        project["providers"]["sms-gateway"]["idempotentSubmit"] = False
+        dump_yaml(source, project)
         side.run("messagingctl", "check", str(self.project))
         side.run("messagingctl", "package", str(self.project), "--output", str(self.package))
         side.run("messagingctl", "check", "--package", str(self.package))
@@ -1097,9 +1166,10 @@ class Messaging:
             "scopeClaim": "registry_scopes",
             "jwksSource": {"type": "static", "documentRef": "secret:file/jwks.json"}}
         dump_yaml(self.runtime, {
-            "apiVersion": "id.registrystack.org/formats/messaging/runtime/v1alpha1",
-            "kind": "MessagingRuntimeConfig",
+            "apiVersion": f"id.registrystack.org/formats/{self.product}/runtime/v1alpha1",
+            "kind": f"{self.product.title()}RuntimeConfig",
             "identity": {"databaseId": "messaging-upgrade-rehearsal"},
+            "providers": {"sms-gateway": gateway.config(self.secrets)},
             "package": {"root": str(self.package)},
             "listener": {"bind": f"127.0.0.1:{self.port}",
                          "tlsTermination": "development-loopback",
@@ -1113,9 +1183,29 @@ class Messaging:
                       "hashKeyRef": "secret:file/messaging-audit-key", "retentionDays": 90},
         })
 
+    def prepare_successor(self, side: Side) -> None:
+        product = release_roster.release_name(side.version, "messaging")
+        if product == self.product:
+            return
+        # A separate authored runtime file points to the original, unmodified
+        # package and keeps the exact audience, database and provider identities.
+        document = load_yaml(self.runtime)
+        document.update(apiVersion=f"id.registrystack.org/formats/{product}/runtime/v1alpha1",
+                        kind=f"{product.title()}RuntimeConfig")
+        self.runtime = self.work / "runtime-to.yaml"
+        dump_yaml(self.runtime, document)
+        self.product = product
+        side.run("messagingctl", "check", "--package", str(self.package))
+        starter, package = self.work / "successor", self.work / "successor-package"
+        side.run("messagingctl", "init", str(starter))
+        side.run("messagingctl", "check", str(starter))
+        side.run("messagingctl", "package", str(starter), "--output", str(package))
+        side.run("messagingctl", "check", "--package", str(package))
+
     def call(self, method: str, path: str, body: Any = None,
              headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], Any]:
-        claims = {"iss": MESSAGING_ISSUER, "aud": MESSAGING_AUDIENCE, **MESSAGING_SENDER}
+        claims = {"iss": MESSAGING_ISSUER, "aud": MESSAGING_AUDIENCE, **MESSAGING_SENDER,
+                  "registry_scopes": f"{self.product}:send"}
         request_headers = {
             "Authorization": "Bearer " + self.keys.mint("RS256", MESSAGING_KID, claims),
             "Accept": "application/json", **(headers or {})}
@@ -1137,6 +1227,19 @@ class Messaging:
                                               {"Idempotency-Key": key})
         expect_status("message submission", status, receipt, 202)
         return receipt
+
+    def send_now(self, dispatch: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        key = str(uuid.uuid4())
+        body = self.submission("sms", "gateway-" + dispatch)
+        del body["notBefore"]
+        receipt = self.submit(key, body)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            view, = self.views([receipt["id"]]).values()
+            if view["dispatch"] == dispatch:
+                return key, body, receipt
+            time.sleep(0.25)
+        raise RehearsalError(f"expected dispatch {dispatch}, got {view['dispatch']}")
 
     def cancel(self, message_id: str) -> None:
         status, _headers, body = self.call("POST", f"/v1/messages/{message_id}/cancel")
@@ -1185,9 +1288,15 @@ def dispatch_shape_differences(definition: str | None) -> list[str]:
 
 def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                        report: dict[str, Any]) -> None:
+    with contextlib.closing(SmsGateway()) as gateway:
+        rehearse_delivery(work, keys, postgres, old, new, report, gateway)
+
+
+def rehearse_delivery(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
+                      report: dict[str, Any], gateway: SmsGateway) -> None:
     messaging = Messaging(work, keys, postgres)
     messaging.provision()
-    messaging.author(old)
+    messaging.author(old, gateway)
     runtime = ["--runtime-config", str(messaging.runtime)]
     old.run("messagingctl", "plan", *runtime)
     old.run("messagingctl", "apply", *runtime)
@@ -1201,20 +1310,30 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
             key = str(uuid.uuid4())
             body = messaging.submission(channel, f"upgrade-rehearsal-{index}")
             submitted.append((key, body, messaging.submit(key, body)))
+        uncertain = messaging.send_now("unknown")
+        accepted = messaging.send_now("submitted")
+        submitted.extend((uncertain, accepted))
         message_ids = [receipt["id"] for _key, _body, receipt in submitted]
+        check_gateway_attempts(gateway.attempts, message_ids[3], message_ids[4])
         messaging.cancel(message_ids[0])
         before_views = messaging.views(message_ids)
     finally:
         service.stop()
     before_counts = postgres.row_counts("messaging")
+    previous_product = release_roster.release_name(old.version, "messaging")
+    previous_operator = f"messaging.{previous_product}ctl.ndjson"
     records_before = {stream: audit_record_count(messaging.audit, stream)
-                      for stream in MESSAGING_UPGRADED_AUDIT_RECORDS}
-
-    # The new binaries read the runtime file and the package the previous
-    # release wrote. The ledger must still name that package as active: a plan
+                      for stream in (MESSAGING_AUDIT, previous_operator)}
+    previous_runtime = messaging.runtime
+    postgres.keep_database("messaging")
+    postgres.rewind_database("messaging")
+    messaging.prepare_successor(new)
+    runtime = ["--runtime-config", str(messaging.runtime)]
+    # The new runtime file points to the package the previous release wrote. The ledger must still name that package as active: a plan
     # that reports a change once any pending schema versions are applied means
     # the upgrade lost the activation.
     differences = messaging.upgrade(new, activated)
+    differences += messaging.upgrade(new, activated)
     differences += dispatch_shape_differences(postgres.sql("messaging", """
         SELECT pg_get_constraintdef(oid) FROM pg_constraint
         WHERE conname = 'messaging_dispatch_jobs_shape';
@@ -1228,30 +1347,67 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
         if messaging.submit(key, body) != receipt:
             differences.append("an idempotent resubmission no longer answers its "
                                "stored receipt")
+        for key, body, receipt in (uncertain, accepted):
+            if messaging.submit(key, body) != receipt:
+                differences.append("an immediate send lost its original receipt")
+        # The gateway accepted the first request but returned no reference.
+        # Only an operator can settle it. The second has a callback reference.
+        settle = ["messages", "settle", *runtime, "--outcome", "sent", message_ids[3]]
+        new.run("messagingctl", *settle)
+        new.run("messagingctl", *settle, "--apply")
+        gateway.deliver(messaging.port)
+        gateway.deliver(messaging.port)
+        final = messaging.views(message_ids[3:])
+        if (final["message/" + message_ids[3]]["dispatch"] != "submitted"
+                or final["message/" + message_ids[4]]["report"] != "delivered"):
+            differences.append("settlement or replayed callback did not reconcile")
         messaging.cancel(message_ids[1])
         messaging.submit(str(uuid.uuid4()), messaging.submission("sms", "after-upgrade"))
     finally:
         service.stop()
     # The operator erase run is audited even when nothing has expired, so the
     # operator stream must gain its requested and erased records.
-    events = (MESSAGING_RETENTION_REQUESTED, MESSAGING_RETENTION_ERASED)
-    counts_before = [audit_event_count(messaging.audit, MESSAGING_OPERATOR_AUDIT, event)
+    product = release_roster.release_name(new.version, "messaging")
+    events = (f"{product}.retention.requested", f"{product}.retention.erased")
+    operator_audit = f"messaging.{product}ctl.ndjson"
+    counts_before = [audit_event_count(messaging.audit, operator_audit, event)
                      for event in events]
     new.run("messagingctl", "retention", "erase-expired", *runtime,
             "--before", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)),
             "--apply")
-    counts_after = [audit_event_count(messaging.audit, MESSAGING_OPERATOR_AUDIT, event)
+    counts_after = [audit_event_count(messaging.audit, operator_audit, event)
                     for event in events]
     losses += retention_audit_losses(counts_before[0], counts_before[1], *counts_after)
     records_after = {stream: audit_record_count(messaging.audit, stream)
-                     for stream in MESSAGING_UPGRADED_AUDIT_RECORDS}
-    for stream, written in MESSAGING_UPGRADED_AUDIT_RECORDS.items():
-        product = "Messaging operator" if stream == MESSAGING_OPERATOR_AUDIT else "Messaging"
-        losses += audit_stream_losses(product, records_before[stream], records_after[stream],
-                                      written)
+                     for stream in (*records_before, operator_audit)}
+    losses += audit_stream_losses("Notifications", records_before[MESSAGING_AUDIT],
+                                  records_after[MESSAGING_AUDIT],
+                                  MESSAGING_UPGRADED_AUDIT_RECORDS[MESSAGING_AUDIT])
+    operator_written = MESSAGING_UPGRADED_AUDIT_RECORDS[MESSAGING_OPERATOR_AUDIT]
+    losses += audit_stream_losses("Notifications operator", records_before[previous_operator],
+                                  records_after[previous_operator],
+                                  operator_written if operator_audit == previous_operator else 0)
+    if operator_audit != previous_operator and records_after[operator_audit] < operator_written:
+        losses.append("new operator stream did not record the retention run")
     losses += row_count_losses(before_counts, postgres.row_counts("messaging"))
 
-    report["messaging"] = {
+    # Reopen only the untouched snapshot. A live provider must never be connected
+    # during a rewind. The loopback sink still detects a repeated submission.
+    postgres.rewind_database("messaging")
+    if postgres.row_counts("messaging") != before_counts:
+        losses.append("restoring the stopped predecessor changed its counts")
+    messaging.runtime, messaging.product = previous_runtime, previous_product
+    service = Service(old, "messaging", ["--runtime-config", str(previous_runtime), "serve"],
+                      work / "rollback.log", ready)
+    try:
+        rollback = view_differences(before_views, messaging.views(message_ids))
+        differences += rollback
+    finally:
+        service.stop()
+    check_gateway_attempts(gateway.attempts, message_ids[3], message_ids[4])
+    report["notifications"] = {
+        "providerRequests": len(gateway.attempts), "uncertainSettled": 1,
+        "callbacksReplayed": 1, "queuedRetained": 2, "rollbackVerified": not rollback,
         "messages": len(message_ids),
         "tables": len(before_counts),
         "auditRecordsBefore": records_before,
@@ -1261,7 +1417,7 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
         "rowLosses": len(losses),
     }
     if differences or losses:
-        raise RehearsalError("Messaging state did not survive the upgrade: "
+        raise RehearsalError("Notifications state did not survive the upgrade: "
                              + "; ".join(differences + losses))
 
 
@@ -2600,6 +2756,9 @@ def convert_scheduling_supply(records: Path) -> None:
     # init moves the hall closure to the next New York clock change. Only
     # that date moves in records.yaml. Every other value must match the release.
     active = load_yaml(records)
+    if active.get("kind") == "BookingRecords":
+        supply.update(apiVersion="id.registrystack.org/formats/booking/records/v1alpha1",
+                      kind="BookingRecords")
     supply["exceptions"]["hall-prep"]["date"] = active["exceptions"]["hall-prep"]["date"]
     if supply != active:
         raise RehearsalError("Scheduling converted supply differs from the predecessor starter")
@@ -2613,7 +2772,10 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     project = work / "project"
     records = project / "records.yaml"
     old.run("schedulingctl", "init", str(project), "--template", "standalone-exact-time")
-    offering = load_yaml(project / "scheduling.yaml")["offerings"][SCHEDULING_OFFERING]
+    product = release_roster.release_name(old.version, "scheduling")
+    successor_name = release_roster.release_name(new.version, "scheduling")
+    policy_source = load_yaml(project / f"{product}.yaml")
+    offering = policy_source["offerings"][SCHEDULING_OFFERING]
     package = work / "package"
     digest = old.run_json("schedulingctl", "--format", "json", "package", str(project),
                           "--output", str(package))["packageDigest"]
@@ -2634,8 +2796,8 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     def runtime_config(name: str, root: Path, expected: str, target: str) -> list[str]:
         path = work / f"{name}.yaml"
         dump_yaml(path, {
-            "apiVersion": "id.registrystack.org/formats/scheduling/runtime/v1alpha1",
-            "kind": "SchedulingRuntimeConfig",
+            "apiVersion": f"id.registrystack.org/formats/{product}/runtime/v1alpha1",
+            "kind": f"{product.title()}RuntimeConfig",
             "package": {"root": str(root), "expectedDigest": expected},
             "identity": {"databaseId": "scheduling-upgrade-rehearsal"},
             "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "loopback-plaintext"},
@@ -2670,11 +2832,12 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
             or before["roleMode"] != "split" or before["pendingSchemaVersions"]):
         raise RehearsalError("Scheduling predecessor did not activate its package with split roles")
 
-    def call(method: str, path: str, expected: int, *, scope: str = "scheduling:read",
-             grant: bool = False, body: Any = None, headers: dict[str, str] | None = None) -> Any:
+    def call(method: str, path: str, expected: int, *, scope: str = "read",
+             grant: bool = False, body: Any = None, headers: dict[str, str] | None = None,
+             subject: str = SCHEDULING_SUBJECT) -> Any:
         claims: dict[str, Any] = {
-            "iss": SCHEDULING_ISSUER, "aud": SCHEDULING_AUDIENCE, "sub": SCHEDULING_SUBJECT,
-            "client_id": SCHEDULING_CLIENT, "registry_actor_kind": "service", "scope": scope,
+            "iss": SCHEDULING_ISSUER, "aud": SCHEDULING_AUDIENCE, "sub": subject,
+            "client_id": SCHEDULING_CLIENT, "registry_actor_kind": "service", "scope": f"{product}:{scope}",
         }
         if grant:
             claims.update({
@@ -2683,9 +2846,9 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
                 "registry_grant_client": SCHEDULING_CLIENT,
                 "registry_grant_resource": SCHEDULING_AUDIENCE,
                 "registry_grant_exp": int(time.time()) + SCHEDULING_GRANT_SECONDS,
-                "registry_grant_bounds": {"type": "scheduling", "permissions": [{
+                "registry_grant_bounds": {"type": product, "permissions": [{
                     "service": offering["service"], "location": offering["location"],
-                    "actions": ["appointment.create"]}]},
+                    "actions": ["appointment.create", "hold.create"]}]},
                 "registry_purpose": offering["service"],
                 "registry_approver": "upgrade-rehearsal-approver",
             })
@@ -2703,7 +2866,11 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
         "end": f"{(first_day + timedelta(days=7)).isoformat()}T00:00:00Z"})
 
     def retained(appointment_id: str) -> dict[str, Any]:
-        service_document = call("GET", "/v1/scheduling", 200)
+        service_document = call("GET", f"/v1/{product}", 200)
+        if product == "scheduling":
+            service_document["projectId"] = service_document.pop("schedulingId")
+        elif "projectId" not in service_document or "schedulingId" in service_document:
+            raise RehearsalError("Booking did not expose the project under projectId")
         appointment = call("GET", f"/v1/appointments/{appointment_id}", 200)
         return {"service": service_document,
                 "appointment": {key: appointment.get(key) for key in SCHEDULING_APPOINTMENT_FIELDS},
@@ -2713,12 +2880,12 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     service = Service(old, "scheduling", [*old_runtime, "serve"], work / "scheduling-from.log",
                       ready)
     try:
-        revision = call("GET", "/v1/scheduling", 200)["policyRevision"]
+        revision = call("GET", f"/v1/{product}", 200)["policyRevision"]
         slots = [item for item in call("GET", availability, 200)["items"]
                  if item.get("kind") == "slot" and item.get("free", 0) > 0]
         if not slots:
             raise RehearsalError("Scheduling predecessor published no bookable slot")
-        booked = call("POST", "/v1/appointments", 201, scope="scheduling:commit", grant=True,
+        booked = call("POST", "/v1/appointments", 201, scope="commit", grant=True,
                       headers={"Idempotency-Key": "upgrade-rehearsal-appointment"},
                       body={"admission": {
                           "offering": SCHEDULING_OFFERING, "start": slots[0]["start"],
@@ -2726,6 +2893,16 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
                           "duplicateKey": SCHEDULING_SUBJECT, "policyRevision": revision,
                           "capabilities": [], "prerequisites": []}})
         appointment_id = booked["appointmentId"]
+        hold_subject = SCHEDULING_SUBJECT + "-hold"
+        # One appointment and one live hold exhaust the starter's two stations.
+        if slots[0]["free"] != 2:
+            raise RehearsalError("expected two stations in the exact-time starter")
+        admission = {"offering": SCHEDULING_OFFERING, "start": slots[0]["start"],
+                     "party": {"recipients": 1, "attendees": 1}, "duplicateKey": hold_subject,
+                     "policyRevision": revision, "capabilities": [], "prerequisites": []}
+        held = call("POST", "/v1/holds", 201, scope="commit", grant=True,
+                    subject=hold_subject, headers={"Idempotency-Key": "upgrade-rehearsal-hold"},
+                    body=admission)
         before_view = retained(appointment_id)
     finally:
         service.stop()
@@ -2739,6 +2916,19 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
 
     # Convert under the unchanged package before the candidate can migrate the schema.
     convert_scheduling_supply(records)
+    if product != successor_name:
+        product = successor_name
+        project = work / "successor"
+        new.run("schedulingctl", "init", str(project), "--template", "standalone-exact-time")
+        # Convert only two first-party envelopes on copies. Keep policy IDs,
+        # scheduling rules and every row of supply, even when IDs contain old words.
+        policy_source.update(apiVersion="id.registrystack.org/formats/booking/project/v1alpha1",
+                             kind="BookingProject")
+        dump_yaml(project / "booking.yaml", policy_source)
+        supply = load_yaml(records)
+        supply.update(apiVersion="id.registrystack.org/formats/booking/records/v1alpha1",
+                      kind="BookingRecords")
+        dump_yaml(project / "records.yaml", supply)
     new.run("schedulingctl", "check", str(project))
     new.run("schedulingctl", "test", str(project))
     converted = old.run_json("schedulingctl", "--format", "json", "records", "apply",
@@ -2746,11 +2936,18 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     if converted["applied"] != applied or converted["resourceImpacts"]["total"] != 0:
         raise RehearsalError("Scheduling converted supply changed counts or had a resource impact")
 
+    records = project / "records.yaml"
     successor = work / "successor-package"
     successor_digest = new.run_json("schedulingctl", "--format", "json", "package", str(project),
                                     "--output", str(successor),
                                     "--revision", SCHEDULING_REVISION)["packageDigest"]
     new_runtime = runtime_config("runtime-to", successor, successor_digest, restored)
+    unsafe = runtime_config("runtime-mismatched", successor, "sha256:" + "0" * 64, restored)
+    rejected = new.run("schedulingctl", "plan", *unsafe, check=False)
+    if not rejected.returncode or "digest" not in rejected.stderr.lower():
+        raise RehearsalError("unsafe package digest was not refused by the plan")
+    if postgres.row_counts(restored) != restored_counts:
+        raise RehearsalError("refused plan changed the restored database")
     plan = new.run_json("schedulingctl", "--format", "json", "plan", *new_runtime)
     pending = plan["pendingSchemaVersions"]
     if (successor_digest == digest or not plan["activePackage"]
@@ -2772,6 +2969,17 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
                              *new_runtime, str(records))
     if reapplied["applied"] != applied or reapplied["resourceImpacts"]["total"] != 0:
         raise RehearsalError("Scheduling did not reapply the same supply records without impact")
+    settled = new.run_json("schedulingctl", "--format", "json", "plan", *new_runtime)
+    if (settled["changesPending"] or settled["pendingSchemaVersions"]
+            or any(item["code"] != f"{product}ctl.activation.package-already-active"
+                   for item in settled["refusals"])
+            or settled["activePackage"]["packageDigest"] != successor_digest):
+        raise RehearsalError("second Booking plan did not settle")
+    repeated = new.run("schedulingctl", "apply", *new_runtime,
+                       "--operator-reference", "upgrade-rehearsal", check=False)
+    if (repeated.returncode and
+            f"{product}ctl.activation.package-already-active" not in repeated.stderr):
+        raise RehearsalError("second Booking apply failed without an already-active result")
     status = new.run_json("schedulingctl", "--format", "json", "status", *new_runtime)
     history = status["history"]
     if (status["activePackage"]["packageDigest"] != successor_digest
@@ -2788,16 +2996,35 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     service = Service(new, "scheduling", [*new_runtime, "serve"], work / "scheduling-to.log", ready)
     try:
         differences = view_differences(before_view, retained(appointment_id))
+        replay = call("POST", "/v1/holds", 201, scope="commit", grant=True,
+                      subject=hold_subject, headers={"Idempotency-Key": "upgrade-rehearsal-hold"},
+                      body=admission)
+        if replay["holdId"] != held["holdId"]:
+            raise RehearsalError("the retained hold lost its original identity")
+        competitor = SCHEDULING_SUBJECT + "-competitor"
+        refused = call("POST", "/v1/appointments", 409, scope="commit", grant=True,
+                       subject=competitor, headers={"Idempotency-Key": "compete-for-held-place"},
+                       body={"admission": {**admission, "duplicateKey": competitor}})
+        if refused.get("code") != "capacity.exhausted":
+            raise RehearsalError("another caller was not refused for exhausted capacity")
+        confirmed = [call("POST", "/v1/appointments", 201, scope="commit", grant=True,
+                          subject=hold_subject, headers={"Idempotency-Key": "confirm-retained-hold"},
+                          body={"hold": held["holdId"], "admission": None}) for _ in range(2)]
+        if (confirmed[0]["appointmentId"] != confirmed[1]["appointmentId"]
+                or confirmed[0]["appointmentId"] == appointment_id):
+            raise RehearsalError("the retained hold did not confirm exactly once")
     finally:
         service.stop()
     if differences:
         raise RehearsalError("Scheduling did not serve the retained appointment and availability "
                              "unchanged: " + "; ".join(differences))
-    report["scheduling"] = {
+    report["booking"] = {
         "predecessorPackageDigest": digest, "activePackageDigest": successor_digest,
         "policyDigest": policy, "predecessorSchemaVersion": before["schemaVersion"],
         "schemaVersion": status["schemaVersion"], "schemaVersionsApplied": pending,
         "activationCount": len(history), "appointmentsRetained": 1,
+        "liveHoldsRetained": 1, "holdConfirmations": 1, "unsafePlanRefused": True,
+        "secondPlanClean": True, "lastPlaceProtected": True,
         "restoredTables": len(restored_counts), "supplySource": "v0.55.1",
         "convertedSupply": converted["applied"],
         "availabilityItems": len(before_view["availability"]), "tables": len(before_counts),
@@ -3439,9 +3666,8 @@ def main(argv: list[str]) -> int:
                 legs["casework-v053-migration"] = "not run"
         for product, reason in omitted.items():
             print(f"omitting {product}: {reason}", flush=True)
-        binaries = COMPACT_BINARIES if args.compact_set else product_binaries(products)
-        if args.compact_set and release_roster.coordinator_binaries_in_release(parse_tag(from_tag)):
-            binaries += ("coordinator", "coordinatorctl")
+        previous = parse_tag(from_tag)
+        binaries = compact_binaries(previous) if args.compact_set else product_binaries(products, previous)
         if args.from_bin_dir is None:
             from_bin, download = work / "from-bin", work / "download"
             if args.compact_set:
@@ -3455,7 +3681,7 @@ def main(argv: list[str]) -> int:
             from_bin = args.from_bin_dir.resolve()
             report["fromProvenance"] = "UNVERIFIED local override"
             print(f"warning: {from_bin} is not authenticated as {from_tag}", file=sys.stderr)
-        old = Side("from", from_bin, tls / "ca.pem")
+        old = Side("from", from_bin, tls / "ca.pem", previous)
         # A build of this source reports a development version, not the tag.
         report["fromVersions"] = check_binaries(
             old, from_tag[1:], binaries)
@@ -3465,13 +3691,16 @@ def main(argv: list[str]) -> int:
                 args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
             print(json.dumps(report, indent=2, sort_keys=True))
             return 0
-        new = Side("to", args.to_bin_dir.resolve(), tls / "ca.pem")
-        report["toVersions"] = check_binaries(new, None, binaries)
+        current = parse_version(version)
+        new = Side("to", args.to_bin_dir.resolve(), tls / "ca.pem", current)
+        report["toVersions"] = check_binaries(new, None, product_binaries(products, current))
+        if any(output.split()[1].split("-")[0] != version for output in report["toVersions"].values()):
+            raise RehearsalError("candidate binaries must all match the workspace version")
         keys = Keys(work / "keys")
         postgres = None
         try:
             if any(product in products
-                   for product in ("messaging", "breg", "casework", "scheduling")):
+                   for product in ("notifications", "breg", "casework", "booking")):
                 postgres = Postgres(args.container_name, tls)
             else:
                 Postgres._make_certificates(tls)
@@ -3481,18 +3710,18 @@ def main(argv: list[str]) -> int:
                 legs[product] = "failed"
                 print(f"rehearsing {product}: {from_tag} -> workspace {version}", flush=True)
                 leg_work = work / product
-                if product == "messaging":
+                if product == "notifications":
                     rehearse_messaging(leg_work, keys, postgres, old, new, report)
-                    print("messaging: state served and no rows dropped", flush=True)
+                    print("notifications: retained queue, settlement and callback verified", flush=True)
                 elif product == "breg":
                     rehearse_breg(leg_work, keys, postgres, old, new, report)
                     print("breg: successor active and predecessor Record retained", flush=True)
                 elif product == "casework":
                     rehearse_casework(leg_work, keys, postgres, old, new, report)
                     print("casework: active package and predecessor Review request retained", flush=True)
-                elif product == "scheduling":
+                elif product == "booking":
                     rehearse_scheduling(leg_work, keys, postgres, old, new, report)
-                    print("scheduling: successor active and predecessor appointment retained",
+                    print("booking: successor active and previous appointment and hold retained",
                           flush=True)
                 else:
                     rehearse_evidence(leg_work, keys, tls, old, new, report)
