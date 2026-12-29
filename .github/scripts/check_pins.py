@@ -4,6 +4,7 @@
 A tagged container image has one digest, a GitHub Action has one commit, a
 tool version or checksum that several workflows set has one value, and a Python
 tool that a command installs has one version. A bump that misses a copy fails.
+A language package built from this workspace has the workspace version.
 """
 
 from __future__ import annotations
@@ -28,6 +29,20 @@ WORKFLOW_VALUE_RE = re.compile(
     r"^[ \t]*([A-Z][A-Z0-9_]*_(?:VERSION|SHA256)):[ \t]*[\"']?([^\s\"'#]+)[\"']?[ \t]*(?:#.*)?$", re.MULTILINE
 )
 PYTHON_TOOL_RE = re.compile(r"--(?:with|from)[ \t]+[\"']?([A-Za-z][\w.-]*)(?:\[[\w,-]+\])?==([\w.]+)")
+
+# Each language package under these directories is found by its manifest.
+PACKAGE_RE = re.compile(r"(?:crates|clients)/(?:.*/)?(pyproject\.toml|package\.json|package-lock\.json|index\.js)")
+PACKAGE_VERSION_RE = {
+    "pyproject.toml": re.compile(r'^version = "([^"]+)"', re.MULTILINE),
+    "package.json": re.compile(r'^  "version": "([^"]+)"', re.MULTILINE),
+    # The version of the lock, then that of the package at its root.
+    "package-lock.json": re.compile(
+        r'^  "version": "([^"]+)"|^    "": \{\n(?:      .*\n)*?      "version": "([^"]+)"', re.MULTILINE
+    ),
+    # The loader that napi writes for a Node.js binding.
+    "index.js": re.compile(r"bindingPackageVersion !== '([^']+)'|binding package version mismatch, expected (\S+) but"),
+}
+WORKSPACE_VERSION_RE = re.compile(r'^\[workspace\.package\]\n(?:[^\[].*\n)*?version = "([^"]+)"', re.MULTILINE)
 
 
 class Pin(NamedTuple):
@@ -86,6 +101,37 @@ def problems(files: dict[str, str]) -> list[str]:
     return found
 
 
+def package_problems(files: dict[str, str]) -> list[str]:
+    """Each language package whose version is not the workspace version."""
+    workspace = WORKSPACE_VERSION_RE.search(files.get("Cargo.toml", ""))
+    if workspace is None:
+        return ["Cargo.toml: found no version under [workspace.package]"]
+    found = []
+    for path, text in sorted(files.items()):
+        package = PACKAGE_RE.fullmatch(path)
+        if package is None or is_record(path):
+            continue
+        written = [
+            (match[1] or match[2], text.count("\n", 0, match.end()) + 1)
+            for match in PACKAGE_VERSION_RE[package[1]].finditer(text)
+        ]
+        if not written and package[1] != "index.js":
+            found.append(f"{path}: found no version")
+        stale = [(version, line) for version, line in written if version != workspace[1]]
+        if stale:
+            version, line = stale[0]
+            found.append(f"{path}:{line}: write the workspace version {workspace[1]} in place of {version}")
+    return found
+
+
+def package_files(root: Path) -> dict[str, str]:
+    names = subprocess.run(
+        ["git", "ls-files", "-z", "crates", "clients"], cwd=root, capture_output=True, text=True, check=True
+    ).stdout
+    paths = ["Cargo.toml", *(name for name in names.split("\0") if PACKAGE_RE.fullmatch(name))]
+    return {path: (root / path).read_text(encoding="utf-8") for path in paths}
+
+
 def tracked_files(root: Path) -> dict[str, str]:
     names = subprocess.run(
         ["git", "grep", "-lIzE", r"@sha256:|==[0-9]|uses:|_(VERSION|SHA256):"],
@@ -96,7 +142,8 @@ def tracked_files(root: Path) -> dict[str, str]:
 
 def main() -> int:
     files = tracked_files(ROOT)
-    found = problems(files)
+    packages = package_files(ROOT)
+    found = problems(files) + package_problems(packages)
     if found:
         print("\n".join(found), file=sys.stderr)
         return 1
@@ -104,7 +151,7 @@ def main() -> int:
     if not count:
         print("found no pins; run this inside a checkout", file=sys.stderr)
         return 2
-    print(f"All {count} written pins agree.")
+    print(f"All {count} written pins agree, and {len(packages) - 1} package files have the workspace version.")
     return 0
 
 

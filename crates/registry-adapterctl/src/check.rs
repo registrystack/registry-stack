@@ -1397,7 +1397,8 @@ fn check_runtime_file(
                 ADAPTER_RUNTIME_KIND,
             ))
             .chain(loaded.config.check_call_context_provider(&check))
-            .chain(loaded.config.check_listener(&check));
+            .chain(loaded.config.check_listener(&check))
+            .chain(loaded.config.check_database_references(&check));
         for diagnostic in diagnostics {
             report.push(diagnostic);
         }

@@ -63,7 +63,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
-registry-platform-testing.workspace = true
+registry-platform-testing = { workspace = true, features = ["refusal-parity"] }
 regex.workspace = true
 tower = { workspace = true, features = ["util"] }
 

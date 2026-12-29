@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Rust, Node.js and Python clients ignore a member of an answer that they do
+  not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
+  states. Before, a service of a later release that adds one made each such call
+  fail. The service still refuses an unknown member of a request.
 - Fixed: `messaging_http_requests_total` counts only successful answers as `2xx`.
   Before, it also counted a `1xx` or `3xx` answer there. Messaging has no route
   that sends one, so existing counts do not change.

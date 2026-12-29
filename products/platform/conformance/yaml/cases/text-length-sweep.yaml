@@ -1,0 +1,6 @@
+id: text-length-sweep
+rules: [CFG-SCHEMA-10, CFG-ID-2]
+summary: Each distinct text of the example is set to no text, to the longest text its schema accepts and to one character more; the check refuses what the schema refuses, and the shared reader accepts what it accepts.
+mutation:
+  limits: {kind: textLength}
+expect: {exit: 1, report: false}

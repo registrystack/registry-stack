@@ -82,6 +82,21 @@ A case file (`cases/<id>.yaml`) has these members:
                                           mapping, named `<case>#<pointer of
                                           the mapping>`; the root is left to
                                           a case that appends to the file
+                limits: {kind}            the values one kind of schema limit
+                                          rules on (textLength, textPattern,
+                                          enumeration, itemCount or
+                                          entryCount), derived from the example
+                                          and its schema. The check must refuse
+                                          each value the schema refuses, and
+                                          the shared reader must accept each
+                                          value the schema accepts. One cell
+                                          per format; such a case takes
+                                          `expect: {exit: 1, report: false}`
+                                          and nothing else. A product rule that
+                                          refuses a value the schema accepts is
+                                          no failure, and neither is a value
+                                          that makes the check stop at a missing
+                                          file: `--unstated` prints both
   run         optional, `init`: run the harness's `init` command for the
               format instead of its check, and assert that the file it writes
               starts with a `# yaml-language-server: $schema=` modeline naming
@@ -159,7 +174,7 @@ inapplicable-case references. An unfiltered run validates every format
 reference in the registry and corpus metadata.
 
 Run through products/platform/scripts/run-config-conformance.sh, which
-provides PyYAML.
+provides PyYAML and jsonschema.
 """
 
 from __future__ import annotations
@@ -183,7 +198,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import yaml
 
@@ -223,6 +238,7 @@ OPERATIONS = (
     "pathOutside",
     "boundaries",
     "unknownKey",
+    "limits",
 )
 # The operation whose case is one cell per mapping it plants a key in.
 SWEEP = "unknownKey"
@@ -241,6 +257,7 @@ DEFAULT_FROM = {
     "pathOutside": "value",
     "boundaries": "value",
     "unknownKey": "key",
+    "limits": "start",
 }
 ENVELOPE = ("apiVersion", "kind")
 STATUSES = ("pass", "expected failure", "fail", "stale", "blocked", "not applicable")
@@ -477,6 +494,12 @@ class Case:
         human = doc.get("human", False)
         if not isinstance(human, bool):
             raise fail("`human` is not true or false")
+        if mutation is not None and LIMITS in mutation:
+            if expect != {"exit": 1, "report": False}:
+                raise fail("a `limits` case expects `{exit: 1, report: false}`")
+            extra = sorted({"encoding", "args", "human"} & set(doc))
+            if extra:
+                raise fail(f"a `limits` case takes no `{extra[0]}`")
         run = doc.get("run")
         if run is not None:
             if run not in RUN_MODES:
@@ -1203,6 +1226,450 @@ def mutate_unknown_key(text: str, spec: dict[str, Any], fmt: Format) -> list[Var
     return variants
 
 
+# --------------------------------------------------------------------------
+# Schema limits
+#
+# A `limits` case compares two verdicts on values derived from the example and
+# its schema: the JSON Schema verdict on the whole document, and the check
+# command's. Nothing here names a format, a member, or a bound.
+
+LIMITS = "limits"
+LIMIT_KINDS = ("textLength", "textPattern", "enumeration", "itemCount", "entryCount")
+# Sizes tried where the schema states no maximum.
+MANY_CHARACTERS = 5_000
+MANY_KEY_CHARACTERS = 500
+MANY_MEMBERS = 300
+# The shape each `format` keyword names. Validators may leave that keyword
+# unasserted, so a value only `format` refuses is not tried.
+FORMATS = {
+    "uri": re.compile(r"[!-~]*"),
+    "date-time": re.compile(r"\d{4}-\d\d-\d\d[Tt]\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)"),
+    "date": re.compile(r"\d{4}-\d\d-\d\d"),
+    "time": re.compile(r"\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)"),
+}
+
+
+@dataclass(frozen=True)
+class Probe:
+    """One changed value: its place, what it is, and the text to write."""
+
+    pointer: str
+    label: str
+    value: Any
+    span: tuple[int, int, str]
+
+
+@dataclass(frozen=True)
+class Spot:
+    """A value of the example, with the schema nodes that describe it."""
+
+    pointer: str
+    key: yaml.Node | None
+    node: yaml.Node
+    value: Any
+    schemas: tuple[Any, ...]
+
+
+def resolved(node: yaml.Node) -> Any:
+    """A composed node's value under the YAML 1.2 core schema (CFG-VAL-1)."""
+    if isinstance(node, yaml.MappingNode):
+        return {resolved(key): resolved(value) for key, value in node.value}
+    if isinstance(node, yaml.SequenceNode):
+        return [resolved(value) for value in node.value]
+    text = node.value
+    if node.style is None:
+        if text in ("true", "false"):
+            return text == "true"
+        if text in ("", "~", "null"):
+            return None
+        if re.fullmatch(r"[-+]?[0-9]+", text):
+            return int(text)
+        if re.fullmatch(r"[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?", text):
+            return float(text)
+    return text
+
+
+def flow(value: Any) -> str:
+    """A value on one line, as JSON, which is YAML."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{flow(k)}: {flow(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(flow(item) for item in value) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def value_span(text: str, spot_key: yaml.Node | None, node: yaml.Node, value: Any) -> tuple[int, int, str]:
+    """The edit that writes `value` in place of a node, on one line."""
+    block = isinstance(node, yaml.CollectionNode) and not node.flow_style
+    if block or getattr(node, "style", None) in ("|", ">"):
+        end = line_start(text, last_line(node) + 1)[1]
+        if text[:end].endswith("\n"):
+            end -= 1
+    else:
+        end = node.end_mark.index
+    if spot_key is None:
+        return node.start_mark.index, end, flow(value)
+    return spot_key.end_mark.index, end, ": " + flow(value)
+
+
+def with_values(document: Any, probes: list[Probe]) -> Any:
+    """A copy of a document with each probe's value at its place."""
+
+    def put(node: Any, path: list[str], value: Any) -> Any:
+        if not path:
+            return value
+        if isinstance(node, dict):
+            return {**node, path[0]: put(node[path[0]], path[1:], value)}
+        index = int(path[0])
+        return [*node[:index], put(node[index], path[1:], value), *node[index + 1:]]
+
+    for probe in probes:
+        document = put(document, segments(probe.pointer), probe.value)
+    return document
+
+
+def with_spans(text: str, probes: list[Probe]) -> str:
+    for start, end, source in sorted((probe.span for probe in probes), reverse=True):
+        text = text[:start] + source + text[end:]
+    return text
+
+
+@functools.cache
+def limit_spots(schema_path: str, text: str) -> list[Spot]:
+    """The example's values below its envelope, one per distinct set of schema nodes."""
+    schema, root = load_schema(schema_path), compose(text)
+    document = resolved(root) if root is not None else None
+    found, seen = [], set()
+
+    def visit(node: yaml.Node, pointer: str, key: yaml.Node | None) -> None:
+        if pointer in ("/apiVersion", "/kind"):
+            return
+        if pointer:
+            schemas = tuple(item for item, _ in lint_module().resolve_member(schema, pointer, document) or [])
+            identity = (type(node), tuple(id(item) for item in schemas))
+            if schemas and identity not in seen:
+                seen.add(identity)
+                found.append(Spot(pointer, key, node, resolved(node), schemas))
+        if isinstance(node, yaml.MappingNode):
+            for name, value in node.value:
+                if isinstance(name, yaml.ScalarNode):
+                    visit(value, f"{pointer}/{name.value.replace('~', '~0').replace('/', '~1')}", name)
+        elif isinstance(node, yaml.SequenceNode):
+            for index, value in enumerate(node.value):
+                visit(value, f"{pointer}/{index}", None)
+
+    if root is not None:
+        visit(root, "", None)
+    return found
+
+
+def grown(text: str, size: int) -> str:
+    """The text at `size` characters, its last letter or digit repeated so its shape holds."""
+    for shape in ("[a-zA-Z]", "[0-9]"):
+        places = [match.start() for match in re.finditer(shape, text)]
+        if places:
+            index = places[-1]
+            return text[:index] + text[index] * (size - len(text) + 1) + text[index + 1:]
+    return text + "x" * (size - len(text))
+
+
+def longest(accepts: Callable[[str], bool], text: str, most: int) -> int | None:
+    """The most characters accepted for a grown text, or None when `most` is."""
+    low, high = len(text), most
+    if low >= high or accepts(grown(text, high)):
+        return None
+    while high - low > 1:
+        middle = (low + high) // 2
+        if accepts(grown(text, middle)):
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def text_edits(text: str) -> list[tuple[str, str]]:
+    """The same small edits for every text, each a class of character or place a pattern can rule on."""
+    half = (len(text) + 1) // 2
+    return [
+        ("a space inside", f"{text[:half]} {text[half:]}"),
+        ("a space before", f" {text}"),
+        ("a space after", f"{text} "),
+        ("only spaces", "  "),
+        ("a digit first", f"1{text}"),
+        ("a capital letter last", f"{text}A"),
+        ("a letter outside ASCII", f"{text}é"),
+        *((f"`{mark}` last", f"{text}{mark}") for mark in "_-./\\#:"),
+    ]
+
+
+def stated_values(schema: Any, spot: Spot) -> list[str]:
+    """The texts a value's schema lists with `enum` or `const`."""
+    found = []
+    for node in spot.schemas:
+        for part in in_place(schema, node):
+            listed = [*(part.get("enum") or []), *([part["const"]] if "const" in part else [])]
+            found += [value for value in listed if isinstance(value, str)]
+    return list(dict.fromkeys(found))
+
+
+def stated_most(schema: Any, spot: Spot, keyword: str) -> int | None:
+    found = [
+        part[keyword] for node in spot.schemas for part in in_place(schema, node) if isinstance(part.get(keyword), int)
+    ]
+    return min(found) if found else None
+
+
+def more_items(items: list[Any], size: int) -> list[Any]:
+    """The list at `size` items: copies of its last one, told apart by a number."""
+
+    def copy(index: int) -> Any:
+        last = items[-1]
+        if isinstance(last, str):
+            return f"{last}{index}"
+        if isinstance(last, dict) and isinstance(last.get("id"), str):
+            return {**last, "id": f"{last['id']}{index}"}
+        return last
+
+    return [*items, *(copy(index) for index in range(size - len(items)))]
+
+
+def more_keys(key: str, count: int, accepts: Callable[[str], bool]) -> list[str]:
+    """`count` further keys: the key with a number after it, in letters where digits do not fit."""
+    numbers = [f"{key}{index}" for index in range(count)]
+    if not numbers or accepts(numbers[0]):
+        return numbers
+    return [f"{key}{chr(97 + index // 26)}{chr(97 + index % 26)}" for index in range(count)]
+
+
+def spot_values(kind: str, schema: Any, spot: Spot, accepts: Callable[[Any], bool]) -> list[tuple[str, Any]]:
+    """The values one kind of sweep tries at one place, each with its label."""
+    value = spot.value
+    if isinstance(value, str):
+        if kind == "textLength":
+            most = longest(accepts, value, MANY_CHARACTERS)
+            sizes = [MANY_CHARACTERS] if most is None else [most, most + 1]
+            return [("no text", ""), *((f"{size} characters", grown(value, size)) for size in sizes)]
+        if kind == "textPattern":
+            return text_edits(value)
+        if kind == "enumeration" and (listed := stated_values(schema, spot)):
+            others = [(f"the listed value `{item}`", item) for item in listed if item != value]
+            return [*others, ("a value it does not list", f"{value}x")]
+    if kind == "itemCount" and isinstance(value, list) and value:
+        most = stated_most(schema, spot, "maxItems")
+        sizes = [MANY_MEMBERS] if most is None else [most, most + 1]
+        return [("no items", []), *((f"{size} items", more_items(value, size)) for size in sizes if size > len(value))]
+    if kind == "entryCount" and isinstance(value, dict) and value:
+        *_, (key, entry) = value.items()
+        named = any(key in (part.get("properties") or {}) for node in spot.schemas for part in in_place(schema, node))
+        if named or not isinstance(key, str):
+            return []
+        rest = {name: item for name, item in value.items() if name != key}
+        most = stated_most(schema, spot, "maxProperties")
+        sizes = [MANY_MEMBERS] if most is None else [most, most + 1]
+
+        def fits(text: str) -> bool:
+            return accepts({**rest, text: entry})
+
+        longest_key = longest(fits, key, MANY_KEY_CHARACTERS)
+        key_sizes = [MANY_KEY_CHARACTERS] if longest_key is None else [longest_key, longest_key + 1]
+        return [
+            ("no entries", {}),
+            *(
+                (f"{size} entries", {**value, **dict.fromkeys(more_keys(key, size - len(value), fits), entry)})
+                for size in sizes
+                if size > len(value)
+            ),
+            *((f"a key of {size} characters", {**rest, grown(key, size): entry}) for size in key_sizes),
+            *((f"a key with {label}", {**rest, text: entry}) for label, text in text_edits(key)),
+        ]
+    return []
+
+
+def only_format_refuses(schema: Any, spot: Spot, value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    stated = {part["format"] for node in spot.schemas for part in in_place(schema, node) if part.get("format") in FORMATS}
+    return any(not FORMATS[name].fullmatch(value) for name in stated)
+
+
+def spread(spots: list[tuple[Spot, list[Probe]]]) -> list[Probe]:
+    """Each probe label once per distinct constraint, and at least one per place.
+
+    Places with one constraint take turns, so a schema that repeats a type a
+    hundred times does not repeat every probe a hundred times.
+    """
+    groups: dict[str, list[list[Probe]]] = {}
+    for spot, probes in spots:
+        rule = [{k: v for k, v in node.items() if k not in ("description", "title", "default", "examples")}
+                for node in spot.schemas if isinstance(node, dict)]
+        labels = [probe.label for probe in probes]
+        if probes:
+            groups.setdefault(json.dumps([rule, labels], sort_keys=True), []).append(probes)
+    chosen = []
+    for places in groups.values():
+        count = len(places[0])
+        chosen += [places[turn % len(places)][turn % count] for turn in range(max(len(places), count))]
+    return chosen
+
+
+def apart(probes: list[Probe]) -> list[list[Probe]]:
+    """Batches in which no probe's place holds another's."""
+    batches: list[list[Probe]] = []
+    for probe in probes:
+        place = segments(probe.pointer)
+        for batch in batches:
+            others = [segments(other.pointer) for other in batch]
+            if all(place[: len(o)] != o[: len(place)] for o in others):
+                batch.append(probe)
+                break
+        else:
+            batches.append([probe])
+    return batches
+
+
+def reader_code(code: str) -> bool:
+    """A code of the shared reader about the value alone, not about its neighbours."""
+    return code.startswith("config.") and "duplicate" not in code and not code.startswith("config.substitution")
+
+
+def unfilled(value: Any) -> bool:
+    """Whether a text holds a `${...}` expression, which the reader fills before it decodes."""
+    return isinstance(value, str) and "${" in value
+
+
+class LimitSweep:
+    """One `limits` case against one staged format."""
+
+    def __init__(self, fmt: Format, kind: str, text: str, read: Callable[[str], tuple[int | None, list[dict[str, Any]], str]]):
+        import jsonschema  # The runner's other cases do not need it.
+
+        self.schema = load_schema(str(fmt.schema))
+        self.text = text if text.endswith("\n") else text + "\n"
+        self.spots = limit_spots(str(fmt.schema), self.text)
+        self.kind = kind
+        self.read = read
+        self.document = resolved(compose(self.text))
+        self.validator = jsonschema.validators.validator_for(self.schema)(self.schema)
+        self.problems: list[str] = []
+        # Values a product rule refuses though the schema accepts them.
+        self.unstated: list[str] = []
+
+    def valid(self, probes: list[Probe]) -> bool:
+        """The schema's verdict, which cannot judge an expression a deployment fills."""
+        errors = self.validator.iter_errors(with_values(self.document, probes))
+        return all(unfilled(error.instance) for error in errors)
+
+    def run(self) -> "LimitSweep":
+        if not self.valid([]):
+            self.problems.append("the schema refuses the example the check accepts")
+            return self
+        accepted, refused = [], []
+        for spot in self.spots:
+            if unfilled(spot.value):
+                continue
+            nodes = [self.validator.evolve(schema=node) for node in spot.schemas]
+
+            def accepts(value: Any, nodes: list[Any] = nodes) -> bool:
+                return any(node.is_valid(value) for node in nodes)
+
+            sides: dict[bool, list[Probe]] = {True: [], False: []}
+            for label, value in spot_values(self.kind, self.schema, spot, accepts):
+                if accepts(value) and only_format_refuses(self.schema, spot, value):
+                    continue
+                span = value_span(self.text, spot.key, spot.node, value)
+                sides[accepts(value)].append(Probe(spot.pointer, label, value, span))
+            accepted.append((spot, sides[True]))
+            refused.append((spot, sides[False]))
+        turns = self.kind in ("textPattern", "entryCount")
+        to_accept = spread(accepted) if turns else [probe for _, probes in accepted for probe in probes]
+        to_refuse = spread(refused) if turns else [probe for _, probes in refused for probe in probes]
+        for batch in apart(to_accept):
+            if self.valid(batch):
+                self.accept(batch)
+                continue
+            # The value fits its own place but not the rest of the document.
+            alone = [(probe, self.valid([probe])) for probe in batch]
+            to_refuse += [probe for probe, valid in alone if not valid]
+            for probe, valid in alone:
+                if valid:
+                    self.accept([probe])
+        for probe in to_refuse:
+            if self.valid([probe]):
+                self.accept([probe])
+            else:
+                self.refuse(probe)
+        return self
+
+    def refuse(self, probe: Probe) -> None:
+        code, _, error = self.read(with_spans(self.text, [probe]))
+        if code == 0:
+            self.problems.append(
+                f"{probe.pointer}: the schema refuses {probe.label} and the check accepts it;"
+                " enforce the schema's rule in the reader, or correct the schema"
+            )
+        elif code == 3:
+            # The value made the file name something that is not there, and the
+            # check stopped at that before it reached the limit.
+            self.unstated.append(f"{probe.pointer}: {probe.label}: not decided, exit status 3")
+        elif code != 1:
+            self.problems += [f"{probe.pointer}: {probe.label}: {p}" for p in exit_problem(code, 1, error.encode())]
+
+    def accept(self, batch: list[Probe]) -> None:
+        """Read values the schema accepts, together: decoding reports what the
+        reader refuses before any product rule runs."""
+        if not batch:
+            return
+        code, errors, error = self.read(with_spans(self.text, batch))
+        # Status 3: the file was read, and something it names was not there.
+        if code in (0, 3):
+            return
+        if code != 1:
+            if len(batch) > 1 and code is None:
+                self.halves(batch)
+                return
+            self.problems += [f"{batch[0].pointer}: {batch[0].label}: {p}" for p in exit_problem(code, 1, error.encode())]
+            return
+        rest, decoded = [], True
+        for probe in batch:
+            here = [
+                item["code"] for item in errors
+                if item["path"] == probe.pointer or item["path"].startswith(probe.pointer + "/")
+            ]
+            typed = [item for item in here if reader_code(item)]
+            decoded = decoded and not any(item.startswith(("config.", "yaml.")) for item in here)
+            if typed:
+                self.problems.append(
+                    f"{probe.pointer}: the schema accepts {probe.label} and the reader refuses it with {typed[0]};"
+                    " state the rule in the schema, or correct the reader"
+                )
+            elif not any(item.startswith(("config.", "yaml.")) for item in here):
+                rest.append(probe)
+                self.unstated += [f"{probe.pointer}: {probe.label}: {item}" for item in dict.fromkeys(here)]
+        if decoded and any(item["code"].startswith(("config.", "yaml.")) for item in errors):
+            # Refused at no probe's place: a document limit, or a neighbour.
+            self.halves(batch)
+        elif not decoded:
+            self.accept(rest)
+
+    def halves(self, batch: list[Probe]) -> None:
+        if len(batch) > 1:
+            middle = len(batch) // 2
+            self.accept(batch[:middle])
+            self.accept(batch[middle:])
+
+
+def mutate_limits(text: str, spec: dict[str, Any], fmt: Format) -> list[Variant]:
+    """Whether a limits case applies; `LimitSweep` makes and runs its probes."""
+    if spec.get("kind") not in LIMIT_KINDS or set(spec) != {"kind"}:
+        raise HarnessError(f"`limits` needs a `kind`, one of {', '.join(LIMIT_KINDS)}")
+    if not fmt.schema:
+        raise NotApplicable("the format registers no schema to read limits from")
+    held = {"itemCount": list, "entryCount": dict}.get(spec["kind"], str)
+    if not any(isinstance(spot.value, held) for spot in limit_spots(fmt.schema, text)):
+        raise NotApplicable("the example has no value of this kind that its schema describes")
+    return [Variant(text, [Site({"start": (1, 1)})])]
+
+
 def mutate(text: str, mutation: dict[str, Any] | None, fmt: Format) -> list[Variant]:
     """The texts one mutation produces from an example, with their anchors."""
     if not mutation:
@@ -1232,6 +1699,7 @@ def mutate(text: str, mutation: dict[str, Any] | None, fmt: Format) -> list[Vari
         "pathOutside": mutate_path_outside,
         "boundaries": mutate_boundaries,
         "unknownKey": mutate_unknown_key,
+        "limits": mutate_limits,
     }
     if operation not in handlers:
         raise HarnessError(f"unknown mutation `{operation}`")
@@ -2336,7 +2804,65 @@ def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> lis
         return [f"{BREG_WARNING_CONTROL}could not stage or run an input ({type(error).__name__})"]
 
 
-def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path) -> list[str]:
+def write_target(fmt: Format, staged: Staged, data: bytes, env: dict[str, str], bin_dir: Path) -> list[str]:
+    """Write the mutated example and refresh what the harness derives from it; the problems found."""
+    for prefix, code, stderr in after_write(fmt, staged, data, env, bin_dir):
+        if problems := exit_problem(code, 0, stderr, prefix):
+            return problems
+    return []
+
+
+# The status a shell gives for a command it cannot find.
+COMMAND_NOT_FOUND = 127
+
+
+def after_write(
+    fmt: Format, staged: Staged, data: bytes, env: dict[str, str], bin_dir: Path
+) -> Iterator[tuple[str, int | None, bytes]]:
+    """Write the example, then answer for each `afterWrite` command as it runs."""
+    staged.target.write_bytes(data)
+    if fmt.harness.get("digests"):
+        refresh_digests(staged, fmt.harness["digests"])
+    if fmt.harness.get("digestChain"):
+        refresh_pins(staged, fmt)
+    for command in fmt.harness.get("afterWrite") or []:
+        prefix = f"{AFTERWRITE}{command}`: "
+        argv, missing = command_argv(command, fmt, staged.values, bin_dir)
+        if argv is None:
+            yield prefix, COMMAND_NOT_FOUND, str(missing).encode()
+            return
+        code, _, stderr = run_command(argv, staged.work, env)
+        yield prefix, code, stderr
+
+
+def sweep_limits(
+    fmt: Format, case: Case, argv: list[str], staged: Staged, env: dict[str, str], bin_dir: Path, text: str
+) -> LimitSweep:
+    """Run a limits case: each probe's text through the check command."""
+
+    def read(changed: str) -> tuple[int | None, list[dict[str, Any]], str]:
+        for _, prepared, error in after_write(fmt, staged, changed.encode("utf-8"), env, bin_dir):
+            # A command that prepares the file reads it too. Where it refuses
+            # the file, or finds something the file names missing, the check
+            # still runs, to answer for each value. A crash or a timeout says
+            # nothing about a value.
+            if prepared in (1, 3):
+                break
+            if prepared != 0:
+                return prepared, [], error.decode("utf-8", "replace")
+        code, stdout, stderr = run_command([*argv, "--format", "json", *case.args], staged.work, env)
+        diagnostics, _ = parse_report(stdout.decode("utf-8", "replace"))
+        errors = []
+        for diag in (absolute(item, staged.work) for item in diagnostics or []):
+            place = diag.get("source") if isinstance(diag, dict) else None
+            if isinstance(place, dict) and diag.get("severity") == "error" and normalized(place.get("file")) == str(staged.target):
+                errors.append({"code": str(diag.get("code")), "path": str(diag.get("path"))})
+        return code, errors, stderr.decode("utf-8", "replace")
+
+    return LimitSweep(fmt, case.mutation[LIMITS]["kind"], text, read).run()
+
+
+def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path, unstated: list[str] | None = None) -> list[str]:
     """Run one case against one format; the problems found, sanitized."""
     if case.run == "init":
         return run_init_cell(fmt, bin_dir)
@@ -2352,24 +2878,18 @@ def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path) -> list[str]:
         if fmt.id == "breg/project" and case.id == BASELINE:
             problems = breg_warning_controls(root, bin_dir, env)
         text = prepare_example(staged.target.read_text(encoding="utf-8"), fmt, staged.values)
+        if case.operation == LIMITS:
+            sweep = sweep_limits(fmt, case, argv, staged, env, bin_dir, text)
+            if unstated is not None:
+                unstated += [f"{fmt.id} {line}" for line in sweep.unstated]
+            return [sanitize(problem, str(staged.work)) for problem in sweep.problems]
         for variant in mutate(text, case.mutation, fmt):
             if staged.target.is_symlink():
                 staged.target.unlink()
             written = variant.finish(variant.text, staged) if variant.finish else variant.text
-            staged.target.write_bytes(encode(written, case.encoding))
-            if fmt.harness.get("digests"):
-                refresh_digests(staged, fmt.harness["digests"])
-            if fmt.harness.get("digestChain"):
-                refresh_pins(staged, fmt)
-            for command in fmt.harness.get("afterWrite") or []:
-                prefix = f"{AFTERWRITE}{command}`: "
-                post_argv, post_missing = command_argv(command, fmt, staged.values, bin_dir)
-                if post_argv is None:
-                    return [prefix + str(post_missing)]
-                post_code, _, post_stderr = run_command(post_argv, staged.work, env)
-                post_problems = exit_problem(post_code, 0, post_stderr, prefix)
-                if post_problems:
-                    return [sanitize(problem, str(staged.work)) for problem in post_problems]
+            after = write_target(fmt, staged, encode(written, case.encoding), env, bin_dir)
+            if after:
+                return [sanitize(problem, str(staged.work)) for problem in after]
             expected = resolve_expected(
                 case.expect, case.operation, variant, str(staged.target), fmt.id, str(staged.project)
             )
@@ -2380,11 +2900,11 @@ def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path) -> list[str]:
 
 
 def run_cells(
-    root: Path, cells: list[tuple[Format, Case]], bin_dir: Path, jobs: int
+    root: Path, cells: list[tuple[Format, Case]], bin_dir: Path, jobs: int, unstated: list[str] | None = None
 ) -> dict[tuple[str, str], list[str]]:
     def run(cell: tuple[Format, Case]) -> tuple[tuple[str, str], list[str]]:
         fmt, case = cell
-        return (fmt.id, case.id), run_cell(root, fmt, case, bin_dir)
+        return (fmt.id, case.id), run_cell(root, fmt, case, bin_dir, unstated)
 
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         return dict(pool.map(run, cells))
@@ -2403,6 +2923,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--verbose", action="store_true", help="also print expected failures and inapplicable cells")
     parser.add_argument(
         "--write-expected-failures", action="store_true", help="rewrite expected-failures.yaml from this run"
+    )
+    parser.add_argument(
+        "--unstated", action="store_true",
+        help="also list values the `limits` cases found a product rule refuses and the schema accepts",
     )
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1), help="cells run at once")
     parser.add_argument("--only-format", action="append", default=[], help="run only this format (repeatable)")
@@ -2590,7 +3114,10 @@ def main(argv: list[str] | None = None) -> int:
                 blocked.append((fmt.id, case.id))
             else:
                 others.append((fmt, case))
-        results.update(run_cells(root, others, bin_dir, args.jobs))
+        unstated: list[str] = []
+        results.update(run_cells(root, others, bin_dir, args.jobs, unstated))
+        if args.unstated:
+            print("\n".join(f"unstated {line}" for line in sorted(set(unstated))))
     except HarnessError as error:
         print(f"run-config-conformance: error: {error}", file=sys.stderr)
         return 1

@@ -582,11 +582,7 @@ impl PostgresStore {
         // Before the first apply the migration role is unknown, so the check
         // starts once the ledger names it as its owner.
         if observation.is_some() {
-            let mut stray = stray_authority(&transaction, None).await?;
-            // Apply refuses a split runtime role that a default privilege of
-            // the migration role grants TRIGGER on the tables it creates,
-            // whatever mode the plan observes.
-            stray.extend(default_trigger_grant_to_current_user(&transaction).await?);
+            let stray = stray_authority(&transaction, None).await?;
             if !stray.is_empty() {
                 analysis
                     .refusals
@@ -817,8 +813,7 @@ async fn apply_in(
         .get(0);
     let split = current_user != runtime_user;
     if split {
-        let mut stray = stray_authority(transaction, Some(runtime_user)).await?;
-        stray.extend(default_trigger_grant(transaction, runtime_user).await?);
+        let stray = stray_authority(transaction, Some(runtime_user)).await?;
         if !stray.is_empty() {
             return Err(ActivationError::Refused(vec![
                 ActivationRefusal::role_mode_weakened(&stray),
@@ -1345,38 +1340,6 @@ async fn stray_authority(
 ) -> Result<Vec<String>, StoreError> {
     platform_activation::stray_authority(transaction, &activation_layout(), role)
         .await
-        .map_err(platform_error)
-}
-
-/// The `ALTER DEFAULT PRIVILEGES` statement that takes away a default
-/// privilege of this connection's role, the migration role, granting
-/// `role` TRIGGER on the tables it creates in the Casework schema, directly,
-/// through `PUBLIC`, or through a role `role` belongs to. Apply refuses it
-/// before any migration: a refusal after the migrations would name tables
-/// its rollback removes, and apply never revokes TRIGGER itself.
-async fn default_trigger_grant(
-    transaction: &Transaction<'_>,
-    role: &str,
-) -> Result<Option<String>, StoreError> {
-    platform_activation::default_trigger_grant(transaction, role)
-        .await
-        .map(|grant| grant.map(|grant| grant.statement()))
-        .map_err(platform_error)
-}
-
-/// The `ALTER DEFAULT PRIVILEGES` statement that takes away a default
-/// privilege of the activation ledger's owner, the migration role, granting
-/// this connection's role TRIGGER on the tables it creates in the ledger's
-/// schema, directly, through `PUBLIC`, or through a role this one belongs
-/// to. It is the grant [`default_trigger_grant`] reads from the migration
-/// role's side, read from the runtime role's side for a plan. A connection
-/// that is the ledger's owner has none.
-async fn default_trigger_grant_to_current_user(
-    transaction: &Transaction<'_>,
-) -> Result<Option<String>, StoreError> {
-    platform_activation::default_trigger_grant_to_current_user(transaction, &activation_layout())
-        .await
-        .map(|grant| grant.map(|grant| grant.statement()))
         .map_err(platform_error)
 }
 

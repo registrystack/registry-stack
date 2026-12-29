@@ -168,7 +168,8 @@ impl schemars::JsonSchema for AllowedContentTypes {
 /// its id, its authored version, and the digest of its whole authored body.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
 pub struct PolicyBinding {
     pub id: LocalId,
     pub version: String,

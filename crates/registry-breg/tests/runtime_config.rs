@@ -7048,12 +7048,8 @@ fn two_authorities_sharing_a_recipient_binding_are_refused() {
         completion_binding("casework-a", "registry"),
         completion_binding("casework-b", "registry")
     );
-    let compiled = compiled_webhooks(&[]);
-    let runtime = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE).unwrap();
-    let error = runtime
-        .activate_review_authorities(&compiled)
-        .err()
-        .expect("duplicate recipient refused")
+    let error = parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+        .expect_err("duplicate recipient refused")
         .to_string();
     assert!(error.contains("reviewAuthorities.casework-a.completion.recipientBinding and reviewAuthorities.casework-b.completion.recipientBinding"), "{error}");
 }

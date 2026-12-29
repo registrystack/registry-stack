@@ -495,9 +495,9 @@ async fn a_message_the_caller_may_not_see_is_the_typed_not_visible_problem() {
 
 #[tokio::test]
 async fn a_message_view_outside_the_pinned_shape_is_a_protocol_failure() {
-    let unknown_member = message_view().replacen('{', r#"{"provider":"sms-gateway","#, 1);
+    let missing_id = message_view().replacen(r#""id":"#, r#""identifier":"#, 1);
     let unknown_report = message_view().replace(r#""report":"delivered""#, r#""report":"read""#);
-    for body in [unknown_member, unknown_report, "{}".to_owned()] {
+    for body in [missing_id, unknown_report, "{}".to_owned()] {
         let fixture = Fixture::new(StatusCode::OK, Some("application/json"), &body);
         let (client, server) = serve("", &fixture).await;
         assert!(
@@ -930,8 +930,8 @@ async fn a_template_refusal_is_its_typed_problem() {
 
 #[tokio::test]
 async fn a_preview_outside_the_pinned_shape_is_a_protocol_failure() {
-    let unknown_member = template_preview().replacen('{', r#"{"provider":"sms-gateway","#, 1);
-    let fixture = Fixture::new(StatusCode::OK, Some("application/json"), &unknown_member);
+    let missing_locale = template_preview().replacen(r#""locale":"#, r#""language":"#, 1);
+    let fixture = Fixture::new(StatusCode::OK, Some("application/json"), &missing_locale);
     let (client, server) = serve("", &fixture).await;
     assert!(matches!(
         client

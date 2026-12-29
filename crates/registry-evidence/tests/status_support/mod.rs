@@ -8,11 +8,14 @@
 //! item one suite leaves unused is not dead code.
 #![allow(dead_code)]
 
+mod logins;
+
 use std::str::FromStr;
 use std::time::Duration;
 
 use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use logins::{split_logins, Login};
 use registry_evidence::config::SelectorProfile;
 use registry_evidence::status::{
     AllocationFields, CredentialMembers, HolderDigestKeyRing, HolderKeyThumbprint, IssuancePool,
@@ -43,11 +46,18 @@ pub const PROMOTED_PSEUDONYM_KEY_BYTE: u8 = 0x53;
 /// its own connection to interleave with the ledger deterministically.
 pub const PSEUDONYM_LOCK_CLASS: i32 = 0x6576_7031;
 
-/// A migrated ledger in its own schema, with both pools.
+/// A ledger migrated over its own login whose issuance and reserved pools log
+/// in as a separate runtime login, as `evidencectl provision` sets up: the
+/// migration login may create schemas, the runtime login only connect. So a
+/// privilege the migration does not grant the runtime fails the test that
+/// needs it.
 pub struct TestLedger {
     pub ledger: StatusLedger,
     pub issuance: IssuancePool,
     pub reserved: ReservedPool,
+    /// The migration login, for a test that migrates again.
+    pub migration: ReservedPool,
+    pub runtime: TestLogin,
     pub schema: String,
 }
 
@@ -58,103 +68,33 @@ fn database_config() -> tokio_postgres::Config {
         .unwrap_or_else(|_| panic!("{DATABASE_URL_VARIABLE} is not a PostgreSQL URL"))
 }
 
-/// A plaintext pool of `size` connections to the test database, optionally
-/// tagged with an application name so a test can find its sessions.
-pub fn pool(size: usize, application_name: Option<&str>) -> Pool {
-    pool_with_options(size, application_name, None)
-}
+/// A login a test opens pools as.
+pub struct TestLogin(pub Login);
 
-/// A pool whose sessions start with the given PostgreSQL startup `options`
-/// (for example `-c default_transaction_isolation=repeatable\ read`), so a
-/// test can change session defaults without touching the shared database.
-pub fn pool_with_options(
-    size: usize,
-    application_name: Option<&str>,
-    options: Option<&str>,
-) -> Pool {
-    let mut config = database_config();
-    if let Some(name) = application_name {
-        config.application_name(name);
+impl TestLogin {
+    /// A plaintext pool of `size` connections as this login, optionally tagged
+    /// with an application name so a test can find its sessions.
+    pub fn pool(&self, size: usize, application_name: Option<&str>) -> Pool {
+        self.pool_with_options(size, application_name, None)
     }
-    if let Some(options) = options {
-        config.options(options);
-    }
-    let manager = Manager::from_config(
-        config,
-        NoTls,
-        ManagerConfig {
-            recycling_method: RecyclingMethod::Verified,
-        },
-    );
-    Pool::builder(manager)
-        .max_size(size)
-        .runtime(Runtime::Tokio1)
-        .build()
-        .expect("test pool builds")
-}
 
-/// A ledger over a fresh schema with the given list policy and key rings.
-pub async fn ledger_with(
-    list_policy: ListPolicy,
-    pseudonym_keys: PseudonymKeyRing,
-    holder_digest_keys: HolderDigestKeyRing,
-    issuance_application_name: Option<&str>,
-) -> TestLedger {
-    let schema = format!("evidence_status_{}", Uuid::new_v4().simple());
-    let ledger = StatusLedger::new(LedgerConfig {
-        schema: SchemaName::new(&schema).expect("test schema name is valid"),
-        public_origin: PUBLIC_ORIGIN.to_owned(),
-        list_policy,
-        pseudonym_keys,
-        holder_digest_keys,
-        clock_skew: DEFAULT_CLOCK_SKEW,
-    })
-    .expect("test ledger configuration is valid");
-    let issuance = IssuancePool::new(pool(DEFAULT_ISSUANCE_POOL_SIZE, issuance_application_name));
-    let reserved = ReservedPool::new(pool(DEFAULT_RESERVED_POOL_SIZE, None));
-    ledger
-        .migrate(&reserved, &reserved)
-        .await
-        .expect("ledger migrates");
-    ledger
-        .register_pseudonym_key(&reserved)
-        .await
-        .expect("the key version registers");
-    TestLedger {
-        ledger,
-        issuance,
-        reserved,
-        schema,
-    }
-}
-
-/// A ledger migrated over its own login whose issuance and reserved pools
-/// log in as a separate runtime login, as `evidencectl provision` sets up:
-/// the migration login may create schemas, the runtime login only connect.
-/// Returns the runtime login's role name with the ledger.
-pub async fn split_login_ledger() -> (TestLedger, String) {
-    let admin = inspector().await;
-    let suffix = Uuid::new_v4().simple().to_string();
-    let migration_role = format!("evidence_migration_{suffix}");
-    let runtime_role = format!("evidence_runtime_{suffix}");
-    let password = Uuid::new_v4().simple().to_string();
-    let database: String = admin
-        .query_one("SELECT current_database()::text", &[])
-        .await
-        .expect("read the test database name")
-        .get(0);
-    admin
-        .batch_execute(&format!(
-            "CREATE ROLE \"{migration_role}\" LOGIN PASSWORD '{password}'; \
-             CREATE ROLE \"{runtime_role}\" LOGIN PASSWORD '{password}'; \
-             GRANT CONNECT, CREATE ON DATABASE \"{database}\" TO \"{migration_role}\"; \
-             GRANT CONNECT ON DATABASE \"{database}\" TO \"{runtime_role}\";"
-        ))
-        .await
-        .expect("create the two logins");
-    let login = |role: &str, size: usize| {
+    /// A pool whose sessions start with the given PostgreSQL startup `options`
+    /// (for example `-c default_transaction_isolation=repeatable\ read`), so a
+    /// test can change session defaults without touching the shared database.
+    pub fn pool_with_options(
+        &self,
+        size: usize,
+        application_name: Option<&str>,
+        options: Option<&str>,
+    ) -> Pool {
         let mut config = database_config();
-        config.user(role).password(password.as_str());
+        config.user(&self.0.role).password(self.0.password.as_str());
+        if let Some(name) = application_name {
+            config.application_name(name);
+        }
+        if let Some(options) = options {
+            config.options(options);
+        }
         let manager = Manager::from_config(
             config,
             NoTls,
@@ -167,12 +107,32 @@ pub async fn split_login_ledger() -> (TestLedger, String) {
             .runtime(Runtime::Tokio1)
             .build()
             .expect("test pool builds")
-    };
-    let schema = format!("evidence_status_{suffix}");
-    let ledger = ledger_on(&schema, pseudonym_keys());
-    let migration = ReservedPool::new(login(&migration_role, 1));
-    let reserved = ReservedPool::new(login(&runtime_role, DEFAULT_RESERVED_POOL_SIZE));
-    let issuance = IssuancePool::new(login(&runtime_role, DEFAULT_ISSUANCE_POOL_SIZE));
+    }
+}
+
+/// A ledger over a fresh schema with the given list policy and key rings.
+pub async fn ledger_with(
+    list_policy: ListPolicy,
+    pseudonym_keys: PseudonymKeyRing,
+    holder_digest_keys: HolderDigestKeyRing,
+    issuance_application_name: Option<&str>,
+) -> TestLedger {
+    let schema = format!("evidence_status_{}", Uuid::new_v4().simple());
+    let (migration, runtime) = split_logins(&inspector().await).await;
+    let (migration, runtime) = (TestLogin(migration), TestLogin(runtime));
+    let ledger = StatusLedger::new(LedgerConfig {
+        schema: SchemaName::new(&schema).expect("test schema name is valid"),
+        public_origin: PUBLIC_ORIGIN.to_owned(),
+        list_policy,
+        pseudonym_keys,
+        holder_digest_keys,
+        clock_skew: DEFAULT_CLOCK_SKEW,
+    })
+    .expect("test ledger configuration is valid");
+    let issuance =
+        IssuancePool::new(runtime.pool(DEFAULT_ISSUANCE_POOL_SIZE, issuance_application_name));
+    let reserved = ReservedPool::new(runtime.pool(DEFAULT_RESERVED_POOL_SIZE, None));
+    let migration = ReservedPool::new(migration.pool(1, None));
     ledger
         .migrate(&migration, &reserved)
         .await
@@ -181,23 +141,24 @@ pub async fn split_login_ledger() -> (TestLedger, String) {
         .register_pseudonym_key(&reserved)
         .await
         .expect("the key version registers");
-    (
-        TestLedger {
-            ledger,
-            issuance,
-            reserved,
-            schema,
-        },
-        runtime_role,
-    )
+    TestLedger {
+        ledger,
+        issuance,
+        reserved,
+        migration,
+        runtime,
+        schema,
+    }
 }
 
 /// A ledger whose issuance and reserved sessions default to REPEATABLE READ,
 /// as an adopter's database-level `default_transaction_isolation` would set.
 pub async fn repeatable_read_ledger() -> TestLedger {
     let options = Some("-c default_transaction_isolation=repeatable\\ read");
-    let issuance = pool_with_options(DEFAULT_ISSUANCE_POOL_SIZE, None, options);
-    let reserved = pool_with_options(DEFAULT_RESERVED_POOL_SIZE, None, options);
+    let mut ledger = ledger().await;
+    let runtime = &ledger.runtime;
+    let issuance = runtime.pool_with_options(DEFAULT_ISSUANCE_POOL_SIZE, None, options);
+    let reserved = runtime.pool_with_options(DEFAULT_RESERVED_POOL_SIZE, None, options);
     for pool in [&issuance, &reserved] {
         let default: String = pool
             .get()
@@ -209,7 +170,6 @@ pub async fn repeatable_read_ledger() -> TestLedger {
             .get(0);
         assert_eq!(default, "repeatable read", "the session default took hold");
     }
-    let mut ledger = ledger().await;
     ledger.issuance = IssuancePool::new(issuance);
     ledger.reserved = ReservedPool::new(reserved);
     ledger

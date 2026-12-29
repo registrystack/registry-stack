@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- The Rust and Node.js clients ignore a member of an answer that they do
+  not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
+  states. Before, a service of a later release that adds one made each such call
+  fail. The service still refuses an unknown member of a request.
+- `documentsctl plan` now refuses with `documentsctl.activation.role-mode-weakened`
+  a runtime role that owns a Document Store object, holds `CREATE` on the schema,
+  or holds `TRIGGER` on a table, also through a default privilege of the migration
+  role. The refusal gives the statements that take this authority away. Before,
+  the plan could be clean, or name no statement, and `apply` then refused. The
+  plan also reports `activate` when `apply` would record another role mode.
+- `documentsctl check --runtime-config` with the project now refuses a runtime
+  file whose `storage.maximumDocumentBytes` is below the maximum of a document
+  policy, with `documents.package.policy-above-ceiling`. Before, only `plan`,
+  `apply` and startup refused it.
 - Fixed: when another process holds the audit file, or the file cannot be opened, the
   refusal says what to do and no longer prints the configured path.
 - Fixed: a refused audit file name is reported at `/audit/path` with a fix that

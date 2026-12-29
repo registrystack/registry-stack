@@ -37,6 +37,9 @@ test('Render listener.bind states the port rule and every host shape, not only t
   for (const group of bind.constraints) {
     assert.ok(group.includes('maxLength: 128'), JSON.stringify(group));
     assert.ok(group.some((constraint) => constraint.startsWith('pattern: :0*(?:[0-9]{1,4}')), JSON.stringify(group));
-    assert.equal(group.filter((constraint) => constraint.startsWith('pattern: ^')).length, 1);
+    // The shared listener type states host and port in one pattern, for each shape.
+    const whole = group.filter((constraint) => constraint.startsWith('pattern: ^'));
+    assert.equal(whole.filter((constraint) => constraint.endsWith('6553[0-5])$')).length, 1);
+    assert.equal(whole.filter((constraint) => !constraint.endsWith('6553[0-5])$')).length, 1);
   }
 });

@@ -165,6 +165,31 @@ async fn ledger_identity_and_split_role_share_one_postgres_boundary() {
             "REVOKE CREATE ON SCHEMA {schema} FROM {runtime_role}"
         )]
     );
+
+    // A default privilege of the migration role is stray too, and a plan that
+    // connects as the runtime role reads what apply reads for that role.
+    transaction
+        .batch_execute(&format!(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT TRIGGER ON TABLES TO {runtime_role}"
+        ))
+        .await
+        .expect("grant TRIGGER on the tables a migration creates");
+    let at_apply = stray_authority(&transaction, &layout(), Some(&runtime_role))
+        .await
+        .expect("read the stray authority apply refuses");
+    assert_eq!(at_apply.len(), 2, "{at_apply:?}");
+    assert!(
+        at_apply[1].ends_with(&format!("REVOKE TRIGGER ON TABLES FROM {runtime_role}")),
+        "{at_apply:?}"
+    );
+    transaction
+        .batch_execute(&format!("SET LOCAL ROLE {runtime_role}"))
+        .await
+        .expect("connect as the runtime role");
+    let at_plan = stray_authority(&transaction, &layout(), None)
+        .await
+        .expect("read the stray authority a plan names");
+    assert_eq!(at_plan, at_apply);
     transaction
         .rollback()
         .await

@@ -1,19 +1,21 @@
 //! Directory, absence and cursor security without a parallel work lifecycle.
+#[path = "support/split_database.rs"]
+mod split_database;
+
 use chrono::{TimeDelta, Utc};
-use registry_casework::{CaseworkService, DatabaseConfig, PostgresStore, ServiceError, StoreError};
+use registry_casework::{CaseworkService, PostgresStore, ServiceError, StoreError};
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use serde_json::json;
+use split_database::SplitDatabase;
 use std::{collections::BTreeSet, env};
-use tokio_postgres::NoTls;
 use uuid::Uuid;
 const QUEUE: &str = "review";
 struct Fixture {
     service: CaseworkService,
     store: PostgresStore,
     database: tokio_postgres::Client,
-    scoped_url: String,
+    split: SplitDatabase,
     requester: ActorContext,
     staff_a: ActorContext,
     staff_b: ActorContext,
@@ -87,34 +89,9 @@ fn project() -> CaseworkProject {
 async fn fixture() -> Fixture {
     let base = env::var("CASEWORK_ASSIGNMENT_TEST_DATABASE_URL")
         .expect("CASEWORK_ASSIGNMENT_TEST_DATABASE_URL is required");
-    let schema = format!("assignment_{}", Uuid::new_v4().simple());
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped_url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let (admin, connection) = tokio_postgres::connect(&base, NoTls)
-        .await
-        .expect("connect assignment test database");
-    tokio::spawn(async move { connection.await.expect("assignment admin connection") });
-    admin
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .await
-        .expect("create isolated assignment schema");
-    let secret_name =
-        format!("CASEWORK_ASSIGNMENT_SCHEMA_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    env::set_var(&secret_name, &scoped_url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
-        .expect("assignment test secret resolver");
-    let config = DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{secret_name}"),
-        migration_url_ref: format!("secret:env/{secret_name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    let migration = PostgresStore::connect_migration(&config, &secrets, None)
-        .expect("migration store")
-        .with_audit(registry_casework::CaseworkAudit::capture().0);
-    migration.migrate().await.expect("assignment migrations");
-    let store = PostgresStore::connect_runtime(&config, &secrets, None)
-        .expect("runtime store")
+    let split = SplitDatabase::create(&base, "assignment").await;
+    let store = split
+        .runtime_store()
         .with_audit(registry_casework::CaseworkAudit::capture().0);
     let administrator = actor(
         "administrator",
@@ -148,8 +125,8 @@ async fn fixture() -> Fixture {
     Fixture {
         service,
         store,
-        database: connect_scoped(&scoped_url).await,
-        scoped_url,
+        database: split.connect_admin().await,
+        split,
         requester: actor("requester", CaseworkActsAs::Requester, "requester"),
         staff_a,
         staff_b,
@@ -250,7 +227,7 @@ async fn directory_read_holds_one_revision_snapshot_through_all_content_reads() 
         CaseworkActsAs::Administrator,
         "administrator",
     );
-    let mut blocker = connect_scoped(&fixture.scoped_url).await;
+    let mut blocker = fixture.split.connect_admin().await;
     let blocker_transaction = blocker.transaction().await.expect("blocker transaction");
     blocker_transaction
         .batch_execute("LOCK TABLE casework_memberships IN ACCESS EXCLUSIVE MODE")
@@ -448,14 +425,6 @@ fn large_directory_members(count: usize) -> Vec<DirectoryMember> {
             display_name: Some("\"".repeat(MAXIMUM_DIRECTORY_DISPLAY_NAME_BYTES)),
         })
         .collect()
-}
-
-async fn connect_scoped(url: &str) -> tokio_postgres::Client {
-    let (client, connection) = tokio_postgres::connect(url, NoTls)
-        .await
-        .expect("connect scoped assignment database");
-    tokio::spawn(async move { connection.await.expect("assignment schema connection") });
-    client
 }
 
 #[tokio::test]

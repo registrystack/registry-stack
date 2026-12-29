@@ -28,4 +28,5 @@ url.workspace = true
 axum.workspace = true
 bytes.workspace = true
 http-body.workspace = true
+registry-platform-testing = { workspace = true, features = ["openapi-examples"] }
 tokio = { workspace = true, features = ["io-util"] }

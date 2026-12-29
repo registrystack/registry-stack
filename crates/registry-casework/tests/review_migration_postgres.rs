@@ -1588,6 +1588,87 @@ async fn a_single_role_activation_rotated_to_a_role_without_its_grants_is_refuse
     fixture.drop_roles(&[&role]).await;
 }
 
+/// Startup refuses a separate runtime login that lost any one privilege apply
+/// granted it, whichever role mode the ledger records.
+#[tokio::test]
+async fn startup_refuses_a_separate_runtime_login_that_lost_any_one_grant() {
+    let fixture = Fixture::split("grantsweep").await;
+    let project = project();
+    let first = digest('a');
+    fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect("split-role apply");
+    let store = fixture.runtime();
+    let start = || {
+        check_activation(
+            &store,
+            DATABASE_ID,
+            &first,
+            registry_platform_config::Posture::Production,
+        )
+    };
+    let role = &fixture.runtime_user;
+    let grants: Vec<String> = fixture
+        .client
+        .query(
+            "SELECT format('%s ON %s %I', a.privilege_type, \
+                CASE c.relkind WHEN 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, c.relname) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace \
+             CROSS JOIN LATERAL aclexplode(c.relacl) a \
+             WHERE n.nspname=$1 AND a.grantee=$2::text::regrole \
+             UNION ALL \
+             SELECT format('EXECUTE ON FUNCTION %s', p.oid::regprocedure) \
+             FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace \
+             CROSS JOIN LATERAL aclexplode(p.proacl) a \
+             WHERE n.nspname=$1 AND a.grantee=$2::text::regrole \
+             ORDER BY 1",
+            &[&fixture.schema, role],
+        )
+        .await
+        .expect("read the runtime role's grants")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(grants.len() > 50, "apply grants the runtime: {grants:?}");
+
+    for recorded in ["split", "single"] {
+        fixture
+            .client
+            .batch_execute(&format!(
+                "SET session_replication_role=replica; \
+                 UPDATE casework_activations SET role_mode='{recorded}'; \
+                 RESET session_replication_role"
+            ))
+            .await
+            .expect("record the role mode");
+        start().await.expect("the runtime starts with every grant");
+        let mut unnoticed = Vec::new();
+        for grant in &grants {
+            fixture
+                .client
+                // PostgreSQL lets PUBLIC execute a new function.
+                .batch_execute(&format!("REVOKE {grant} FROM {role}, PUBLIC"))
+                .await
+                .expect("take one grant away");
+            if start().await.is_ok() {
+                unnoticed.push(grant);
+            }
+            fixture
+                .client
+                .batch_execute(&format!("GRANT {grant} TO {role}"))
+                .await
+                .expect("give the grant back");
+        }
+        assert!(
+            unnoticed.is_empty(),
+            "startup with a {recorded} ledger row serves without these grants: {unnoticed:#?}"
+        );
+    }
+    drop(store);
+    fixture.drop_roles(&[role]).await;
+}
+
 #[tokio::test]
 async fn plan_and_status_as_a_rotated_runtime_role_that_cannot_read_the_ledger_name_apply() {
     let fixture = Fixture::single("plan_rotated").await;

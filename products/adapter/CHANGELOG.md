@@ -78,6 +78,11 @@
     networkExposure: container-private
   ```
 
+- `adapterctl check --runtime-config` refuses a `database` secret reference that
+  is malformed or names a provider that is not enabled. Before, only the start
+  of the runtime refused it.
+- The payment host refuses a provider pack whose `id` is longer than 64
+  characters or starts with a digit, as its schema already did.
 - Refusals of the `audit` block of the runtime file use the same text as the other products:
   the rule, and what to write instead.
   A missing `path` or `retentionDays` is reported at `/audit`, with its line. The

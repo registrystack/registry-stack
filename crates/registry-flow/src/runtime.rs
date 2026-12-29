@@ -22,6 +22,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod rules;
+pub use rules::check;
+
 pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     api_version: "id.registrystack.org/formats/flow/runtime/v1alpha1",
     kind: "FlowRuntimeConfig",
@@ -134,19 +137,12 @@ impl Runtime {
         let loaded = load_config(path, posture)?;
         let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let c = &loaded.config;
-        c.secret_providers.check().map_err(invalid)?;
-        c.audit.check(&c.secret_providers).map_err(invalid)?;
-        c.package.check().map_err(invalid)?;
-        c.authentication.check("authentication").map_err(invalid)?;
+        if let Some(problem) = rules::problems(c, Some(witness)).into_iter().next() {
+            return Err(problem.error);
+        }
         c.retention.check(&providers.bindings)?;
         cfg::require_trusted_runtime_path(&c.service, Posture::Development).map_err(invalid)?;
-        if !c.listener.is_valid()
-            || !c.listener.bind.ip().is_loopback()
-            || !c.audit_file.is_absolute()
-            || c.clients.is_empty()
-            || providers.revision.is_empty()
-            || c.maximum_delay_seconds.get() <= c.sweep_seconds.get()
-        {
+        if providers.revision.is_empty() {
             return Err(Error::Invalid);
         }
         let resolver = c
@@ -166,8 +162,7 @@ impl Runtime {
         for (client, grant) in &c.clients {
             let assignment = cfg::service_roles::assign_roles(&roles, &[grant.role.to_string()])
                 .map_err(invalid)?;
-            if grant.scopes.is_empty()
-                || assignment.actor_kind != cfg::identity_facts::ActorKind::Service
+            if assignment.actor_kind != cfg::identity_facts::ActorKind::Service
                 || !assignment.profiles.contains_key("flow")
                 || grant
                     .scopes

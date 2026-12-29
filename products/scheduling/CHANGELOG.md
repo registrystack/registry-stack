@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `schedulingctl plan` now refuses with
+  `schedulingctl.activation.split-role-weakened` a runtime role that gets
+  `TRIGGER` on new tables from a default privilege of the migration role. The
+  refusal gives the statement that takes the privilege away. Before, the plan was
+  clean and `apply` then refused.
 - Fixed: `scheduling` logs why the hook delivery worker cannot go on: the database
   cannot be reached, or the audit entry cannot be written. Before, the log only
   said that the delivery failed.

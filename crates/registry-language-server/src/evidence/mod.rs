@@ -21,8 +21,31 @@ use std::{
     path::{Path, PathBuf},
 };
 pub(crate) const PROJECT_FILE: &str = registry_evidence_authoring::project::PROJECT_FILE;
+/// The kind of a compiled bundle, whose main file has the name of the authored one.
+const BUNDLE_KIND: &str = "EvidenceBundle";
+/// Whether a directory is an authored project. A project document may declare any kind while it is
+/// written, but a compiled bundle is not a project, and the authoring rules do not apply to it.
 pub(crate) fn declares_root(directory: &Path) -> bool {
-    plain_file(&directory.join(PROJECT_FILE))
+    plain_file(&directory.join(PROJECT_FILE)) && !holds_a_bundle(directory)
+}
+fn holds_a_bundle(directory: &Path) -> bool {
+    let Ok(Some(file)) = secure_regular_file(directory, &directory.join(PROJECT_FILE)) else {
+        return false;
+    };
+    let Ok(SecureFileRead::Bytes(bytes)) = file.read_bounded(MAX_INDEXED_PROJECT_BYTES as u64)
+    else {
+        return false;
+    };
+    String::from_utf8(bytes)
+        .ok()
+        .and_then(|source| crate::yaml::parse_yaml(&source).ok())
+        .and_then(|document| {
+            document
+                .value
+                .get_scalar("kind")
+                .map(|kind| kind.value.clone())
+        })
+        .is_some_and(|kind| kind == BUNDLE_KIND)
 }
 pub(crate) fn is_project_document(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root)

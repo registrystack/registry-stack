@@ -2,7 +2,9 @@
 //! Standalone operator file checks, before any provider or package is opened.
 
 use registry_cli_report::{install_panic_hook, Identity, Report, Status};
-use registry_platform_config::{RuntimeConfigLoader, RuntimeEnvelope, DEFAULT_STAND_IN};
+use registry_platform_config::{
+    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, DEFAULT_STAND_IN,
+};
 use registry_platform_posture::{declared, DeclaredPosture};
 use registry_platform_yaml::{Diagnostic, LocalId, Report as Diagnostics};
 use serde::de::DeserializeOwned;
@@ -39,6 +41,7 @@ impl Check {
         path: &Path,
         posture: Option<&str>,
         local_id_map: fn(&str) -> bool,
+        rules: fn(&RuntimeFileCheck<T>) -> Vec<Diagnostic>,
     ) -> ExitCode {
         self.run_with(
             binary,
@@ -50,6 +53,7 @@ impl Check {
                     .require_trusted_ownership()
                     .check_offline::<T>(path, environment, |_| DEFAULT_STAND_IN)
             },
+            rules,
         )
     }
 
@@ -59,7 +63,8 @@ impl Check {
         kind: &'static str,
         posture: Option<&str>,
         local_id_map: fn(&str) -> bool,
-        read: impl FnOnce(DeclaredPosture, bool) -> registry_platform_config::RuntimeFileCheck<T>,
+        read: impl FnOnce(DeclaredPosture, bool) -> RuntimeFileCheck<T>,
+        rules: fn(&RuntimeFileCheck<T>) -> Vec<Diagnostic>,
     ) -> ExitCode {
         let id = Identity {
             binary,
@@ -77,7 +82,7 @@ impl Check {
             }
         };
         let check = read(posture, self.environment);
-        let mut report = check.report_with(kind, []);
+        let mut report = check.report_with(kind, rules(&check));
         // Serde decodes a map key as a scalar. In a closed LocalId mapping
         // an invalid name is an unknown key, preserving the reader's span.
         for diagnostic in report.diagnostics_mut() {

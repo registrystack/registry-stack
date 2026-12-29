@@ -2239,6 +2239,11 @@ impl<'de> Deserialize<'de> for ListenerBind {
     }
 }
 
+/// An IPv4 address or a bracketed IPv6 one, then a decimal port. The reader
+/// also refuses a bracketed address that is not an IPv6 literal.
+#[cfg(feature = "schema")]
+const LISTENER_BIND_PATTERN: &str = r"^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\[[0-9A-Fa-f:.]+(?:%[0-9]+)?\]):0*(?:[0-9]{1,4}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$";
+
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for ListenerBind {
     fn schema_name() -> std::borrow::Cow<'static, str> {
@@ -2250,7 +2255,8 @@ impl schemars::JsonSchema for ListenerBind {
             "description": "Socket address the runtime listens on, written host:port with an IP address host ([addr]:port for IPv6).",
             "type": "string",
             "minLength": 1,
-            "maxLength": MAX_LISTENER_BIND_CHARACTERS
+            "maxLength": MAX_LISTENER_BIND_CHARACTERS,
+            "pattern": LISTENER_BIND_PATTERN
         })
     }
 }
@@ -2586,6 +2592,7 @@ pub struct UrlHookDestinationConfig {
     /// An https URL, or http on 127.0.0.1, localhost, or [::1], without a
     /// query or fragment. Plain http to any other host needs
     /// `transport: private-network-plaintext`.
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^[^?#]*$")))]
     pub url: Url,
     /// How the destination is reached. Absent, https reads `verified-tls`
     /// and http to a loopback host reads `loopback-plaintext`.

@@ -37,7 +37,7 @@ use registry_platform_oidc::{
     task_grant::{TaskGrantStatusEndpoint, TaskGrantStatusRegistry},
     DeclaredKinds, JwksFetcher, JwksFetcherConfig, TokenVerifierConfig,
 };
-use registry_platform_testing::ReservedPort;
+use registry_platform_testing::{ReservedPort, SplitLogins};
 use registry_platform_yaml::Url;
 use registry_scheduling::audit::{AuditCapture, SchedulingAudit, SCHEDULING_AUDIT_SCHEMA};
 use registry_scheduling::auth::{AuthorizationProfiles, IssuerSource, SchedulingAuthenticator};
@@ -223,7 +223,13 @@ struct Fixture {
     /// deployment under another declared posture.
     service: Arc<SchedulingService>,
     authenticator: Arc<SchedulingAuthenticator>,
+    /// The store the service runs on. It connects as the runtime login, which
+    /// holds only what a split activation granted it.
     store: PostgresStore,
+    /// The migration login's store, for the operator command that activates a
+    /// package.
+    owner: PostgresStore,
+    logins: SplitLogins,
     hooks: ActivatedHooks,
     hook_secret_ref: String,
     schema: String,
@@ -425,52 +431,25 @@ async fn fixture_publishing_with_hook_and_status(
     posture: registry_platform_config::Posture,
     hook_maximum_attempts: u8,
 ) -> Fixture {
-    let schema = format!("scheduling_{}", Uuid::new_v4().simple());
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
-
-    // The admin connection creates the isolated schema before anything
-    // resolves into it: table creation follows search_path, and the scoped
-    // URL every store connection carries points at this schema, so it must
-    // exist before the migrations run.
-    let (mut admin, connection) = tokio_postgres::connect(base, tokio_postgres::NoTls)
-        .await
-        .expect("connect the scheduling test database");
-    tokio::spawn(async move { connection.await.expect("the scheduling admin connection") });
-    admin
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .await
-        .expect("an isolated scheduling schema");
-    admin
-        .batch_execute(&format!("SET search_path TO {schema}"))
-        .await
-        .expect("the scheduling test schema");
-
-    let secret_name = format!("SCHEDULING_SCHEMA_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
+    // The admin connection owns the facts and the assertions only. The
+    // migration login owns the schema, and the service connects as the
+    // runtime login.
+    let logins = SplitLogins::create(base, "scheduling").await;
+    let mut admin = logins.connect_admin().await;
+    let (database, secrets) = split_config(&logins);
     let hook_secret_name =
         format!("SCHEDULING_HOOK_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&secret_name, &scoped);
     std::env::set_var(&hook_secret_name, "0123456789abcdef0123456789abcdef");
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
-        .expect("the scheduling test secret resolver");
-    let database = DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{secret_name}"),
-        migration_url_ref: format!("secret:env/{secret_name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    let migration_store =
+    let owner =
         PostgresStore::connect_migration(&database, &secrets, None).expect("the migration store");
-    migration_store
-        .migrate()
-        .await
-        .expect("the scheduling migrations");
+    owner.migrate().await.expect("the scheduling migrations");
     let store =
         PostgresStore::connect_runtime(&database, &secrets, None).expect("the runtime store");
     // Every handle cloned from this store, the service and the router
     // included, reads the pinned instant as its now.
     let now = pinned_now();
     store.pin_clock(Arc::new(move || now));
+    owner.pin_clock(Arc::new(move || now));
 
     // The admin connection seeds the facts the policy resolves supply
     // against (the path operator tooling owns), and the store adopts the
@@ -500,16 +479,17 @@ async fn fixture_publishing_with_hook_and_status(
             .expect("seed the scheduling facts");
     }
     seed.commit().await.expect("commit the scheduling facts");
-    store
+    owner
         .adopt(SCHEDULING_ID)
         .await
         .expect("adopt the scheduling deployment");
 
     let digest = policy.policy_digest();
-    let revision = store
+    let revision = owner
         .apply_policy(SCHEDULING_ID, &digest, pool_ids, &policy)
         .await
         .expect("publish the scheduling policy");
+    grant_by_activation(&owner, &logins, &admin, &policy, pool_ids).await;
     let declarations = policy.hook_declarations();
     let mut hook_destinations = BTreeMap::new();
     for destination_id in declarations.iter().filter_map(|hook| match &hook.handler {
@@ -544,7 +524,7 @@ async fn fixture_publishing_with_hook_and_status(
             policy_revision: revision,
             policy_digest: digest.clone(),
         },
-        schema.clone(),
+        logins.schema.clone(),
         Duration::from_secs(7 * 24 * 60 * 60),
     )
     .expect("activate the scheduling test hooks");
@@ -577,15 +557,87 @@ async fn fixture_publishing_with_hook_and_status(
         service,
         authenticator,
         store,
+        owner,
+        schema: logins.schema.clone(),
+        logins,
         hooks,
         hook_secret_ref: format!("secret:env/{hook_secret_name}"),
-        schema,
         admin,
         revision: u64::try_from(revision).expect("a bounded policy revision"),
         reader: reader_token(),
         agent: agent_token(),
         audit,
         capture,
+    }
+}
+
+/// The database members that name each login of `logins`, and their resolver.
+fn split_config(logins: &SplitLogins) -> (DatabaseConfig, SecretResolver) {
+    let reference = |role: &str, url: &str| {
+        let name = role.to_ascii_uppercase();
+        std::env::set_var(&name, url);
+        format!("secret:env/{name}")
+    };
+    (
+        DatabaseConfig {
+            runtime_url_ref: reference(&logins.runtime_role, &logins.runtime_url),
+            migration_url_ref: reference(&logins.migration_role, &logins.migration_url),
+            ca_bundle_ref: None,
+            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
+        },
+        SecretResolver::new([SecretProvider::Environment], "/no-file-secrets")
+            .expect("the scheduling test secret resolver"),
+    )
+}
+
+/// Grants the runtime login its privileges the way an operator does, by a
+/// split activation of the policy already published. What else that activation
+/// wrote is removed again: a test that reads the ledger records the activation
+/// it needs, and only the pools in `pool_ids` stay anchored.
+async fn grant_by_activation(
+    owner: &PostgresStore,
+    logins: &SplitLogins,
+    admin: &tokio_postgres::Client,
+    policy: &SchedulingPolicy,
+    pool_ids: &[String],
+) {
+    owner
+        .activate(
+            &split_activation(logins, policy, PACKAGE_DIGEST, DATABASE_ID),
+            |_| async { Ok(Vec::new()) },
+        )
+        .await
+        .expect("the split activation grants the runtime login its privileges");
+    let anchored = pool_ids.join("','");
+    admin
+        .batch_execute(&format!(
+            "BEGIN; SET LOCAL registry_scheduling.allocation_writer = 'v2'; \
+             DELETE FROM scheduling_activations; \
+             DELETE FROM scheduling_supply WHERE supply_id NOT IN ('{anchored}'); \
+             COMMIT"
+        ))
+        .await
+        .expect("the test administrator removes what only the activation wrote");
+}
+
+/// The activation of `policy` for a service that runs as `logins`' runtime
+/// login.
+fn split_activation<'a>(
+    logins: &'a SplitLogins,
+    policy: &'a SchedulingPolicy,
+    package_digest: &'a str,
+    database_id: &'a str,
+) -> ActivationRequest<'a> {
+    ActivationRequest {
+        posture: registry_platform_config::Posture::Production,
+        activation_id: Uuid::new_v4(),
+        package_digest,
+        database_id,
+        policy,
+        operator_reference_hash: None,
+        backup_references: &[],
+        role_mode: RoleMode::Split,
+        runtime_role: &logins.runtime_role,
     }
 }
 
@@ -648,7 +700,7 @@ async fn activated_task_status(
         &secret_name,
         serde_json::to_string(&private).expect("encode the status client key"),
     );
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
+    let secrets = SecretResolver::new([SecretProvider::Environment], "/no-file-secrets")
         .expect("the status client secret resolver");
     let base = server.uri();
     let status: registry_scheduling::config::TaskGrantStatusConfig =
@@ -2972,7 +3024,7 @@ fn restarted_hooks(
     maximum_attempts: u8,
 ) -> ActivatedHooks {
     let policy = read_policy(&observer_policy()).expect("the scheduling hook policy");
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
+    let secrets = SecretResolver::new([SecretProvider::Environment], "/no-file-secrets")
         .expect("the scheduling hook secret resolver");
     let destinations = BTreeMap::from([(
         "appointment-events".to_owned(),
@@ -3453,7 +3505,7 @@ async fn a_duplicate_active_key_survives_an_opening_shift_on_the_same_pool() {
     replacement.openings[0].effective_from = next_date.format("%Y-%m-%d").to_string();
     let replacement_digest = replacement.policy_digest();
     let revision = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &replacement_digest,
@@ -4228,7 +4280,7 @@ async fn a_grant_covered_non_owner_is_refused_before_the_hold_state_is_read() {
     let mut replacement = read_policy(POLICY).expect("the replacement policy");
     replacement.project.version = "2".to_owned();
     let replacement_digest = replacement.policy_digest();
-    fx.store
+    fx.owner
         .apply_policy(
             SCHEDULING_ID,
             &replacement_digest,
@@ -5617,12 +5669,12 @@ async fn an_arrival_offering_without_its_window_record_is_an_operator_gap() {
 #[tokio::test]
 async fn adoption_binds_one_identity_and_refuses_a_second() {
     let fx = fixture().await;
-    fx.store
+    fx.owner
         .adopt(SCHEDULING_ID)
         .await
         .expect("re-adopting the same id is a no-op");
     assert!(matches!(
-        fx.store.adopt("another-deployment").await,
+        fx.owner.adopt("another-deployment").await,
         Err(registry_scheduling::store::StoreError::Corrupt)
     ));
     // The refused adopt changed nothing: the deployment still answers under
@@ -6130,7 +6182,7 @@ async fn a_policy_applied_under_a_running_process_refuses_the_older_revision() {
     replacement.project.version = "2".to_owned();
     let replacement_digest = replacement.policy_digest();
     let moved = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &replacement_digest,
@@ -6419,7 +6471,7 @@ fn transport_to_origin(origin: &str) -> Arc<ReminderTransport> {
     let secret_name =
         format!("SCHEDULING_REMINDER_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
     std::env::set_var(&secret_name, REMINDER_TEST_KEY);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
+    let secrets = SecretResolver::new([SecretProvider::Environment], "/no-file-secrets")
         .expect("the reminder test secret resolver");
     let config: ReminderDestinationConfig = serde_json::from_value(json!({
         "url": format!("{origin}/events"),
@@ -6490,7 +6542,7 @@ async fn a_records_swap_preserves_an_active_allocation_when_physical_inventory_i
         .await;
     assert_eq!(status, StatusCode::CREATED, "the direct create commits");
 
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &records_without(&["station-1"]))
         .await
         .expect("physical inventory loss remains representable");
@@ -6520,7 +6572,7 @@ async fn a_records_swap_preserves_an_active_allocation_when_physical_inventory_i
 
     // Reintroducing the same resource identity restores physical stock, but
     // the retained allocation still consumes it over its occupied interval.
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &records_without(&[]))
         .await
         .expect("reintroducing physical stock commits");
@@ -6548,7 +6600,7 @@ async fn a_records_swap_refuses_to_move_an_occupied_resource_between_pools() {
     let station = moved.pools[0].members.remove(0);
     moved.pools[1].members.push(station);
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &moved)
         .await
         .expect_err("an occupied resource cannot move to another pool");
@@ -6568,9 +6620,9 @@ async fn a_records_swap_whose_acknowledgment_was_lost_is_unacknowledged() {
     // A swap writes no row of its own, so one that took effect cannot be
     // told from a later swap: it is reported unacknowledged, never refused,
     // and the operator reruns it.
-    fx.store.lose_next_commit_acknowledgment();
+    fx.owner.lose_next_commit_acknowledgment();
     let error = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &records_without(&["station-2"]))
         .await
         .expect_err("a swap that moved the revision is of unknown outcome");
@@ -6587,10 +6639,10 @@ async fn a_records_swap_whose_acknowledgment_was_lost_is_unacknowledged() {
 
     // A swap whose outcome cannot be read back is reported as such, never
     // as a refusal, since it may have taken effect.
-    fx.store.lose_next_commit_acknowledgment();
-    fx.store.fail_next_read_back();
+    fx.owner.lose_next_commit_acknowledgment();
+    fx.owner.fail_next_read_back();
     let error = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &records_without(&[]))
         .await
         .expect_err("a swap of unknown outcome fails");
@@ -6610,29 +6662,15 @@ async fn a_records_swap_whose_acknowledgment_was_lost_is_unacknowledged() {
 async fn an_activation_whose_acknowledgment_was_lost_is_read_back() {
     let fx = fixture().await;
     let policy = read_policy(POLICY).expect("the scheduling test policy");
-    let runtime_role: String = fx
-        .admin
-        .query_one("SELECT current_user::text", &[])
-        .await
-        .expect("the test role")
-        .get(0);
-    let request = |digest: &'static str| ActivationRequest {
-        posture: registry_platform_config::Posture::Production,
-        activation_id: Uuid::new_v4(),
-        package_digest: digest,
-        database_id: "activation-read-back",
-        policy: &policy,
-        operator_reference_hash: None,
-        backup_references: &[],
-        role_mode: RoleMode::Single,
-        runtime_role: &runtime_role,
+    let request = |digest: &'static str| {
+        split_activation(&fx.logins, &policy, digest, "activation-read-back")
     };
     let first = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     let second = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
     // An activation that took effect is answered as committed once read back.
-    fx.store.lose_next_commit_acknowledgment();
-    fx.store
+    fx.owner.lose_next_commit_acknowledgment();
+    fx.owner
         .activate(&request(first), |_| async { Ok(Vec::new()) })
         .await
         .expect("an activation read back as committed commits");
@@ -6645,10 +6683,10 @@ async fn an_activation_whose_acknowledgment_was_lost_is_read_back() {
 
     // An activation whose outcome cannot be read back is reported as such,
     // never as a failure, since it may have taken effect.
-    fx.store.lose_next_commit_acknowledgment();
-    fx.store.fail_next_read_back();
+    fx.owner.lose_next_commit_acknowledgment();
+    fx.owner.fail_next_read_back();
     let error = fx
-        .store
+        .owner
         .activate(&request(second), |_| async { Ok(Vec::new()) })
         .await
         .expect_err("an activation of unknown outcome fails");
@@ -6672,27 +6710,11 @@ async fn an_activation_whose_acknowledgment_was_lost_is_read_back() {
 async fn a_records_swap_checks_the_active_package_under_its_locks() {
     let fx = fixture().await;
     let policy = read_policy(POLICY).expect("the scheduling test policy");
-    let runtime_role: String = fx
-        .admin
-        .query_one("SELECT current_user::text", &[])
-        .await
-        .expect("the test role")
-        .get(0);
     let first = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     let second = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
-    fx.store
+    fx.owner
         .activate(
-            &ActivationRequest {
-                posture: registry_platform_config::Posture::Production,
-                activation_id: Uuid::new_v4(),
-                package_digest: first,
-                database_id: "records-ledger",
-                policy: &policy,
-                operator_reference_hash: None,
-                backup_references: &[],
-                role_mode: RoleMode::Single,
-                runtime_role: &runtime_role,
-            },
+            &split_activation(&fx.logins, &policy, first, "records-ledger"),
             |_| async { Ok(Vec::new()) },
         )
         .await
@@ -6704,7 +6726,7 @@ async fn a_records_swap_checks_the_active_package_under_its_locks() {
     };
 
     let refusal = fx
-        .store
+        .owner
         .replace_active_facts(
             SCHEDULING_ID,
             &records_without(&[]),
@@ -6740,9 +6762,9 @@ async fn a_records_swap_checks_the_active_package_under_its_locks() {
         )
         .await
         .expect("the stand-in records the second package");
-    let store = fx.store.clone();
+    let owner = fx.owner.clone();
     let swap = tokio::spawn(async move {
-        store
+        owner
             .replace_active_facts(
                 SCHEDULING_ID,
                 &records_without(&[]),
@@ -6766,7 +6788,7 @@ async fn a_records_swap_checks_the_active_package_under_its_locks() {
         "{refusal}"
     );
 
-    fx.store
+    fx.owner
         .replace_active_facts(
             SCHEDULING_ID,
             &records_without(&[]),
@@ -6795,9 +6817,9 @@ async fn a_records_swap_waits_for_the_capacity_transaction_holding_the_pool() {
         .await
         .expect("the stand-in holds the pool anchor");
 
-    let store = fx.store.clone();
+    let owner = fx.owner.clone();
     let swap = tokio::spawn(async move {
-        store
+        owner
             .replace_facts(SCHEDULING_ID, &records_without(&[]))
             .await
     });
@@ -6873,12 +6895,8 @@ async fn a_history_cursor_is_re_authorized_against_the_caller_of_the_page() {
 /// Write a runtime configuration whose database is a port nothing listens
 /// on, so `scheduling serve` fails at the connection and nowhere else.
 fn unreachable_deployment(root: &std::path::Path) -> std::path::PathBuf {
-    sealed_deployment(
-        root,
-        POLICY,
-        "postgres://scheduling:scheduling@127.0.0.1:1/scheduling_runtime",
-        "scheduling-closed-port",
-    )
+    const CLOSED: &str = "postgres://scheduling:scheduling@127.0.0.1:1/scheduling_runtime";
+    sealed_deployment(root, POLICY, [CLOSED, CLOSED], "scheduling-closed-port")
 }
 
 /// Write a sealed package authoring `policy_yaml` and a runtime configuration
@@ -6886,7 +6904,7 @@ fn unreachable_deployment(root: &std::path::Path) -> std::path::PathBuf {
 fn sealed_deployment(
     root: &std::path::Path,
     policy_yaml: &str,
-    database_url: &str,
+    [runtime_url, migration_url]: [&str; 2],
     database_id: &str,
 ) -> std::path::PathBuf {
     let package = root.join("package");
@@ -6904,7 +6922,9 @@ fn sealed_deployment(
     )
     .expect("the package is sealed");
     let secret_name = format!("SCHEDULING_CLOSED_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    std::env::set_var(&secret_name, database_url);
+    let migration_secret_name = format!("{secret_name}_MIGRATION");
+    std::env::set_var(&secret_name, runtime_url);
+    std::env::set_var(&migration_secret_name, migration_url);
     let document = json!({
         "apiVersion": registry_scheduling_core::SCHEDULING_RUNTIME_API_VERSION,
         "kind": registry_scheduling_core::SCHEDULING_RUNTIME_KIND,
@@ -6914,7 +6934,7 @@ fn sealed_deployment(
         "identity": {"databaseId": database_id},
         "database": {
             "runtimeUrlRef": format!("secret:env/{secret_name}"),
-            "migrationUrlRef": format!("secret:env/{secret_name}"),
+            "migrationUrlRef": format!("secret:env/{migration_secret_name}"),
             "transport": "loopback-plaintext",
         },
         "authentication": {"oidc": {"issuers": {"main": {
@@ -6986,11 +7006,12 @@ async fn activated_deployment_of(
     reminders_url: Option<String>,
     hooks_url: Option<String>,
 ) -> (std::path::PathBuf, ReservedPort) {
-    let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
-        .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped = format!("{base}{separator}options=-csearch_path%3D{}", fx.schema);
-    let runtime = sealed_deployment(root, policy, &scoped, DATABASE_ID);
+    let runtime = sealed_deployment(
+        root,
+        policy,
+        [&fx.logins.runtime_url, &fx.logins.migration_url],
+        DATABASE_ID,
+    );
     let mut config: Value =
         serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
     let port = ReservedPort::new();
@@ -7039,24 +7060,16 @@ async fn activated_deployment_of(
         .unwrap()
         .load_policy()
         .unwrap();
-    let runtime_role: String = fx
-        .admin
-        .query_one("SELECT current_user::text", &[])
-        .await
-        .unwrap()
-        .get(0);
-    fx.store
+    fx.owner
         .activate(
             &ActivationRequest {
                 posture: declared.posture,
-                activation_id: Uuid::new_v4(),
-                package_digest: &candidate.package_digest,
-                database_id: DATABASE_ID,
-                policy: &candidate.policy,
-                operator_reference_hash: None,
-                backup_references: &[],
-                role_mode: RoleMode::Single,
-                runtime_role: &runtime_role,
+                ..split_activation(
+                    &fx.logins,
+                    &candidate.policy,
+                    &candidate.package_digest,
+                    DATABASE_ID,
+                )
             },
             |_| async { Ok(Vec::new()) },
         )
@@ -7762,16 +7775,17 @@ async fn a_divergent_startup_leaves_the_published_policy_untouched() {
     let fx = fixture().await;
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .expect("a temporary deployment root");
-    let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
-        .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped = format!("{base}{separator}options=-csearch_path%3D{}", fx.schema);
     let divergent = POLICY.replacen(
         "label: 30-minute counter update",
         "label: 30-minute counter update, divergent",
         1,
     );
-    let operator = sealed_deployment(root.path(), &divergent, &scoped, "divergent-startup");
+    let operator = sealed_deployment(
+        root.path(),
+        &divergent,
+        [&fx.logins.runtime_url, &fx.logins.migration_url],
+        "divergent-startup",
+    );
     let candidate = registry_scheduling::config::RuntimeConfig::load(
         &operator,
         registry_scheduling::config::DEFAULT_POSTURE,
@@ -7788,30 +7802,14 @@ async fn a_divergent_startup_leaves_the_published_policy_untouched() {
         published.policy_digest(),
         "the startup carries another policy than the published one"
     );
-    let runtime_role: String = fx
-        .admin
-        .query_one("SELECT current_user::text", &[])
-        .await
-        .expect("the test role")
-        .get(0);
     let activate = |package_digest: String| {
-        let store = fx.store.clone();
+        let owner = fx.owner.clone();
         let published = published.clone();
-        let runtime_role = runtime_role.clone();
+        let logins = fx.logins.clone();
         async move {
-            store
+            owner
                 .activate(
-                    &ActivationRequest {
-                        posture: registry_platform_config::Posture::Production,
-                        activation_id: Uuid::new_v4(),
-                        package_digest: &package_digest,
-                        database_id: "divergent-startup",
-                        policy: &published,
-                        operator_reference_hash: None,
-                        backup_references: &[],
-                        role_mode: RoleMode::Single,
-                        runtime_role: &runtime_role,
-                    },
+                    &split_activation(&logins, &published, &package_digest, "divergent-startup"),
                     |_| async { Ok(Vec::new()) },
                 )
                 .await
@@ -9641,7 +9639,7 @@ async fn fixture_with_window_records(facts: SchedulingFacts) -> Fixture {
         &["north-counter".to_owned(), "two-counter".to_owned()],
     )
     .await;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("publish the window records");
@@ -9703,7 +9701,7 @@ async fn records_replacement_refuses_to_move_a_window_with_standing_commitments(
     moved.windows[0].start += TimeDelta::days(1);
     moved.windows[0].end += TimeDelta::days(1);
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &moved)
         .await
         .expect_err("a moved window cannot strand a standing appointment");
@@ -9735,7 +9733,7 @@ async fn records_replacement_refuses_a_window_staffed_by_an_exact_time_pool() {
         because: "test".to_owned(),
     });
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &shared)
         .await
         .expect_err("a window may not be staffed by a pool an exact-time offering sells");
@@ -9794,7 +9792,7 @@ async fn a_supply_identifier_may_not_anchor_both_a_pool_and_a_window() {
     let mut colliding = records_with_window(start);
     colliding.windows[0].id = "north-counter".to_owned();
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &colliding)
         .await
         .expect_err("a window may not take a pool's supply identifier");
@@ -9834,7 +9832,7 @@ async fn a_supply_identifier_may_not_anchor_both_a_pool_and_a_window() {
         .pool = "south-counter".to_owned();
     let digest = replacement.policy_digest();
     let refusal = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &digest,
@@ -9902,7 +9900,7 @@ async fn policy_publication_refuses_an_exact_time_offering_on_a_deployed_windows
         reserved_members: None,
         because: "test".to_owned(),
     });
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &staffed)
         .await
         .expect("a window staffed by a pool no exact-time offering sells");
@@ -9918,7 +9916,7 @@ async fn policy_publication_refuses_an_exact_time_offering_on_a_deployed_windows
             .expect("a policy moving an idle offering onto the window's staffing");
     let digest = conflicting.policy_digest();
     let refusal = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, &pools, &conflicting)
         .await
         .expect_err("an exact-time offering may not take a standing window's staffing");
@@ -9954,7 +9952,7 @@ async fn changed_window_records_must_advance_the_revision_even_after_removal() {
     for proposed_revision in [WINDOW_REVISION, WINDOW_REVISION - 1] {
         changed.windows[0].revision = proposed_revision;
         let refusal = fx
-            .store
+            .owner
             .replace_facts(SCHEDULING_ID, &changed)
             .await
             .expect_err("changed terms must advance their public revision");
@@ -9976,11 +9974,11 @@ async fn changed_window_records_must_advance_the_revision_even_after_removal() {
     assert_eq!(after_refusal_revision, facts_revision);
 
     changed.windows[0].revision = WINDOW_REVISION + 1;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &changed)
         .await
         .expect("an advanced revision accepts changed terms");
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &records_without(&[]))
         .await
         .expect("the idle window may be removed");
@@ -9991,7 +9989,7 @@ async fn changed_window_records_must_advance_the_revision_even_after_removal() {
     for proposed_revision in [WINDOW_REVISION + 1, WINDOW_REVISION] {
         republished.windows[0].revision = proposed_revision;
         let refusal = fx
-            .store
+            .owner
             .replace_facts(SCHEDULING_ID, &republished)
             .await
             .expect_err("removal does not erase the revision high-water mark");
@@ -10013,11 +10011,11 @@ async fn changed_window_records_must_advance_the_revision_even_after_removal() {
     assert_eq!(after_republish_refusal, removed_revision);
 
     republished.windows[0].revision = WINDOW_REVISION + 2;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &republished)
         .await
         .expect("an advanced revision may republish the identifier");
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &republished)
         .await
         .expect("an exact unchanged reapply remains accepted");
@@ -10125,7 +10123,7 @@ async fn a_location_closure_hides_and_refuses_an_arrival_window() {
         reopens: None,
         authority: None,
     });
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("apply the location closure");
@@ -10166,7 +10164,7 @@ async fn policy_publication_refuses_to_remove_an_offering_with_a_live_appointmen
     pool_ids.dedup();
 
     let refusal = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, &pool_ids, &replacement)
         .await
         .expect_err("a live appointment keeps its offering operable");
@@ -10191,7 +10189,7 @@ async fn policy_publication_refuses_to_remove_an_offering_with_a_live_appointmen
 async fn republished(fx: &Fixture, policy: SchedulingPolicy, pool_ids: &[String]) -> Router {
     let digest = policy.policy_digest();
     let revision = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, pool_ids, &policy)
         .await
         .expect("republish the scheduling policy");
@@ -10481,7 +10479,7 @@ async fn a_confirmation_replays_its_receipt_after_its_window_offering_turns_exac
     assert_eq!(status, StatusCode::OK, "{cancelled}");
     assert_eq!(cancelled["state"], "cancelled");
 
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &records_without(&[]))
         .await
         .expect("the idle window leaves the records");
@@ -10549,7 +10547,7 @@ async fn policy_publication_refuses_to_move_an_active_offering_between_pools() {
     let digest = replacement.policy_digest();
 
     let refusal = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &digest,
@@ -11636,7 +11634,7 @@ async fn a_stale_process_refuses_even_a_request_under_the_current_revision() {
     replacement.project.version = "2".to_owned();
     let replacement_digest = replacement.policy_digest();
     let moved = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &replacement_digest,
@@ -11668,7 +11666,7 @@ async fn a_stale_process_can_still_release_an_appointment() {
     replacement.project.version = "2".to_owned();
     replacement.offerings[0].cancellation_cutoff_minutes += 1;
     let replacement_digest = replacement.policy_digest();
-    fx.store
+    fx.owner
         .apply_policy(
             SCHEDULING_ID,
             &replacement_digest,
@@ -11714,7 +11712,7 @@ async fn a_records_swap_refuses_a_commitment_resolving_the_old_facts() {
     // The operator retires the station this offering books; nothing occupies
     // it, so the swap commits.
     let swapped = records_without(&["station-1"]);
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &swapped)
         .await
         .expect("the records swap commits");
@@ -12511,7 +12509,7 @@ async fn refuses_a_pre_1_0_ledger_at_migrate_and_readiness(version: i64) {
         .expect("seed the ledger a pre-1.0 release left");
     let secret_name = format!("SCHEDULING_SCHEMA_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
     std::env::set_var(&secret_name, &scoped);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
+    let secrets = SecretResolver::new([SecretProvider::Environment], "/no-file-secrets")
         .expect("the scheduling test secret resolver");
     let database = DatabaseConfig {
         runtime_url_ref: format!("secret:env/{secret_name}"),
@@ -12895,7 +12893,8 @@ async fn a_commitment_holds_its_witness_lock_when_it_commits() {
     fx.admin
         .batch_execute(
             "CREATE TABLE test_witness_locks (held boolean NOT NULL);
-             CREATE FUNCTION test_record_witness_lock() RETURNS trigger LANGUAGE plpgsql AS $$
+             CREATE FUNCTION test_record_witness_lock() RETURNS trigger
+             LANGUAGE plpgsql SECURITY DEFINER AS $$
              BEGIN
                  INSERT INTO test_witness_locks SELECT EXISTS (
                      SELECT 1 FROM pg_locks
@@ -13568,12 +13567,12 @@ async fn a_retained_policy_without_a_project_identity_is_refused_as_corrupt() {
     pool_ids.dedup();
 
     let publication = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, &pool_ids, &replacement)
         .await
         .expect_err("a retained document without a project block is not read");
     let records = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &records_without(&[]))
         .await
         .expect_err("the records swap does not read it either");
@@ -13613,7 +13612,7 @@ async fn a_retained_policy_with_obsolete_windows_is_not_reinterpreted() {
         .filter_map(|offering| offering.exact_time.as_ref().map(|exact| exact.pool.clone()))
         .collect();
     let refusal = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, &pool_ids, &replacement)
         .await
         .expect_err("an obsolete member is not silently discarded");
@@ -13645,7 +13644,7 @@ async fn a_policy_stored_by_an_earlier_release_is_refused_naming_the_removed_mem
         .filter_map(|offering| offering.exact_time.as_ref().map(|exact| exact.pool.clone()))
         .collect();
     let refusal = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, &pool_ids, &replacement)
         .await
         .expect_err("a removed member is refused, not reinterpreted");
@@ -13693,7 +13692,7 @@ async fn a_policy_stored_in_the_list_form_is_refused_naming_a_new_database() {
         .filter_map(|offering| offering.exact_time.as_ref().map(|exact| exact.pool.clone()))
         .collect();
     let refusal = fx
-        .store
+        .owner
         .apply_policy(SCHEDULING_ID, &digest, &pool_ids, &replacement)
         .await
         .expect_err("a list-form policy is refused, not reported as corrupt");
@@ -13729,7 +13728,7 @@ async fn reapplying_a_policy_does_not_reconstruct_a_missing_retained_document() 
         .filter_map(|offering| offering.exact_time.as_ref().map(|exact| exact.pool.clone()))
         .collect();
     let before = fx.store.scheduling_meta().await.expect("current identity");
-    fx.store
+    fx.owner
         .apply_policy(SCHEDULING_ID, &digest, &pool_ids, &policy)
         .await
         .expect("the same policy keeps its revision");
@@ -15167,7 +15166,7 @@ async fn arrival_window_hold_confirmation_rechecks_global_duplicates_and_keeps_t
     .await;
     let mut facts = records_without(&[]);
     facts.windows = vec![first.clone(), second.clone()];
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("publish the two arrival windows");

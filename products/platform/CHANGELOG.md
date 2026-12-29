@@ -35,6 +35,17 @@
 - On Linux, `rstack dev` keeps each loopback port it chose reserved until the
   product or application on it has stopped. Before, another program could take
   the port just before the start, which then failed with `EADDRINUSE`.
+- `registry-platform-activation`: `stray_authority` also answers a default
+  privilege that grants the runtime role `TRIGGER` on new tables, for a plan as
+  for an apply. `default_trigger_grant` takes the layout and an optional role and
+  replaces `default_trigger_grant_to_current_user`. Added: `owns_ledger` and the
+  `refusal_codes!` macro.
+- The generated schemas refuse a URL whose port is no port, a listener `bind`
+  that is no address and port, a query or fragment in a hook destination URL and
+  a CIDR prefix above the address length. The commands already refused them, but
+  an editor accepted them.
+- `rstack dev` refuses an `issuer` with a space before or after it, or with a
+  backslash, as its schema states.
 - BREAKING: `registry-session gateway envoy --verify-assembled` reads a member of
   the Envoy file as data by its place, not by its name alone. A filter or a map
   entry named `metadata`, `filter_metadata`, `typed_filter_metadata`,

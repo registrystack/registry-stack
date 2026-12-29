@@ -47,7 +47,7 @@ pub struct PaymentProviderPack {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PaymentProviderPackReader {
-    id: String,
+    id: registry_platform_yaml::LocalId,
     version: String,
     connector: ConnectorKind,
     capabilities: UniqueList<PaymentCapability>,
@@ -60,7 +60,7 @@ struct PaymentProviderPackReader {
 impl From<PaymentProviderPackReader> for PaymentProviderPack {
     fn from(reader: PaymentProviderPackReader) -> Self {
         Self {
-            id: reader.id,
+            id: reader.id.as_str().to_owned(),
             version: reader.version,
             connector: reader.connector,
             capabilities: reader.capabilities.into_vec(),

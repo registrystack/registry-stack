@@ -1,0 +1,6 @@
+id: entry-count-sweep
+rules: [CFG-SCHEMA-10, CFG-ID-1]
+summary: Each distinct map with author-chosen keys is set to no entries, to the most its schema accepts and to one more, and its last key is lengthened and changed; the check refuses what the schema refuses, and the shared reader accepts what it accepts.
+mutation:
+  limits: {kind: entryCount}
+expect: {exit: 1, report: false}

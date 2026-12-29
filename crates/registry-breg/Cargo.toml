@@ -231,7 +231,7 @@ futures-core.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true
 registry-evidence-authoring.workspace = true
-registry-platform-testing = { workspace = true, features = ["test-utils", "token-fixtures"] }
+registry-platform-testing = { workspace = true, features = ["refusal-parity", "test-utils", "token-fixtures"] }
 registry-breg-client.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true
@@ -373,6 +373,11 @@ required-features = ["runtime"]
 [[test]]
 name = "startup_http"
 path = "tests/startup_http.rs"
+required-features = ["runtime"]
+
+[[test]]
+name = "check_matches_startup"
+path = "tests/check_matches_startup.rs"
 required-features = ["runtime"]
 
 [[test]]

@@ -96,7 +96,7 @@ fn schema_history_refusal(schema: &platform::SchemaState) -> Option<ActivationRe
         .find_map(|(index, version)| (known.get(index) != Some(version)).then_some(*version))?;
     if known.last().is_some_and(|latest| unexpected > *latest) {
         Some(ActivationRefusal::new(
-            "documentsctl.activation.schema-newer",
+            RefusalCode::SchemaNewer,
             "/database",
             format!(
                 "the database schema contains version {unexpected}, which is newer than this Document Store release"
@@ -104,7 +104,7 @@ fn schema_history_refusal(schema: &platform::SchemaState) -> Option<ActivationRe
         ))
     } else {
         Some(ActivationRefusal::new(
-            "documentsctl.activation.schema-invalid",
+            RefusalCode::SchemaInvalid,
             "/database",
             format!(
                 "the database schema history is not an ordered prefix of this Document Store release at version {unexpected}"
@@ -155,6 +155,21 @@ pub struct ActivationApplied {
     pub recorded: bool,
 }
 
+platform::refusal_codes! {
+    /// Every reason plan or apply refuses an activation.
+    pub enum RefusalCode {
+        SchemaNewer = "documentsctl.activation.schema-newer",
+        SchemaInvalid = "documentsctl.activation.schema-invalid",
+        PostureMismatch = "platform.activation.posture-mismatch",
+        RoleModeWeakened = "documentsctl.activation.role-mode-weakened",
+        PolicyUndeclared = "documentsctl.activation.policy-undeclared",
+        LedgerUnreadable = "documentsctl.activation.ledger-unreadable",
+        DatabaseIdMismatch = "documentsctl.activation.database-id-mismatch",
+        GrantsStale = "documentsctl.activation.grants-stale",
+        InvalidReference = "documentsctl.activation.invalid-reference",
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivationRefusal {
@@ -166,9 +181,9 @@ pub struct ActivationRefusal {
 }
 
 impl ActivationRefusal {
-    fn new(code: &'static str, path: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: RefusalCode, path: &'static str, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.as_str(),
             path,
             message: message.into(),
             suggested_action: None,
@@ -270,12 +285,25 @@ fn posture_finding(active: &Activation, declared: Posture) -> Option<ActivationR
         unreachable!("posture_mismatch returns only posture errors");
     };
     let mut finding = ActivationRefusal::new(
-        "platform.activation.posture-mismatch",
+        RefusalCode::PostureMismatch,
         "/database/runtimeUrlRef",
         message,
     );
     finding.suggested_action = Some(action);
     Some(finding)
+}
+
+/// The refusal of a runtime role that can reach the ledger through code that
+/// runs as the migration role, with the statements that take that away.
+fn stray_authority_refusal(corrections: &[String]) -> ActivationRefusal {
+    ActivationRefusal::new(
+        RefusalCode::RoleModeWeakened,
+        "/database/runtimeUrlRef",
+        format!(
+            "the runtime role has migration authority; apply these corrections first: {}",
+            corrections.join("; ")
+        ),
+    )
 }
 
 /// Every document policy `package` does not declare that still holds
@@ -313,7 +341,7 @@ async fn undeclared_policies(
             let documents: i64 = row.try_get(1)?;
             let noun = if documents == 1 { "document" } else { "documents" };
             Ok(ActivationRefusal::new(
-                "documentsctl.activation.policy-undeclared",
+                RefusalCode::PolicyUndeclared,
                 "/package",
                 format!(
                     "the package does not declare document policy \"{policy}\", which still holds {documents} {noun}"
@@ -333,14 +361,21 @@ pub async fn plan(
 ) -> Result<ActivationPlan, ActivationError> {
     let package_digest = package.digest.as_str();
     let mut client = store.client().await?;
-    let tx = client.build_transaction().read_only(true).start().await?;
+    // One snapshot, so an apply that commits while the plan runs cannot
+    // change the ledger, the schema, and the runtime role between reads.
+    let tx = client
+        .build_transaction()
+        .read_only(true)
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .start()
+        .await?;
     if platform::unreadable_ledger(&*tx, &layout())
         .await
         .map_err(platform_error)?
         .is_some()
     {
         return Err(ActivationError::Refused(vec![ActivationRefusal::new(
-            "documentsctl.activation.ledger-unreadable",
+            RefusalCode::LedgerUnreadable,
             "/database/runtimeUrlRef",
             "the runtime credential cannot read the activation ledger; run documentsctl apply with the migration credential",
         )]));
@@ -360,7 +395,7 @@ pub async fn plan(
         .collect();
     if database_id_check == DatabaseIdCheck::Differs {
         refusals.push(ActivationRefusal::new(
-            "documentsctl.activation.database-id-mismatch",
+            RefusalCode::DatabaseIdMismatch,
             "/identity/databaseId",
             "the database belongs to another deployment",
         ));
@@ -368,16 +403,29 @@ pub async fn plan(
     if let Some(refusal) = schema_history_refusal(&schema) {
         refusals.push(refusal);
     }
+    // Before the first apply the ledger names no migration role, so the check
+    // starts once the runtime role is observed against it.
+    let stray = if observation.is_some() {
+        platform::stray_authority(&*tx, &layout(), None)
+            .await
+            .map_err(platform_error)?
+    } else {
+        Vec::new()
+    };
+    if !stray.is_empty() {
+        refusals.push(stray_authority_refusal(&stray));
+    }
     if let (Some(active), Some(role)) = (&active, observation) {
-        if active.role_mode == RoleMode::Split && role.mode == RoleMode::Single {
+        if active.role_mode == RoleMode::Split && role.mode == RoleMode::Single && stray.is_empty()
+        {
             refusals.push(ActivationRefusal::new(
-                "documentsctl.activation.role-mode-weakened",
+                RefusalCode::RoleModeWeakened,
                 "/database/runtimeUrlRef",
                 "the runtime credential gained authority over the activation boundary; restore split-role ownership and apply again",
             ));
         } else if role.mode == RoleMode::Split && !role.grants_current {
             refusals.push(ActivationRefusal::new(
-                "documentsctl.activation.grants-stale",
+                RefusalCode::GrantsStale,
                 "/database/runtimeUrlRef",
                 "the runtime credential is missing required grants; apply the package again",
             ));
@@ -395,10 +443,24 @@ pub async fn plan(
             refusals.extend(undeclared);
         }
     }
+    // Apply reissues the grants of every runtime role but the ledger's owner,
+    // then records the mode the role is left with. So a role whose mode is not
+    // the recorded one, or that can write a ledger it does not own, is a change.
+    let role_settled = match (&active, observation) {
+        (Some(active), Some(role)) => {
+            role.mode == active.role_mode
+                && role.grants_current
+                && (role.mode == RoleMode::Split
+                    || platform::owns_ledger(&*tx, &layout())
+                        .await
+                        .map_err(platform_error)?)
+        }
+        _ => false,
+    };
     let change = if active_digest.as_deref() == Some(package_digest)
         && schema.pending.is_empty()
         && refusals.is_empty()
-        && observation.is_none_or(|role| role.grants_current)
+        && role_settled
     {
         ActivationChange::None
     } else {
@@ -433,7 +495,7 @@ pub async fn status(store: &PostgresStore) -> Result<ActivationStatus, Activatio
         .is_some()
     {
         return Err(ActivationError::Refused(vec![ActivationRefusal::new(
-            "documentsctl.activation.ledger-unreadable",
+            RefusalCode::LedgerUnreadable,
             "/database/runtimeUrlRef",
             "the runtime credential cannot read the activation ledger; run documentsctl apply with the migration credential",
         )]));
@@ -482,7 +544,7 @@ pub async fn apply(
             .any(|value| !valid_operator_text(value))
     {
         return Err(ActivationError::Refused(vec![ActivationRefusal::new(
-            "documentsctl.activation.invalid-reference",
+            RefusalCode::InvalidReference,
             "/arguments",
             "operator references must be non-empty, free of control characters, at most 256 bytes, with at most 16 backups",
         )]));
@@ -568,7 +630,7 @@ async fn apply_begun(
         .map_err(platform_error)?;
     if let Some(refusal) = schema_history_refusal(&schema) {
         let refusals = vec![refusal];
-        drop(tx);
+        tx.rollback().await?;
         respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
         return Err(ActivationError::Refused(refusals));
     }
@@ -580,11 +642,11 @@ async fn apply_begun(
     if platform::database_id_check(current_active.as_ref(), database_id) == DatabaseIdCheck::Differs
     {
         let refusals = vec![ActivationRefusal::new(
-            "documentsctl.activation.database-id-mismatch",
+            RefusalCode::DatabaseIdMismatch,
             "/identity/databaseId",
             "the database belongs to another deployment",
         )];
-        drop(tx);
+        tx.rollback().await?;
         respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
         return Err(ActivationError::Refused(refusals));
     }
@@ -593,30 +655,17 @@ async fn apply_begun(
         .and_then(|active| posture_finding(active, migration.posture))
     {
         let refusals = vec![refusal];
-        drop(tx);
+        tx.rollback().await?;
         respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
         return Err(ActivationError::Refused(refusals));
     }
     if split {
-        let mut stray = platform::stray_authority(&*tx, &layout(), Some(runtime_role))
+        let stray = platform::stray_authority(&*tx, &layout(), Some(runtime_role))
             .await
             .map_err(platform_error)?;
-        if let Some(grant) = platform::default_trigger_grant(&*tx, runtime_role)
-            .await
-            .map_err(platform_error)?
-        {
-            stray.push(grant.statement());
-        }
         if !stray.is_empty() {
-            let refusals = vec![ActivationRefusal::new(
-                "documentsctl.activation.role-mode-weakened",
-                "/database/runtimeUrlRef",
-                format!(
-                    "the runtime role has migration authority; apply these corrections first: {}",
-                    stray.join("; ")
-                ),
-            )];
-            drop(tx);
+            let refusals = vec![stray_authority_refusal(&stray)];
+            tx.rollback().await?;
             respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
             return Err(ActivationError::Refused(refusals));
         }
@@ -631,7 +680,7 @@ async fn apply_begun(
     {
         let refusals = undeclared_policies(&*tx, package).await?;
         if !refusals.is_empty() {
-            drop(tx);
+            tx.rollback().await?;
             respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
             return Err(ActivationError::Refused(refusals));
         }
@@ -673,11 +722,11 @@ async fn apply_begun(
     };
     if role_mode == RoleMode::Single && split || !grants_current || !readable {
         let refusals = vec![ActivationRefusal::new(
-            "documentsctl.activation.role-mode-weakened",
+            RefusalCode::RoleModeWeakened,
             "/database/runtimeUrlRef",
             "the runtime role retains activation authority or lacks the complete runtime grants",
         )];
-        drop(tx);
+        tx.rollback().await?;
         respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
         return Err(ActivationError::Refused(refusals));
     }
@@ -869,9 +918,12 @@ mod tests {
         let marker = concat!("ActivationRefusal", "::new(");
         let mut checked = 0;
         for call in production.split(marker).skip(1) {
-            let mut literals = call.split('"').skip(1).step_by(2);
-            let code = literals.next().expect("a code literal");
-            let path = literals.next().expect("a path literal");
+            let code = call.split(',').next().expect("a code").trim();
+            assert!(
+                code.starts_with("RefusalCode::"),
+                "{code} is no RefusalCode"
+            );
+            let path = call.split('"').nth(1).expect("a path literal");
             assert!(path.starts_with('/'), "{code} names {path}");
             checked += 1;
         }

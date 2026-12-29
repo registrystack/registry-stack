@@ -259,7 +259,7 @@ impl fmt::Display for RenderRefusal {
 
 /// The parts one render produced.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct RenderedParts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,

@@ -1094,6 +1094,7 @@
         },
         "file": {
           "description": "Relative BPMN file in the project's processes directory.",
+          "pattern": "^processes/[a-z][a-z0-9_-]{0,63}\\.bpmn$",
           "type": "string"
         }
       },

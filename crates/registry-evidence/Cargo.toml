@@ -103,7 +103,7 @@ rcgen.workspace = true
 registry-evidence-authoring.workspace = true
 registry-evidence-presentation.workspace = true
 registry-platform-crypto = { workspace = true, features = ["test-support", "transit"] }
-registry-platform-testing = { workspace = true, features = ["token-fixtures"] }
+registry-platform-testing = { workspace = true, features = ["refusal-parity", "token-fixtures"] }
 serde_norway.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true

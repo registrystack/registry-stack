@@ -783,9 +783,49 @@ async fn ownership_corrections(
         .collect())
 }
 
+/// Declare a product's activation refusal codes as a closed enum with `ALL`
+/// and `as_str`.
+///
+/// A product builds each refusal from its enum. Its plan and apply test
+/// matches every variant without a wildcard, so a new refusal does not
+/// compile until that test tries the plan on it.
+#[macro_export]
+macro_rules! refusal_codes {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($variant:ident = $code:literal,)+ }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        $vis enum $name { $($variant,)+ }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $code,)+ }
+            }
+        }
+    };
+}
+
 /// SQL statements that remove a runtime role's indirect authority to write
-/// the activation ledger through migration-owned code.
+/// the activation ledger through migration-owned code, the authority a
+/// default privilege would give it on the next migration included.
+///
+/// A plan and an apply both ask here, so neither refuses what the other
+/// accepts. Apply connects as the migration role and names the runtime
+/// `role`. A plan connects as the runtime role and gives none.
 pub async fn stray_authority(
+    client: &impl GenericClient,
+    layout: &Layout,
+    role: Option<&str>,
+) -> Result<Vec<String>, Error> {
+    let mut statements = held_authority(client, layout, role).await?;
+    let grant = default_trigger_grant(client, layout, role).await?;
+    statements.extend(grant.map(|grant| grant.statement()));
+    Ok(statements)
+}
+
+async fn held_authority(
     client: &impl GenericClient,
     layout: &Layout,
     role: Option<&str>,
@@ -1019,22 +1059,44 @@ impl DefaultTriggerGrant {
     }
 }
 
+/// The default privilege of the migration role that grants the runtime role
+/// TRIGGER on the tables it creates, directly, through `PUBLIC`, or through a
+/// role it belongs to.
+///
+/// Apply connects as the migration role and names the runtime `role`. A plan
+/// connects as the runtime role and gives none: the migration role is then the
+/// owner of the activation ledger, so there is no grant to name before the
+/// first apply. A plan that connects as the owner itself has none either:
+/// both credentials name one role, and its own default privileges list
+/// TRIGGER for it. Any other role, a member of the owner or a superuser
+/// included, is the split runtime role apply checks.
 pub async fn default_trigger_grant(
     client: &impl GenericClient,
-    role: &str,
+    layout: &Layout,
+    role: Option<&str>,
 ) -> Result<Option<DefaultTriggerGrant>, Error> {
     Ok(client
         .query_opt(
-            "SELECT quote_ident(r.rolname),quote_ident(current_user::text),
+            "WITH migration AS (
+               SELECT o.oid AS role_oid,
+                 (SELECT oid FROM pg_namespace WHERE nspname=current_schema()) AS schema_oid
+               FROM pg_roles o WHERE $1::text IS NOT NULL AND o.rolname=current_user
+               UNION ALL
+               SELECT l.relowner,l.relnamespace FROM pg_class l JOIN pg_roles o ON o.oid=l.relowner
+               WHERE $1::text IS NULL AND l.oid=to_regclass($2) AND o.rolname<>current_user
+             )
+             SELECT quote_ident(r.rolname),quote_ident(pg_get_userbyid(m.role_oid)),
                CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
                CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
-             FROM pg_roles r CROSS JOIN pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+             FROM migration m
+             JOIN pg_roles r ON r.rolname=COALESCE($1::text,current_user::text)
+             JOIN pg_default_acl d ON d.defaclrole=m.role_oid
+             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
              LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
-             WHERE r.rolname=$1 AND d.defaclrole=(SELECT oid FROM pg_roles WHERE rolname=current_user)
-               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR n.nspname=current_schema())
+             WHERE d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=m.schema_oid)
                AND a.privilege_type='TRIGGER' AND (a.grantee=0 OR pg_has_role(r.oid,a.grantee,'MEMBER'))
              ORDER BY a.grantee=r.oid DESC,a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
-            &[&role],
+            &[&role, &layout.ledger_relation],
         )
         .await?
         .map(|row| DefaultTriggerGrant {
@@ -1045,44 +1107,21 @@ pub async fn default_trigger_grant(
         }))
 }
 
-/// The default privilege of the activation ledger's owner, the migration
-/// role, that grants this connection's role TRIGGER on the tables it creates
-/// in the ledger's schema, directly, through `PUBLIC`, or through a role this
-/// one belongs to. It is the grant [`default_trigger_grant`] reads from the
-/// migration role's side, read from the runtime role's side for a plan.
+/// Whether this connection's role owns the activation ledger, as the
+/// migration role does. False before the first apply creates the ledger.
 ///
-/// A connection that is the ledger's owner is the migration role itself:
-/// both credentials name one role, apply grants it nothing, and its own
-/// default privileges list TRIGGER for it, so it has none. Any other role,
-/// a member of the owner or a superuser included, is the split runtime role
-/// apply checks with [`default_trigger_grant`], so this reads it the same way.
-pub async fn default_trigger_grant_to_current_user(
-    client: &impl GenericClient,
-    layout: &Layout,
-) -> Result<Option<DefaultTriggerGrant>, Error> {
+/// Apply treats every other runtime role as split, a member of the owner or
+/// a superuser alike, and reissues its grants. So a plan that observes such a
+/// role as single-role never has nothing to apply.
+pub async fn owns_ledger(client: &impl GenericClient, layout: &Layout) -> Result<bool, Error> {
     Ok(client
-        .query_opt(
-            "SELECT quote_ident(r.rolname),quote_ident(pg_get_userbyid(l.relowner)),
-               CASE WHEN d.defaclnamespace=0 THEN '' ELSE ' IN SCHEMA '||quote_ident(n.nspname) END,
-               CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
-             FROM pg_roles r CROSS JOIN pg_class l
-             JOIN pg_default_acl d ON d.defaclrole=l.relowner
-             CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-             LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace
-             WHERE r.rolname=current_user AND l.oid=to_regclass($1) AND r.oid<>l.relowner
-               AND d.defaclobjtype='r' AND (d.defaclnamespace=0 OR d.defaclnamespace=l.relnamespace)
-               AND a.privilege_type='TRIGGER'
-               AND (a.grantee=0 OR pg_has_role(r.oid,a.grantee,'MEMBER'))
-             ORDER BY a.grantee=r.oid DESC,a.grantee=0 DESC,d.defaclnamespace DESC LIMIT 1",
+        .query_one(
+            "SELECT COALESCE((SELECT relowner FROM pg_class WHERE oid=to_regclass($1))
+               =(SELECT oid FROM pg_roles WHERE rolname=current_user),false)",
             &[&layout.ledger_relation],
         )
         .await?
-        .map(|row| DefaultTriggerGrant {
-            runtime_role: row.get(0),
-            migration_role: row.get(1),
-            scope: row.get(2),
-            grantee: row.get(3),
-        }))
+        .get(0))
 }
 
 /// Grant the runtime role access to product-owned objects while withholding

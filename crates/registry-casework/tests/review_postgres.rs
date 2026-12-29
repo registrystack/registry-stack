@@ -14,16 +14,16 @@ use axum::{extract::State, http::StatusCode, routing::post, Router};
 use chrono::{TimeDelta, Utc};
 use registry_casework::{
     claim_review_completion_for_test, dispatch_review_completions_once_for_test,
-    finish_review_completion_for_test, CaseworkService, CompletionBacklog, DatabaseConfig,
-    PostgresStore, ReviewCreateOutcome, ReviewResultRead, ReviewRuntimeError,
-    ReviewTaskDecisionRequest, StoreError,
+    finish_review_completion_for_test, CaseworkService, CompletionBacklog, PostgresStore,
+    ReviewCreateOutcome, ReviewResultRead, ReviewRuntimeError, ReviewTaskDecisionRequest,
+    StoreError,
 };
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use split_database::SplitDatabase;
 use tokio::sync::Notify;
 use tokio_postgres::NoTls;
 use tracing::instrument::WithSubscriber;
@@ -38,6 +38,8 @@ mod open_work;
 mod schema_backup;
 #[path = "support/source_ask_answers.rs"]
 mod source_ask_answers;
+#[path = "support/split_database.rs"]
+mod split_database;
 
 struct Fixture {
     service_v1: CaseworkService,
@@ -55,7 +57,7 @@ struct Fixture {
     source_read_continue: Arc<Notify>,
     source_advanced: Arc<AtomicBool>,
     application_name: String,
-    database_reference: String,
+    split: SplitDatabase,
 }
 
 #[derive(Clone)]
@@ -546,37 +548,17 @@ fn review_test_database_url() -> String {
 
 async fn fixture() -> Fixture {
     let base = review_test_database_url();
-    let schema = format!("review_{}", Uuid::new_v4().simple());
     let application_name = format!("casework-review-{}", Uuid::new_v4().simple());
     let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped_url = format!(
-        "{base}{separator}options=-csearch_path%3D{schema}&application_name={application_name}"
-    );
-    let admin = connect_review_test_database(&base).await;
-    admin
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .await
-        .expect("create isolated review test schema");
-
-    let secret_name =
-        format!("CASEWORK_REVIEW_SCHEMA_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    env::set_var(&secret_name, &scoped_url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
-        .expect("test secret resolver");
-    let database_config = DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{secret_name}"),
-        migration_url_ref: format!("secret:env/{secret_name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    let migration = PostgresStore::connect_migration(&database_config, &secrets, None)
-        .expect("migration store")
+    let split = SplitDatabase::create(
+        &format!("{base}{separator}application_name={application_name}"),
+        "review",
+    )
+    .await;
+    let store = split
+        .runtime_store()
         .with_audit(registry_casework::CaseworkAudit::capture().0);
-    migration.migrate().await.expect("review migrations");
-    let store = PostgresStore::connect_runtime(&database_config, &secrets, None)
-        .expect("runtime store")
-        .with_audit(registry_casework::CaseworkAudit::capture().0);
-    let database = connect_review_test_database(&scoped_url).await;
+    let database = split.connect_admin().await;
     database
         .batch_execute(
             "INSERT INTO casework_teams(team_id,revision) VALUES('review-team',1);
@@ -633,7 +615,7 @@ async fn fixture() -> Fixture {
         source_read_continue,
         source_advanced,
         application_name,
-        database_reference: database_config.runtime_url_ref,
+        split,
     }
 }
 
@@ -1023,8 +1005,8 @@ async fn configured_completion_worker_retries_a_development_response() {
             },
             "secretProviders": {"file": {"root": secrets}, "environment": {}},
             "database": {
-                "runtimeUrlRef": fixture.database_reference,
-                "migrationUrlRef": fixture.database_reference,
+                "runtimeUrlRef": fixture.split.config.runtime_url_ref,
+                "migrationUrlRef": fixture.split.config.migration_url_ref,
                 "transport": "loopback-plaintext"
             },
             "authentication": {"oidc": {"issuers": {"main": {
@@ -1050,14 +1032,11 @@ async fn configured_completion_worker_retries_a_development_response() {
     };
     let loaded = registry_casework::RuntimeConfig::load(&runtime, declared).unwrap();
     let package = loaded.config.load_package().unwrap();
-    let runtime_user: String = fixture
-        .database
-        .query_one("SELECT current_user::text", &[])
-        .await
-        .unwrap()
-        .get(0);
+    let runtime_user = fixture.store.current_user().await.unwrap();
     fixture
-        .store
+        .split
+        .migration_store()
+        .with_audit(registry_casework::CaseworkAudit::capture().0)
         .apply_activation(
             &runtime_user,
             &registry_casework::ActivationCandidate {

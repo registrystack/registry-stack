@@ -1,5 +1,9 @@
 //! Registry Casework runtime.
 
+// The unit tests share the PostgreSQL fixture of the integration tests, which names this crate.
+#[cfg(all(test, feature = "postgres-test"))]
+extern crate self as registry_casework;
+
 mod activation;
 mod assignment;
 mod audit;
