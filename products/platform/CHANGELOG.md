@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- BREAKING: `rstack dev check` and `rstack dev start` refuse mistakes that
+  before only stopped a run once its services were up:
+
+  - A step of the `journeyFile` that expects success but calls a path the BReg
+    project does not serve, sends a body member that path does not take, or
+    leaves out one it requires, such as the `preconditions` of an Action that
+    changes a stored Record. The message lists the paths or members that are
+    valid. Use the `apiName` of a field, or its `id` in camel case when it has
+    none.
+  - A step of the BReg project's `tests/journeys.yaml` that states another
+    `claims.principal` than the subject of its test person.
+  - A Casework project whose review policies all read the BReg project through a
+    context provider, while `dev.yaml` has no
+    `bindings.caseworkContextProvider`.
+  - A step that expects Booking to hold, book or change an appointment in a run
+    that issues no task grant.
+
+  Correct the step or add the binding the message names. A step that expects a
+  refusal is not judged.
+- `rstack dev check` says when a run with Booking has nothing that issues a task
+  grant, so it can show free times but cannot book. The JSON report has
+  `bookingTaskGrants: none-issued`.
 - BREAKING: Use `booking`, `document-generation` and `notifications` for
   components, Session products and local IDs. In `service.yaml` and
   `dev.yaml`, replace the fixed fields `products.scheduling`,

@@ -11,6 +11,7 @@
 //! that product's own CLI and runtime binaries.
 
 mod bindings;
+mod breg_contract;
 mod breg_run;
 pub use breg_run::{breg_test_actor_token, BregRun};
 mod browser;
@@ -1481,6 +1482,9 @@ fn write_check_report(
         if let Some(rules) = &service.rules_without_refusal_step {
             payload["rulesWithoutRefusalStep"] = json!(rules);
         }
+        if service.booking_without_grants {
+            payload["bookingTaskGrants"] = json!("none-issued");
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1509,6 +1513,13 @@ fn write_check_report(
             write!(stdout, "{}", report.render_human())?;
             if let Some(rules) = &service.rules_without_refusal_step {
                 refusal_steps::write_human(rules, stdout)?;
+            }
+            if service.booking_without_grants {
+                writeln!(
+                    stdout,
+                    "Nothing in this project issues a task grant, so the run shows free times but cannot hold or book one. {}",
+                    plan::BOOKING_NEEDS_GRANTS
+                )?;
             }
             Ok(())
         })()
@@ -1681,7 +1692,7 @@ fn start(
             .verify_preview_projects(&preview.plan)?;
     }
     let inspection = inspection?;
-    plan::check_step_profiles(&plan, &loaded.scenarios, &inspection)
+    plan::check_steps(&plan, &loaded.scenarios, &inspection)
         .with_context(|| format!("{} is not valid", plan.journey_file.display()))?;
     if let Some(preview) = &preview {
         preview
@@ -6871,6 +6882,10 @@ if [[ "$*" == *"explain access"* ]]; then
   cat <<'EOF'
 {"ok":true,"command":"explain","status":"complete","explanation":{"claimContract":{"directClaims":{},"principalClaims":["registry_principal"],"purposeRequired":false,"requesterClients":["reader-client"]},"consent":null}}
 EOF
+elif [[ "$*" == *"generate openapi"* ]]; then
+  mkdir -p "${@: -1}/generated"
+  echo '{"paths":{}}' > "${@: -1}/generated/openapi.json"
+  echo '{"ok":true,"command":"generate","status":"complete"}'
 else
   cat <<'EOF'
 {"ok":true,"command":"explain","status":"complete","explanation":{"requiresPostgis":false,"accessProfiles":[{"id":"reader"}],"actions":[],"reviewAuthorities":[],"recordTypes":[]}}
