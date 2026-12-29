@@ -62,13 +62,33 @@ class AssembleClientPackagesTest(unittest.TestCase):
                 selected = Path(assembly[assembly.index(f"--{product}-wheel") + 1])
                 self.assertEqual(selected.name, wheel_name)
 
-    def test_default_roster_omits_held_render_for_every_artifact_family(self) -> None:
+    def test_current_cli_prefers_canonical_addons_and_opt_in_component_wheels(self):
+        for include in (False, True):
+            with self.subTest(include=include):
+                command = [sys.executable, str(SCRIPT), "--version", "0.63.0",
+                           "--napi-platform", "linux-x64-gnu", "--artifacts", "all",
+                           "--maturin", "/maturin/maturin", "--zig-python", "/maturin/python",
+                           "--include-notifications", "--include-booking", "--dry-run", "--output-dir", "/out"]
+                if include:
+                    command.append("--include-document-generation")
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for product in ("booking", "notifications"):
+                    self.assertIn(f"--{product}-wheel", result.stdout)
+                    self.assertIn(f"{product}-client.linux-x64-gnu.node", result.stdout)
+                for legacy in ("messaging", "scheduling", "render"):
+                    self.assertNotIn(f"--{legacy}-wheel", result.stdout)
+                for token in ("--include-document-generation", "--document-generation-wheel",
+                              "registry_document_generation_client_native-", "document-generation-client.linux-x64-gnu.node"):
+                    self.assertEqual(token in result.stdout, include, token)
+
+    def test_default_roster_omits_held_document_generation_for_every_artifact_family(self) -> None:
         for artifacts in ("node", "python", "all"):
             with self.subTest(artifacts=artifacts):
                 steps = self.module.plan(ROOT, "0.63.0", "darwin-arm64", artifacts, "maturin", Path("/work"), Path("/out"))
                 self.assertTrue(steps)
                 self.assertFalse(any("coordinator" in step.render() for step in steps))
-                self.assertFalse(any("registry-render-client" in step.render() or "--render-wheel" in step.argv for step in steps))
+                self.assertFalse(any("document-generation" in step.render() for step in steps))
                 self.assertFalse(any("--include-render" in step.argv for step in steps))
 
 
@@ -268,13 +288,13 @@ class AssembleClientPackagesTest(unittest.TestCase):
             assemble,
         )
         self.assertIn(
-            "--messaging-wheel /work/product-wheels/"
-            "registry_messaging_client_native-9.9.9-cp311-abi3-macosx_11_0_arm64.whl",
+            "--notifications-wheel /work/product-wheels/"
+            "registry_notifications_client_native-9.9.9-cp311-abi3-macosx_11_0_arm64.whl",
             assemble,
         )
         self.assertIn(
-            "--scheduling-wheel /work/product-wheels/"
-            "registry_scheduling_client_native-9.9.9-cp311-abi3-macosx_11_0_arm64.whl",
+            "--booking-wheel /work/product-wheels/"
+            "registry_booking_client_native-9.9.9-cp311-abi3-macosx_11_0_arm64.whl",
             assemble,
         )
         self.assertIn(f"--macos-library-root {ROOT / 'target'}", assemble)

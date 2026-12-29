@@ -30,6 +30,9 @@ NAMESPACES = {
     "scheduling": ("SchedulingClient", "SchedulingClientError"),
     "coordinator": ("CoordinatorClient", "CoordinatorClientError"),
     "render": ("RenderClient", "RenderClientError"),
+    "booking": ("BookingClient", "BookingClientError"),
+    "notifications": ("NotificationsClient", "NotificationsClientError"),
+    "document_generation": ("DocumentGenerationClient", "DocumentGenerationClientError"),
 }
 
 
