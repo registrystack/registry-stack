@@ -1997,3 +1997,132 @@ fn retired_request_hook_points_to_proposal_observers() {
     project["recordTypes"]["directory-entry"]["hooks"][0]["trigger"] = json!("created");
     read_project_yaml("registry.json", &serde_json::to_vec(&project).unwrap()).unwrap();
 }
+
+/// The message of the one kind of refusal a changed facility project meets.
+fn refusal_message(change: impl FnOnce(&mut serde_json::Value), code: &str) -> String {
+    let mut source = project_source();
+    change(&mut source);
+    let failure = compile(&parse_project(source)).expect_err("the changed project is refused");
+    let diagnostics = failure.diagnostics();
+    diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == code)
+        .unwrap_or_else(|| panic!("expected {code}, got {diagnostics:?}"))
+        .message
+        .clone()
+}
+
+#[test]
+fn an_action_operation_refusal_names_the_operation_the_action_needs() {
+    for (profile, wrong, needed) in [
+        ("facility-correction-author", "invoke", "`start`"),
+        ("facility-registrar", "start", "`invoke`"),
+    ] {
+        let message = refusal_message(
+            |source| {
+                source["accessProfiles"][profile]["permissions"]["actions"][0]["operations"] =
+                    serde_json::json!([wrong]);
+            },
+            "breg.action.permission-operation-invalid",
+        );
+        assert!(message.contains(needed), "{profile}: {message}");
+        assert!(!message.contains(&format!("`{wrong}`")), "{message}");
+    }
+}
+
+/// Authors write `recordType` and `fromInput`, so a refusal must not send them
+/// looking for `entity` or `fromField`.
+#[test]
+fn action_refusals_use_the_words_an_author_writes() {
+    type Change = fn(&mut serde_json::Value);
+    fn effect(source: &mut serde_json::Value) -> &mut serde_json::Value {
+        &mut source["actions"]["register-facility"]["plan"]["effects"][0]
+    }
+    fn targets(source: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+        source["accessProfiles"]["facility-registrar"]["permissions"]["actions"][0]["targets"]
+            .as_array_mut()
+            .expect("the registrar's targets")
+    }
+    let cases: [(&str, &str, Change); 10] = [
+        (
+            "breg.action.effect-value-input-unknown",
+            "`fromInput`",
+            |source| {
+                effect(source)["set"]["name"] = serde_json::json!({"fromInput": "missing"});
+            },
+        ),
+        (
+            "breg.action.effect-value-type-mismatch",
+            "`fromInput`",
+            |source| {
+                effect(source)["set"]["name"] = serde_json::json!({"fromInput": "operator"});
+            },
+        ),
+        (
+            "breg.action.effect-value-invalid",
+            "`fromInput`, `fromEffect` and `value`",
+            |source| {
+                effect(source)["set"]["name"] = serde_json::json!({});
+            },
+        ),
+        (
+            "breg.action.effect-target-unknown",
+            "Record type",
+            |source| {
+                effect(source)["target"] = serde_json::json!({"recordType": "missing"});
+            },
+        ),
+        (
+            "breg.action.effect-target-invalid",
+            "`recordType`",
+            |source| {
+                effect(source)["operation"] = "patch".into();
+            },
+        ),
+        (
+            "breg.action.effect-operation-unavailable",
+            "Record type",
+            |source| {
+                source["recordTypes"]["facility"]["mutationMode"] = "create-only".into();
+            },
+        ),
+        (
+            "breg.action.permission-target-duplicate",
+            "Record type",
+            |source| {
+                let first = targets(source)[0].clone();
+                targets(source).push(first);
+            },
+        ),
+        (
+            "breg.action.permission-target-unknown",
+            "Record type",
+            |source| {
+                targets(source)[0]["recordType"] = "missing".into();
+            },
+        ),
+        (
+            "breg.action.permission-targets-unused",
+            "Record type",
+            |source| {
+                targets(source).push(serde_json::json!({
+                    "recordType": "directory-entry", "rowBoundaries": "unrestricted"
+                }));
+            },
+        ),
+        (
+            "breg.action.permission-targets-incomplete",
+            "Record type",
+            |source| {
+                targets(source).pop();
+            },
+        ),
+    ];
+    for (code, expected, change) in cases {
+        let message = refusal_message(change, code);
+        assert!(message.contains(expected), "{code}: {message}");
+        for word in ["entity", "entities", "fromField"] {
+            assert!(!message.contains(word), "{code}: {message}");
+        }
+    }
+}
