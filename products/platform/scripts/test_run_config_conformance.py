@@ -2732,11 +2732,11 @@ class CommittedCorpusTest(unittest.TestCase):
             with self.subTest(case=case.id):
                 self.assertEqual(variant.sites[0].values["pointer"], "/items/0/note")
 
-    def test_cfg_val_2_text_member_cases_do_not_apply_to_messaging_template(self) -> None:
+    def test_cfg_val_2_text_member_cases_do_not_apply_to_notifications_template(self) -> None:
         # Its one member outside a list is an enum (`channel`) and it has no
         # optional member, so it has no text member to mutate.
         harness = runner.load_harness(self.corpus / "formats.yaml")
-        fmt = next(fmt for fmt in self.registry if fmt.id == "messaging/template")
+        fmt = next(fmt for fmt in self.registry if fmt.id == "notifications/template")
         fmt = fmt.with_harness(harness.get(fmt.id, {}))
         text = runner.prepare_example((ROOT / fmt.example).read_text(encoding="utf-8"), fmt, {})
         for case in self.text_member_cases():
@@ -2809,8 +2809,8 @@ class CommittedCorpusTest(unittest.TestCase):
                     self.assertEqual(document, yaml.safe_load(text))
         self.assertGreater(swept, 0)
 
-    def test_messaging_template_contracts_are_generated_without_a_check_command(self) -> None:
-        fmt = next(fmt for fmt in self.registry if fmt.id == "messaging/template-contracts")
+    def test_notifications_template_contracts_are_generated_without_a_check_command(self) -> None:
+        fmt = next(fmt for fmt in self.registry if fmt.id == "notifications/template-contracts")
         self.assertEqual(fmt.audience, "generated")
         self.assertIsNone(fmt.check)
 

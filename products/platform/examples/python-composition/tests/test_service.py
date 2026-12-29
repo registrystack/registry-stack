@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from registry_client import breg, messaging
+from registry_client import breg, notifications
 
 from service import (
     MAXIMUM_ATTEMPTS,
@@ -51,7 +51,7 @@ def headers(body=BODY, timestamp=None, *, key=CANARY_KEY):
 
 
 def notice_key(app, proposal_id):
-    """The Messaging key stored with one registered job."""
+    """The Notifications key stored with one registered job."""
     with app.inbox.connect() as db:
         return db.execute(
             "SELECT notice_key FROM jobs WHERE id=?", (proposal_id,)
@@ -173,14 +173,14 @@ class ClientConstructionTests(unittest.TestCase):
             "bregProfile": "applier",
             "caseworkUrl": "https://casework.example.org/",
             "caseworkProfile": "staff",
-            "messagingUrl": "https://messaging.example.org/",
+            "notificationsUrl": "https://notifications.example.org/",
             "tokens": {
                 name: {
                     "headerFile": str(file),
                     "resource": "urn:example:" + name,
                     "scopes": [name + ":call"],
                 }
-                for name in ("breg", "casework", "messaging")
+                for name in ("breg", "casework", "notifications")
             },
         }
 
@@ -288,7 +288,7 @@ class ReceiptRecoveryTests(unittest.TestCase):
             },
         )
         app.tokens = {
-            "messaging": SimpleNamespace(bearer_token=lambda: "canary-messaging-token")
+            "notifications": SimpleNamespace(bearer_token=lambda: "canary-notifications-token")
         }
         app.registry = SimpleNamespace(
             registry_contract=lambda _: SimpleNamespace(
@@ -332,9 +332,9 @@ class ReceiptRecoveryTests(unittest.TestCase):
                 )
                 with (
                     patch.object(
-                        app.tokens["messaging"],
+                        app.tokens["notifications"],
                         "bearer_token",
-                        side_effect=[error, "canary-messaging-token"],
+                        side_effect=[error, "canary-notifications-token"],
                     ) as tokens,
                     patch("service.LOG.error") as diagnostic,
                 ):
@@ -355,7 +355,7 @@ class ReceiptRecoveryTests(unittest.TestCase):
                     submits,
                     [
                         (
-                            "canary-messaging-token",
+                            "canary-notifications-token",
                             notice_key(app, "proposal-one"),
                             json.loads(original[0])["notice"],
                         )
@@ -580,7 +580,7 @@ class NativeFailureRecoveryTests(unittest.TestCase):
             app = self.app(root)
             # This fixture notice is deliberately outside the native wire schema.
             # The native SDK rejects it before opening a connection.
-            native = messaging.MessagingClient(
+            native = notifications.NotificationsClient(
                 "http://127.0.0.1:1", maximum_mutation_retries=0
             )
             failures = []
@@ -588,7 +588,7 @@ class NativeFailureRecoveryTests(unittest.TestCase):
             def submit(*args):
                 try:
                     return native.submit(*args)
-                except messaging.MessagingClientError as error:
+                except notifications.NotificationsClientError as error:
                     failures.append(error)
                     raise
 
@@ -877,7 +877,7 @@ class ReconcileIsolationTests(unittest.TestCase):
             self.assertTrue(all("stage=binding" in line for line in diagnostic.output))
             self.assertTrue(all(len(line) < 256 for line in diagnostic.output))
             self.assertNotIn("proposal-one", "\n".join(diagnostic.output))
-            self.assertNotIn("canary-messaging-token", "\n".join(diagnostic.output))
+            self.assertNotIn("canary-notifications-token", "\n".join(diagnostic.output))
             self.assertNotIn("person@example.org", "\n".join(diagnostic.output))
 
     def test_related_job_failures_do_not_abort_the_remaining_batch(self):
@@ -974,7 +974,7 @@ class ReconcileIsolationTests(unittest.TestCase):
                 self.assertLess(len(diagnostic.output[0]), 256)
                 for hidden in (
                     "canary private remote failure",
-                    "canary-messaging-token",
+                    "canary-notifications-token",
                     "person@example.org",
                     "Approved",
                     "proposal-one",
@@ -1021,7 +1021,7 @@ class ReconcileIsolationTests(unittest.TestCase):
                 if fault.startswith("receipt-"):
                     self.assertEqual(
                         receipts,
-                        [("canary-messaging-token", first_key, notice)],
+                        [("canary-notifications-token", first_key, notice)],
                     )
                     self.assertEqual(len(submits), 1)
 
@@ -1074,7 +1074,7 @@ class ReconcileIsolationTests(unittest.TestCase):
                     )
                 elif fault == "credential":
                     target, member, error = (
-                        app.tokens["messaging"],
+                        app.tokens["notifications"],
                         "bearer_token",
                         CompositionError("credential could not be read"),
                     )
@@ -1150,7 +1150,7 @@ class ReconcileIsolationTests(unittest.TestCase):
         for unknown, code in cases:
             with self.subTest(code=code), tempfile.TemporaryDirectory() as root:
                 app = ReceiptRecoveryTests().app(root)
-                error = messaging.MessagingClientError("canary private notice failure")
+                error = notifications.NotificationsClientError("canary private notice failure")
                 error.outcome_unknown, error.code = unknown, code
                 submits, receipts = [], []
 

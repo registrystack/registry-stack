@@ -146,9 +146,9 @@ class ConfigConformanceFixtureTest(unittest.TestCase):
             ("casework", "CallContextVerifierConfig"),
             ("documents", "CallContextVerifierConfig"),
             ("documents", "MandateCheckConfig"),
-            ("messaging", "CallContextVerifierConfig"),
-            ("render", "CallContextVerifierConfig"),
-            ("scheduling", "CallContextVerifierConfig"),
+            ("notifications", "CallContextVerifierConfig"),
+            ("document-generation", "CallContextVerifierConfig"),
+            ("booking", "CallContextVerifierConfig"),
         ):
             with self.subTest(product=product, missing=missing):
                 runtime = next(entry for entry in gate.ROWS if entry.product == product)

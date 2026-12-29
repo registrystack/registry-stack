@@ -103,10 +103,10 @@ class DevRunnerReachTests(unittest.TestCase):
     def test_runtime_references_are_limited_to_named_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for crate in ("registry-render", *SERVING_HOSTS):
+            for crate in ("registry-document-generation", *SERVING_HOSTS):
                 source = root / "crates" / crate / "src"
                 source.mkdir(parents=True)
-                if crate == "registry-render":
+                if crate == "registry-document-generation":
                     (source / "bundle.rs").write_text("registry_rstack_dev::some_function();\n")
                 (source / "serve.rs").write_text("registry_rstack_dev::some_function();\n")
             failures = source_violations(root)
@@ -132,7 +132,7 @@ class DevRunnerReachTests(unittest.TestCase):
     def test_import_alias_and_extern_crate_are_runner_references(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source = root / "crates/registry-render/src"
+            source = root / "crates/registry-document-generation/src"
             source.mkdir(parents=True)
             (source / "serve.rs").write_text(
                 "use registry_rstack_dev as runner;\n"

@@ -87,7 +87,7 @@ expectedFailures:
 
 unreached:
   - journey: own-provider
-    product: scheduling
+    product: booking
     step: hook
     basis: observed
     observedOn: "journey run 20261129132222-a6e1"
@@ -207,19 +207,19 @@ unreached:
     observedOn: "origin/main cd83550e, journey run 20261127023442-18b4 against own-provider run 20261127021546-ddef"
     reason: "Supporting runtime. It is promoted with its parent."
 
-# The scheduling row above is the unassisted outcome, which the ratchet checks
+# The booking row above is the unassisted outcome, which the ratchet checks
 # against an unassisted input. The assisted baseline input (run
 # 20261127024425-265d, kept) gives this observed outcome instead, in promote
 # run 20261127025000-816f (acceptance mode, exit 1):
 #
 #   - journey: promote
-#     product: scheduling
+#     product: booking
 #     step: refusals
 #     code: journey.promote.nothing-refused
 #     removedBy: posture
 #     basis: observed
 #     observedOn: "origin/main cd83550e, promote run 20261127025000-816f on own-provider run 20261127024425-265d (assisted: sql, certificate, token-type, mapper)"
-#     reason: "The assisted Scheduling cell reached T1. Started with no development declaration, schedulingctl check (which has no --production flag) lists no refusal and the server starts and answers /readyz, so zero refusals are listed. No shared posture exists on main, so nothing can refuse. The count becomes meaningful once the posture change lands."
+#     reason: "The assisted Booking cell reached T1. Started with no development declaration, bookingctl check (which has no --production flag) lists no refusal and the server starts and answers /readyz, so zero refusals are listed. No shared posture exists on main, so nothing can refuse. The count becomes meaningful once the posture change lands."
 passes:
   - journey: own-provider
     product: breg
@@ -234,7 +234,7 @@ passes:
     basis: observed
     observedOn: "v0.49.0 binaries, promote run 20261201143356-36b6"
   - journey: promote
-    product: render
+    product: document-generation
     basis: observed
     observedOn: "v0.49.0 binaries, promote run 20261201091716-e777"
   - journey: own-provider
@@ -250,11 +250,11 @@ passes:
     basis: observed
     observedOn: "journey run 20261129011047-8a51"
   - journey: promote
-    product: messaging
+    product: notifications
     basis: observed
     observedOn: "journey run 20261129011047-8a51"
   - journey: promote
-    product: scheduling
+    product: booking
     basis: observed
     observedOn: "journey run 20261129011047-8a51"
   - journey: promote
@@ -262,11 +262,11 @@ passes:
     basis: observed
     observedOn: "journey run 20261129011047-8a51"
   - journey: own-provider
-    product: render
+    product: document-generation
     basis: observed
     observedOn: "PR #2798, journey run 20261128133312-c739"
   - journey: own-provider
-    product: messaging
+    product: notifications
     basis: observed
     observedOn: "journey run 20261129005157-ea3e"
   - journey: rstack-dev
@@ -278,7 +278,7 @@ passes:
     basis: observed
     observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev
-    product: messaging
+    product: notifications
     basis: observed
     observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev
@@ -286,7 +286,7 @@ passes:
     basis: observed
     observedOn: "PR #2798, journey run 20261128035856-afe8"
   - journey: rstack-dev
-    product: scheduling
+    product: booking
     basis: observed
     observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev
@@ -298,7 +298,7 @@ passes:
     basis: observed
     observedOn: "journey run 20261128141344-0c77"
   - journey: rstack-dev
-    product: render
+    product: document-generation
     basis: observed
     observedOn: "PR #2798, journey run 20261128035150-fad4"
   - journey: rstack-dev

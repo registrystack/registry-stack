@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Direct BReg, Casework, and Messaging composition over released clients.
+"""Direct BReg, Casework, and Notifications composition over released clients.
 
 The BReg hook receiver records hints only. Source state, exact Proposal
 version/effects, and BReg's lifecycle guards decide whether Apply is possible.
@@ -334,18 +334,18 @@ class TokenSource:
 
 class Composition:
     def __init__(self, config, inbox):
-        from registry_client import breg, casework, messaging
+        from registry_client import breg, casework, notifications
 
         self.config, self.inbox = config, inbox
         if (
-            set(config["tokens"]) - {"breg", "casework", "messaging"}
+            set(config["tokens"]) - {"breg", "casework", "notifications"}
             or "breg" not in config["tokens"]
         ):
             raise CompositionError(
                 "configure only the selected product token providers"
             )
         selected = {"breg"} | {
-            name for name in ("casework", "messaging") if name + "Url" in config
+            name for name in ("casework", "notifications") if name + "Url" in config
         }
         if set(config["tokens"]) != selected:
             raise CompositionError("each selected product needs its own token provider")
@@ -365,10 +365,10 @@ class Composition:
             else None
         )
         self.messages = (
-            messaging.MessagingClient(
-                config["messagingUrl"], maximum_mutation_retries=0
+            notifications.NotificationsClient(
+                config["notificationsUrl"], maximum_mutation_retries=0
             )
-            if "messagingUrl" in config
+            if "notificationsUrl" in config
             else None
         )
 
@@ -497,9 +497,9 @@ class Composition:
     def reconcile(self):
         if self.messages is None:
             raise CompositionError(
-                "configure Messaging before applying and notifying registered jobs"
+                "configure Notifications before applying and notifying registered jobs"
             )
-        from registry_client.messaging import MessagingClientError
+        from registry_client.notifications import NotificationsClientError
 
         profile = self.config["bregProfile"]
         binding = self.registry.registry_contract(profile).select_proposal_get(profile)
@@ -576,7 +576,7 @@ class Composition:
                     self._job_failed(proposal_id, "confirm")
                     continue
             if state == "notice-uncertain":
-                token = self.tokens["messaging"].bearer_token()
+                token = self.tokens["notifications"].bearer_token()
                 try:
                     receipt = self.messages.message_receipt(token, notice_key, notice)
                 except Exception:
@@ -589,7 +589,7 @@ class Composition:
                 if attempts >= MAXIMUM_ATTEMPTS:
                     self._job_failed(proposal_id, "budget")
                     continue
-                token = self.tokens["messaging"].bearer_token()
+                token = self.tokens["notifications"].bearer_token()
                 with self.inbox.connect() as db:
                     db.execute(
                         "UPDATE jobs SET state='notice-uncertain',attempts=attempts+1 WHERE id=?",
@@ -599,7 +599,7 @@ class Composition:
                 # pass reads the receipt; it never blindly repeats submission.
                 try:
                     self.messages.submit(token, notice_key, notice)
-                except MessagingClientError as error:
+                except NotificationsClientError as error:
                     # A native known refusal permits another bounded attempt.
                     # Expired or conflicting keys can describe earlier accepted
                     # work and still require original-command investigation.

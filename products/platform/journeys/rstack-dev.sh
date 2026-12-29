@@ -9,7 +9,7 @@
 #
 # What this script starts: nothing of its own except the optional PostgreSQL
 # container of the attach step. `rstack dev` starts its own PostgreSQL (and a
-# mail sink for a Messaging smtp provider) under the names rstack-dev-<run> and
+# mail sink for a Notifications smtp provider) under the names rstack-dev-<run> and
 # rstack-dev-mailpit-<run>. The cleanup hook stops every run still live with
 # `rstack dev stop` and reports, never removes, a container that remains.
 #
@@ -71,12 +71,12 @@ INSTALL_ROOT=$JOURNEY_OUT/rstack-install
 mkdir -m 700 -- "$STATE_DIR" "$INSTALL_ROOT"
 export RSTACK_DEV_STATE_DIR=$STATE_DIR
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA
-for name in breg casework evidence messaging scheduling documents adapter discovery; do
+for name in breg casework evidence notifications booking documents adapter discovery; do
 	upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
 	export "RSTACK_${upper}_BIN=$JOURNEY_BIN_DIR/$name"
 	export "RSTACK_${upper}CTL_BIN=$JOURNEY_BIN_DIR/${name}ctl"
 done
-export RSTACK_RENDER_BIN=$JOURNEY_BIN_DIR/registry-render
+export RSTACK_DOCUMENT_GENERATION_BIN=$JOURNEY_BIN_DIR/registry-document-generation
 # Evidence's authoring CLI invokes the runtime when checking the selected target.
 export EVIDENCE_BIN=$JOURNEY_BIN_DIR/evidence
 
@@ -197,11 +197,11 @@ init_command() {
 	case "$product" in
 	breg) INIT_COMMAND=("$JOURNEY_BIN_DIR/bregctl" init "$project") ;;
 	casework) INIT_COMMAND=("$JOURNEY_BIN_DIR/caseworkctl" init "$project") ;;
-	messaging) INIT_COMMAND=("$JOURNEY_BIN_DIR/messagingctl" init "$project") ;;
+	notifications) INIT_COMMAND=("$JOURNEY_BIN_DIR/notificationsctl" init "$project") ;;
 	evidence) INIT_COMMAND=("$JOURNEY_BIN_DIR/evidencectl" init --profile local --template-dir "$JOURNEY_ROOT/products/evidence/examples/standalone" "$project") ;;
-	scheduling) INIT_COMMAND=("$JOURNEY_BIN_DIR/schedulingctl" init --template standalone-exact-time "$project") ;;
+	booking) INIT_COMMAND=("$JOURNEY_BIN_DIR/bookingctl" init --template standalone-exact-time "$project") ;;
 	documents) INIT_COMMAND=("$JOURNEY_BIN_DIR/documentsctl" init "$project") ;;
-	render) INIT_COMMAND=("$JOURNEY_BIN_DIR/registry-render" init "$project") ;;
+	document-generation) INIT_COMMAND=("$JOURNEY_BIN_DIR/registry-document-generation" init "$project") ;;
 	adapter) INIT_COMMAND=("$JOURNEY_BIN_DIR/adapterctl" --format json init "$project") ;;
 	discovery) INIT_COMMAND=("$JOURNEY_BIN_DIR/discoveryctl" init "$project") ;;
 	*) journey_harness_failure "no init command is written for product $product" ;;
@@ -239,7 +239,7 @@ recipe() {
 	local product=$1
 	CALL_BODY=''
 	case "$product" in
-	messaging)
+	notifications)
 		PERSON=case-system
 		CALL_METHOD=POST
 		CALL_PATH=/v1/messages/receipt
@@ -260,7 +260,7 @@ recipe() {
 		CALL_METHOD=GET
 		CALL_PATH=/v1/evidence-definitions
 		;;
-	scheduling)
+	booking)
 		PERSON=reader
 		CALL_METHOD=GET
 		CALL_PATH=/v1/offerings
@@ -275,7 +275,7 @@ recipe() {
 		CALL_METHOD=GET
 		CALL_PATH=/.well-known/registry-adapter/effective-contract
 		;;
-	render)
+	document-generation)
 		PERSON=reader
 		CALL_METHOD=GET
 		CALL_PATH=/v1/document-types
@@ -395,17 +395,17 @@ write_keep() {
 		body='{"policy":{"id":"decision"},"subject":{"source":"standalone","type":"batch","id":"synthetic-batch-0043","version":"1","digest":"sha256:54cb59dbbbc61ee50ade6b89a3e961156b6a2ff1a584b485ede786b1becfc7c3"},"requesterReference":"synthetic-batch-0043","context":{"mode":"submitted","snapshot":{"summary":"Confirm the prepared synthetic batch","reference":"synthetic-batch-0042"}}}'
 		field='.requestId'
 		;;
-	messaging)
+	notifications)
 		path=/v1/messages
 		body=$CALL_BODY
 		field='.id'
 		options+=(--expect-status 202)
 		;;
-	scheduling)
+	booking)
 		local config
-		config=$(jq -er '.runtimeConfigs.scheduling' "$START_FILE")
+		config=$(jq -er '.runtimeConfigs.booking' "$START_FILE")
 		awk '{print} /^locations:$/ {print "  retained-counter:"; print "    timezone: UTC"}' "$project/records.yaml" >"$work/keep-records.yaml"
-		journey_step keep -- "$JOURNEY_BIN_DIR/schedulingctl" records apply --runtime-config "$config" --posture development "$work/keep-records.yaml"
+		journey_step keep -- "$JOURNEY_BIN_DIR/bookingctl" records apply --runtime-config "$config" --posture development "$work/keep-records.yaml"
 		KEEP_PATH=/v1/locations
 		KEEP_EXPECT=retained-counter
 		return
@@ -419,7 +419,7 @@ write_keep() {
 	esac
 	local saved_id
 	case "$product" in
-	messaging) printf '%s\n' "$body" >"$work/keep-body.json" ;;
+	notifications) printf '%s\n' "$body" >"$work/keep-body.json" ;;
 	*) journey_write_file "$work/keep-body.json" <<<"$body" ;;
 	esac
 	local step=keep write_path=$path reader_url
@@ -430,12 +430,12 @@ write_keep() {
 		--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $reader_url" \
 		"$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
-	breg | messaging) KEEP_PATH=$path/$saved_id ;;
+	breg | notifications) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
 	adapter) KEEP_PATH=$path ;;
 	esac
 	KEEP_EXPECT=$saved_id
-	if [[ "$product" == messaging && "$saved_id" == "$message_id" ]]; then
+	if [[ "$product" == notifications && "$saved_id" == "$message_id" ]]; then
 		journey_harness_failure "the retention send did not create a distinct message"
 	fi
 }
@@ -665,7 +665,7 @@ walk_product() {
 	[[ -z "$PERSON" ]] || call_options+=(--bearer token)
 	case "$product" in
 	casework) CALL_PATH+='?accessProfile=staff' ;;
-	messaging)
+	notifications)
 		# Start already submitted the exact starter request. The receipt route
 		# uses its original request and key and does not submit another message.
 		printf '%s\n' "$CALL_BODY" >"$work/call-body.json"
@@ -678,11 +678,11 @@ walk_product() {
 	if [[ $status -ne 0 ]]; then
 		unexpected_answer call
 	fi
-	if [[ "$product" == messaging ]]; then
+	if [[ "$product" == notifications ]]; then
 		jq -e --arg id "$message_id" '.links.self == ("/v1/messages/" + $id)' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 			journey_harness_failure "the starter message receipt did not identify its retained message"
 	fi
-	if [[ "$product" == messaging || ("$CALL_METHOD" == GET && -n "$PERSON") ]]; then
+	if [[ "$product" == notifications || ("$CALL_METHOD" == GET && -n "$PERSON") ]]; then
 		journey_reached t1
 		first_read=1
 	fi
@@ -693,7 +693,7 @@ walk_product() {
 
 	# The BReg and Documents writes also test retention after restart.
 	case "$product" in
-	breg | documents | messaging) journey_read_recipe "$product-keep" ;;
+	breg | documents | notifications) journey_read_recipe "$product-keep" ;;
 	esac
 	case "$product" in
 	breg)
@@ -715,10 +715,10 @@ walk_product() {
 		documents_ready_hook "$work" "$url" token documents_receipt
 		journey_pass hook
 		;;
-	scheduling)
+	booking)
 		# The named reader has catalogue access. Booking needs an exchanged task
 		# grant and a trusted assertion issuer binding on the managed runtime.
-		printf '%s\n' 'Scheduling appointment observer needs a verified task grant and its assertion issuer binding.'
+		printf '%s\n' 'Booking appointment observer needs a verified task grant and its assertion issuer binding.'
 		journey_unexercised hook
 		;;
 	*) journey_unexercised hook ;;
@@ -731,9 +731,9 @@ walk_product() {
 		local audit='' first_start_file=$START_FILE
 		case "$product" in
 		breg) audit=$(journey_runtime_json "$runtime_file" | jq -er '.audit.path') ;;
-		scheduling)
+		booking)
 			audit=$(journey_runtime_json "$runtime_file" | jq -er '.audit.path')
-			audit=${audit%.jsonl}.schedulingctl.jsonl
+			audit=${audit%.jsonl}.bookingctl.jsonl
 			;;
 		esac
 		journey_step keep --typed "rstack dev stop $run" -- rstack_dev stop "$run"
@@ -784,7 +784,7 @@ walk_product() {
 			documents_ready_matches "$documents_receipt" "$JOURNEY_STEP_STDOUT" ||
 				journey_harness_failure "the retained document no longer identifies the ready version"
 		fi
-		if [[ "$product" == messaging ]]; then
+		if [[ "$product" == notifications ]]; then
 			jq -e --arg id "$KEEP_EXPECT" '.id == $id' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 				journey_harness_failure "the retained read did not return the distinct message sent before restart"
 		fi
@@ -797,7 +797,7 @@ walk_product() {
 		# These paths have written and read back a record across a restart.
 		# BReg and Documents also delivered an observer hook before the restart.
 		case "$product" in
-		breg | documents | messaging) journey_reached t2 ;;
+		breg | documents | notifications) journey_reached t2 ;;
 		esac
 	else
 		printf '%s\n' "$product has no PostgreSQL state to retain."
@@ -857,8 +857,8 @@ record = """
 path.write_text(source.replace(marker, record + marker))
 PYEDIT
 		;;
-	scheduling)
-		perl -pi -e 's/^  version: "1"$/  version: "2"/' "$project/scheduling.yaml"
+	booking)
+		perl -pi -e 's/^  version: "1"$/  version: "2"/' "$project/booking.yaml"
 		;;
 	esac
 }

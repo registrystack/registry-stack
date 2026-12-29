@@ -26,7 +26,7 @@ ignore = [
     # chrono-tz carries a concrete residual this ignore does not accept: its
     # last release, 0.10.4, bundles IANA tzdata 2025b.
     # registry-platform-calendar (working days and weekly windows for BReg,
-    # Casework and Scheduling) and registry-evidence convert
+    # Casework and Booking) and registry-evidence convert
     # instants to local dates with that data, so they miss every later rule
     # change, among them Morocco and Western Sahara at UTC from 2026-09-20,
     # and British Columbia, Alberta, the Northwest Territories, Manitoba and
@@ -40,7 +40,7 @@ ignore = [
     "RUSTSEC-2026-0555",
     # The following advisories all arrive through the Typst rendering tree
     # (`typst`/`typst-pdf`/`krilla`/`typst-library`), which
-    # `registry-render` pins at 0.15.1 with a lockfile matched to the Typst
+    # `registry-document-generation` pins at 0.15.1 with a lockfile matched to the Typst
     # release for byte-stable PDF output. None is fixable in this workspace
     # without moving the Typst pin (which is itself a reviewed golden-hash
     # diff). Rendering is offline and template input is governed and
@@ -114,7 +114,7 @@ allow = [
 exceptions = [
     # 0BSD is the BSD licence with its attribution condition removed, like
     # MIT-0 above. It is scoped to `quoted_printable`, which `lettre` needs to
-    # encode Messaging's SMTP message bodies.
+    # encode Notifications' SMTP message bodies.
     { crate = "quoted_printable", allow = ["0BSD"] },
 ]
 

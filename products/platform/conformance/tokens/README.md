@@ -149,9 +149,9 @@ It asserts the HTML result, session cookie and terminal sign-in audit, including
 | Evidence OID4VCI wallet `/nonce` | Public proof-nonce minting with a rate limit. [State machine recovery](../../../../crates/registry-evidence-oid4vci/tests/state_machine_recovery.rs). |
 | Evidence OID4VP wallet `request.jwt` | Request identifier and verifier-signed request object. [Wallet endpoint tests](../../../../crates/registry-evidence-oid4vp/tests/endpoints.rs). |
 | Evidence OID4VP wallet `response` | Encrypted response bound to the request and state. [Wallet response tests](../../../../crates/registry-evidence-oid4vp/tests/responses.rs). |
-| Render static API-key mode | Operator-configured shared key. [Render serving tests](../../../../crates/registry-render/tests/serve.rs). |
+| Document Generation static API-key mode | Operator-configured shared key. [Document Generation serving tests](../../../../crates/registry-document-generation/tests/serve.rs). |
 | BReg signed webhook ingress | Signed review completion bound to its recipient. [Authentication refusal goldens](../../../../crates/registry-breg/tests/authentication_refusals.rs). |
-| Messaging provider callbacks | Provider-configured HMAC or path token. [PostgreSQL callback tests](../../../../crates/registry-messaging/tests/postgres_callbacks.rs). |
+| Notifications provider callbacks | Provider-configured HMAC or path token. [PostgreSQL callback tests](../../../../crates/registry-notifications/tests/postgres_callbacks.rs). |
 | BReg Review browser routes | Authorization-code sign-in, callback state and browser session cookies. [Callback corpus](../../../../crates/registry-breg-review/tests/review_pages/token_characterisation.rs) and [review page tests](../../../../crates/registry-breg-review/tests/review_pages.rs). |
 | Registry Session browser routes | Authorization-code sign-in and host-only session cookies. [Public session tests](../../../../crates/registry-session/tests/public.rs). |
 | Discovery public routes | Public unauthenticated search and resolution. [HTTP journey](../../../../crates/registry-discovery/tests/http_journey.rs). |
@@ -167,8 +167,8 @@ The OID4VCI corpus uses listed required scopes for the default rows and listed c
 ```sh
 cargo test --locked -p registry-platform-testing --features token-fixtures --lib --test token_fixtures
 cargo test --locked -p registry-breg --features runtime --lib token_characterisation -- --nocapture
-cargo test --locked -p registry-casework -p registry-documents -p registry-evidence -p registry-evidence-oid4vci -p registry-messaging -p registry-scheduling --lib token_characterisation -- --nocapture
-cargo test --locked -p registry-adapter -p registry-mcp-edge -p registry-render --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-casework -p registry-documents -p registry-evidence -p registry-evidence-oid4vci -p registry-notifications -p registry-booking --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-adapter -p registry-mcp-edge -p registry-document-generation --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-evidence-oid4vp --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-breg-review --test review_pages token_characterisation -- --nocapture
 cargo test --locked -p registry-mcp --test serve production_and_development_refusals_preserve_status_and_posture_detail

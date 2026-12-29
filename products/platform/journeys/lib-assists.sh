@@ -5,7 +5,7 @@
 # lib.sh sources it only when --assist names an assist, and each use is counted
 # there as a pass-rule violation.
 #
-# Written for the products the baseline run meets on main (Scheduling and the
+# Written for the products the baseline run meets on main (Booking and the
 # other PostgreSQL products that share the operate pages' provisioning SQL).
 # The assists are sourced into the journey's shell: they read JOURNEY_OUT and
 # JOURNEY_CONTAINER_PREFIX from lib.sh and call its secret and container
@@ -22,7 +22,7 @@
 #   journey_assist_mapper PRODUCT CLIENT TOKEN_VARIABLE CLAIM...
 #       A hardcoded-claim mapper on the caller's client in Keycloak for each
 #       missing claim, then a fresh client-credentials token in TOKEN_VARIABLE.
-#       Written for registry_actor_kind, the one claim Scheduling needs.
+#       Written for registry_actor_kind, the one claim Booking needs.
 #   journey_assist_token_type PRODUCT CLIENT TOKEN_VARIABLE
 #       Keycloak's setting that makes the client's access tokens carry the
 #       at+jwt header type, then a fresh token in TOKEN_VARIABLE. The shared

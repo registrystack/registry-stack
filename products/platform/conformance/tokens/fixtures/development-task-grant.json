@@ -45,7 +45,7 @@
       "offsetSeconds": 290
     },
     "registry_grant_bounds": {
-      "type": "scheduling",
+      "type": "booking",
       "permissions": [
         {
           "service": "registry-update",

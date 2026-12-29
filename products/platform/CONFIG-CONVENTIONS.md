@@ -22,8 +22,8 @@ parsing, or diagnostics, this page wins; fix the guide.
 In scope:
 
 - **Authored files** describe what a registry, service, or package is:
-  `registry.yaml`, `module.yaml`, `casework.yaml`, `scheduling.yaml`,
-  `messaging.yaml`, Render bundles, Discovery origins and mappings, Evidence
+  `registry.yaml`, `module.yaml`, `casework.yaml`, `booking.yaml`,
+  `notifications.yaml`, Document Generation bundles, Discovery origins and mappings, Evidence
   bundles and authoring files, fixtures, journeys, and the files beside them.
   They are reviewed in version control, are deterministic, and never hold an
   environment value or a secret. A value that differs per environment (an
@@ -115,7 +115,7 @@ CFG-SCHEMA-3).
 **CFG-ENV-2 (MUST). `apiVersion` is
 `id.registrystack.org/formats/<product>/<format>/<version>`.** `<product>` is
 the product token (CFG-ENV-3). `kind` matches
-`^(BReg|RStack|Casework|Documents|Scheduling|Messaging|Discovery|Render|Evidence|Flow|Manifest|Adapter|Platform)([A-Z][a-z0-9]+)+$`,
+`^(BReg|RStack|Casework|Documents|Booking|Notifications|Discovery|DocumentGeneration|Evidence|Flow|Manifest|Adapter|Platform)([A-Z][a-z0-9]+)+$`,
 with acronyms written as words (`Mcp`, `Oid4vci`). `<format>` derives from
 `kind`: remove the product prefix; remove a trailing `Config`; split the rest
 before each uppercase letter; lowercase each word and join with `-`. The
@@ -150,10 +150,10 @@ prefix, and is unique across the stack.**
 | `RStack` | `rstack` |
 | `Casework` | `casework` |
 | `Documents` | `documents` |
-| `Scheduling` | `scheduling` |
-| `Messaging` | `messaging` |
+| `Booking` | `booking` |
+| `Notifications` | `notifications` |
 | `Discovery` | `discovery` |
-| `Render` | `render` |
+| `DocumentGeneration` | `document-generation` |
 | `Evidence` | `evidence` |
 | `Flow` | `flow` |
 | `Manifest` | `manifest` |
@@ -180,7 +180,7 @@ envelope, not the extension, identifies the format.
 
 **CFG-ENV-6 (MUST). A product's top-level authored file, the one its project
 check starts from (CFG-CHECK-2), is `<Prefix>Project`,** format `project`
-(`BRegProject`, `CaseworkProject`, `SchedulingProject`, `MessagingProject`,
+(`BRegProject`, `CaseworkProject`, `BookingProject`, `NotificationsProject`,
 `EvidenceProject`).
 It names the project in a top-level `project` block holding the shared
 `ProjectIdentity` members, `id` (a local identifier), `version` (text), and
@@ -463,9 +463,9 @@ offset between two dates is not a duration and keeps `Days` and `Months`
 | Identifiers of several Registry Records | `recordIds` | `recordIdentifiers` |
 | Named grants that admit verified callers and bound what they can do | `accessProfiles` | `authentication.policies` |
 | Current and optional previous HMAC-SHA256 signing key references for a shared URL hook destination | `hmacSha256KeyRef`, `previousHmacSha256KeyRef` | |
-| What a caller resolved to an access profile is to the service (Casework, Documents, Messaging; `role` keeps its data sense elsewhere, so review refuses it here) | `actsAs` under an access profile | |
+| What a caller resolved to an access profile is to the service (Casework, Documents, Notifications; `role` keeps its data sense elsewhere, so review refuses it here) | `actsAs` under an access profile | |
 | Human-readable name of an authored item (project, workflow, function, operation, step, event trigger); a project's own is `project.label` | `label` | `title` |
-| A holiday set (the Casework holiday-set file, Scheduling `holidaySets`) | `id`, `revision`, `label`, `dates`; each product keeps its own placement and mirrors the shape, since the two share no crate | |
+| A holiday set (the Casework holiday-set file, Booking `holidaySets`) | `id`, `revision`, `label`, `dates`; each product keeps its own placement and mirrors the shape, since the two share no crate | |
 | Trust anchors for an outbound TLS peer: a secret reference holding PEM roots | `caBundleRef` | |
 | Trust anchors for an outbound TLS peer: an absolute path to a PEM file | `caBundleFile` | |
 | The reason an operator gives for a recovery or lifecycle action: a code from the product's closed list and the identifier of the operator's change or incident record, under the grammar `registry-platform-audit` validates; the CLI flags are `--reason-code` and `--operator-reference` | `reasonCode`, `operatorReference` | |
@@ -638,7 +638,7 @@ narrows further (`requiredPurposes`, `requesterClients`) takes no sentinel:
 omit it when nothing is added, and the format registry records its omission as
 open. A format whose governed package names the clients may also accept the
 keyword `from-package` for `allowedClients`, meaning the package's requester
-clients. The member stays required and omission stays refused. An enumerable set (Scheduling
+clients. The member stays required and omission stays refused. An enumerable set (Booking
 `channels`) takes no sentinel: its open choice is every member listed, and
 `[]` is refused.
 
@@ -658,8 +658,8 @@ greppable in an audit.
 `unrestricted` declares `minItems: 1` on its list form); review classifies
 each member as granting or restricting.
 Whether the scopes a product requires are configurable is the product's
-decision: Casework `requiredScopes` and Scheduling `readsScope` are operator
-settings, while Render fixes its two scopes in code because they name its two
+decision: Casework `requiredScopes` and Booking `readsScope` are operator
+settings, while Document Generation fixes its two scopes in code because they name its two
 routes. No rule makes one form the default.
 
 **CFG-EMPTY-3 (MUST). Omitting a security-relevant member fails closed or is
@@ -815,8 +815,8 @@ A path longer than 120 characters is shown as its first and last 60 joined by
 
 **CFG-DIAG-3 (MUST). Codes are dotted, lowercase, each segment kebab-case.**
 A product code is `<product>.<area>.<condition>` with the product token
-(`breg`, `casework`, `documents`, `scheduling`, `messaging`, `discovery`,
-`render`, `evidence`, `flow`, `manifest`, `adapter`, `platform`); a shared reader code is
+(`breg`, `casework`, `documents`, `booking`, `notifications`, `discovery`,
+`document-generation`, `evidence`, `flow`, `manifest`, `adapter`, `platform`); a shared reader code is
 `<namespace>.<condition>`, with `yaml` for syntax and `config` for envelope,
 key, and type problems. A code is never reused for a different condition.
 An operator CLI reports an internal failure as `<binary>.internal-error`, using
@@ -953,7 +953,7 @@ The shared concept includes its policy capabilities, not only its transport.
 `UrlHookDestinationConfig` covers signed URL delivery under the outbound
 policy defined by `registry-platform-hooks`. It honors the selected transport
 and configured `allowedPrivateCidrs` and has no client certificate setting.
-Casework, Documents, and Scheduling embed that block unchanged. The binding
+Casework, Documents, and Booking embed that block unchanged. The binding
 digest includes `hmacSha256KeyRef`, which stays stable
 during rotation, and excludes the optional `previousHmacSha256KeyRef`.
 BReg's `RawEventDestinationConfig` additionally governs
@@ -1133,8 +1133,8 @@ refuses them. Do not add them to the table.
 |---|---|
 | `title` | A CFG-NAME-5 refused key, but the word is ordinary prose and a member of other contracts. Review enforces `label`. |
 | `timeoutMilliseconds` | A CFG-NAME-5 refused key only outside its recorded Adapter pack exception, and a member of client and pack contracts. |
-| `attemptTimeoutSeconds` | A member of client contracts: the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Scheduling, Evidence, Messaging and Discovery Python clients. Messaging still refuses it under `providers`. |
-| `development-loopback` | A live `tlsTermination` value in BReg, Casework, Documents, Flow, Messaging, both Adapter runtime files, the Evidence wallet services and Session, distinct from `loopback-plaintext`. |
+| `attemptTimeoutSeconds` | A member of client contracts: the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Booking, Evidence, Notifications and Discovery Python clients. Notifications still refuses it under `providers`. |
+| `development-loopback` | A live `tlsTermination` value in BReg, Casework, Documents, Flow, Notifications, both Adapter runtime files, the Evidence wallet services and Session, distinct from `loopback-plaintext`. |
 | `publicService` | The single member of the service preview `service.yaml`, a different format from the Manifest's `publicServices`. |
 
 **CFG-CHANGE-3 (MUST). Before 1.0, an alpha format may change in place.**
@@ -1381,10 +1381,10 @@ format.
 | CFG-DIAG-3 (`insecure-url`) | `adapter.runtime.insecure-origin`, `breg.review-runtime.plain-http-endpoint`, `authentication.insecure-http` (`bregctl`), `evidence.client.base-url-not-https` | Released codes that scripts may match; a code is never reused for a different condition, and changing one is a rename. |
 | Instant naming (hooks) | `deliveryTime` and `X-Registry-Delivery-Time` in hooks | A signed protocol field; the name is part of what the receiver verifies, so it keeps `Time` where every other instant ends in `At`. |
 | CFG-VAL-6 | BReg tooling `journeyFileSha256`, `migrationPlanSha256`, `sqlSha256`, `signingInputSha256` | Tooling reports that predate the rule and write the bare digest under a `...Sha256` name. |
-| CFG-VAL-6 | Scheduling `admissionHash` | Released API member. |
+| CFG-VAL-6 | Booking `admissionHash` | Released API member. |
 | CFG-VAL-6 | platform-audit `prevHash` and `recordHash` | Members of the audit record whose bytes are hashed in sequence; renaming changes the record. |
 | CFG-VAL-6 | BReg `schemaFingerprint` | A fingerprint of a schema, named for what it identifies rather than as a digest. |
-| CFG-NAME-5 | `attemptTimeoutSeconds` in the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Scheduling, Evidence, Messaging and Discovery Python clients | Released client API. Renaming it breaks every binding. Rename or record at the 1.0 wire cut (#2104, v0.52.0). |
+| CFG-NAME-5 | `attemptTimeoutSeconds` in the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Booking, Evidence, Notifications and Discovery Python clients | Released client API. Renaming it breaks every binding. Rename or record at the 1.0 wire cut (#2104, v0.52.0). |
 | CFG-NAME-3; CFG-NAME-5 | `max<Thing>Bytes` client options: TypeScript `maxMetadataBytes`, Python `max_metadata_bytes` | Released client API that callers set. Rename or record at the 1.0 wire cut (#2104, v0.52.0). |
 
 ## Enforcement summary
@@ -1413,13 +1413,13 @@ Each MUST rule appears once; SHOULD rules are in the last row.
 An excerpt of a compliant operator file (other required members omitted):
 
 ```yaml
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/messaging/runtime/runtime.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
-kind: MessagingRuntimeConfig
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/notifications/runtime/runtime.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1
+kind: NotificationsRuntimeConfig
 listener:
   bind: 127.0.0.1:8443
 database:
-  runtimeUrlRef: secret:env/MESSAGING_DATABASE_URL
+  runtimeUrlRef: secret:env/NOTIFICATIONS_DATABASE_URL
 audit:
   retentionDays: 90
 ```
@@ -1427,8 +1427,8 @@ audit:
 The same excerpt with two mistakes:
 
 ```yaml
-apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
-kind: MessagingRuntimeConfig
+apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1
+kind: NotificationsRuntimeConfig
 listener:
   bind: 127.0.0.1:8443
 audit:

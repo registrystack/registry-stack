@@ -6,8 +6,8 @@ import unittest
 
 
 PRODUCTS = (
-    "breg", "casework", "evidence", "messaging", "scheduling", "documents",
-    "adapter", "render", "discovery",
+    "breg", "casework", "evidence", "notifications", "booking", "documents",
+    "adapter", "document-generation", "discovery",
 )
 ROOT = Path(__file__).resolve().parents[2]
 

@@ -155,9 +155,9 @@ ROWS: tuple[Row, ...] = (
         digest_mismatch=TestRef("crates/registry-adapter-core/src/checks.rs", "project_pins_refuse_a_digest_mismatch_even_when_the_version_matches"),
     ),
     Row(
-        product="render",
-        loader_sources=("crates/registry-render/src",),
-        runtime_schema="products/render/schemas/runtime.schema.json",
+        product="document-generation",
+        loader_sources=("crates/registry-document-generation/src",),
+        runtime_schema="products/document-generation/schemas/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
             "CallContextVerifierConfig",
@@ -173,32 +173,32 @@ ROWS: tuple[Row, ...] = (
             "SecretReference",
         ),
         reference_refusal=TestRef(
-            "crates/registry-render/src/runtime.rs",
+            "crates/registry-document-generation/src/runtime.rs",
             "environment_expressions_substitute_values_but_never_secret_references",
         ),
         authored_refusal=TestRef(
-            "crates/registry-render/src/manifest.rs",
+            "crates/registry-document-generation/src/manifest.rs",
             "cfg_sec_2_an_authored_manifest_carrying_an_environment_expression_is_refused",
         ),
         digest_mismatch=TestRef(
-            "crates/registry-render/tests/serve.rs",
+            "crates/registry-document-generation/tests/serve.rs",
             "serve_startup_package_digest_mismatch_uses_common_expected_and_found_shape",
         ),
         rust_blocks=(
             RustBlock(
-                "crates/registry-render/src/runtime.rs",
-                "RenderRuntime",
+                "crates/registry-document-generation/src/runtime.rs",
+                "DocumentGenerationRuntime",
                 "package",
                 "PackageConfig",
             ),
             RustBlock(
-                "crates/registry-render/src/runtime.rs",
-                "RenderRuntime",
+                "crates/registry-document-generation/src/runtime.rs",
+                "DocumentGenerationRuntime",
                 "secret_providers",
                 "SecretProvidersConfig",
             ),
             RustBlock(
-                "crates/registry-render/src/runtime.rs",
+                "crates/registry-document-generation/src/runtime.rs",
                 "ListenerRuntime",
                 "bind",
                 "ListenerBind",
@@ -400,9 +400,9 @@ ROWS: tuple[Row, ...] = (
         ),
     ),
     Row(
-        product="scheduling",
-        loader_sources=("crates/registry-scheduling/src",),
-        runtime_schema="products/scheduling/generated/runtime/runtime.schema.json",
+        product="booking",
+        loader_sources=("crates/registry-booking/src",),
+        runtime_schema="products/booking/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
             "CallContextVerifierConfig",
@@ -425,20 +425,20 @@ ROWS: tuple[Row, ...] = (
             "UrlHookDestinationConfig",
         ),
         reference_refusal=TestRef(
-            "crates/registry-scheduling/src/config.rs",
+            "crates/registry-booking/src/config.rs",
             "environment_expressions_substitute_values_but_never_secret_references",
         ),
         authored_refusal=TestRef(
-            "crates/registry-scheduling/src/config.rs",
+            "crates/registry-booking/src/config.rs",
             "a_packaged_policy_carrying_an_environment_expression_is_refused",
         ),
         digest_mismatch=TestRef(
-            "crates/registry-scheduling/src/config.rs",
+            "crates/registry-booking/src/config.rs",
             "a_pinned_package_digest_must_match_the_verified_package",
         ),
         rust_blocks=(
             RustBlock(
-                "crates/registry-scheduling/src/config.rs",
+                "crates/registry-booking/src/config.rs",
                 "AuditConfig",
                 "key",
                 "AuditKeyConfig",
@@ -511,9 +511,9 @@ ROWS: tuple[Row, ...] = (
         ),
     ),
     Row(
-        product="messaging",
-        loader_sources=("crates/registry-messaging/src",),
-        runtime_schema="products/messaging/generated/runtime/runtime.schema.json",
+        product="notifications",
+        loader_sources=("crates/registry-notifications/src",),
+        runtime_schema="products/notifications/generated/runtime/runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
             "CallContextVerifierConfig",
@@ -535,20 +535,20 @@ ROWS: tuple[Row, ...] = (
             "TlsTermination",
         ),
         reference_refusal=TestRef(
-            "crates/registry-messaging/src/config.rs",
+            "crates/registry-notifications/src/config.rs",
             "shared_runtime_loader_refuses_environment_expressions_in_secret_references",
         ),
         authored_refusal=TestRef(
-            "crates/registry-messaging/src/package.rs",
+            "crates/registry-notifications/src/package.rs",
             "authored_project_environment_expressions_are_refused_in_structured_yaml",
         ),
         digest_mismatch=TestRef(
-            "crates/registry-messaging/src/config.rs",
+            "crates/registry-notifications/src/config.rs",
             "runtime_package_digest_pin_names_the_found_digest",
         ),
         rust_blocks=(
             RustBlock(
-                "crates/registry-messaging/src/config.rs",
+                "crates/registry-notifications/src/config.rs",
                 "AuditConfig",
                 "key",
                 "AuditKeyConfig",
@@ -725,8 +725,8 @@ ROWS: tuple[Row, ...] = (
 )
 
 EXPECTED_PRODUCTS = frozenset(
-    {"render", "discovery", "evidence", "breg", "casework", "scheduling",
-     "messaging", "breg-mcp", "breg-review", "evidence-oid4vci",
+    {"document-generation", "discovery", "evidence", "breg", "casework", "booking",
+     "notifications", "breg-mcp", "breg-review", "evidence-oid4vci",
      "documents", "adapter", "session"}
 )
 

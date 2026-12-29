@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- BREAKING: Use `booking`, `document-generation` and `notifications` for
+  components, Session products and local IDs. In `service.yaml` and
+  `dev.yaml`, replace the fixed fields `products.scheduling`,
+  `products.render` and `products.messaging` with `products.booking`,
+  `products.documentGeneration` and `products.notifications`. Use
+  `externalBooking` for the external task grant. The `audiences` and
+  `accessProfiles` maps refer to local IDs. For example, write
+  `documentGeneration: {path: letters}` under `products` and
+  `document-generation: [render]` under `accessProfiles`.
+
+  Before regenerating a client, run `rstack service plan service.yaml` on a
+  copy. Give any conflicting register a distinct service project ID and
+  update its references. Keep external audiences and connection names.
+  Review each explicit permission and reissue affected credentials before
+  restarting writers. Preserve the project state directory, database volume,
+  audit streams and key files. The original `.schedulingctl` and
+  `.messagingctl` file suffixes still identify operator audit streams.
+  Stop an existing dev run with the matching tool before changing versions.
+
 - BREAKING: Service declarations and Session no longer accept Coordinator
   projects or function callers. Keep any installation that still serves open
   cases on its original version. Flow starts separate projects from source.
