@@ -29,6 +29,7 @@ impl Service {
             ("births", "registry.yaml"),
             ("land", "registry.yaml"),
             ("office", "casework.yaml"),
+            ("branch", "casework.yaml"),
             ("steps", "flow.yaml"),
             ("more", "flow.yaml"),
             ("notices", "notifications.yaml"),
@@ -333,6 +334,34 @@ roles:
         checks.profiles_not_stated,
         BTreeSet::from(["breg-mcp".to_owned(), "steps".to_owned()])
     );
+}
+
+#[test]
+fn a_role_is_compared_only_with_the_casework_project_it_names() {
+    let mut service = Service::new(
+        "products:
+  casework: {projects: {north: {path: office}, south: {path: branch}}}
+roles:
+  north-clerk: {actorKind: human, accessProfiles: {north: [north-staff]}}
+  stray: {actorKind: human, accessProfiles: {south: [north-staff]}}
+",
+    );
+    for (project, profile) in [("office", "north-staff"), ("branch", "south-staff")] {
+        service.answer(
+            project,
+            "explain",
+            Ok(complete(
+                "casework",
+                "explain",
+                json!({"project": {"id": project}, "accessProfiles": [{"id": profile}],
+                    "reviewPolicies": []}),
+            )),
+        );
+    }
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "identity.deployment.unknown-profile");
+    assert_eq!(findings[0].path, "/roles/stray/accessProfiles/south");
 }
 
 #[test]

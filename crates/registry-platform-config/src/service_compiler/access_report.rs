@@ -996,8 +996,8 @@ fn service_access_profiles(
         .iter()
         .map(|product| {
             let profiles = role_profiles
-                .get(product.kind.as_str())
-                .expect("resolved service role declares access profiles for each product kind")
+                .get(product.role_key())
+                .expect("resolved service role declares access profiles for each product")
                 .iter()
                 .map(|profile| {
                     LocalId::new(profile)
