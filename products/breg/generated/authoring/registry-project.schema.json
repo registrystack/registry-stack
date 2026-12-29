@@ -5450,7 +5450,7 @@
         },
         "targets": {
           "default": [],
-          "description": "The rows a Proposal may reach under this profile, one permission for each Record\ntype the Action creates, patches or references. A missing one is refused.",
+          "description": "The rows a Proposal may reach under this profile, one permission for each Record\ntype the Action creates, patches or references. A missing one is refused. `submit`\nand `apply` check a Record both as it is and as the Proposal would leave it, so a\nProposal that moves a Record out of the caller's own rows needs wider\n`rowBoundaries` here, while `start` under `actions` keeps the narrow ones. Then\ngrant neither `edit` nor `revise` beside them: they could put any Record in the\nwider rows into the Proposal. `rebase` is safe, because it checks the Records it\nnames under the `start` permission.",
           "items": {
             "$ref": "#/$defs/AuthoredTargetPermission"
           },
@@ -5645,7 +5645,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The named authority must approve the submitted Proposal before it can be applied.",
+          "description": "The named authority must approve the submitted Proposal before it can be applied.\nIf its policy excludes the requester, the requester's sign-in must state that a\nperson is calling. Otherwise the authority refuses the request and no review starts.",
           "properties": {
             "authority": {
               "description": "The review authority that decides, declared under `reviewAuthorities`.",

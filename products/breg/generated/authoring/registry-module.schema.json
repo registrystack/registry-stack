@@ -4399,7 +4399,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The named authority must approve the submitted Proposal before it can be applied.",
+          "description": "The named authority must approve the submitted Proposal before it can be applied.\nIf its policy excludes the requester, the requester's sign-in must state that a\nperson is calling. Otherwise the authority refuses the request and no review starts.",
           "properties": {
             "authority": {
               "description": "The review authority that decides, declared under `reviewAuthorities`.",

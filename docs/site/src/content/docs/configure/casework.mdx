@@ -111,7 +111,10 @@ reviewPolicies:
 ```
 
 Write `excludeInitiator` at every stage. If you leave it out, the person who asked for the review can
-decide it, and `check` warns.
+decide it, and `check` warns. With `excludeInitiator: true`, the producer must name the person who
+asked: for Base Registry Engine, the requester's sign-in must
+[state that a person is calling](../breg-proposals/#state-that-a-person-is-calling), or Casework
+refuses the request with `review.initiator-required`.
 
 A [ReviewPolicy](../../reference/glossary/#review-policy) sets `purpose`, ordered `stages`,
 `displaySchema`, `outcomes` (`settlement`, private reason requirement, and `publicReason`:
@@ -151,6 +154,9 @@ digest on acceptance. Pinning `version` and `digest` refuses submissions with
 `review.policy-mismatch` once the digest changes.
 
 {/* Evidence: crates/registry-caseworkctl/src/templates.rs, approval_project;
+    crates/registry-casework/src/review.rs, requires_initiator;
+    crates/registry-casework/tests/review_postgres.rs,
+    an_initiator_is_refused_by_name_and_is_only_recorded_from_a_trusted_issuer;
     crates/registry-casework-core/src/review.rs, ReviewNegativeDecisionMode, record_review_decision,
     closure_digest(); crates/registry-caseworkctl/src/report.rs, ExplainStage;
     crates/registry-casework-core/src/config.rs, policy_dependencies(), ReviewProducerPolicy;
