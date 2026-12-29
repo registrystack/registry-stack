@@ -6,6 +6,17 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub type Index<T> = BTreeMap<String, T>;
+
+/// Resolve the service role key without changing the provider identity pinned
+/// by the contract, installation and existing runs.
+pub fn provider_role_product(provider: &str) -> Option<&str> {
+    let (namespace, _) = provider.split_once('.')?;
+    Some(match namespace {
+        "render" => "document-generation",
+        "messaging" => "notifications",
+        other => other,
+    })
+}
 pub type Fields = Index<Field>;
 pub type Settings = Index<String>;
 

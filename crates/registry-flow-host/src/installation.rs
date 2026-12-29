@@ -355,7 +355,7 @@ impl Installation {
         for (alias, provider) in &self.providers {
             let id = provider.provider.as_str();
             let invalid = || (Error::Incompatible, format!("/providers/{alias}/provider"));
-            let (product, _) = id.split_once('.').ok_or_else(invalid)?;
+            let product = registry_flow_core::provider_role_product(id).ok_or_else(invalid)?;
             if trusted
                 .insert(id.to_owned(), provider.expected_digest.to_string())
                 .is_some()

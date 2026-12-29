@@ -72,8 +72,8 @@ def configure(service, env, provider, roles, issuer):
          ["reserve_and_upload", "grant"]),
         ("notices", "notifications", "messaging.counter", "notifications-case-system", "case-notices", ["send"]),
     ):
-        # Flow authorises the pinned provider. The local product selects its endpoint and audience.
-        profiles[identity.partition(".")[0]] = [profile]
+        # Authorize the current product while retaining the pinned provider identity.
+        profiles[product] = [profile]
         grants = {}
         for operation in operations:
             name = operation.upper() + "_TOKEN"
