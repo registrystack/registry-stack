@@ -175,6 +175,19 @@ class NightlyWorkflowTest(unittest.TestCase):
             recipe,
         )
 
+    def test_service_pair_verifies_the_merged_amd64_bytes_before_scanning(self):
+        steps = self.jobs["images"]["steps"]
+        build = next(s["run"] for s in steps if "build-release-image.sh" in s.get("run", ""))
+        self.assertIn('if [[ "$name" == registry-service-runtime || "$name" == registry-service-tools ]]', build)
+        self.assertLess(build.index("build-release-image.sh"), build.index("verify-service-runtime-image.py"))
+        self.assertLess(build.index("verify-service-runtime-image.py"), build.index("containerimage.digest"))
+        for flag in ('--name "$name"', '--revision "$SOURCE_SHA"', '--version "$NIGHTLY_VERSION"',
+                     '--checksums dist/image-bin/SHA256SUMS', '--binary-sha256 "$binary_sha256"', '--smoke'):
+            self.assertIn(flag, build)
+        arm = "\n".join(step.get("run", "") for step in self.jobs["arm64-images"]["steps"])
+        self.assertIn("registry-service-runtime|registry-service-tools) continue", arm)
+        self.assertIn('for name in ${ARM64_IMAGE_NAMES}', arm)
+
     def test_arm64_images_are_opt_in_and_amd64_stays_the_default(self):
         trigger = self.workflow.get("on", self.workflow.get(True))
         inputs = trigger["workflow_dispatch"]["inputs"]

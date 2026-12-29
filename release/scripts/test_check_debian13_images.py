@@ -21,6 +21,8 @@ BASE_NOSSL_IMAGES = (
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
+    Path("release/docker/Dockerfile.registry-service-runtime-standard"),
+    Path("release/docker/Dockerfile.registry-service-tools"),
     Path("release/docker/Dockerfile.registry-compact"),
     Path("release/docker/Dockerfile.documents"),
 )
@@ -134,6 +136,8 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.notifications"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.registry-service-runtime"),
+                Path("release/docker/Dockerfile.registry-service-runtime-standard"),
+                Path("release/docker/Dockerfile.registry-service-tools"),
                 Path("release/docker/Dockerfile.registry-compact"),
                 Path("release/docker/Dockerfile.adapter"),
                 Path("release/docker/Dockerfile.documents"),
@@ -155,6 +159,8 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.notifications"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.registry-service-runtime"),
+                Path("release/docker/Dockerfile.registry-service-runtime-standard"),
+                Path("release/docker/Dockerfile.registry-service-tools"),
                 Path("release/docker/Dockerfile.registry-compact"),
                 Path("release/docker/Dockerfile.adapter"),
                 Path("release/docker/Dockerfile.documents"),
@@ -843,6 +849,8 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             key = "environment" if "environment" in contract else "command"
             if relative in (
                 Path("release/docker/Dockerfile.registry-service-runtime"),
+                Path("release/docker/Dockerfile.registry-service-runtime-standard"),
+                Path("release/docker/Dockerfile.registry-service-tools"),
                 Path("release/docker/Dockerfile.registry-compact"),
             ):
                 self.assertNotIn("command", contract)

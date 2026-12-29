@@ -2892,6 +2892,10 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-service-runtime/src/main.rs",
             "release/docker/Dockerfile.registry-service-runtime",
+            "release/docker/Dockerfile.registry-service-runtime-standard",
+            "release/docker/Dockerfile.registry-service-tools",
+            "release/docker/service-entrypoint.rs",
+            "release/scripts/candidate_host_inputs.py",
             "release/scripts/install-runtime-packages.sh",
         ):
             with self.subTest(path=path):

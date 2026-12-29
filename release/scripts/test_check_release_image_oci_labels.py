@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -603,6 +604,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "{ printf 'BEGIN\\n'; printf '%s\\n' \"$@\"; printf 'END\\n'; } "
                 '>> "${CHECKER_LOG}"\n'
                 "case \"$*\" in\n"
+                "  *release_roster.py*standard-service-images*) exec " + sys.executable + " \"$@\" ;;\n"
                 "  *check-release-image-oci-labels.py*missing-version*|"
                 "*check-release-image-oci-labels.py*wrong-revision*|"
                 "*check-release-image-oci-labels.py*'{{json .Image.config}}'*) "
@@ -649,7 +651,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             build_calls = [
                 call for call in read_calls(docker_log) if call[:2] == ["buildx", "build"]
             ]
-            self.assertEqual(34, len(build_calls))
+            self.assertEqual(38, len(build_calls))
             dockerfiles = []
             for call in build_calls:
                 self.assertEqual(["buildx", "build"], call[:2])
@@ -689,6 +691,8 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     str(ROOT / "release/docker/Dockerfile.documents"),
                     str(ROOT / "release/docker/Dockerfile.registry-session"),
                     str(ROOT / "release/docker/Dockerfile.registry-service-runtime"),
+                    str(ROOT / "release/docker/Dockerfile.registry-service-runtime-standard"),
+                    str(ROOT / "release/docker/Dockerfile.registry-service-tools"),
                     str(ROOT / "release/docker/Dockerfile.registry-compact"),
                 },
                 set(dockerfiles),
@@ -714,6 +718,8 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "documents",
                 "registry-session",
                 "registry-service-runtime",
+                "registry-service-runtime-standard",
+                "registry-service-tools",
                 "registry-compact",
             ):
                 self.assertEqual(
@@ -755,6 +761,8 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                                 "documentsctl",
                                 "registry-session",
                                 "registry-service-runtime",
+                                "registry-service-tools",
+                                "evidencectl",
                                 "registry-compact",
                             )
                         )
@@ -787,6 +795,8 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     "correct-documents-first",
                     "correct-registry-session-first",
                     "correct-registry-service-runtime-first",
+                    "correct-registry-service-runtime-standard-first",
+                    "correct-registry-service-tools-first",
                     "correct-registry-compact-first",
                 },
                 {
@@ -810,7 +820,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 for call in python_calls
                 if call and call[0].endswith("compare-release-image-layouts.py")
             ]
-            self.assertEqual(17, len(comparisons))
+            self.assertEqual(19, len(comparisons))
             self.assertIn(
                 (
                     "correct-registry-service-runtime-first",

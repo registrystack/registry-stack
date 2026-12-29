@@ -34,6 +34,104 @@ def candidate_ref(image):
 
 
 class CandidateHostSmokeTest(TestCase):
+    def test_casework_uses_the_sealed_pair_and_keeps_native_rollback(self):
+        names = (*SOURCE_IMAGES, "registry-service-runtime", "registry-service-tools")
+        manifest = {
+            "release": {"version": "0.64.0"},
+            "images": [{"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                       for name in names],
+        }
+        paths, refs = inputs.host_inputs(manifest, "casework")
+        self.assertEqual(refs, {name: candidate_ref(name) for name in names})
+        self.assertEqual(paths["caseworkctl"], "caseworkctl-v0.64.0-linux-amd64")
+        for missing in names:
+            with self.subTest(missing=missing), self.assertRaisesRegex(inputs.CandidateError, missing):
+                inputs.host_inputs({**manifest, "images": [
+                    image for image in manifest["images"] if image["name"] != missing
+                ]}, "casework")
+
+    @skipUnless(shutil.which("docker"), "Compose v2 is required")
+    def test_operator_example_keeps_networks_and_credentials_separate(self):
+        example = ROOT / "release/examples/service-images.compose.yaml"
+        runtime = f"ghcr.io/registrystack/registry-service-runtime@{DIGEST}"
+        tools = f"ghcr.io/registrystack/registry-service-tools@{DIGEST}"
+        for casework in (runtime, "localhost/casework:local"):
+            result = subprocess.run(
+                ["docker", "compose", "--env-file", "/dev/null", "-f", str(example),
+                 "--profile", "setup", "config", "--format", "json"],
+                check=True, capture_output=True, text=True,
+                env={**os.environ, "INPUTS": "/test", "BREG_NETWORK": "breg-only",
+                     "CASEWORK_NETWORK": "casework-only", "BREG_IMAGE": runtime,
+                     "CASEWORK_IMAGE": casework, "TOOLS_IMAGE": tools},
+            )
+            model = json.loads(result.stdout)
+            self.assertEqual(set(model["services"]), {"breg", "casework", "breg-admin", "casework-admin"})
+            for name, service in model["services"].items():
+                product, _, admin = name.partition("-")
+                command = product + ("ctl" if admin else "")
+                self.assertEqual(service["entrypoint"], [f"/usr/local/bin/{command}"])
+                self.assertEqual(service["image"], tools if admin else casework if product == "casework" else runtime)
+                self.assertEqual(service["user"], "65532:65532")
+                self.assertEqual(service["pull_policy"], "never")
+                self.assertTrue(service["read_only"])
+                self.assertEqual(set(service["networks"]), {product})
+                self.assertEqual(model["networks"][product]["name"], f"{product}-only")
+                mounts = {v["source"]: v.get("read_only", False) for v in service["volumes"]}
+                area = "admin" if admin else "runtime"
+                self.assertEqual(mounts, {f"/test/{product}/{area}": True, f"/test/{product}/audit": False})
+
+    def test_candidate_lifecycle_rejects_peer_restart_or_wrong_rollback_image(self):
+        script = RUNNER.read_text()
+        start = script.index('if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]] || "$standard"; then')
+        restart = script[start:script.index("phase 'start test-only browser edge'", start)]
+        rollback = script.index("  phase 'return only Casework")
+        rollback = script[rollback:script.index("\nfi", rollback)]
+        setup = """
+set -euo pipefail
+standard=true
+native_casework=native-pin
+native_casework_id=native-id
+compose=(compose)
+generation=0
+phase() { :; }
+refuse() { echo "$1" >&2; exit 1; }
+wait_for_serving() { [[ "$fault" != "unready-$generation" ]]; }
+compose() {
+  case "$1" in
+    ps) echo "${!#}" ;;
+    restart)
+      [[ "$*" == "restart --no-deps casework" ]]
+      generation=1 ;;
+    up)
+      [[ "$CANDIDATE_CASEWORK_IMAGE" == native-pin &&
+         "$*" == "up -d --no-deps --force-recreate --no-build --pull never casework" ]]
+      generation=2 ;;
+    *) exit 1 ;;
+  esac
+}
+docker() {
+  local name=${!#}
+  [[ "$1" == inspect ]]
+  if [[ "$3" == '{{.Image}}' ]]; then
+    [[ "$name" == casework && "$generation" == 2 ]]
+    if [[ "$fault" == wrong ]]; then echo wrong; else echo native-id; fi
+  elif [[ "$name" == breg && "$fault" == "peer-$generation" ]]; then
+    echo "$name changed"
+  elif [[ "$name" == casework && "$fault" != stuck ]]; then
+    echo "$name $generation"
+  else
+    echo "$name first"
+  fi
+}
+"""
+        for fault in ("none", "stuck", "peer-1", "peer-2", "wrong", "unready-1", "unready-2"):
+            with self.subTest(fault=fault):
+                result = subprocess.run(
+                    ["bash", "-c", setup + restart + rollback], text=True, capture_output=True,
+                    env={"PATH": os.environ["PATH"], "fault": fault}, check=False,
+                )
+                self.assertEqual(result.returncode == 0, fault == "none", result.stderr)
+
     def test_exact_host_candidates_and_asset_names(self):
         manifest = {
             "release": {"version": "0.52.0"},
@@ -393,9 +491,11 @@ class CandidateHostSmokeTest(TestCase):
     @skipUnless(shutil.which("docker"), "Compose v2 is required")
     def test_merged_recipe_has_only_digest_images_and_one_read_only_admin_mount(self):
         with tempfile.TemporaryDirectory() as work:
-            for profile in ("breg", "casework"):
+            for profile, standard in (("breg", False), ("casework", False), ("casework", True)):
                 for area in ("admin", "rehearsal"):
-                    with self.subTest(profile=profile, area=area):
+                    with self.subTest(profile=profile, area=area, standard=standard):
+                        runtime = candidate_ref("registry-service-runtime") if standard else ""
+                        tools = candidate_ref("registry-service-tools") if standard else ""
                         admin_dir = str(Path(work) / "breg" / area)
                         files = [RECIPE / "compose.yaml"]
                         if profile == "casework":
@@ -418,9 +518,10 @@ class CandidateHostSmokeTest(TestCase):
                                 "REFERENCE_HOST": work,
                                 "REGISTRY_FUNCTIONS_BUNDLE": work,
                                 "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "1" * 64,
-                                "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
+                                "CANDIDATE_BREG_IMAGE": runtime or candidate_ref("breg"),
                                 "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
-                                "CANDIDATE_CASEWORK_IMAGE": candidate_ref("casework"),
+                                "CANDIDATE_CASEWORK_IMAGE": runtime or candidate_ref("casework"),
+                                "CANDIDATE_TOOLS_IMAGE": tools,
                                 "CANDIDATE_BREG_ADMIN_DIR": admin_dir,
                             },
                         )
@@ -429,8 +530,15 @@ class CandidateHostSmokeTest(TestCase):
                             self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
                             self.assertNotIn("build", service, name)
                         self.assertEqual(services["session"]["image"], candidate_ref("registry-session"))
-                        self.assertEqual(services["breg"]["image"], candidate_ref("breg"))
-                        self.assertEqual(services["breg-admin"]["image"], candidate_ref("breg"))
+                        self.assertEqual(services["breg"]["image"], runtime or candidate_ref("breg"))
+                        self.assertEqual(services["breg-admin"]["image"], tools or candidate_ref("breg"))
+                        self.assertEqual(services["breg"]["entrypoint"], ["/usr/local/bin/breg"])
+                        self.assertEqual(services["breg-admin"]["entrypoint"], ["/usr/local/bin/bregctl"])
+                        if standard:
+                            for product in ("breg", "casework"):
+                                audit = [v["source"] for v in services[product]["volumes"]
+                                         if v["target"] == f"/var/lib/{product}"]
+                                self.assertEqual(audit, [f"{work}/{product}/audit"])
                         host = [v for v in services["application"]["volumes"] if v["target"] == "/app"]
                         self.assertEqual([(v["source"], v["read_only"]) for v in host], [(work, True)])
                         for name in ("session", "breg", "breg-admin"):
@@ -454,7 +562,8 @@ class CandidateHostSmokeTest(TestCase):
                                 ("casework-admin", "caseworkctl", "admin"),
                             ):
                                 service = services[name]
-                                self.assertEqual(service["image"], candidate_ref("casework"))
+                                expected = runtime if name == "casework" else tools
+                                self.assertEqual(service["image"], expected or candidate_ref("casework"))
                                 self.assertEqual(service["entrypoint"], [f"/usr/local/bin/{tool}"])
                                 self.assertTrue(all("/opt/native" not in v["target"]
                                                     for v in service["volumes"]), name)

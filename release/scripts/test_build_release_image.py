@@ -54,7 +54,7 @@ class BuildReleaseImageTest(unittest.TestCase):
         self.log = self.tmp / "docker.log"
         self.log.write_text("", encoding="utf-8")
 
-    def run_script(self, name: str = "breg", **overrides: str) -> subprocess.CompletedProcess:
+    def run_script(self, name: str = "breg", *, version: str = "1.2.3", **overrides: str) -> subprocess.CompletedProcess:
         environment = {
             key: value
             for key, value in os.environ.items()
@@ -76,7 +76,7 @@ class BuildReleaseImageTest(unittest.TestCase):
                 "ghcr.io/registrystack/breg-candidate:fixture",
                 "https://example.invalid/source",
                 "0123456789abcdef0123456789abcdef01234567",
-                "1.2.3",
+                version,
                 str(self.tmp / "meta/metadata.json"),
             ],
             text=True,
@@ -265,7 +265,18 @@ class BuildReleaseImageTest(unittest.TestCase):
         self.assertEqual("", self.log.read_text())
         result = self.run_script(name, **overrides)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual([self.expected_build_call(name, "linux/amd64")], self.build_calls())
+        self.assertEqual([self.expected_build_call(name + "-standard", "linux/amd64")], self.build_calls())
+        self.assertNotEqual(0, self.run_script(name, **overrides, RELEASE_IMAGE_PLATFORM="linux/arm64").returncode)
+        tool = binary.with_name("registry-service-tools")
+        shutil.copy2(binary, tool)
+        for version in ("0.63.99", "0.63.0-nightly.20261229." + "a" * 40):
+            early = self.run_script(tool.name, version=version, **overrides)
+            self.assertEqual(2, early.returncode)
+            self.assertIn("predates the standard roster", early.stderr)
+        result = self.run_script(tool.name, **overrides)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(self.expected_build_call(tool.name, "linux/amd64"), self.build_calls()[-1])
+        self.assertNotEqual(0, self.run_script(tool.name, **overrides, RELEASE_IMAGE_OCI_LAYOUT="").returncode)
 
     def test_evidence_oid4vp_is_a_recognised_image(self) -> None:
         result = self.run_script("evidence-oid4vp")
