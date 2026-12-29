@@ -350,6 +350,13 @@ fn document<T: JsonSchema>(
             "affected":false, "counterexample":false
         }});
         if version == V2 {
+            // imports::resolve prefixes the local source once per imported
+            // package, up to its depth limit. Authored paths stay local.
+            let file = &mut v["$defs"]["ProcessFile"]["properties"]["file"];
+            file["description"] = json!("BPMN source path, qualified by its imported packages.");
+            file["pattern"] = json!(
+                r"^(?:vendor/[a-z][a-z0-9_-]{0,63}\.flowpkg#){0,16}processes/[a-z][a-z0-9_-]{0,63}\.bpmn$"
+            );
             occurrence_paths(&mut v, "Progress");
             // A trace uses the same step or qualified path for every rule.
             let progress = &mut v["$defs"]["Progress"]["properties"];
