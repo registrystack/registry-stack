@@ -62,10 +62,13 @@ add the Registry Document Store `documents` and `documentsctl` binaries on all
 three platforms and the `documents` installer to v2.6 and v2.7 respectively,
 from base version v0.57.0, which `DOCUMENTS_FIRST_RELEASE` names. No profile
 carries the Document Store image.
-New builds from base v0.63.0 use `registry-stack.nightly-roster.v2.10`,
-which removes the Coordinator installer and both Coordinator binaries on
-all three platforms from v2.8. Earlier builds with that same base version
-still verify against the profile recorded in their manifest.
+Profile `registry-stack.nightly-roster.v2.10` removes the Coordinator
+installer and both Coordinator binaries on all three platforms from v2.8.
+New builds from base v0.63.0 use `registry-stack.nightly-roster.v2.11`.
+That profile replaces Scheduling, Messaging and Render asset names with
+Booking, Notifications and Document Generation. Earlier builds with the
+same base version still verify against the profile in their manifest.
+Use the installer from the exact build when working with a frozen profile.
 No profile carries the Session binary or image. Numbered releases add the
 binary in v0.51.0 and the image in v0.52.0.
 An incompatible inventory requires a new schema and profile. The reader still accepts frozen
@@ -102,12 +105,12 @@ v0.44.0; older immutable nightly profiles retain their original inventory.
 | Base Registry Engine (BReg) | `crates/registry-breg/install.sh` | `BREG_INSTALL_DIR` | `BREG_ASSET_DIR` |
 | Evidence authoring | `crates/registry-evidencectl/install.sh` | `EVIDENCECTL_INSTALL_DIR` | `EVIDENCECTL_ASSET_DIR` |
 | Registry Casework | `crates/registry-casework/install.sh` | `CASEWORK_INSTALL_DIR` | `CASEWORK_ASSET_DIR` |
-| Registry Scheduling | `crates/registry-scheduling/install.sh` | `SCHEDULING_INSTALL_DIR` | `SCHEDULING_ASSET_DIR` |
+| Registry Booking | `crates/registry-booking/install.sh` | `BOOKING_INSTALL_DIR` | `BOOKING_ASSET_DIR` |
 | BReg citizen gateway | `crates/registry-breg-mcp/install.sh` | `BREG_MCP_INSTALL_DIR` | `BREG_MCP_ASSET_DIR` |
 | BReg review page | `crates/registry-breg-review/install.sh` | `BREG_REVIEW_INSTALL_DIR` | `BREG_REVIEW_ASSET_DIR` |
-| Registry Messaging | `crates/registry-messaging/install.sh` | `MESSAGING_INSTALL_DIR` | `MESSAGING_ASSET_DIR` |
+| Registry Notifications | `crates/registry-notifications/install.sh` | `NOTIFICATIONS_INSTALL_DIR` | `NOTIFICATIONS_ASSET_DIR` |
 | Registry Discovery | `crates/registry-discovery/install.sh` | `DISCOVERY_INSTALL_DIR` | `DISCOVERY_ASSET_DIR` |
-| Registry Render | `crates/registry-render/install.sh` | `REGISTRY_RENDER_INSTALL_DIR` | `REGISTRY_RENDER_ASSET_DIR` |
+| Registry Document Generation | `crates/registry-document-generation/install.sh` | `REGISTRY_DOCUMENT_GENERATION_INSTALL_DIR` | `REGISTRY_DOCUMENT_GENERATION_ASSET_DIR` |
 | Registry Manifest | `crates/registry-manifest-cli/install.sh` | `REGISTRY_MANIFEST_INSTALL_DIR` | `REGISTRY_MANIFEST_ASSET_DIR` |
 
 The nightly publishes the `rstack` launcher binary on every supported platform,
@@ -117,7 +120,7 @@ has its own frozen roster and identity. Managed component installation uses
 numbered releases.
 
 From v0.44.0 every runtime and operator CLI has Linux amd64, Linux arm64 and
-macOS arm64 assets. Scheduling installs its runtime and CLI on all three.
+macOS arm64 assets. Booking installs its runtime and CLI on all three.
 macOS binaries that use FIPS include their libraries in checksum-covered
 archives. Manifest links AWS-LC statically, without FIPS, and ships as a plain
 executable.

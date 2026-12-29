@@ -1,6 +1,6 @@
 # Use the optional service runtime
 
-The same image can run BReg, Casework, Messaging or Evidence.
+The same image can run BReg, Casework, Notifications or Evidence.
 Start one container per product with its own identity, runtime file, state,
 secrets and network policy. The only application executable is
 `registry-service-runtime`. Its arguments must select one product and an

@@ -219,7 +219,9 @@ manifest="registry-stack-${tag}-release-manifest.json"
 jq -e --arg tag "${tag}" '
   ($tag | capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$") |
     {major: (.major | tonumber), minor: (.minor | tonumber), patch: (.patch | tonumber)}) as $version |
-  (if ($version.major > 0 or $version.minor >= 39)
+  (if ($version.major > 0 or $version.minor >= 63)
+   then ["booking", "breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "notifications", "registry-document-generation"]
+   elif $version.minor >= 39
    then ["breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "messaging", "registry-render", "scheduling"]
    elif $version.minor >= 38
    then ["breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "messaging", "registry-render", "relay", "scheduling"]
@@ -290,7 +292,7 @@ digest. Verify each carried-forward unit's own release with
 `release/scripts/registry-release verify-public --tag <release_tag>`.
 A manifest without `distribution_components` skips this step.
 
-Starting with `v0.21.0`, the exact image set is Evidence Gateway, Registry
+Starting with `v0.21.0`, the exact image set is Registry Evidence, Registry
 Mint, and Registry Relay. Registry Discovery joins at `v0.24.0`, and Base
 Registry Engine joins at `v0.26.0`, Registry Casework joins at `v0.30.0`,
 and Registry Scheduling joins at `v0.33.0`. The citizen MCP gateway and review
@@ -304,7 +306,10 @@ and Python client namespace also joins in `v0.44.0`, under
 `v0.52.0` under `COORDINATOR_FIRST_RELEASE`. From `v0.63.0`,
 `COORDINATOR_RETIREMENT_RELEASE` excludes its binaries, installer, component,
 client namespaces, image and image evidence. Earlier releases keep their
-original inventory.
+original inventory. From `v0.63.0`, verify the image and evidence names
+`booking`, `notifications` and `registry-document-generation`. Earlier releases
+retain `scheduling`, `messaging` and `registry-render`. Never edit a signed
+manifest or checksum list to translate a name.
 Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_FIRST_RELEASE`. Its image is authored and remains held while
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
@@ -351,7 +356,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-session|relay|scheduling) ;;
+    booking|notifications|registry-document-generation|breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"

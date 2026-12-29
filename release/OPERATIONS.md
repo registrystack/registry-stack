@@ -158,6 +158,12 @@ and [Node release schedule](https://github.com/nodejs/Release/blob/main/schedule
 
 ### Onboard a new release image
 
+The v0.63.0 candidate uses `booking`, `notifications` and
+`registry-document-generation`. The previous names stay on historical
+assets and in the cleanup policy for existing packages. Review each new
+identity and its advisory evidence independently. Do not transfer a previous
+baseline or enable cleanup for an absent candidate package.
+
 Complete new-image onboarding outside the release clock, in this order:
 
 1. Complete the product and image implementation before preparing a release.
@@ -174,9 +180,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, or registry-compact}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, booking, notifications, registry-document-generation, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, or registry-compact}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-compact) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|booking|notifications|registry-document-generation|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-compact) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -493,7 +499,7 @@ published release artifacts.
 ### Pull pinned prerequisite images
 
 Root CI's PostgreSQL services, nightly platform coverage, the release upgrade
-rehearsal, and the BReg, Casework and Messaging dev tools pull canonical
+rehearsal, and the BReg, Casework and Notifications dev tools pull canonical
 `docker.io/library/postgres`. Debian recipe roots use canonical
 `docker.io/library/debian`, and Mailpit uses its
 upstream `ghcr.io/axllent/mailpit` mirror. Each reference retains the exact
@@ -501,7 +507,7 @@ upstream manifest digest; the registry endpoint changes, not the selected image
 bytes.
 `rstack dev` pulls the exact image references pinned in
 `crates/registry-rstack-dev/src/docker.rs`. The `dev start` help of `bregctl`
-and the `dev` help of `messagingctl` name the exact image references they
+and the `dev` help of `notificationsctl` name the exact image references they
 pull. A `bregctl` session or an `rstack dev` run whose schema requires PostGIS
 still pulls `postgis/postgis` from Docker Hub.
 
@@ -523,7 +529,9 @@ the Node package is `@registrystack/client-node`, and the separate Fetch-based
 browser and edge package is `@registrystack/client`. Their product namespaces carry the
 version-selected APIs: `discovery`, `evidence`, and `breg` from v0.26.1,
 `casework` from v0.30.0, `messaging` from v0.38.0, and `scheduling` from
-v0.40.0. The client roster selects `coordinator` from v0.44.0 until v0.63.0.
+v0.40.0. From v0.63.0, use `notifications` and `booking` for the last two
+namespaces. Document Generation native bindings remain outside default
+package assembly. The client roster selects `coordinator` from v0.44.0 until v0.63.0.
 This is
 independent of the Coordinator runtime image and is not proof of
 publication. Check that version's actual release manifest and package assets. Releases through
@@ -1399,20 +1407,21 @@ from the floor, dispatch the workflow with `-f from_tag=<floor tag>`.
 The release PR adds its manifest under `release/manifests/`, which starts
 `release-upgrade-rehearsal.yml` on that PR. A PR that changes a rehearsed
 product starts it too. The workflow builds Evidence,
-Messaging, BReg, Casework, and Scheduling from the PR and runs
+Notifications, BReg, Casework, and Booking from the PR and runs
 `release/scripts/rehearse-upgrade.py`. The script
 downloads the previous published release's binaries for eligible products,
 authenticates `SHA256SUMS` with its protected-main Sigstore identity, and checks
 each asset against it as `release/VERIFY.md` describes. Evidence uses
 the predecessor to activate authority and write a signed assertion and audit.
 The current binary reads the same authority history and appends a verified
-disclosure while retaining the existing audit. Messaging continues the same
-ledger and both audit streams, with a disposable loopback PostgreSQL container.
+disclosure while retaining the existing audit. Notifications reads the
+predecessor package on a disposable copy of its PostgreSQL ledger and
+checks the earlier audit streams.
 It fails when captured views differ, retained tables lose rows, or either audit
 stream is short.
 
 The workflow checks the finished report against the required legs. Evidence,
-Messaging, BReg, Casework, Scheduling and the separate Casework v0.53.0
+Notifications, BReg, Casework, Booking and the separate Casework v0.53.0
 migration must all pass, and so must `breg-answers` wherever the answers of
 BReg can be compared. The workflow checks the predecessor tag and
 verification details and requires a summary for each product. Wait for the
@@ -1489,8 +1498,14 @@ record a `confirmed` answer. The requester must receive HTTP 200 and an
 submission digest. The runtime audit must keep every earlier byte and append
 the committed claim and decision in order for the same review and task.
 
-In the Scheduling leg, the starting release initializes the
-`standalone-exact-time` starter, activates its package, applies its supply records, and books one appointment through the runtime
+For the v0.62.0 to v0.63.0 transition follow the
+[copy, restart and recovery procedure](exercises/product-names.md). Include
+the [corresponding warnings](exercises/product-name-warnings.yaml) when
+preparing the minor release. Match every change to its product changelog
+and the exact heading in the unreleased notes.
+
+In the Booking leg, the starting release initializes the
+`standalone-exact-time` starter, activates its package, applies its supply records, and creates one confirmed appointment and one live hold through the runtime
 API. The rehearsal then stops the service, dumps the database, and restores it
 into a second database in the same PostgreSQL container. Every table count
 must match before the upgrade continues on the restored database.
@@ -1500,7 +1515,7 @@ v0.56.0 upgrade instructions describe. It converts the
 [v0.55.1 supply file](https://github.com/registrystack/registry-stack/blob/v0.55.1/products/scheduling/examples/standalone-exact-time/records.yaml)
 of the same starter, with the closure date that `init` chose, and the result
 must equal the starting release's supply. Only that file comes from `v0.55.1`.
-The candidate runs `schedulingctl check` and `schedulingctl test` on the
+The candidate runs `bookingctl check` and `bookingctl test` on the
 converted project, and the starting release applies the converted records under
 its still active package.
 
@@ -1509,7 +1524,11 @@ the package digest changes and the policy digest does not. It plans and
 applies that successor over the restored ledger and reapplies the converted
 records. The rehearsal checks the activation history, that no table lost a
 row, and that the service document, the appointment, and the availability view
-read the same before and after the upgrade. In the report's `scheduling`
+read the same before and after the upgrade. A mismatched digest must be
+refused before any migration. A second apply must leave the activation
+history intact. Replaying the hold request must return its original ID,
+and confirming it twice with one key must return one appointment ID.
+In the report's `booking`
 section, `restoredTables` counts the restored tables, `supplySource` names the
 release of the list-form file, and `convertedSupply` counts the converted
 records that were applied.
@@ -1523,27 +1542,25 @@ release selected under `FORWARD_PATH_FLOOR`. For ledgers below version 200,
 drain or reconcile reviews under the writing release, keep that database, and
 provision a fresh database with the current release.
 
-The shared platform activation crate supplies the ledger behind
-`messagingctl plan`, `apply`, and `status`. In the Messaging leg, the old
-binaries apply the `messagingctl init` starter package, then submit scheduled
-email and SMS messages whose delivery window starts a day later, so no provider
-is contacted, and cancel one of them. The rehearsal then upgrades the way an
-operator does: the new `messagingctl check` and `messagingctl plan` read the
-runtime file and the package the previous release wrote, and `messagingctl
-apply` runs only when that plan has schema versions pending over the package
-the previous release activated. The plan must then name that package both as
-active and as the package on disk, with no change left to apply. The new
-binaries must serve
-every captured message view unchanged
-and accept a new submission and a cancellation. An idempotent
-resubmission must answer with the receipt the starting release stored.
-An operator retention erase (`messagingctl retention erase-expired --apply`) run
-with the new binaries must add a `messaging.retention.requested` and a
-`messaging.retention.erased` record to the `messagingctl` audit stream, the
-companion file beside the runtime's, and both streams must keep every earlier
-record. Messaging publishes Linux amd64 binaries only, so a macOS rehearsal
-that downloads the previous release omits it and records the reason under
-`omitted` in the report. Naming it with `--product messaging` is then refused.
+In the Notifications leg the starting release schedules three messages,
+cancels one, and dispatches two more to a loopback SMS gateway. The gateway
+takes the first request but returns an ambiguous response. It acknowledges
+the second with a provider reference. The stopped database is copied before
+the upgrade. The new operator checks both the old package and a newly
+packaged starter. The upgraded runtime continues with the original package.
+`notificationsctl plan` must retain its active digest. Only pending schema
+versions over that digest may be applied. A second plan must be clean.
+
+Every captured message view and replayed receipt must agree. The operator
+settles the uncertain send after consulting the test gateway. The service
+accepts a verified delivery callback for the referenced send twice. The
+gateway must still have seen precisely the two original requests. The
+retention command must add its requested and erased audit events without
+losing earlier entries. The rehearsal then reopens an untouched snapshot
+with the predecessor and compares the views and counts again. The Linux
+amd64 run exercises this leg. The macOS download mode omits it and records
+the reason under `omitted`. Naming `--product notifications` explicitly
+on an unsupported platform fails.
 
 For Evidence, the rehearsal runs the current binary against the predecessor's
 installed bundle and runtime file, with its original authority root and audit
@@ -1563,9 +1580,9 @@ and a fresh signed assertion. The original authority state and the active and
 numeric sealed files of both audit streams stayed byte-identical and readable
 with `v0.48.0`.
 
-Messaging continues both audit streams and checks the number of entries before
-and after the upgrade. Each stream must start nonempty and finish with at least
-the original record count plus the records the upgraded binaries must write.
+Notifications checks the runtime stream and preserves the old operator
+stream. The new operator writes its own companion file beside the configured
+runtime audit file. Earlier records remain under their original names.
 
 Every table remains subject to the row-preservation rule, with no empty-table
 allowance. When the rehearsal reports row loss, fix the migration so that it
@@ -1634,7 +1651,7 @@ workflow then:
 
 - Validates the release identity, manifests, pins, recipes, and destinations.
 - Builds the release payloads and OCI images once. Starting with `v0.21.0`, the
-  image set is Relay, Evidence Gateway, and Registry Mint. Discovery joins at
+  image set is Relay, Registry Evidence, and Registry Mint. Discovery joins at
   `v0.24.0`, Base Registry Engine joins at `v0.26.0`, and Casework joins at
   `v0.30.0`. Mint is excluded from `v0.31.0` onward. Scheduling joins at
   `v0.33.0`; `breg-mcp`, `breg-review`, Messaging, Registry Render, and the
@@ -1731,7 +1748,7 @@ evidence with the scanner versions pinned in the candidate workflow:
 ```sh
 run_id=<failed-run-id>
 run_attempt=<failed-run-attempt>
-name=evidence # or discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, or evidence-oid4vp
+name=evidence # or discovery, breg, breg-mcp, breg-review, casework, booking, notifications, registry-document-generation, evidence-oid4vci, or evidence-oid4vp
 candidate_tag="ghcr.io/registrystack/${name}-candidate:candidate-${run_id}-${run_attempt}"
 digest="$(crane digest "${candidate_tag}")"
 candidate_ref="ghcr.io/registrystack/${name}-candidate@${digest}"
