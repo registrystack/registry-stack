@@ -176,6 +176,24 @@ confirmed absence, durable owner uniqueness and remaining time and
 attempts. A refused identity stays spent. Never change the key to
 escape an uncertain result. Verify the original receipt before resuming.
 
+A refusal stops the run unless the contract gives it a path. To give it
+one, add `refused`, `conflict` or both to the `status` codes and route
+each code in the process:
+
+- `refused` covers a business rule of the register, such as a failed
+  action guard or field rule.
+- `conflict` covers a change that no longer fits the current state of the
+  register, such as a stale revision or a failed condition.
+
+The contract needs by-key settlement, and every other output has
+`on: [committed]`. After such a refusal the host settles the original
+command under its original key. Only the register's confirmation that
+nothing was saved, and that nothing can be, becomes the result. A receipt
+found there is a normal `committed` result. A timeout, a lost reply, a
+refused login or any other answer follows ordinary recovery and never the
+refusal path. The business key stays spent, so the refusal path cannot
+repeat the action with that key. Correct the request under a new identity.
+
 ## Make a project-defined HTTP request
 
 Define the request in `httpRequests` and select it with `http-request`.

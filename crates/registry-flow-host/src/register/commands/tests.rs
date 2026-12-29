@@ -434,15 +434,15 @@ fn ambiguous_problems_never_become_a_business_result() {
         ProposalSubmissionExpired,
         ServiceUnavailable,
     ] {
-        assert!(receipt::Refusal::candidate(code).is_none());
+        assert!(Refusal::candidate(code).is_none());
     }
     assert!(matches!(
-        receipt::Refusal::candidate(PreconditionFailed),
-        Some(receipt::Refusal::Conflict)
+        Refusal::candidate(PreconditionFailed),
+        Some(Refusal::Conflict)
     ));
     assert!(matches!(
-        receipt::Refusal::candidate(ProposalRejected),
-        Some(receipt::Refusal::Refused)
+        Refusal::candidate(ProposalRejected),
+        Some(Refusal::Refused)
     ));
 }
 

@@ -400,6 +400,13 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
     }
     if op.activity == Activity::RunRegistryAction {
         out.push("The register checks the request before committing. Confirm which fields may change and which revision it will accept. Returned fields alone do not establish the changes.".into());
+        if op.outputs.get("status").is_some_and(|f| {
+            f.codes
+                .iter()
+                .any(|code| matches!(code.as_str(), "refused" | "conflict"))
+        }) {
+            out.push("A refused or conflicting request follows its own path only after the register confirms that it saved nothing. Its business key stays spent, so a later request with that key is refused.".into());
+        }
     }
     for (required, path) in op.requires.iter().zip(s.evidence_sources()) {
         out.push(format!("Check private evidence {} from {path} against {}. This check sends no additional field.",required.group,guard(required)));

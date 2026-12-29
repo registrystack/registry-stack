@@ -42,10 +42,15 @@
   decision of the selected policy, or that declares a status code no decision
   can give. The finding names the decision and the member to change. Add the
   code, route it in the process and export again.
-- BREAKING: An exported immediate register action can declare only the status
-  code `committed`, which is the only result the host reports for it.
-  `flow export` and `flow check` refuse any other code. The host refused such
-  a contract before, at installation. Remove the code and its route.
+- BREAKING: An exported immediate register action must declare the status code
+  `committed`, and can add only `refused` and `conflict`. `flow export` and
+  `flow check` refuse any other code. The host refused such a contract before,
+  at installation. Remove the code and its route.
+- A process can give a refused register action its own path. Add `refused` or
+  `conflict` to the status codes, use by-key settlement and give every other
+  output `on: [committed]`. The host reports a refusal only after the register
+  confirms that nothing was saved. The business key stays spent. Without the
+  code, a refusal still stops the run.
 - `flow export` accepts a whole-number input without a stated range. It uses
   the `storedRange` of the register's report and allows the numbers that JSON
   carries exactly where the owner states no end. A number that Flow reads

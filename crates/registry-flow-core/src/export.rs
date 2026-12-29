@@ -726,11 +726,11 @@ fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
             "Select an immediate action, or use proposal steps for a reviewed change.",
         ));
     }
-    if !op.reports_immediate_results() {
+    if let Some(issue) = op.immediate_result_issue() {
         return Err(cause(
-            "/contract/outputs/status/codes",
-            "An immediate action reports only the status committed.",
-            "Declare status as a code with committed as its only code.",
+            format!("/contract{}", issue.at),
+            issue.message,
+            issue.fix,
         ));
     }
     let effects = &action["plan"]["effects"];

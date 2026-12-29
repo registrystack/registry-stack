@@ -27,6 +27,9 @@ pub(crate) mod commands;
 mod group_tests;
 mod proposal;
 mod read;
+mod refusal;
+#[cfg(test)]
+mod refusal_tests;
 pub(crate) use read::subject_digest;
 #[cfg(test)]
 mod tests;
