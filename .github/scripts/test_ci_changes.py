@@ -6155,6 +6155,8 @@ on:
         preview = root + "dhis2-publisher/configure.mjs"
         for path, reader in (
             (root + "business-registration/dev.yaml", "registry-rstack-dev"),
+            (root + "medical-renewal/service.yaml", "registry-language-server"),
+            (root + "medical-renewal/functions/renew/index.ts", "registry-language-server"),
             (root + "permit-review/casework/casework.yaml", "registry-caseworkctl"),
             (root + "delegate-invitation/project/registry.yaml", "registry-bregctl"),
             (root + "dhis2-publisher/project/registry.yaml", "registry-breg"),

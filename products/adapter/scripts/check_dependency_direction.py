@@ -82,6 +82,8 @@ JOB_HOST = "registry-adapter-job"
 CLI_REPORT = "registry-cli-report"
 PLATFORM_CONFIG = "registry-platform-config"
 IDENTITY_TOOLING = "registry-thunderid-tooling"
+LANGUAGE_SERVER = "registry-language-server"
+BREG = "registry-breg"
 
 # The built-in GovStack Consultation wire protocol belongs to the facade host
 # under `registry-adapter::govstack::consultation`. The generic engine may keep
@@ -454,6 +456,56 @@ def job_feature_violations(metadata: dict) -> list[str]:
     return failures
 
 
+def compiler_inheritance(metadata, start, names, every, linked) -> frozenset[str]:
+    """Discount only the server's featureless BReg edge in the unified graph."""
+    server = next(package for package in metadata["packages"] if package["id"] == start)
+    declared = [dep for dep in server.get("dependencies", []) if dep["name"] == BREG]
+    direct = every.get(start, set())
+    compiler = {dep for dep in linked.get(start, set()) if names[dep] == BREG}
+    if len(compiler) != 1 or len(declared) != 1:
+        return frozenset()
+    dep = declared[0]
+    if (
+        dep.get("kind") is not None
+        or dep.get("optional")
+        or dep.get("rename")
+        or dep.get("target")
+        or dep.get("uses_default_features", True)
+        or dep.get("features")
+        or any(
+            feature.startswith((f"{BREG}/", f"{BREG}?/"))
+            for members in server.get("features", {}).values()
+            for feature in members
+        )
+    ):
+        return frozenset()
+    # A second path to even the very same package must still be refused.
+    other = closure(start, {start: direct - compiler}, linked)
+    return ENGINE_SURFACE - {names[item] for item in other}
+
+
+def language_server_violations(repository_root: Path) -> list[str]:
+    """Resolve the server alone, without unrelated workspace features."""
+    tree = subprocess.run(
+        ["cargo", "tree", "--locked", "-p", LANGUAGE_SERVER, "--all-features",
+         "--target", "all", "--edges", "normal,build,dev", "--prefix", "none",
+         "--format", "{f}\t{p}"],
+        cwd=repository_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    failures = []
+    for line in tree.stdout.splitlines():
+        features, package = line.split("\t", 1)
+        name = package.split()[0]
+        if name == BREG and features:
+            failures.append(f"{LANGUAGE_SERVER} enables {BREG} features: {features}")
+        if name.startswith(ADAPTER_PREFIX) or name == TRANSFORM_CLI:
+            failures.append(f"{LANGUAGE_SERVER} builds {name} in isolation")
+    return sorted(set(failures))
+
+
 def violations(metadata: dict) -> list[str]:
     names, every, linked = package_graph(metadata)
     failures: list[str] = []
@@ -512,6 +564,8 @@ def violations(metadata: dict) -> list[str]:
                 item for item in reached if item.startswith(ADAPTER_PREFIX) or item == TRANSFORM_CLI
             }
             permitted = ALLOWED_DEPENDENTS.get(name, frozenset())
+            if name == LANGUAGE_SERVER:
+                permitted = compiler_inheritance(metadata, package_id, names, every, linked)
             refused_set = adapter - permitted
             direct = {names[item] for item in every.get(package_id, set())}
             # Outside products may inherit these packages only through the
@@ -687,6 +741,8 @@ def main() -> int:
     try:
         metadata = load_metadata(repository_root, args.metadata)
         failures = violations(metadata)
+        if args.metadata is None:
+            failures.extend(language_server_violations(repository_root))
         failures.extend(job_feature_violations(metadata))
         failures.extend(module_violations(repository_root))
         failures.extend(govstack_protocol_violations(repository_root))
