@@ -507,7 +507,7 @@ fn catalog_filters_all_three_service_kinds_with_one_shared_result_budget() {
 #[test]
 fn dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers() {
     let mut index = published();
-    // Second DCAT origin describing the EXACT SAME service IRI with a different title.
+    // Two origins use the same service and dataset IRIs for different claims.
     let second_origin = dcat_origin(
         "origin-dcat-2",
         "https://mirror.example/catalog.jsonld",
@@ -528,7 +528,11 @@ fn dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers() {
         endpoint_url: Some("https://mirror.example/api".into()),
         endpoint_description: None,
         conforms_to: Vec::new(),
-        serves_datasets: Vec::new(),
+        serves_datasets: vec![CatalogDatasetRef {
+            id: "https://civil.example/datasets/hours".into(),
+            title: Some("Mirror hours dataset".into()),
+            title_language: None,
+        }],
         origin_id: second_origin.origin_id.clone(),
         origin_url: second_origin.catalog_url.clone(),
         origin_content_digest: second_origin.content_digest.clone(),
@@ -559,20 +563,40 @@ fn dcat_export_uses_named_graphs_isolates_duplicate_iris_and_omits_offers() {
         .collect();
     assert_eq!(hours_records.len(), 2);
     assert_ne!(hours_records[0]["@id"], hours_records[1]["@id"]);
-    for rec in &hours_records {
+    assert!(graph[0].get("dcat:service").is_none());
+    for (source, title, endpoint, dataset_title) in [
+        (
+            "https://civil.example/catalog.jsonld",
+            serde_json::json!({"@value":"Office hours","@language":"en"}),
+            "https://civil.example/api",
+            serde_json::json!({"@value":"Office hours dataset","@language":"en"}),
+        ),
+        (
+            "https://mirror.example/catalog.jsonld",
+            serde_json::json!("Mirror hours"),
+            "https://mirror.example/api",
+            serde_json::json!("Mirror hours dataset"),
+        ),
+    ] {
+        let rec = hours_records
+            .iter()
+            .find(|r| r["dct:source"]["@id"] == source)
+            .unwrap();
         assert!(rec["dct:source"].get("prov:wasAttributedTo").is_none());
+        let named = graph[1..].iter().find(|g| g["@id"] == rec["@id"]).unwrap();
+        let nodes = named["@graph"].as_array().unwrap();
+        assert_eq!(nodes.len(), 2);
+        let service = nodes
+            .iter()
+            .find(|n| n["@id"] == rec["foaf:primaryTopic"]["@id"])
+            .unwrap();
+        assert_eq!(service["dct:title"], title);
+        assert_eq!(service["dcat:endpointURL"]["@id"], endpoint);
+        let served = &service["dcat:servesDataset"][0]["@id"];
+        assert_eq!(served, "https://civil.example/datasets/hours");
+        let dataset = nodes.iter().find(|n| n["@id"] == *served).unwrap();
+        assert_eq!(dataset["dct:title"], dataset_title);
     }
-    let hours_graphs: Vec<_> = graph[1..]
-        .iter()
-        .filter(|g| g["@graph"][0]["@id"] == "urn:example:hours")
-        .collect();
-    assert_eq!(hours_graphs.len(), 2);
-    let titles: Vec<_> = hours_graphs
-        .iter()
-        .map(|g| g["@graph"][0]["dct:title"].clone())
-        .collect();
-    assert!(titles.contains(&serde_json::json!({"@value": "Office hours", "@language": "en"})));
-    assert!(titles.contains(&serde_json::json!("Mirror hours")));
 
     // Verify DSP dataset named graph carries distribution + referenced connector and NO offers.
     let ds_record = records

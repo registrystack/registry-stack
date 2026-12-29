@@ -63,9 +63,11 @@ advertising any underlying dataset. It makes no DCAT-AP or BRegDCAT-AP claim.
 
 ## Optional Discovery import
 
-The operator can index the catalogue with `profile: dcat-jsonld` alone.
-Only the explicit `contracts` entry below approves operation extraction.
-Place a reviewed copy of the excerpt beside `origins.yaml`.
+Create a project with `origins.yaml` and an empty `mappings/` directory.
+First omit the `contracts` block below. Discovery indexes the data service
+without requesting the linked OpenAPI file. Its operations query is empty.
+To approve the operation, place a reviewed copy of the excerpt beside
+`origins.yaml`, add the block and build a new package.
 
 ```yaml
 apiVersion: id.registrystack.org/formats/discovery/origins/v1
@@ -85,7 +87,8 @@ reviewed package before activation. Changing a single byte of the local
 contract changes both, even when the URL and operations stay the same.
 A remote edit leaves the local copy unchanged. Review any replacement
 before rebuilding. Once deployed, find the `public` record in `GET /v1/catalog`
-and use its `recordId` in `GET /v1/operations?recordId=...`.
+and use its `recordId` in `GET /v1/operations?recordId=...`. Only the approved
+package lists `createEvidence`. The DCAT export omits operations in both cases.
 
 From the repository root, run the source comparison and loopback tests with
 `cargo test --locked -p registry-discoveryctl --test dcat_and_dsp evidence_dcat`.
