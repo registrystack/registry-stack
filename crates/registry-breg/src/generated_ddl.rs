@@ -565,19 +565,17 @@ pub(crate) fn generate_ddl_with_locks(
         }
         for field in entity.fields.values() {
             if let Some(pattern) = &field.pattern {
-                // Explicit escape strings preserve regex backslashes independently
-                // of the migration session's standard_conforming_strings setting.
-                let pattern = format!("E'{}'", pattern.replace('\\', "\\\\").replace('\'', "''"));
+                let check = field_pattern_check_sql(field, pattern);
+                let pattern = field_pattern_literal(pattern);
                 statements.push(DdlStatement {
                     id: format!("entity.{}.field.{}.pattern", entity.id, field.id),
                     kind: DdlStatementKind::Constraint,
                     // Evaluate the native expression even when the table is empty.
                     // No second regex engine participates in authoring or runtime.
                     sql: format!(
-                        "SELECT '' ~ {pattern}; ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} CHECK ({column} ~ {pattern})",
+                        "SELECT '' ~ {pattern}; ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} CHECK ({check})",
                         table = quote_identifier(&entity.physical_table),
                         name = quote_identifier(&field_pattern_constraint_name(&entity.id, &field.id)),
-                        column = quote_identifier(&field.physical_name),
                     ),
                 });
             }
@@ -3862,6 +3860,12 @@ pub fn field_pattern_constraint_name(entity_id: &str, field_id: &str) -> String 
     format!("breg_pattern_{}", hex_prefix(&digest, 20))
 }
 
+/// Explicit escape strings preserve regex backslashes independently of the
+/// migration session's standard_conforming_strings setting.
+fn field_pattern_literal(pattern: &str) -> String {
+    format!("E'{}'", pattern.replace('\\', "\\\\").replace('\'', "''"))
+}
+
 /// Canonical `DdlStatement` identifier for a Record field rule `CHECK` constraint (#3523 D12).
 pub(crate) fn field_rule_statement_id(entity_id: &str, field_id: &str, kind: &str) -> String {
     format!("entity.{entity_id}.field.{field_id}.rule.{kind}")
@@ -3920,7 +3924,7 @@ fn constraint_sql(
 ) -> String {
     let table = quote_identifier(&entity.physical_table);
     let name = quote_identifier(&names.constraints[constraint_id]);
-    let check = match constraint {
+    match constraint {
         ConstraintSource::Unique {
             fields,
             active_only: false,
@@ -3928,9 +3932,7 @@ fn constraint_sql(
             ..
         } => {
             let fields = field_list(entity, fields);
-            return format!(
-                "ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} UNIQUE ({fields})"
-            );
+            format!("ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} UNIQUE ({fields})")
         }
         ConstraintSource::Unique {
             fields,
@@ -3940,10 +3942,34 @@ fn constraint_sql(
         } => {
             let fields = field_list(entity, fields);
             let predicate = partial_unique_predicate(entity, *active_only, when.as_ref());
-            return format!(
+            format!(
                 "CREATE UNIQUE INDEX {name} ON registry_data.{table} ({fields}) WHERE {predicate}"
-            );
+            )
         }
+        ConstraintSource::Compare { .. }
+        | ConstraintSource::IntRange { .. }
+        | ConstraintSource::Vocabulary { .. } => {
+            let check = row_constraint_check_sql(entity, constraint);
+            format!("ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} CHECK ({check})")
+        }
+        ConstraintSource::TemporalNonOverlap { scope_fields, .. } => {
+            let mut elements = scope_fields
+                .iter()
+                .map(|field| format!("{} WITH =", field_name(entity, field)))
+                .collect::<Vec<_>>();
+            elements.push(format!("{} WITH &&", interval_sql(entity, "")));
+            format!(
+                "ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} EXCLUDE USING gist ({}) DEFERRABLE INITIALLY IMMEDIATE",
+                elements.join(", ")
+            )
+        }
+    }
+}
+
+/// The `CHECK` expression of a constraint that one Record keeps or breaks on
+/// its own.
+fn row_constraint_check_sql(entity: &CompiledEntity, constraint: &ConstraintSource) -> String {
+    match constraint {
         ConstraintSource::Compare {
             left,
             operator,
@@ -3979,35 +4005,146 @@ fn constraint_sql(
                 .join(", ");
             format!("{} IN ({values})", field_name(entity, field))
         }
+        ConstraintSource::Unique { .. } | ConstraintSource::TemporalNonOverlap { .. } => {
+            unreachable!("this constraint compares Records with each other")
+        }
+    }
+}
+
+/// The valid-time interval of a Record as a PostgreSQL range, with `qualifier`
+/// before each column.
+fn interval_sql(entity: &CompiledEntity, qualifier: &str) -> String {
+    let (valid_from, valid_to) = temporal_boundary_fields(entity);
+    // A last day is in force, so two intervals sharing one overlap.
+    let bounds = if interval_has_last_day(entity) {
+        "[]"
+    } else {
+        "[)"
+    };
+    let function = match valid_from.field_type {
+        FieldTypeSource::Date => "daterange",
+        FieldTypeSource::Timestamp => "tstzrange",
+        _ => unreachable!("valid-time field kind was validated"),
+    };
+    format!(
+        "{function}({qualifier}{}, {qualifier}{}, '{bounds}')",
+        quote_identifier(&valid_from.physical_name),
+        quote_identifier(&valid_to.physical_name)
+    )
+}
+
+/// The fields a constraint reads, by ID.
+#[cfg(feature = "runtime")]
+pub(crate) fn constraint_fields(
+    entity: &CompiledEntity,
+    constraint: &ConstraintSource,
+) -> BTreeSet<String> {
+    match constraint {
+        ConstraintSource::Unique { fields, when, .. } => fields
+            .iter()
+            .cloned()
+            .chain(
+                when.iter()
+                    .flat_map(registry_platform_predicate::PredicateExpr::subjects),
+            )
+            .collect(),
+        ConstraintSource::Compare { left, right, .. } => {
+            BTreeSet::from([left.clone(), right.clone()])
+        }
+        ConstraintSource::IntRange { field, .. } | ConstraintSource::Vocabulary { field, .. } => {
+            BTreeSet::from([field.clone()])
+        }
         ConstraintSource::TemporalNonOverlap { scope_fields, .. } => {
             let (valid_from, valid_to) = temporal_boundary_fields(entity);
-            // A last day is in force, so two intervals sharing one overlap.
-            let bounds = if interval_has_last_day(entity) {
-                "[]"
-            } else {
-                "[)"
-            };
-            let function = match valid_from.field_type {
-                FieldTypeSource::Date => "daterange",
-                FieldTypeSource::Timestamp => "tstzrange",
-                _ => unreachable!("valid-time field kind was validated"),
-            };
-            let mut elements = scope_fields
+            scope_fields
                 .iter()
-                .map(|field| format!("{} WITH =", field_name(entity, field)))
-                .collect::<Vec<_>>();
-            elements.push(format!(
-                "{function}({}, {}, '{bounds}') WITH &&",
-                quote_identifier(&valid_from.physical_name),
-                quote_identifier(&valid_to.physical_name)
-            ));
-            return format!(
-                "ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} EXCLUDE USING gist ({}) DEFERRABLE INITIALLY IMMEDIATE",
-                elements.join(", ")
-            );
+                .chain([&valid_from.id, &valid_to.id])
+                .cloned()
+                .collect()
         }
-    };
-    format!("ALTER TABLE registry_data.{table} ADD CONSTRAINT {name} CHECK ({check})")
+    }
+}
+
+/// Counts the rows that break a constraint, as PostgreSQL judges them when it
+/// adds the constraint. `stored` selects the columns of [`constraint_fields`]
+/// with `record_id` and `record_lifecycle`.
+#[cfg(feature = "runtime")]
+pub(crate) fn constraint_violation_count_sql(
+    entity: &CompiledEntity,
+    constraint: &ConstraintSource,
+    stored: &str,
+) -> String {
+    match constraint {
+        ConstraintSource::Unique {
+            fields,
+            active_only,
+            when,
+            ..
+        } => {
+            // A row that lacks one of the values equals no other row.
+            let mut conditions = fields
+                .iter()
+                .map(|field| format!("{} IS NOT NULL", field_name(entity, field)))
+                .collect::<Vec<_>>();
+            if *active_only || when.is_some() {
+                let predicate = partial_unique_predicate(entity, *active_only, when.as_ref());
+                conditions.push(format!("({predicate})"));
+            }
+            format!(
+                "SELECT coalesce(sum(repeated), 0)::bigint FROM (SELECT count(*) AS repeated FROM ({stored}) AS stored WHERE {} GROUP BY {} HAVING count(*) > 1) AS groups",
+                conditions.join(" AND "),
+                field_list(entity, fields)
+            )
+        }
+        ConstraintSource::Compare { .. }
+        | ConstraintSource::IntRange { .. }
+        | ConstraintSource::Vocabulary { .. } => {
+            row_violation_count_sql(&row_constraint_check_sql(entity, constraint), stored)
+        }
+        ConstraintSource::TemporalNonOverlap { scope_fields, .. } => {
+            // Comparing every pair of a scope takes quadratic time. In start
+            // order, a row overlaps an earlier one when the latest end so far
+            // lies after its start, and a later one when the next start lies
+            // before its end. A row without a scope value shares its scope
+            // with no other. A stored interval has a start and is not empty,
+            // and the upper bound of a date range is exclusive, also when the
+            // last day is stored.
+            let has_scope = scope_fields
+                .iter()
+                .map(|field| format!("{} IS NOT NULL", field_name(entity, field)))
+                .collect::<Vec<_>>();
+            let (has_scope, scope) = if scope_fields.is_empty() {
+                (String::new(), String::new())
+            } else {
+                (
+                    format!(" WHERE {}", has_scope.join(" AND ")),
+                    format!("PARTITION BY {} ", field_list(entity, scope_fields)),
+                )
+            };
+            let interval = interval_sql(entity, "");
+            format!(
+                "SELECT count(*)::bigint FROM (SELECT interval_start, interval_end, max(interval_end) OVER (in_start_order ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_end, lead(interval_start) OVER in_start_order AS later_start FROM (SELECT *, lower({interval}) AS interval_start, coalesce(upper({interval}), 'infinity') AS interval_end FROM ({stored}) AS stored{has_scope}) AS intervals WINDOW in_start_order AS ({scope}ORDER BY interval_start, record_id)) AS neighbours WHERE earlier_end > interval_start OR later_start < interval_end"
+            )
+        }
+    }
+}
+
+/// Counts the rows for which a `CHECK` expression is false.
+#[cfg(feature = "runtime")]
+pub(crate) fn row_violation_count_sql(check_sql: &str, stored: &str) -> String {
+    format!("SELECT count(*)::bigint FROM ({stored}) AS stored WHERE NOT ({check_sql})")
+}
+
+/// The `CHECK` expression of a stored field pattern.
+pub(crate) fn field_pattern_check_sql(
+    field: &crate::model::CompiledField,
+    pattern: &str,
+) -> String {
+    format!(
+        "{} ~ {}",
+        quote_identifier(&field.physical_name),
+        field_pattern_literal(pattern)
+    )
 }
 
 fn temporal_order_constraint_sql(entity: &CompiledEntity) -> String {

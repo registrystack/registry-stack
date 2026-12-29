@@ -6770,6 +6770,19 @@ pub enum ConstraintSource {
 registry_platform_yaml::tagged_union!(ConstraintSource);
 serialize_tagged_union!(ConstraintSource, tag = "type");
 
+impl ConstraintSource {
+    /// The value of `type` an author writes.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Unique { .. } => "unique",
+            Self::Compare { .. } => "compare",
+            Self::IntRange { .. } => "int-range",
+            Self::Vocabulary { .. } => "vocabulary",
+            Self::TemporalNonOverlap { .. } => "temporal-non-overlap",
+        }
+    }
+}
+
 // Removed legacy UniqueWhenPredicate and DisclosureWhenPredicate enums;
 // replaced by registry_platform_predicate::PredicateExpr (#3522).
 

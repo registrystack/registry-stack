@@ -181,9 +181,14 @@ To add a field that existing Records must hold, add the optional field first, fi
 A package with a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor) that has steps can fill the field itself. Apply does not count Records for that package before it starts, so check your migration against a copy of the data.
 A reviewed migration without steps changes no Record, so apply counts and refuses as usual.
 
-Adding a stored pattern scans existing rows under an exclusive lock.
-Changing or removing one needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor).
-If activation fails, BReg stays in maintenance.
+Adding a stored pattern or a constraint scans existing rows under an exclusive lock.
+`bregctl plan` counts the stored Records that break each new pattern or constraint (`unique`, `compare`, `int-range`, `vocabulary` and `temporal-non-overlap`).
+If any Record breaks one, `bregctl apply` refuses with `breg.activation.constraint-violations` before maintenance starts, and the active package keeps serving.
+Correct those Records through the API, then apply the same package again.
+Tombstoned Records count too, except for a `unique` constraint with `activeOnly: true`.
+
+Changing or removing a pattern or a constraint needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor).
+Apply does not refuse on the count when that migration has steps. If its activation fails, BReg stays in maintenance.
 
 - If existing values fail the pattern, repair those values and retry the exact same package.
 - If PostgreSQL rejects the syntax, restore the pre-activation backup before correcting, testing and packaging the pattern.
@@ -194,6 +199,7 @@ If activation fails, BReg stays in maintenance.
     crates/registry-breg/tests/postgres_field_rules.rs;
     crates/registry-breg/src/compiler.rs, breg.field.encrypted-pattern-refused;
     crates/registry-bregctl/src/check.rs, breg.field.pattern-unverified-offline;
+    crates/registry-breg/src/migration.rs, inspect_constraint_impacts;
     crates/registry-bregctl/src/lib.rs, FieldPatternExistingRows and FieldPatternSyntax. */}
 
 ## Generate business identifiers

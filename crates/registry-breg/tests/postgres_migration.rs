@@ -12080,6 +12080,7 @@ fn quote(value: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_patterns_validate_empty_tables_existing_rows_and_exact_target_recovery() {
     use registry_breg::generated_ddl::field_pattern_constraint_name;
+    use registry_breg::migration::ConstraintImpact;
     let database = TestDatabase::create(1).await;
     let base = compile_variant(Variant::Base);
     let added = compile_variant(Variant::PatternAdded);
@@ -12133,6 +12134,8 @@ async fn native_patterns_validate_empty_tables_existing_rows_and_exact_target_re
     ))
     .unwrap();
     let addition = publish_and_load(prepared, local_context());
+    // The added pattern needs no reviewed step, so the stored value refuses it
+    // before maintenance and the active package stays ready.
     assert_value_free(
         apply(
             &database,
@@ -12141,12 +12144,15 @@ async fn native_patterns_validate_empty_tables_existing_rows_and_exact_target_re
         )
         .await
         .err(),
-        MigrationError::FieldPatternExistingRows {
-            entity_id: "asset".to_owned(),
-            field_id: "legacy".to_owned(),
-        },
+        MigrationError::ConstraintViolations(vec![ConstraintImpact {
+            record_type: "asset".to_owned(),
+            constraint: "legacy.pattern".to_owned(),
+            kind: "pattern".to_owned(),
+            constraint_name: field_pattern_constraint_name("asset", "legacy"),
+            violating_rows: Some(1),
+        }]),
     );
-    assert_non_ready_target(&database, &active, &addition, "failed").await;
+    assert_ready_target(&database, &active).await;
     database
         .admin
         .execute(
@@ -12161,7 +12167,7 @@ async fn native_patterns_validate_empty_tables_existing_rows_and_exact_target_re
         ApplyPrecondition::Successor { current: &active },
     )
     .await
-    .expect("corrected existing data admits exact pinned successor");
+    .expect("corrected existing data admits the same successor");
     assert_ready_target(&database, &active).await;
 
     // Changed/removal constraints remain reviewed operations under the existing
@@ -12539,14 +12545,27 @@ async fn native_patterns_invalid_successors_report_the_field_for_additive_and_re
             .err();
             (package, error)
         };
-        assert_value_free(
-            error,
-            MigrationError::FieldPatternSyntax {
-                entity_id: "asset".to_owned(),
-                field_id: "legacy".to_owned(),
-            },
-        );
-        assert_non_ready_target(&database, &active, &package, "failed").await;
+        let (entity_id, field_id) = ("asset".to_owned(), "legacy".to_owned());
+        if reviewed {
+            assert_value_free(
+                error,
+                MigrationError::FieldPatternSyntax {
+                    entity_id,
+                    field_id,
+                },
+            );
+            assert_non_ready_target(&database, &active, &package, "failed").await;
+        } else {
+            // Counting the stored Records tries the pattern before maintenance.
+            assert_value_free(
+                error,
+                MigrationError::FieldPatternSyntaxRefused {
+                    entity_id,
+                    field_id,
+                },
+            );
+            assert_ready_target(&database, &active).await;
+        }
         let (migration, task) = database.connect_migration().await;
         assert_eq!(
             managed_schema_fingerprint(
