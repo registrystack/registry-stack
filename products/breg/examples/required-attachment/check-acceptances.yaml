@@ -1,0 +1,8 @@
+apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+kind: PlatformCheckAcceptances
+acceptances:
+  - code: breg.proposal.initiator-not-excluded
+    scope:
+      file: registry.yaml
+      path: /actions/correct-name/execution/proposal/review
+    reason: This example shows a required file. The clerk who submits a name correction may apply it.

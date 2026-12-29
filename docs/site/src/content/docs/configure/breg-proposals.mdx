@@ -46,13 +46,18 @@ execution:
 - Application defaults to automatic execution under a compiled system grant for the exact frozen submission. Add `application: { mode: manual }` to require an explicitly authorised caller to invoke Apply.
 - To [issue generated identifiers](../breg/#choose-when-a-proposal-issues-its-identifiers) only when the Records are created, set `allocateIdentifiers: apply`. Omit it to reserve them at Submit.
 
+BReg does not keep the person who submits a Proposal apart from the person who applies it: with `review.type: none` and manual application, someone who holds both grants can approve their own change, and `bregctl check` warns about it (`breg.proposal.initiator-not-excluded`).
+To keep them apart, require a Casework review whose policy sets [`excludeInitiator: true`](../casework/#read-the-review-policy-and-its-producer) at each stage; the setting is off unless the policy writes it.
+
 Runtime metadata exposes only whether review is `none` or `required` and whether application is `manual` or `automatic`.
 See [Actions in metadata](../../reference/breg-api/#actions-in-metadata).
 
 {/* Evidence: crates/registry-breg/src/artifacts.rs public_action_metadata_entry, action_contracts;
     crates/registry-breg/src/contract.rs ProposalPolicySource;
     crates/registry-breg/src/auth.rs human_identity;
-    crates/registry-breg/src/proposal_workflow.rs ProposalState. */}
+    crates/registry-breg/src/proposal_workflow.rs ProposalState;
+    crates/registry-breg/src/compiler.rs proposal_initiator_findings;
+    crates/registry-casework-core/src/review.rs exclude_initiator. */}
 
 ## Govern targets and plans
 
@@ -121,7 +126,7 @@ A Proposal has an owner (the authenticated filer) and an optional subject (the p
 - A Proposal grant with `party: owner` admits the filer, `party: subject` admits the verified person acting for themselves whose principal matches the bound subject (no agents, services, or delegated actors), and omitting `party` admits staff or reviewers.
 - A `party: subject` entry allows only `get`, `list`, `get-review-status`, `answer`, `add`, `message`, and `cancel`. It never lets the subject edit what someone else filed.
 - Target row boundaries still apply to both parties. When a target leaves a caller's row boundary, Get returns concealed `404`, List omits the Proposal, and transitions return `412`.
-- Submit and Apply check a target as it is and as the Proposal would leave it. If the plan sets the field the boundary compares, for example to move a Record to another region, Submit under the submitter's own region returns `412`, and `bregctl check` does not warn you.
+- Submit and Apply check a target as it is and as the Proposal would leave it. If the plan sets the field the boundary compares, for example to move a Record to another region, Submit under the submitter's own region returns `412`, and `bregctl check` warns about that grant (`breg.proposal.submit-boundary-field-changed`).
 - To allow such a move, set wider `rowBoundaries` on that target in the `party: owner` Proposal grant and keep the narrow ones on the `start` grant under `permissions.actions`. Then:
   - Grant neither Edit nor Revise there, because either could swap in any Record inside the wider boundary. Without Edit, the grant cannot use `writableAttachments` for the Proposal's own attachment slots.
   - Rebase may stay, because it checks the Records it names under the Start permission. It takes a complete new input, so the requester can finish or correct a Proposal with it. Without Rebase, the requester cancels the Proposal and starts a new one.

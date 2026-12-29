@@ -94,6 +94,24 @@
   access profile the project does not grant the operation or the captured result.
   A `history` step also needs `get`. A step that expects a refusal needs `get` on
   one Proposal Action only.
+- Added: `bregctl check` warns with `breg.proposal.initiator-not-excluded` when a
+  Proposal has `review.type: none`, manual application and a profile that may
+  apply it. BReg does not keep the person who submits and the person who applies
+  apart. Require a Casework review whose policy sets `excludeInitiator: true` at
+  each stage, or accept the warning in `check-acceptances.yaml` with a reason.
+  With that policy, the requester's sign-in must state a person. A check with
+  `--deny-warnings` fails until you do one of them.
+- Added: `bregctl check` warns with
+  `breg.proposal.submit-boundary-field-changed` when a grant with `submit` bounds
+  a Record type by a field that the Proposal Action changes. Submit refuses each
+  value outside the caller's claim, or other than a fixed value, with
+  `412 precondition.failed`, so nobody can move a Record to another region
+  through that grant. Bound the grant by another field, or accept the warning
+  when a move between the caller's own values is what you mean.
+- Added: `bregctl check` warns with `breg.record-type.lookup-not-unique` when no
+  unique constraint covers the fields of a lookup, together with the fields that
+  each grant bounds with `equals`. A lookup that finds two Records answers no
+  Record.
 - Fixed: `bregctl check PROJECT --runtime-config` refuses a runtime file that
   does not fit the project, where only `breg` refused it before: a missing or
   unused `destinations.hooks` binding, a delivery or classification ceiling

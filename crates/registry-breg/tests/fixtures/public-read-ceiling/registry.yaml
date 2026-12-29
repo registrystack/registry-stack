@@ -18,6 +18,8 @@ recordTypes:
       - {id: label, type: string, maximumLength: 64, required: true, classification: internal}
       - {id: code, type: string, maximumLength: 64, required: true, classification: internal}
       - {id: published, type: boolean, required: true, classification: internal}
+    constraints:
+      - {type: unique, fields: [code]}
     lookups:
       - {id: by-code, fields: [code]}
 accessProfiles:

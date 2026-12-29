@@ -97,6 +97,10 @@ const STARTERS: &[Starter] = &[
         ],
         files: &[
             ("service.yaml", include_bytes!("../../../products/breg/examples/facility/service.yaml")),
+            (
+                "check-acceptances.yaml",
+                include_bytes!("../../../products/breg/examples/facility/check-acceptances.yaml"),
+            ),
             ("dev.yaml", include_bytes!("../../../products/breg/examples/facility/dev.yaml")),
             ("dev-journeys.yaml", include_bytes!("../../../products/breg/examples/facility/dev-journeys.yaml")),
             (

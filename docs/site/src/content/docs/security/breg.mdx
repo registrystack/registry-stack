@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states what Base Registry Engine (BReg) guarantees, what stays outside its trust boundary, the 25 numbered operator obligations, and the 33 accepted residual risks (`BREG-RES-01` to `BREG-RES-33`). Machine-checked invariant rows (`BREG-SEC-NN`) live in `products/breg/contracts/security-invariant-matrix.yaml`. For deployment steps, see [Deploy and serve](../../operate/breg/).
+This page states what Base Registry Engine (BReg) guarantees, what stays outside its trust boundary, the 25 numbered operator obligations, and the 35 accepted residual risks (`BREG-RES-01` to `BREG-RES-35`). Machine-checked invariant rows (`BREG-SEC-NN`) live in `products/breg/contracts/security-invariant-matrix.yaml`. For deployment steps, see [Deploy and serve](../../operate/breg/).
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, invariants. */}
 
@@ -932,6 +932,15 @@ Ordered by operator impact, each with condition, consequence, mitigation, and re
 {/* Evidence: crates/registry-breg/src/startup.rs, PreparedServer::without_sending, serve_until_shutdown;
     crates/registry-breg/tests/postgres_record_timer_native.rs, a_start_without_sending_leaves_due_work_until_an_ordinary_start;
     crates/registry-breg/tests/postgres_action_evidence_retention.rs, supervised_runtime_evidence_expiry_is_audited_and_stops_with_server. */}
+
+### `BREG-RES-35`: applying your own Proposal
+
+- **Condition / consequence**: with `review.type: none` and manual application, BReg does not compare the person who applies a Proposal with the person who submitted it. Someone who holds both grants, in one access profile or in two, can approve their own change.
+- **Mitigation**: require a Casework review whose policy sets `excludeInitiator: true` at each stage. The setting is off unless the policy writes it. The requester's sign-in must also state a person, or [the review authority refuses the hand-off](../../configure/breg-proposals/#when-the-review-authority-refuses-the-hand-off). `bregctl check` reports each such Proposal as `breg.proposal.initiator-not-excluded`; accept it in `check-acceptances.yaml` only when one person may do both.
+
+{/* Evidence: crates/registry-breg/src/compiler.rs, proposal_initiator_findings;
+    crates/registry-breg/tests/compiler_contract.rs, a_proposal_its_requester_can_apply_without_review_is_a_finding;
+    crates/registry-casework-core/src/review.rs, exclude_initiator. */}
 
 ## Report a vulnerability
 

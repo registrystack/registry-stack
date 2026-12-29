@@ -3,6 +3,25 @@
   "command": "explain",
   "diagnostics": [
     {
+      "acceptedReason": "A facility deactivation needs no independent review, so one person may submit and apply it.",
+      "artifact": "BRegProject",
+      "code": "breg.proposal.initiator-not-excluded",
+      "message": "this Proposal needs no outside review, so a person who may submit and apply it, through one access profile or two, can apply their own Proposal",
+      "path": "/actions/deactivate-facility/execution/proposal/review",
+      "rank": "hygiene",
+      "scope": {
+        "file": "registry.yaml",
+        "path": "/actions/deactivate-facility/execution/proposal/review"
+      },
+      "severity": "warning",
+      "source": {
+        "column": 11,
+        "file": "products/breg/examples/facility/registry.yaml",
+        "line": 366
+      },
+      "suggestedAction": "To keep them apart, write review.type: required with a Casework policy that sets excludeInitiator: true at each stage. The requester's sign-in must state a person. When one person may do both, accept this finding in check-acceptances.yaml with the reason."
+    },
+    {
       "artifact": "BRegProject",
       "code": "breg.access.profile-related-disclosure",
       "message": "profile `facility-reader` can read `operator` records linked to `facility` through `facility-assignment` on read path `operators`; it sees fields jurisdiction, operator-code, status under its own `facility` row boundaries, and access profiles declared for `operator` do not apply",

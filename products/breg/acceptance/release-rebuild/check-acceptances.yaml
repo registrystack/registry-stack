@@ -1,0 +1,8 @@
+apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+kind: PlatformCheckAcceptances
+acceptances:
+  - code: breg.proposal.initiator-not-excluded
+    scope:
+      file: registry.yaml
+      path: /actions/register-contact/execution/proposal/review
+    reason: This test project compares two releases. The editor submits and applies the same Proposal.

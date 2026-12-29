@@ -113,6 +113,8 @@
   not repeat what was typed as a value. An extra positional argument is now
   reported as `unexpected argument`, before as `unexpected positional
   argument`.
+- The KoboToolbox BReg example keeps one household for each Kobo submission,
+  through a unique constraint on `source-submission-id`.
 
 ## 0.62.0
 

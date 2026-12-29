@@ -1368,6 +1368,10 @@ fn lookup_source() -> Value {
             {"id": "by-code-and-district", "fields": ["code", "district"]}
         ]),
     );
+    entry.insert(
+        "constraints".to_owned(),
+        json!([{"type": "unique", "fields": ["code"]}]),
+    );
     let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
     *grant = json!({
         "recordType": "entry",
@@ -1671,6 +1675,8 @@ fn explain_access_reports_unreadable_lookup_selector_fields_without_inventing_so
         {"id": "by-district", "fields": ["district"]},
         {"id": "by-code-and-district", "fields": ["code", "district"]}
     ]);
+    mixed["recordTypes"]["entry"]["constraints"] =
+        json!([{"type": "unique", "fields": ["district"]}]);
     let expected_lookups = json!([
         {"selector": "by-district", "valueOrigin": "request", "claimMapping": {}},
         {
@@ -1881,6 +1887,103 @@ fn revision_access_without_the_revisions_operation_is_refused() {
     value["accessProfiles"]["reader"]["permissions"]["records"][0]["operations"] =
         json!(["get", "list", "revisions"]);
     compile(&value).expect("the operation and the opt-in together grant the history");
+}
+
+/// A lookup answers only when one Record matches. A selector whose fields no
+/// unique constraint covers may match several, which only the author can
+/// judge, so it is a finding.
+#[test]
+fn a_granted_lookup_no_unique_constraint_covers_is_a_finding() {
+    let findings = |value: &Value| {
+        compile(value)
+            .expect("the project compiles")
+            .findings()
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "breg.record-type.lookup-not-unique")
+            .map(|diagnostic| diagnostic.path.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut value = lookup_source();
+    value["recordTypes"]["entry"]["constraints"] = json!([]);
+    assert_eq!(
+        findings(&value),
+        ["recordTypes[id=entry].lookups[id=by-code].fields"],
+        "the selector no permission grants is not reported"
+    );
+
+    let covering = [
+        json!({"type": "unique", "fields": ["code"]}),
+        json!({"type": "unique", "fields": ["code"], "activeOnly": true}),
+    ];
+    for constraint in covering {
+        value["recordTypes"]["entry"]["constraints"] = json!([constraint]);
+        assert!(findings(&value).is_empty(), "{constraint}");
+    }
+    let partial = [
+        json!({"type": "unique", "fields": ["code", "district"]}),
+        json!({"type": "unique", "fields": ["code"], "when": {"field": "district", "equals": "north"}}),
+    ];
+    for constraint in partial {
+        value["recordTypes"]["entry"]["constraints"] = json!([constraint]);
+        assert_eq!(findings(&value).len(), 1, "{constraint}");
+    }
+
+    // The engine keeps a generated identifier unique within its scope.
+    let mut generated = lookup_source();
+    generated["recordTypes"]["entry"]["constraints"] = json!([]);
+    generated["recordTypes"]["entry"]["fields"][0] = json!({
+        "id": "code", "type": "string", "required": true, "minimumLength": 1,
+        "maximumLength": 32, "classification": "internal",
+        "generate": {"type": "sequence", "minimumDigits": 4, "scope": ["district"]}
+    });
+    generated["recordTypes"]["entry"]["fields"][1]["required"] = json!(true);
+    generated["accessProfiles"]["writer"]["permissions"]["records"][0]["writableFields"] =
+        json!(["district"]);
+    assert_eq!(findings(&generated).len(), 1);
+    generated["accessProfiles"]["reader"]["permissions"]["records"][0]["lookups"] =
+        json!([{"selector": "by-code-and-district", "valueOrigin": "request"}]);
+    assert!(findings(&generated).is_empty());
+}
+
+/// A lookup reads only the rows its grant admits, so a field the grant holds to
+/// one value completes the key as a field of the selector does.
+#[test]
+fn a_lookup_whose_row_boundary_completes_the_unique_key_is_no_finding() {
+    let findings = |value: &Value| {
+        compile(value)
+            .expect("the project compiles")
+            .findings()
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "breg.record-type.lookup-not-unique")
+            .count()
+    };
+    let mut value = lookup_source();
+    value["recordTypes"]["entry"]["constraints"] =
+        json!([{"type": "unique", "fields": ["code", "district"]}]);
+    let bounded_by = |value: &mut Value, boundary: Value| {
+        value["accessProfiles"]["reader"]["permissions"]["records"][0]["rowBoundaries"] =
+            json!([boundary]);
+    };
+    for boundary in [
+        json!({"field": "district", "claim": "district", "operator": "equals"}),
+        json!({"field": "district", "value": "north", "operator": "equals"}),
+        json!({"field": "id", "claim": "entry", "operator": "equals"}),
+    ] {
+        bounded_by(&mut value, boundary.clone());
+        assert_eq!(findings(&value), 0, "{boundary}");
+    }
+
+    let mut second = value.clone();
+    second["accessProfiles"]["clerk"] = second["accessProfiles"]["reader"].clone();
+    second["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!("unrestricted");
+    assert_eq!(findings(&second), 1, "one grant reads every district");
+
+    bounded_by(
+        &mut value,
+        json!({"field": "district", "claim": "districts", "operator": "in"}),
+    );
+    assert_eq!(findings(&value), 1, "the caller may hold several districts");
 }
 
 /// The runtime reads each claim as one kind of value and refuses to start when

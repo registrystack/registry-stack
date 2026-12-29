@@ -1,0 +1,8 @@
+apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+kind: PlatformCheckAcceptances
+acceptances:
+  - code: breg.proposal.initiator-not-excluded
+    scope:
+      file: registry.yaml
+      path: /actions/deactivate-facility/execution/proposal/review
+    reason: A facility deactivation needs no independent review, so one person may submit and apply it.

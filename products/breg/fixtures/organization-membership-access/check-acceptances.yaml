@@ -1,0 +1,8 @@
+apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1
+kind: PlatformCheckAcceptances
+acceptances:
+  - code: breg.record-type.lookup-not-unique
+    scope:
+      file: registry.yaml
+      path: /recordTypes/facility/lookups/@id=label/fields
+    reason: A facility label is display text, and two facilities may share one. A lookup by a shared label finds no Record.
