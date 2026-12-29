@@ -119,9 +119,9 @@ fn a_mapping_diagnostic_preserves_the_numeric_origin_and_the_source() {
     assert_eq!(encoded.matches("\"origin\":").count(), 1, "{encoded}");
     let report: Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(report["origin"]["field"], "minutes");
-    assert_eq!(report["stepOrigin"], 5);
+    assert_eq!(report["stepOffset"], 5);
     let defs = definitions("report");
     let expected = &defs["ExpectedInput"]["properties"];
     assert_eq!(expected["origin"]["$ref"], "#/$defs/Origin");
-    assert_eq!(expected["stepOrigin"]["minimum"], -9007199254740991i64);
+    assert_eq!(expected["stepOffset"]["minimum"], -9007199254740991i64);
 }
