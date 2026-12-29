@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::safety::secure_regular_file;
-use crate::workspace::{MAX_INDEXED_PROJECT_BYTES, MAX_INDEXED_PROJECT_DOCUMENTS};
 use std::time::{Duration, Instant};
 
 fn combine(files: &mut NativeFiles, project: NativeFiles) -> Result<(), Failure> {
@@ -36,15 +35,19 @@ fn combine(files: &mut NativeFiles, project: NativeFiles) -> Result<(), Failure>
         }
         files.absent.insert(path);
     }
-    if files.sources.len() + files.assets.len() + files.absent.len() > MAX_INDEXED_PROJECT_DOCUMENTS
-        || files.sources.values().map(String::len).sum::<usize>() > MAX_INDEXED_PROJECT_BYTES
+    if files.sources.len() + files.assets.len() + files.absent.len() > MAX_FILES
+        || files.sources.values().map(String::len).sum::<usize>() > MAX_BYTES
     {
         return Err(Failure::Limit);
     }
     Ok(())
 }
 
-pub(super) fn read(root: &Path, selection: &str) -> Result<Snapshot, Failure> {
+pub(super) fn read(
+    root: &Path,
+    selection: &str,
+    known: &mut ParsedSources,
+) -> Result<Snapshot, Failure> {
     let started = Instant::now();
     let entry = Path::new(selection);
     let mut files = NativeFiles::default();
@@ -54,9 +57,12 @@ pub(super) fn read(root: &Path, selection: &str) -> Result<Snapshot, Failure> {
     } else if is_service(entry) {
         files.read_source(root, entry).map_err(failure)?;
         let declaration = files.sources.get(entry).ok_or(Failure::Unavailable)?;
-        let bindings = service::bindings(selection, declaration)?;
-        let functions = service::functions(selection, declaration)?;
-        if bindings.len() > MAX_INDEXED_ROOTS || functions.len() > MAX_INDEXED_PROJECT_DOCUMENTS {
+        let declaration = service::read(selection, declaration)?;
+        let bindings = service::projects(selection, &declaration)?;
+        let functions = service::functions(selection, &declaration)?;
+        // Projects need no count of their own. The budgets for files, bytes and
+        // time below cover however many the service declares.
+        if functions.len() > MAX_FILES {
             return Err(Failure::Limit);
         }
         let mut visited = BTreeSet::new();
@@ -80,10 +86,11 @@ pub(super) fn read(root: &Path, selection: &str) -> Result<Snapshot, Failure> {
             }
             combine(
                 &mut files,
-                ProjectIndex::capture(root, &path).map_err(failure)?,
+                ProjectIndex::capture_again(root, &path, known).map_err(failure)?,
             )?;
         }
         let base = entry.parent().ok_or(Failure::Invalid)?.join("functions");
+        let mut bytes = files.sources.values().map(String::len).sum::<usize>();
         for function in functions {
             let path = Path::new(&function);
             if path.file_name().is_none_or(|file| file != "index.ts")
@@ -91,10 +98,13 @@ pub(super) fn read(root: &Path, selection: &str) -> Result<Snapshot, Failure> {
             {
                 return Err(Failure::Invalid);
             }
-            files.read_source(root, path).map_err(failure)?;
+            bytes += files.add_source(root, path).map_err(failure)?;
+            if bytes > MAX_BYTES {
+                return Err(Failure::Limit);
+            }
         }
     } else {
-        files = ProjectIndex::capture(root, entry).map_err(failure)?;
+        files = ProjectIndex::capture_again(root, entry, known).map_err(failure)?;
     }
     if started.elapsed() > Duration::from_secs(5) {
         return Err(Failure::Limit);

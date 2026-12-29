@@ -49,6 +49,13 @@ pub(crate) fn project_ceiling_path(documents: &BTreeMap<PathBuf, String>) -> Opt
 
 const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
+/// Documents one question has already parsed, with the exact text of each.
+///
+/// A question captures its files twice, to notice a change while it was being
+/// answered. The second capture opens every file and name again. It parses only
+/// text that differs from what the first one read.
+pub(crate) type ParsedSources = BTreeMap<PathBuf, (String, crate::yaml::ParsedDocument)>;
+
 /// What one family's loader found under a root: the documents it read, and the reasons it could
 /// not read the rest.
 #[derive(Debug)]
@@ -56,6 +63,9 @@ pub(crate) struct LoadedProjectDocuments {
     pub(crate) documents: BTreeMap<PathBuf, String>,
     pub(crate) diagnostics: Vec<IndexedDiagnostic>,
     pub(crate) indexing_ceiling_path: Option<PathBuf>,
+    /// The documents a loader already parsed to follow their file references.
+    /// A capture reuses these. Any document missing here still has to be parsed.
+    pub(crate) parsed: BTreeMap<PathBuf, crate::yaml::ParsedDocument>,
 }
 
 /// How large a document may be for the family that owns it to index it, and the sentence an author

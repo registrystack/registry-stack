@@ -14,7 +14,7 @@ use crate::{
     },
     safety::{is_safe_authored_file, secure_directory, secure_regular_file, SecureFileRead},
     workspace::{
-        inventory::Inventory, LoadedProjectDocuments, MAX_INDEXED_PROJECT_BYTES,
+        inventory::Inventory, LoadedProjectDocuments, ParsedSources, MAX_INDEXED_PROJECT_BYTES,
         MAX_INDEXED_PROJECT_DOCUMENTS, PROJECT_CEILING_MESSAGE,
     },
     yaml::{parse_yaml, ParsedDocument, YamlScalar, YamlValue},
@@ -558,7 +558,14 @@ pub(crate) fn load_documents(
     product: ProductKind,
     overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<LoadedProjectDocuments> {
-    load_selected(root, root, product, entry_path(root, product), overrides)
+    load_selected(
+        root,
+        root,
+        product,
+        entry_path(root, product),
+        overrides,
+        &mut ParsedSources::new(),
+    )
 }
 
 pub(crate) fn load_selected(
@@ -567,11 +574,13 @@ pub(crate) fn load_selected(
     product: ProductKind,
     entry: Option<PathBuf>,
     overrides: &BTreeMap<PathBuf, String>,
+    known: &mut ParsedSources,
 ) -> Result<LoadedProjectDocuments> {
     let mut loaded = LoadedProjectDocuments {
         documents: BTreeMap::new(),
         diagnostics: Vec::new(),
         indexing_ceiling_path: None,
+        parsed: BTreeMap::new(),
     };
     let Some(entry) = entry else {
         return Ok(loaded);
@@ -637,7 +646,11 @@ pub(crate) fn load_selected(
             }
         };
         bytes = bytes.saturating_add(source.len());
-        if let Ok(document) = parse_yaml(&source) {
+        let document = match known.remove(&path) {
+            Some((text, document)) if text == source => Ok(document),
+            _ => parse_yaml(&source),
+        };
+        if let Ok(document) = document {
             for rules in document_rules(root, &path, &entry, product) {
                 for rule in rules.files.iter().filter(|rule| rule.index_target) {
                     for found in at_path(&document.value, rule.path) {
@@ -647,6 +660,7 @@ pub(crate) fn load_selected(
                     }
                 }
             }
+            loaded.parsed.insert(path.clone(), document);
         }
         loaded.documents.insert(path, source);
     }
