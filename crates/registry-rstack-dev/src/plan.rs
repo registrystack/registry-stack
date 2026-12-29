@@ -925,6 +925,9 @@ impl From<&Method> for reqwest::Method {
     }
 }
 
+/// What a run needs before it can book.
+pub(super) const BOOKING_NEEDS_GRANTS: &str = "To book in a run, connect a task authority that you run through externalBooking.taskGrant in dev.yaml: https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#use-an-issuer-you-run";
+
 /// The conditions a response must meet.
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -941,6 +944,14 @@ pub(super) struct Expected {
     pub checks: Vec<Check>,
     /// Problem code the error response must carry, 1 to 256 characters without whitespace or control characters. It may contain `{{name}}` references to earlier captures.
     pub code: Option<String>,
+}
+
+impl Expected {
+    /// Whether every accepted status is a success, so the step cannot be
+    /// wrong on purpose.
+    pub(super) fn success(&self) -> bool {
+        self.status.values().iter().all(|status| *status < 400)
+    }
 }
 
 // Only each asserted JSON value is foreign data; the pointer map and the
@@ -1834,13 +1845,47 @@ fn journey_refusal_report(document: &Document, refusal: &SemanticRefusal) -> Rep
     document.report_with([diagnostic])
 }
 
-/// Refuses a step that asks for an access profile its product does not declare.
-pub(super) fn check_step_profiles(
+/// Refuses a step that asks for an access profile its product does not declare,
+/// that expects success from a request the BReg project does not accept, or
+/// that expects a booking without a task grant.
+pub(super) fn check_steps(
     plan: &Plan,
     journeys: &[Journey],
     inspection: &super::products::ProductInspection,
 ) -> SemanticResult<()> {
-    refusal_steps::undeclared_profile(plan, journeys, &inspection.rules).map_or(Ok(()), Err)
+    refusal_steps::undeclared_profile(plan, journeys, &inspection.rules)
+        .or_else(|| {
+            let contract = inspection.breg_contract.as_ref()?;
+            super::breg_contract::refused_step(journeys, contract)
+        })
+        .or_else(|| ungranted_booking_step(plan, journeys))
+        .map_or(Ok(()), Err)
+}
+
+/// The first step that expects Booking to hold, book or change an appointment
+/// although no caller of the run can carry the task grant it needs.
+fn ungranted_booking_step(plan: &Plan, journeys: &[Journey]) -> Option<SemanticRefusal> {
+    if !plan.runs_booking_without_grants() {
+        return None;
+    }
+    journeys.iter().enumerate().find_map(|(journey, authored)| {
+        let (index, step) = authored.steps.iter().enumerate().find(|(_, step)| {
+            step.product == Product::Booking
+                && !matches!(step.method, Method::Get)
+                && (step.path.starts_with("/v1/holds")
+                    || step.path.starts_with("/v1/appointments"))
+                && !step.path.starts_with("/v1/appointments/receipt")
+                && step.expect.success()
+        })?;
+        Some(SemanticRefusal::new(
+            format!("/journeys/{journey}/steps/{index}/path"),
+            format!(
+                "Step `{}` expects success, but it needs a task grant and nothing in this project issues one.",
+                step.id
+            ),
+            format!("Expect status 403 with code operation.not-authorized, or remove the step. {BOOKING_NEEDS_GRANTS}"),
+        ))
+    })
 }
 
 pub(super) struct LoadedPlan {
@@ -1859,6 +1904,8 @@ pub(super) struct CheckedService {
     /// The rules no journey step expects to be refused. Absent when the check
     /// refused the plan before it read them.
     pub(super) rules_without_refusal_step: Option<Vec<UnrefusedRule>>,
+    /// Whether the plan runs Booking with nothing that issues a task grant.
+    pub(super) booking_without_grants: bool,
 }
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
@@ -1898,7 +1945,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     }
     validate_application_authority(&decoded.value, &inspection)
         .map_err(|refusal| refusal_report(&decoded, &refusal))?;
-    check_step_profiles(&decoded.value, &journeys.journeys, &inspection)
+    check_steps(&decoded.value, &journeys.journeys, &inspection)
         .map_err(|refusal| journey_refusal_report(&journeys.document, &refusal))?;
     let rules_without_refusal_step =
         refusal_steps::unrefused(&decoded.value, &journeys.journeys, &inspection.rules)?;
@@ -1917,6 +1964,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             review_source: inspection.preview_review_source,
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),
+            booking_without_grants: decoded.value.runs_booking_without_grants(),
         },
     ))
 }
@@ -2154,6 +2202,16 @@ impl<Person> Plan<Person> {
         self.products
             .iter()
             .any(|entry| entry.product == Product::Evidence)
+    }
+
+    /// Whether the run serves Booking and no caller can carry a task grant.
+    /// The development issuer signs none. An issuer the adopter runs may.
+    pub(super) fn runs_booking_without_grants(&self) -> bool {
+        self.jwks_uri().is_none()
+            && self
+                .products
+                .iter()
+                .any(|entry| entry.product == Product::Booking)
     }
 
     /// Puts the products in the order a run starts them: BReg before Casework,
@@ -3889,6 +3947,51 @@ mod tests {
     }
 
     #[test]
+    fn a_step_cannot_expect_a_booking_that_no_task_grant_allows() {
+        let step = |method: &str, path: &str, status: u16| {
+            json!({"id": "the-step", "product": "booking", "as": "operator", "method": method,
+                "path": path, "expect": {"status": status}})
+        };
+        let refusal = |external: bool, authored: Value| {
+            let (_root, mut plan) = plan(json!(null));
+            plan.products.push(ProductPlan {
+                id: None,
+                product: Product::Booking,
+                project: "schedule".into(),
+                audience: "urn:example:booking".to_owned(),
+            });
+            if external {
+                plan.external_jwks_uri = Some("http://127.0.0.1:41000/oauth2/jwks".to_owned());
+            }
+            let journeys: Vec<Journey> =
+                serde_json::from_value(json!([{"id": "journey", "steps": [authored]}])).unwrap();
+            ungranted_booking_step(&plan, &journeys).map(|refusal| refusal.to_string())
+        };
+        for (method, path) in [
+            ("POST", "/v1/holds"),
+            ("DELETE", "/v1/holds/{{hold}}"),
+            ("POST", "/v1/appointments"),
+            ("PUT", "/v1/appointments/{{appointment}}/attendance"),
+        ] {
+            let refusal = refusal(false, step(method, path, 200)).unwrap();
+            assert!(
+                refusal.starts_with("dev.yaml /journeys/0/steps/0/path: Step `the-step` expects success, but it needs a task grant and nothing in this project issues one."),
+                "{refusal}"
+            );
+            assert!(refusal.contains("externalBooking.taskGrant"), "{refusal}");
+        }
+        for (external, authored) in [
+            (true, step("POST", "/v1/holds", 201)),
+            (false, step("POST", "/v1/holds", 403)),
+            (false, step("GET", "/v1/appointments", 200)),
+            (false, step("POST", "/v1/appointments/receipt", 200)),
+            (false, step("POST", "/v1/availability/preview", 200)),
+        ] {
+            assert_eq!(refusal(external, authored.clone()), None, "{authored}");
+        }
+    }
+
+    #[test]
     fn plan_refuses_cross_product_task_status_credential_reuse() {
         let (root, mut plan) = plan(json!({
             "id": "read", "product": "breg", "as": "operator", "method": "GET",
@@ -5101,6 +5204,7 @@ journeys: []
             let inspection = super::super::products::ProductInspection {
                 preview_review_source: None,
                 breg_projects: Default::default(),
+                breg_contract: None,
                 breg_authority: Some(super::super::BregAuthority {
                     principal: principal.to_owned(),
                     purpose: false,
@@ -5131,6 +5235,7 @@ journeys: []
             let inspection = super::super::products::ProductInspection {
                 preview_review_source: None,
                 breg_projects: Default::default(),
+                breg_contract: None,
                 breg_authority: Some(super::super::BregAuthority {
                     principal: "registry_principal".to_owned(),
                     purpose: false,

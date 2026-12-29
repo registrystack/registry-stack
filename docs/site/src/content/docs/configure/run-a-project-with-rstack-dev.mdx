@@ -391,7 +391,10 @@ Reference captures in later steps of the same journey with `{{name}}`, the effec
 
 #### Requests to BReg
 
-Use the Record type's route for `ROUTE` and the Action's ID for `ACTION`. Write fields and inputs by their `apiName`, or by their ID in camel case if they have none: `facility-code` becomes `facilityCode`. `rstack dev check` does not compare the path or body with your BReg project.
+Use the Record type's route for `ROUTE` and the Action's ID for `ACTION`. Write fields and inputs by their `apiName`, or by their ID in camel case if they have none: `facility-code` becomes `facilityCode`.
+`rstack dev check` compares each step that expects success with what your BReg project serves.
+It refuses a path the project does not have, a body member the path does not take, and a body without a required member.
+It leaves a step that expects a refusal alone, because that step may be wrong on purpose.
 
 | Request | `method` and `path` | `body` |
 | --- | --- | --- |
@@ -453,6 +456,8 @@ Set `issuer` and `externalJwksUri` to numeric loopback HTTP addresses with expli
 Tokens from an external issuer carry no development mark, so use an issuer trusted only by this run.
 Store fixture keys and `externalBreg.schemaTestHeaders` as `chmod 600` files under `fixture/` referenced via `secret:file/NAME`.
 Optional external bindings include `externalBreg.reviewAuthority`, `externalBreg.taskGrant`, and `externalBooking.taskGrant` (with separate Casework status clients per product).
+
+A run with its own issuer signs no task grant, so it can show free times in Booking but cannot hold or book one. `rstack dev check` says so, and refuses a step that expects a booking to succeed. To book, use your own issuer with `externalBooking.taskGrant`.
 
 In a `taskGrant`, `sourceIssuer` is the `https://` issuer name that the task grant carries, such as `https://casework.example.gov`.
 For BReg, copy it from the access profile's `taskGrant.sourceIssuer` in `registry.yaml`.

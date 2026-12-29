@@ -5355,6 +5355,9 @@ pub(super) struct ProductInspection {
     pub(super) preview_review_source: Option<PreviewReviewSource>,
     pub(super) breg_projects: BTreeMap<LocalId, BregAuthority>,
     pub(super) breg_authority: Option<BregAuthority>,
+    /// The OpenAPI document of the project that journey steps call. A step
+    /// cannot select a named project.
+    pub(super) breg_contract: Option<Value>,
     pub(super) casework_principals: BTreeMap<String, String>,
     pub(super) rules: Rules,
 }
@@ -5495,6 +5498,7 @@ pub(super) fn inspect_with(
     let mut preview_review_source = None;
     let mut review_context_grant = None;
     let mut breg_projects = BTreeMap::new();
+    let mut breg_contract = None;
     let mut rules = Rules::default();
     for (index, entry) in plan
         .products
@@ -5515,6 +5519,20 @@ pub(super) fn inspect_with(
             terminate,
             &tool,
         )?;
+        if entry.id.is_none() {
+            breg_contract = Some(
+                super::breg_contract::generate(&tool(Product::Breg)?, &project.root, terminate)
+                    .map_err(|error| {
+                        inspection_failed(
+                            Product::Breg,
+                            &project.field,
+                            "read the HTTP contract of the BReg project",
+                            error,
+                            terminate,
+                        )
+                    })?,
+            );
+        }
         rules.breg.push(BregProject {
             id: entry.id.clone(),
             root: project.root,
@@ -5559,6 +5577,7 @@ pub(super) fn inspect_with(
         preview_review_source,
         breg_authority,
         breg_projects,
+        breg_contract,
         casework_principals,
         rules,
     })
@@ -6032,6 +6051,9 @@ fn casework_principals(
         .and_then(|person| person.grants.get(&Product::Breg))
         .map(|grant| grant.profile.as_str());
     validate_casework_binding_ids(&plan.bindings, &facts, status_profile)?;
+    if breg.is_some() {
+        require_paired_context_provider(&plan.bindings, &facts)?;
+    }
     check_review_display_fields(
         &project.root,
         plan,
@@ -6507,6 +6529,9 @@ struct CaseworkFacts {
     /// Each context provider's ID with the profile its policy names for the
     /// `service-status` capability, when it names one.
     context_providers: BTreeMap<String, Option<String>>,
+    /// Whether every review policy reads the reviewed source, so that Casework
+    /// opens no queue without a context provider.
+    reviews_need_source: bool,
 }
 
 struct CaseworkInspection {
@@ -6553,6 +6578,12 @@ fn casework_report_facts(report: &Value) -> Result<CaseworkFacts> {
         profiles: principals,
         trusted_producers: casework_trusted_producers(report)?,
         context_providers: casework_context_providers(report)?,
+        reviews_need_source: report["reviewPolicies"].as_array().is_some_and(|policies| {
+            !policies.is_empty()
+                && policies
+                    .iter()
+                    .all(|policy| policy["context"]["mode"] == "current-source")
+        }),
     })
 }
 
@@ -6799,6 +6830,31 @@ fn validate_casework_binding_ids(
         )?;
     }
     Ok(())
+}
+
+/// Casework reads the BReg project through a declared context provider. Without
+/// a binding the run configures none, and when every review reads the source,
+/// the queue answers a reviewer 401.
+fn require_paired_context_provider(
+    bindings: &Bindings,
+    facts: &CaseworkFacts,
+) -> plan::SemanticResult<()> {
+    let Some((id, profile)) = facts
+        .context_providers
+        .first_key_value()
+        .filter(|_| facts.reviews_need_source && bindings.casework_context_provider.is_none())
+    else {
+        return Ok(());
+    };
+    let holder = profile.as_ref().map_or_else(
+        || "its service-status access profile".to_owned(),
+        |profile| format!("the BReg access profile `{profile}`"),
+    );
+    Err(plan::SemanticRefusal::new(
+        "/bindings",
+        format!("The Casework project declares the context provider `{id}`, but no binding pairs it with the BReg project, so no reviewer could open the queue."),
+        format!("Add bindings.caseworkContextProvider with id `{id}`, the BReg action under review, and as identity a test person who holds {holder}."),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -7101,6 +7157,7 @@ struct JourneyStep {
     /// The step's `claims.scopes`, or `None` when it writes no `scopes`.
     scopes: Option<Vec<String>>,
     purpose: Option<String>,
+    principal: Option<String>,
 }
 
 impl JourneyStep {
@@ -7287,6 +7344,7 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
                 access_profile: identifier(text(step, "accessProfile")?)?,
                 scopes,
                 purpose: step["claims"]["purpose"].as_str().map(str::to_owned),
+                principal: step["claims"]["principal"].as_str().map(str::to_owned),
             });
         }
     }
@@ -7426,6 +7484,24 @@ fn schema_people_for(
                 plan, entry, &step, explicit, &aliases, field,
             ));
         };
+        // The run signs the person's subject as the principal, and the BReg
+        // test runs a step only when its claims match the token exactly. An
+        // external issuer chooses the principal itself.
+        plan::require(
+            plan.jwks_uri().is_some()
+                || step
+                    .principal
+                    .as_ref()
+                    .is_none_or(|principal| *principal == plan.people[*person].subject),
+            &schema_assignment_pointer(&step.journey_id, &step.step_id),
+            format!(
+                "Step `{}` of journey `{}` in the BReg project's tests/journeys.yaml states another `claims.principal` than the subject of its test person `{person}`.",
+                step.step_id, step.journey_id
+            ),
+            format!(
+                "Set the step's claims.principal to the subject of `{person}` in dev.yaml, or name the person it acts as in the step's actor."
+            ),
+        )?;
         bindings.push(SchemaPerson {
             project: entry.id.clone(),
             journey: step.journey_id,
@@ -7941,6 +8017,29 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn a_schema_step_must_state_the_subject_of_its_person_as_principal() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/acceptance/facility")
+            .canonicalize()
+            .unwrap();
+        let mut plan = facility_schema_plan(&root);
+        plan.people.get_mut("facility-operator").unwrap().subject = "private-subject".to_owned();
+        let Err(refusal) = schema_people(&root, &plan) else {
+            panic!("the step states another principal than the token carries");
+        };
+        let refusal = refusal.to_string();
+        assert!(
+            refusal.contains("states another `claims.principal` than the subject of its test person `facility-operator`."),
+            "{refusal}"
+        );
+        assert!(!refusal.contains("private-subject"), "{refusal}");
+
+        // An external issuer decides what the principal is.
+        plan.external_jwks_uri = Some("http://127.0.0.1:41000/oauth2/jwks".to_owned());
+        schema_people(&root, &plan).unwrap();
     }
 
     #[test]
@@ -8494,6 +8593,7 @@ mod tests {
             profiles: BTreeMap::from([("reviewer".to_owned(), principal.to_owned())]),
             trusted_producers: BTreeMap::new(),
             context_providers: BTreeMap::new(),
+            reviews_need_source: false,
         };
 
         let plan = authority_plan(json!({}), json!({}));
@@ -9013,6 +9113,41 @@ mod tests {
         assert!(error.contains("service actor kind"), "{error}");
         plan.automatic_review = false;
         validate_automatic_review_status(&plan, &facts).unwrap();
+    }
+
+    #[test]
+    fn a_declared_context_provider_needs_a_binding() {
+        let facts = |modes: &[&str]| {
+            let policies: Vec<_> = modes
+                .iter()
+                .map(|mode| json!({"context": {"mode": mode}}))
+                .collect();
+            casework_report_facts(&json!({
+                "apiVersion": "id.registrystack.org/formats/casework/report/v1",
+                "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
+                "reviewPolicies": policies, "accessProfiles": [], "trustedProducers": [],
+                "contextProviders": [{
+                    "id": "proposal-context", "serviceProfiles": {"service-status": "status-reader"}
+                }]
+            }))
+            .unwrap()
+        };
+        let declared = facts(&["current-source"]);
+        let refusal = require_paired_context_provider(&Bindings::default(), &declared)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            refusal,
+            "dev.yaml /bindings: The Casework project declares the context provider \
+             `proposal-context`, but no binding pairs it with the BReg project, so no reviewer \
+             could open the queue. Next: Add bindings.caseworkContextProvider with id \
+             `proposal-context`, the BReg action under review, and as identity a test person who \
+             holds the BReg access profile `status-reader`."
+        );
+        require_paired_context_provider(&product_bindings(), &declared).unwrap();
+        // A queue that also holds submitted reviews opens without the source.
+        let mixed = facts(&["current-source", "submitted"]);
+        require_paired_context_provider(&Bindings::default(), &mixed).unwrap();
     }
 
     #[test]
