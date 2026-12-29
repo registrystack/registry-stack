@@ -337,8 +337,10 @@ invariants:
       an expired acceptance or an inconsistent predecessor ID. A version 4
       ID requires the original stored receipt, the matching caller, key and
       operation and a message accepted in the same transaction.
-      A late submission under a prevented key
-      answers 410 idempotency.expired.
+      If a version 4 message loses its key record, the service rolls back
+      prevention with 409 receipt.unresolved and refuses new submissions
+      for that issuer and subject with 503 service.unavailable.
+      A late submission under a prevented key answers 410 idempotency.expired.
     negativeTest:
       path: crates/registry-notifications/tests/postgres_retention.rs
       name: a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent

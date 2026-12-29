@@ -1276,6 +1276,9 @@ impl MessageService {
                     .await
                     .map_err(unavailable)?
                     .is_some()
+                || has_unbound_predecessor(&tx, &caller.identity)
+                    .await
+                    .map_err(unavailable)?
             {
                 return Err(ProblemCode::ReceiptUnresolved);
             }
@@ -1412,6 +1415,10 @@ impl MessageService {
         if inserted != 1 {
             transaction.rollback().await?;
             return Ok(None);
+        }
+        // A fresh key claim must not requeue a predecessor whose key was lost.
+        if has_unbound_predecessor(&transaction, &caller.identity).await? {
+            return Err(Refusal::Problem(ProblemCode::ServiceUnavailable));
         }
         insert_message(&transaction, caller, message_id, submission, &window).await?;
         let job = JobKey::new(message_id, MESSAGE_PART)
@@ -1589,6 +1596,31 @@ async fn check_daily_limit(
 
 /// The advisory-lock name prefix a profile's daily count is taken under.
 const DAILY_LIMIT_LOCK_NAMESPACE: &str = "registry-notifications.daily-limit:";
+
+/// A random v4 id cannot tell us which of this caller's keys was spent.
+/// After claiming an apparently unused key, fail closed if a predecessor
+/// has no matching record. Receipt erasure keeps the message link and
+/// timestamp even though it clears the raw caller and key.
+async fn has_unbound_predecessor(
+    tx: &tokio_postgres::Transaction<'_>,
+    identity: &CallerIdentity,
+) -> Result<bool, tokio_postgres::Error> {
+    // The high nibble of UUID byte 6 is the version on all supported servers.
+    tx.query_opt(
+        "SELECT 1 FROM messaging_messages m \
+         WHERE m.submitter_issuer=$1 AND m.submitter_subject=$2 \
+           AND (get_byte(uuid_send(m.message_id), 6) >> 4) = 4 \
+           AND NOT EXISTS (SELECT 1 FROM messaging_idempotency i \
+                           WHERE i.message_id=m.message_id AND i.created_at=m.accepted_at \
+                             AND (i.erased_at IS NOT NULL OR \
+                                  (i.submitter_issuer=m.submitter_issuer AND \
+                                   i.submitter_subject=m.submitter_subject))) \
+         LIMIT 1",
+        &[&identity.issuer, &identity.subject],
+    )
+    .await
+    .map(|row| row.is_some())
+}
 
 /// v0.62 assigned a random UUID, so deriving the id from the key cannot
 /// corroborate that receipt. Both records were written in one transaction.

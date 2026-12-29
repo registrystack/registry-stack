@@ -224,6 +224,13 @@ impl PackageLoadError {
         &self.path
     }
 
+    /// The file relative to the supplied directory, without the runtime
+    /// configuration member that names the directory.
+    #[must_use]
+    pub fn relative_file(&self) -> Option<&str> {
+        self.path.strip_prefix("package.root/")
+    }
+
     #[must_use]
     pub const fn reason(&self) -> &PackageLoadReason {
         &self.reason
@@ -275,16 +282,13 @@ pub enum PackageLoadReason {
     /// report places every diagnostic in its file.
     #[error("is refused: {}", first_error(.0))]
     Refused(Report),
-    #[error(
-        "does not pin the package at package.root, whose digest is {found}; \
-         deploy the pinned package or update package.expectedDigest"
-    )]
+    #[error("does not match the digest of the package at package.root ({found})")]
     DigestMismatch { found: String },
     #[error("changed after its package digest was verified")]
     Changed,
     #[error("could not be read")]
     Read(#[source] std::io::Error),
-    #[error("is retired. Move the editable project to notifications.yaml and update the project, provider and template envelopes. For an immutable predecessor package use notificationsctl check --package DIRECTORY.")]
+    #[error("is retired for editable projects, which now use notifications.yaml")]
     RetiredProject,
     #[error(
         "cannot coexist with notifications.yaml. Use one complete package from a single version."

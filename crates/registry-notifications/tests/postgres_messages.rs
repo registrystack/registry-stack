@@ -2126,13 +2126,9 @@ async fn message_settlement_prevents_only_the_original_senders_key_across_restar
     assert_eq!(status, StatusCode::ACCEPTED);
 }
 
-#[tokio::test]
-async fn settlement_checks_a_predecessor_receipt_against_its_original_acceptance() {
-    let h = Harness::start().await;
+async fn predecessor_submission(h: &Harness, key: &str, body: &Value) -> (Uuid, Value) {
     let sender = sender_token();
-    let key = "before-upgrade";
-    let body = email_submission();
-    let (status, mut receipt) = h.submit(&sender, key, &body).await;
+    let (status, mut receipt) = h.submit(&sender, key, body).await;
     assert_eq!(status, StatusCode::ACCEPTED);
     let current = Uuid::parse_str(receipt["id"].as_str().unwrap()).unwrap();
 
@@ -2149,6 +2145,16 @@ async fn settlement_checks_a_predecessor_receipt_against_its_original_acceptance
          UPDATE messaging_idempotency SET message_id=$2, receipt=$3 WHERE message_id=$1",
         &[&current, &earlier, &receipt],
     ).await, 1);
+    (earlier, receipt)
+}
+
+#[tokio::test]
+async fn settlement_checks_a_predecessor_receipt_against_its_original_acceptance() {
+    let h = Harness::start().await;
+    let sender = sender_token();
+    let key = "before-upgrade";
+    let body = email_submission();
+    let (earlier, receipt) = predecessor_submission(&h, key, &body).await;
     let app = h.restarted_app().await;
     let answer = settle_message(app.clone(), &sender, key, &body).await;
     assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
@@ -2179,6 +2185,69 @@ async fn settlement_checks_a_predecessor_receipt_against_its_original_acceptance
         );
     }
     assert_eq!(h.count("SELECT count(*) FROM messaging_attempts").await, 0);
+}
+
+#[tokio::test]
+async fn settlement_never_prevents_or_resends_a_predecessor_message_with_a_lost_key() {
+    let h = Harness::start().await;
+    let sender = sender_token();
+    let key = "before-upgrade";
+    let body = email_submission();
+    let (id, _) = predecessor_submission(&h, key, &body).await;
+    let dispatcher = h.service.messages().dispatcher();
+    let lease = dispatcher.claim().await.unwrap().leased().unwrap();
+    dispatcher
+        .finish(
+            &lease,
+            Sent {
+                outcome: SendOutcome::Accepted {
+                    receiver_reference: None,
+                },
+                detail: (),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.state(id).await, "delivered");
+
+    // An intact predecessor receipt leaves a different key free.
+    let fresh = settle_message(h.app.clone(), &sender, "unused", &body).await;
+    assert_eq!(fresh.1["outcome"], "prevented", "{}", fresh.1);
+    assert_eq!(
+        h.execute(
+            "DELETE FROM messaging_idempotency WHERE message_id=$1",
+            &[&id],
+        )
+        .await,
+        1
+    );
+
+    let app = h.restarted_app().await;
+    assert_problem(
+        &settle_message(app.clone(), &sender, key, &body).await,
+        StatusCode::CONFLICT,
+        "receipt.unresolved",
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM messaging_idempotency").await,
+        1
+    );
+    assert_problem(
+        &h.submit(&sender, key, &body).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "service.unavailable",
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM messaging_dispatch_jobs")
+            .await,
+        1
+    );
+    assert_eq!(dispatcher.claim().await.unwrap(), Claim::Idle);
+
+    // The ambiguity is confined to the original issuer and subject.
+    let other = sender_token_for(OTHER_SENDER_PRINCIPAL);
+    let fresh = settle_message(app, &other, key, &body).await;
+    assert_eq!(fresh.1["outcome"], "prevented", "{}", fresh.1);
 }
 
 #[tokio::test]

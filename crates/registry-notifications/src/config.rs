@@ -2085,7 +2085,7 @@ impl RuntimeConfigError {
                 "Correct the provider connection member so it meets the rule the message names."
             }
             Self::Package(error) if error.path() == PACKAGE_EXPECTED_DIGEST => {
-                "Set package.expectedDigest to the digest `notificationsctl package` reported for the package at package.root, or remove it."
+                "Recover the pinned package. To replace it, verify the approved replacement and its digest before updating package.expectedDigest."
             }
             Self::Package(error) if error.is_root_invalid() => BUILD_PACKAGE,
             Self::Package(_) => REBUILD_PACKAGE,
@@ -2198,7 +2198,7 @@ fn block_finding(error: &ConfigBlockError) -> (&'static str, &'static str) {
         ConfigBlockErrorKind::Empty => ("notifications.runtime.empty-value", "Give the member a value."),
         ConfigBlockErrorKind::InvalidDigest => (
             "notifications.runtime.invalid-digest",
-            "Write the sha256: digest `notificationsctl package` reported, or remove the member.",
+            "Restore the pinned sha256: digest in package.expectedDigest. For a replacement, verify the approved package and its digest before updating the pin.",
         ),
         ConfigBlockErrorKind::InvalidUri => (
             "notifications.runtime.invalid-uri",
