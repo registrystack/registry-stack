@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- BREAKING: Replace `type: scheduling` with `type: booking` in task grant
+  bounds. Keep the previous template and grant records. Stop issuance, list
+  outstanding grants and revoke them or wait for expiration. Author a new
+  template version with the Booking scopes and the same permitted services,
+  locations and actions. Run `caseworkctl check` and review the activation
+  plan on a copy before restarting issuance. Issue new grants for work that
+  still needs them. A retained grant can still report `scheduling` in its
+  history. Casework refuses to issue a new assertion from it.
+
 - Fixed: the OpenAPI document lists `422 review.query-too-broad` on the five
   operations that already answer it: the three work lists, the next task and
   the caseload preview. It also says that the `path` of an answer document's

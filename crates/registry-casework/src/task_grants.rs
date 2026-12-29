@@ -886,6 +886,12 @@ impl TaskAuthority {
         now: u64,
     ) -> Result<(String, u64), StoreError> {
         let template = &grant.template;
+        if matches!(
+            template.bounds,
+            registry_casework_core::TaskGrantBounds::LegacyScheduling { .. }
+        ) {
+            return Err(StoreError::Forbidden(FailedCheck::Operation));
+        }
         let grant_expires_at = grant.expires_at;
         if now >= grant_expires_at {
             return Err(StoreError::Forbidden(FailedCheck::TaskGrantExpired));
@@ -1400,9 +1406,9 @@ fn review_grant_view(stored: &StoredReviewTaskGrant) -> TaskGrantView {
 mod wire_tests {
     use super::*;
     #[test]
-    fn governed_scheduling_bounds_are_the_platform_verifiers_wire_contract() {
+    fn governed_booking_bounds_are_the_platform_verifiers_wire_contract() {
         let bounds: TaskGrantBounds = serde_json::from_value(json!({
-            "type":"scheduling",
+            "type":"booking",
             "permissions":[{
                 "service":"registry-update",
                 "location":"bangkok-counter",
@@ -1417,8 +1423,8 @@ mod wire_tests {
             "exp":2000,
             "registry_grant_id":"00000000-0000-4000-8000-000000000001",
             "registry_grant_source_issuer":"https://casework.test",
-            "registry_grant_client":"scheduling-agent",
-            "registry_grant_resource":"urn:test:scheduling",
+            "registry_grant_client":"booking-agent",
+            "registry_grant_resource":"urn:test:booking",
             "registry_grant_exp":1900,
             "registry_grant_bounds":serde_json::to_value(bounds).unwrap(),
             "registry_purpose":"schedule-registry-update",
@@ -1432,7 +1438,7 @@ mod wire_tests {
         )
         .unwrap()
         .unwrap();
-        let permissions = grant.bounds().scheduling_permissions().unwrap();
+        let permissions = grant.bounds().booking_permissions().unwrap();
         assert_eq!(permissions[0].service(), "registry-update");
         assert_eq!(permissions[0].location(), "bangkok-counter");
         assert_eq!(permissions[0].actions(), ["appointment.create"]);
@@ -1695,6 +1701,38 @@ mod evidence_assertion_tests {
             authority.review_assertion(&grant, grant.approved_at),
             Err(StoreError::Unavailable)
         ));
+    }
+
+    #[test]
+    fn a_stored_predecessor_grant_can_be_listed_but_never_signed_again() {
+        let authority = authority();
+        let (_, mut grant) = review_grant(&authority);
+        grant.template.bounds = serde_json::from_value(json!({
+            "type":"scheduling", "permissions":[{
+                "service":"permit","location":"office","actions":["appointment.book"]
+            }]
+        }))
+        .unwrap();
+        grant.template_digest = template_digest(&grant.template).unwrap();
+        let record = serde_json::to_value(&grant).unwrap();
+        let retained: ReviewTaskGrant = serde_json::from_value(record.clone()).unwrap();
+        assert_eq!(
+            template_digest(&retained.template).unwrap(),
+            retained.template_digest
+        );
+        assert_eq!(serde_json::to_value(&retained).unwrap(), record);
+        assert!(matches!(
+            authority.review_assertion(&retained, retained.approved_at),
+            Err(StoreError::Forbidden(FailedCheck::Operation))
+        ));
+        let view = review_grant_view(&StoredReviewTaskGrant {
+            grant: retained,
+            invalidated: true,
+        });
+        assert_eq!(
+            serde_json::to_value(view).unwrap()["bounds"]["type"],
+            "scheduling"
+        );
     }
 
     #[test]

@@ -589,7 +589,7 @@ struct TaskPermissionWire {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SchedulingTaskPermissionWire {
+struct BookingTaskPermissionWire {
     service: String,
     location: String,
     actions: Vec<String>,
@@ -608,8 +608,12 @@ enum TaskGrantBoundsWire {
     Breg {
         permissions: Vec<TaskPermissionWire>,
     },
-    Scheduling {
-        permissions: Vec<SchedulingTaskPermissionWire>,
+    Booking {
+        permissions: Vec<BookingTaskPermissionWire>,
+    },
+    #[serde(rename = "scheduling")]
+    LegacyScheduling {
+        permissions: Vec<BookingTaskPermissionWire>,
     },
 }
 

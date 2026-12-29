@@ -44,6 +44,30 @@
       ],
       "type": "object"
     },
+    "BookingTaskPermission": {
+      "additionalProperties": false,
+      "description": "Exact Booking commitment authority copied into a task grant.\n\nThis duplicates the public wire shape deliberately: Casework is an\nauthority for governed templates, not a dependency on Booking's runtime\nor model crate.",
+      "properties": {
+        "actions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "location": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "location",
+        "actions"
+      ],
+      "type": "object"
+    },
     "CaseworkActsAs": {
       "enum": [
         "operator",
@@ -443,7 +467,7 @@
     },
     "ProjectIdentity": {
       "additionalProperties": false,
-      "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Scheduling, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
+      "description": "The members that name a project (CFG-ENV-6): a project's `project` block\nholds these, and may add project-wide members of the product's own.\n`id` and `version` are required. `label` and `description` are optional\ndisplay text for people. Neither changes a product's behavior or stable\nidentity. A product whose digest covers the whole authored document, such\nas Booking, still sees them, so a relabel changes that digest. An absent\nmember is omitted when the block is serialized, so a project that sets\nneither compiles to the same bytes.\nSchema name `ProjectIdentity`.",
       "properties": {
         "description": {
           "$ref": "#/$defs/DisplayText",
@@ -983,30 +1007,6 @@
       ],
       "type": "object"
     },
-    "SchedulingTaskPermission": {
-      "additionalProperties": false,
-      "description": "Exact Scheduling commitment authority copied into a task grant.\n\nThis duplicates the public wire shape deliberately: Casework is an\nauthority for governed templates, not a dependency on Scheduling's runtime\nor model crate.",
-      "properties": {
-        "actions": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "location": {
-          "type": "string"
-        },
-        "service": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "service",
-        "location",
-        "actions"
-      ],
-      "type": "object"
-    },
     "StageClockAnchor": {
       "additionalProperties": false,
       "description": "The instant a stage clock counts from: `anchor: {type: stage-entered}`.",
@@ -1097,12 +1097,12 @@
           "properties": {
             "permissions": {
               "items": {
-                "$ref": "#/$defs/SchedulingTaskPermission"
+                "$ref": "#/$defs/BookingTaskPermission"
               },
               "type": "array"
             },
             "type": {
-              "const": "scheduling",
+              "const": "booking",
               "type": "string"
             }
           },

@@ -342,6 +342,25 @@ fn captured_schema_bytes_are_the_only_compiler_inputs() {
 }
 
 #[test]
+fn historical_booking_bounds_round_trip_but_cannot_authorize_new_templates() {
+    let stored = json!({"type":"scheduling","permissions":[{
+        "service":"permit","location":"office","actions":["appointment.book"]
+    }]});
+    let previous: TaskGrantBounds = serde_json::from_value(stored.clone()).expect("retained grant");
+    assert_eq!(serde_json::to_value(&previous).unwrap(), stored);
+    let findings = previous.findings();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].pointer, "/type");
+    assert!(findings[0].suggested_action.contains("booking"));
+
+    let mut current = stored;
+    current["type"] = json!("booking");
+    let bounds: TaskGrantBounds = serde_json::from_value(current.clone()).expect("new grant");
+    bounds.check().expect("unchanged permissions");
+    assert_eq!(serde_json::to_value(bounds).unwrap(), current);
+}
+
+#[test]
 fn grants_refuse_unknown_fields_teams_namespaces_and_nonportable_subjects() {
     for (field, replacement) in [
         ("eligibleTeams", json!(["missing-team"])),
@@ -364,7 +383,7 @@ fn grants_refuse_unknown_fields_teams_namespaces_and_nonportable_subjects() {
         json!({"type":"evidence","requirement":"*"}),
         json!({"type":"breg","permissions":[]}),
         json!({"type":"breg","permissions":[{"collection":"records","operations":["get","get"]}]}),
-        json!({"type":"scheduling","permissions":[{"service":"service","location":"office","actions":["*"]}]}),
+        json!({"type":"booking","permissions":[{"service":"service","location":"office","actions":["*"]}]}),
     ] {
         assert!(serde_json::from_value::<TaskGrantBounds>(bounds)
             .unwrap()

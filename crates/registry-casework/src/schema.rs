@@ -972,7 +972,7 @@ mod tests {
             "issuer": "https://casework.example.test",
             "exchangeAudience": "urn:example:casework:task-grants",
             "signingKeyRef": "secret:file/task-authority-key",
-            "statusClients": {"scheduling": "urn:example:scheduling"}
+            "statusClients": {"booking": "urn:example:booking"}
         });
         instance
     }
