@@ -121,11 +121,11 @@ pub fn bindings_with_assets(
     asset: impl Fn(&str, &str) -> Option<Vec<u8>>,
 ) -> Result<Vec<Binding>, BindingError> {
     use BindingError::*;
-    let root = parse_project_yaml(root.as_bytes()).map_err(|_| Unavailable)?;
+    let root = parse_project_yaml(root.as_bytes()).map_err(|_may_quote_project| Unavailable)?;
     let mut declared = Vec::new();
     for lock in &root.modules {
         let text = modules.get(&lock.id).ok_or(Unavailable)?;
-        let module = parse_module_yaml(text.as_bytes()).map_err(|_| Unavailable)?;
+        let module = parse_module_yaml(text.as_bytes()).map_err(|_may_quote_module| Unavailable)?;
         if !module_matches(&module, lock, &asset) {
             return Err(Unavailable);
         }

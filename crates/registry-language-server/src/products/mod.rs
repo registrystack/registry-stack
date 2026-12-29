@@ -618,7 +618,7 @@ pub(crate) fn load_selected(
             match file.read_bounded(MAX_DOCUMENT_BYTES)? {
                 SecureFileRead::Bytes(bytes) => match String::from_utf8(bytes) {
                     Ok(source) => source,
-                    Err(_) => {
+                    Err(_private_document_bytes) => {
                         loaded.diagnostics.push(crate::refs::document_diagnostic(
                             &path,
                             "Project document is not valid UTF-8 and cannot be indexed",

@@ -89,7 +89,7 @@ const INVENTORY: &[Association] = &[
 
 impl Association {
     fn schema(&self) -> Result<Value, Failure> {
-        serde_json::from_str(self.json).map_err(|_| Failure::Unavailable)
+        serde_json::from_str(self.json).map_err(|_invalid_embedded_schema| Failure::Unavailable)
     }
 
     fn metadata(&self, schema: &Value) -> Value {
@@ -144,7 +144,8 @@ pub(super) fn query(
         return Err(Failure::Unavailable);
     }
     let text = snapshot.source(&cursor.file)?.text()?;
-    let parsed = crate::yaml::parse_yaml(&text).map_err(|_| Failure::Unavailable)?;
+    let parsed =
+        crate::yaml::parse_yaml(&text).map_err(|_may_quote_source| Failure::Unavailable)?;
     let format = parsed
         .value
         .get_scalar("apiVersion")

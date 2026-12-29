@@ -395,7 +395,7 @@ fn a_snapshot_cannot_use_disk_or_disclose_unadmitted_sources() {
     assert_eq!(unavailable["coverage"]["status"], "unavailable");
     assert_eq!(unavailable["locations"], json!([]));
     for path in [
-        "/tmp/private",
+        "/outside/private",
         "../other",
         "a/./b",
         "a//b",

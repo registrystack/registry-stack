@@ -327,7 +327,7 @@ fn exchange(mode: Mode) -> Result<Value, Failure> {
         .lock()
         .take(limit + 1)
         .read_to_end(&mut data)
-        .map_err(|_| Failure::Invalid)?;
+        .map_err(|_stdin_read_error| Failure::Invalid)?;
     if data.len() as u64 > limit {
         return Err(Failure::Limit);
     }
@@ -337,16 +337,17 @@ fn exchange(mode: Mode) -> Result<Value, Failure> {
         _ => {}
     }
     let response = if let Mode::Disk(selection) = mode {
-        let request: Request = serde_json::from_slice(&data).map_err(|_| Failure::Invalid)?;
+        let request: Request =
+            serde_json::from_slice(&data).map_err(|_may_quote_request| Failure::Invalid)?;
         request.validate()?;
         disk(&request, &selection, index::capture)?
     } else {
         let envelope: SnapshotQuery =
-            serde_json::from_slice(&data).map_err(|_| Failure::Invalid)?;
+            serde_json::from_slice(&data).map_err(|_may_quote_request| Failure::Invalid)?;
         envelope.request.validate()?;
         query(&envelope.request, envelope.snapshot)?
     };
-    serde_json::to_value(response).map_err(|_| Failure::Unavailable)
+    serde_json::to_value(response).map_err(|_may_quote_response| Failure::Unavailable)
 }
 
 /// Run only in a one-shot process. The timeout covers the read and analysis. The process

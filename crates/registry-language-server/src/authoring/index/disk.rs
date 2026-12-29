@@ -72,7 +72,7 @@ pub(super) fn read(root: &Path, selection: &str) -> Result<Snapshot, Failure> {
                 return Err(Failure::Limit);
             }
             if secure_regular_file(root, &root.join(&path))
-                .map_err(|_| Failure::Unavailable)?
+                .map_err(|_private_source_path| Failure::Unavailable)?
                 .is_none()
             {
                 files.absent.insert(path);
