@@ -2483,7 +2483,7 @@ class SchedulingUpgradeTest(unittest.TestCase):
                                      "endTime": "00:45"}},
     }
 
-    def rehearse(self, *, pending: list[int] | None = None, after_view: Any = None,
+    def rehearse(self, *, renamed: bool = False, pending: list[int] | None = None, after_view: Any = None,
                  plan_change: dict[str, Any] | None = None,
                  lost_table: bool = False, impacts: int = 0,
                  bad_restore: bool = False, changed_supply: bool = False,
@@ -2505,6 +2505,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
                    "policyRevisionAdvanced": False}
         calls: list[tuple[str, tuple[str, ...]]] = []
 
+        repeated_code = ("bookingctl" if renamed else "schedulingctl") + ".activation.package-already-active"
+
         def ctl(label):
             def respond(binary, *args, **_kwargs):
                 self.assertEqual(binary, "schedulingctl")
@@ -2514,7 +2516,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
                 if command == "init":
                     project = Path(args[1])
                     project.mkdir()
-                    MODULE.dump_yaml(project / "scheduling.yaml", policy)
+                    filename = "booking.yaml" if renamed and label == "to" else "scheduling.yaml"
+                    MODULE.dump_yaml(project / filename, policy)
                     supply = copy.deepcopy(self.KEYED_SUPPLY)
                     if changed_supply:
                         supply["locations"]["new-york-hall"]["timezone"] = "UTC"
@@ -2529,11 +2532,11 @@ class SchedulingUpgradeTest(unittest.TestCase):
                     if sum(item[1][0] == "plan" for item in calls) > 2:
                         return {**plan, "activePackage": second, "pendingSchemaVersions": [],
                                 "changesPending": False,
-                                "refusals": [{"code": "schedulingctl.activation.package-already-active"}]}
+                                "refusals": [{"code": repeated_code}]}
                     return plan
                 if command == "apply":
                     if _kwargs.get("check") is False:
-                        return unittest.mock.Mock(returncode=1, stderr="schedulingctl.activation.package-already-active")
+                        return unittest.mock.Mock(returncode=1, stderr=repeated_code)
                     if label == "from":
                         return {"packageDigest": self.PREDECESSOR, "effects": effects}
                     return {"packageDigest": self.SUCCESSOR,
@@ -2552,7 +2555,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
             return respond
 
         old, new = unittest.mock.Mock(), unittest.mock.Mock()
-        old.version = new.version = (0, 62, 0)
+        old.version = (0, 62, 0)
+        new.version = (0, 63, 0) if renamed else old.version
         old.run.side_effect = old.run_json.side_effect = ctl("from")
         new.run.side_effect = new.run_json.side_effect = ctl("to")
         keys = unittest.mock.Mock()
@@ -2592,6 +2596,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
             parts = urlsplit(url)
             claims = json.loads(headers["Authorization"].removeprefix("Bearer "))
             requests.append((running, method, parts.path, claims))
+            if renamed and running is new and parts.path == "/v1/booking":
+                return 200, {}, {"projectId": "s", "policyRevision": 1, "policyDigest": self.POLICY}
             if parts.path == "/v1/scheduling":
                 return 200, {}, {"schedulingId": "s", "policyRevision": 1,
                                  "policyDigest": self.POLICY}
@@ -2641,8 +2647,31 @@ class SchedulingUpgradeTest(unittest.TestCase):
                     ref = runtime["database"][key].removeprefix("secret:file/")
                     self.assertEqual((work / "secrets" / ref).read_text(), database)
             self.assertEqual(MODULE.load_yaml(work / "project/records.yaml"), self.KEYED_SUPPLY)
+            if renamed:
+                self.assertEqual(MODULE.load_yaml(work / "successor/booking.yaml"), {
+                    **policy, "kind": "BookingProject",
+                    "apiVersion": "id.registrystack.org/formats/booking/project/v1alpha1"})
+                self.assertEqual(MODULE.load_yaml(work / "successor/records.yaml"), {
+                    **self.KEYED_SUPPLY, "kind": "BookingRecords",
+                    "apiVersion": "id.registrystack.org/formats/booking/records/v1alpha1"})
+                self.assertEqual(MODULE.load_yaml(work / "project/scheduling.yaml"), policy)
         return {"calls": calls, "requests": requests, "report": report, "work": work,
                 "runtimes": (runtime_from, runtime_to)}
+
+    def test_booking_copy_changes_envelopes_and_reissues_claims_under_the_same_identity(self):
+        run = self.rehearse(renamed=True)
+        before, after = run["runtimes"]
+        self.assertEqual(before["kind"], "SchedulingRuntimeConfig")
+        self.assertEqual(after["kind"], "BookingRuntimeConfig")
+        self.assertEqual(after["identity"], before["identity"])
+        requests = run["requests"]
+        candidate = requests[-1][0]
+        self.assertIn("/v1/booking", [path for side, _, path, _ in requests if side is candidate])
+        for side, method, _, claims in requests:
+            name = "booking" if side is candidate else "scheduling"
+            self.assertEqual(claims["scope"], name + (":read" if method == "GET" else ":commit"))
+            if method == "POST":
+                self.assertEqual(claims["registry_grant_bounds"]["type"], name)
 
     def test_a_live_hold_is_confirmed_once_and_unsafe_activation_is_refused(self):
         result = self.rehearse()["report"]["booking"]
@@ -2767,6 +2796,32 @@ class MessagingUpgradeTest(unittest.TestCase):
         messaging = MODULE.Messaging.__new__(MODULE.Messaging)
         messaging.runtime = root / "runtime.yaml"
         return messaging
+
+    def test_notifications_copy_preserves_issuer_provider_and_original_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            messaging = self.messaging(root)
+            messaging.work = root
+            messaging.product = "messaging"
+            messaging.package = root / "messaging-package"
+            before = messaging.runtime
+            original = {"kind": "MessagingRuntimeConfig",
+                        "apiVersion": "id.registrystack.org/formats/messaging/runtime/v1alpha1",
+                        "issuer": "https://messaging.example.org", "provider": "messaging",
+                        "package": {"root": str(messaging.package), "expectedDigest": self.ACTIVATED}}
+            MODULE.dump_yaml(before, original)
+            side = unittest.mock.Mock(version=(0, 63, 0))
+            messaging.prepare_successor(side)
+            self.assertEqual(MODULE.load_yaml(before), original)
+            self.assertEqual(MODULE.load_yaml(messaging.runtime), {
+                **original, "kind": "NotificationsRuntimeConfig",
+                "apiVersion": "id.registrystack.org/formats/notifications/runtime/v1alpha1"})
+            checks = [call.args[-1] for call in side.run.call_args_list
+                      if call.args[1:3] == ("check", "--package")]
+            self.assertEqual(checks, [str(messaging.package), str(root / "successor-package")])
+            side.reset_mock()
+            messaging.prepare_successor(side)
+            side.run.assert_not_called()
 
     def plan(self, change: str, pending: list[int], active: str | None = ACTIVATED,
              package: str | None = ACTIVATED) -> dict[str, Any]:
