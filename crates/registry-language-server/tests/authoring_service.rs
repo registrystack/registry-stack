@@ -478,6 +478,43 @@ fn a_boolean_row_condition_states_its_value_and_keeps_its_type() {
 }
 
 #[test]
+fn a_public_list_without_a_required_filter_shows_the_service_browse_decision() {
+    let register = REGISTER.replace(
+        "          requiredFilters: [{fields: [licence-number], minimumLength: 4}]\n",
+        "",
+    );
+    for (public, approved) in [
+        ("public: {}", false),
+        ("public: {browse: owner-approved}", true),
+    ] {
+        let service = SERVICE.replace("public: {}", public);
+        let result = query(
+            "app/service.yaml",
+            &[
+                ("app/service.yaml", &service),
+                ("licences/registry.yaml", &register),
+                ("app/functions/search-licences/index.ts", ""),
+            ],
+            "access",
+            position(&service, "search-licences:"),
+        );
+        let fact = &result["facts"][0];
+        assert_eq!(fact["publicBrowse"], approved, "{result}");
+        assert_eq!(fact["requiredFilters"], json!([]));
+        assert_eq!(fact["checked"], false);
+    }
+}
+
+#[test]
+fn an_undeclared_role_supplies_no_access_facts() {
+    let service = SERVICE.replace("role: public-searcher", "role: other-reader");
+    let result = service_query(&service, "access", position(&service, "search-licences:"));
+    assert_eq!(result["facts"], json!([]), "{result}");
+    assert_ne!(result["coverage"]["status"], "complete");
+    assert!(!result.to_string().contains("other-reader"));
+}
+
+#[test]
 fn only_a_blank_entry_or_an_empty_export_list_is_an_empty_handler() {
     let access = |handler: &str| {
         query(
