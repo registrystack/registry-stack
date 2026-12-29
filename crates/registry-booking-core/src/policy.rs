@@ -2759,8 +2759,8 @@ holdPolicy:
                     "  - id: registry-update\n    label: Registry record update\n",
                     1,
                 ),
-                "/services",
-                "a mapping keyed by each item's id",
+                "/services/0/id",
+                "Write services as a mapping from each id to the rest of its entry",
             ),
             (
                 MINIMAL_EXACT_TIME_PROJECT.replacen(
@@ -2800,8 +2800,8 @@ holdPolicy:
             ),
             (
                 with_hook_list,
-                "/hooks",
-                "a mapping keyed by each item's id",
+                "/hooks/0/id",
+                "Write hooks as a mapping from each id to the rest of its entry",
             ),
         ] {
             let report = BookingPolicy::read(AUTHORED_POLICY_FILE, authored.as_bytes())

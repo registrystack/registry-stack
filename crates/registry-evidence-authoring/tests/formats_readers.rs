@@ -488,19 +488,25 @@ fn selector_structural_errors_use_shared_leaf_diagnostics() {
 }
 
 #[test]
-fn selector_bounds_stop_at_the_first_typed_error() {
+fn every_selector_bound_outside_its_range_is_reported() {
     let text = PROJECT_TEXT
         .replacen("minimumBytes: 1", "minimumBytes: 0", 1)
         .replacen("maximumBytes: 64", "maximumBytes: 8193", 1);
     let report = project::read_project("evidence.yaml", text.as_bytes()).unwrap_err();
-    assert_eq!(codes(&report), ["config.out-of-range"]);
+    assert_eq!(
+        codes(&report),
+        ["config.out-of-range", "config.out-of-range"]
+    );
     assert_eq!(
         report
             .diagnostics()
             .iter()
             .map(|diagnostic| diagnostic.path.as_str())
             .collect::<Vec<_>>(),
-        ["/lookups/record-by-id/fields/record-id/minimumBytes"]
+        [
+            "/lookups/record-by-id/fields/record-id/minimumBytes",
+            "/lookups/record-by-id/fields/record-id/maximumBytes"
+        ]
     );
 }
 

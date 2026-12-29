@@ -14,8 +14,8 @@ use crate::blocks::{
     PermittedTransport,
 };
 use crate::{
-    DeclaredPosture, Gated, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
-    DEFAULT_STAND_IN,
+    DeclaredPosture, DevelopmentClass, DevelopmentSetting, Gated, Posture, PostureSource,
+    RuntimeConfigLoader, RuntimeEnvelope, DEFAULT_STAND_IN,
 };
 
 const ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
@@ -167,6 +167,67 @@ fn a_decode_failure_and_the_settings_found_before_it_are_reported_together() {
         codes.contains(&"platform.posture.database-private-plaintext"),
         "{codes:?}"
     );
+}
+
+#[test]
+fn several_decode_failures_list_each_setting_once() {
+    let loader = RuntimeConfigLoader::new(ENVELOPE, declared(Posture::Production));
+    let text = every_setting()
+        .replace("audience: api", "audience: 5\n    extra: 1")
+        .replace("path: /var/lib/audit", "path: 5");
+    let error = parse(&loader, &text).expect_err("the file is refused");
+    let mut codes: Vec<&str> = error
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [
+            "config.expected-string",
+            "config.expected-string",
+            "config.unknown-key",
+            "platform.posture.database-private-plaintext",
+            "platform.posture.generated-audit-key",
+            "platform.posture.insecure-issuer-http",
+        ]
+    );
+}
+
+#[test]
+fn a_missing_development_setting_is_never_listed_as_found() {
+    static ALWAYS: DevelopmentSetting = DevelopmentSetting {
+        code: "example.posture.always",
+        key: "transport",
+        summary: "Selects the example",
+        production: "Leave it out.",
+    };
+    #[derive(Debug, Deserialize)]
+    struct Relaxed(#[allow(dead_code)] String);
+    impl DevelopmentClass for Relaxed {
+        const SETTINGS: &'static [&'static DevelopmentSetting] = &[&ALWAYS];
+
+        fn development_setting(&self) -> Option<&'static DevelopmentSetting> {
+            Some(&ALWAYS)
+        }
+    }
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Strict {
+        transport: Gated<Relaxed>,
+        name: String,
+    }
+    let loader = RuntimeConfigLoader::new(ENVELOPE, declared(Posture::Production));
+    let error = loader
+        .parse_str::<Strict>(&format!("{HEAD}name: 5\n"), |_| None)
+        .expect_err("the file is refused");
+    let codes: Vec<&str> = error
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str())
+        .collect();
+    assert_eq!(codes, ["config.missing-key", "config.expected-string"]);
 }
 
 #[test]

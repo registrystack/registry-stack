@@ -514,10 +514,20 @@ assertionDefinitions:
             project::PROJECT_API_VERSION
         );
         let report = project::read_project("evidence.yaml", yaml.as_bytes()).unwrap_err();
-        let [diagnostic] = report.diagnostics() else {
-            panic!("expected one diagnostic at {field}");
+        // The read also names each required member this short file leaves out.
+        let (colors, others): (Vec<_>, Vec<_>) = report
+            .diagnostics()
+            .iter()
+            .partition(|diagnostic| diagnostic.code == "evidence.project.display-color");
+        assert!(
+            others
+                .iter()
+                .all(|diagnostic| diagnostic.code == "config.missing-key"),
+            "{others:?}"
+        );
+        let [diagnostic] = colors.as_slice() else {
+            panic!("expected one colour diagnostic at {field}");
         };
-        assert_eq!(diagnostic.code, "evidence.project.display-color");
         assert_eq!(
             diagnostic.path,
             format!("/assertionDefinitions/active-status/display/{field}")

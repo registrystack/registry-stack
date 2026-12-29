@@ -1,0 +1,19 @@
+id: mistakes-of-two-kinds
+rules: [CFG-DIAG-5, CFG-SEC-3]
+summary: A wrong value and an unknown key are both reported in one run, in document order, and nothing else is.
+mutation:
+  member:
+    role: [requiredText, optionalText]
+    value: "true"
+  append: |
+    conformanceUnknown: "{marker}"
+expect:
+  exit: 1
+  diagnostics:
+    - code: config.expected-string
+      path: "{pointer}"
+      at: {line: 1, column: 1}
+    - code: config.unknown-key
+      path: /conformanceUnknown
+      from: appended
+      at: {line: 1, column: 1}

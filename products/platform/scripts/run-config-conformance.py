@@ -33,7 +33,10 @@ A case file (`cases/<id>.yaml`) has these members:
                                           a `role` of any operation may be a
                                           list in preference order, and the
                                           first role the format registers is
-                                          the one used
+                                          the one used. `append: text` may
+                                          stand beside it, for a second
+                                          mistake in the same document; its
+                                          anchor is `appended`
                 envelope: {apiVersion, kind}
                                           each member's value replaced, or
                                           `remove`; an absent member is added
@@ -111,7 +114,7 @@ A case file (`cases/<id>.yaml`) has these members:
               severity (default error), at ({line, column} relative to an
               anchor of the mutation, or `file`), optional from (the anchor:
               start, value, key, root, apiVersion, kind, item, itemId, first,
-              firstId), optional suggestedAction, message, related, and
+              firstId, appended), optional suggestedAction, message, related, and
               formats (only the named format ids expect this diagnostic)
               ({path, at, from} each). `at: file` means the target file with
               no line; `at: project` means the staged project directory.
@@ -419,6 +422,7 @@ CASE_KEYS = {"id", "rules", "summary", "appliesTo", "mutation", "encoding", "arg
 RUN_MODES = ("init",)
 APPLIES_KEYS = {"audiences", "envelope", "formats"}
 ENCODING_KEYS = {"byteOrderMark", "lineEndings", "appendBytes", "size"}
+MEMBER_AND_APPEND = {"member", "append"}
 EXPECT_KEYS = {"exit", "report", "diagnostics"}
 DIAGNOSTIC_KEYS = {
     "severity", "code", "path", "at", "from", "suggestedAction", "message", "related", "formats"
@@ -443,6 +447,8 @@ class Case:
 
     @property
     def operation(self) -> str | None:
+        if self.mutation and set(self.mutation) == MEMBER_AND_APPEND:
+            return "member"
         return next(iter(self.mutation)) if self.mutation else None
 
     @property
@@ -472,8 +478,12 @@ class Case:
             raise fail("`appliesTo` has an unknown member")
         mutation = doc.get("mutation")
         if mutation is not None:
-            if not isinstance(mutation, dict) or len(mutation) != 1 or next(iter(mutation)) not in OPERATIONS:
-                raise fail(f"`mutation` is not one of {', '.join(OPERATIONS)}")
+            if (
+                not isinstance(mutation, dict)
+                or (len(mutation) != 1 and set(mutation) != MEMBER_AND_APPEND)
+                or next(iter(mutation)) not in OPERATIONS
+            ):
+                raise fail(f"`mutation` is not one of {', '.join(OPERATIONS)}, or `member` with `append`")
         encoding = doc.get("encoding") or {}
         if not isinstance(encoding, dict) or set(encoding) - ENCODING_KEYS:
             raise fail("`encoding` has an unknown member")
@@ -1674,8 +1684,16 @@ def mutate(text: str, mutation: dict[str, Any] | None, fmt: Format) -> list[Vari
     """The texts one mutation produces from an example, with their anchors."""
     if not mutation:
         return [Variant(text, [Site({"start": (1, 1)})])]
+    if set(mutation) == MEMBER_AND_APPEND:
+        variants = mutate_member(text, mutation["member"], fmt)
+        for variant in variants:
+            [appended] = mutate(variant.text, {"append": mutation["append"]}, fmt)
+            variant.text = appended.text
+            for site in variant.sites:
+                site.anchors["appended"] = appended.sites[0].anchors["start"]
+        return variants
     if len(mutation) != 1:
-        raise HarnessError("a mutation has exactly one operation")
+        raise HarnessError("a mutation has exactly one operation, or `member` with `append`")
     operation, spec = next(iter(mutation.items()))
     if operation in ("append", "prepend", "replace"):
         snippet = expand(str(spec), {})

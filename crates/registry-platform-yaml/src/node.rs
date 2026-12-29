@@ -93,6 +93,16 @@ pub struct Entry {
     pub value: Node,
 }
 
+impl Entry {
+    fn placed(key: &str, value: &Value, span: Span) -> Entry {
+        Entry {
+            key: key.to_owned(),
+            key_span: span,
+            value: Node::placed(value, span),
+        }
+    }
+}
+
 impl fmt::Debug for Entry {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -206,6 +216,78 @@ impl Node {
                 Value::Object(map)
             }
         }
+    }
+
+    /// This node with `value` as its content. What `value` keeps stays where
+    /// it was written, and what it adds stands at the nearest kept value
+    /// around it.
+    pub(crate) fn rewritten(&self, value: &Value) -> Node {
+        match (&self.value, value) {
+            (NodeValue::Mapping(entries), Value::Object(members)) => {
+                let mut kept: Vec<Entry> = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        Some(Entry {
+                            key: entry.key.clone(),
+                            key_span: entry.key_span,
+                            value: entry.value.rewritten(members.get(&entry.key)?),
+                        })
+                    })
+                    .collect();
+                let added = members
+                    .iter()
+                    .filter(|(key, _)| self.get(key).is_none())
+                    .map(|(key, value)| Entry::placed(key, value, self.span));
+                kept.extend(added);
+                Node {
+                    value: NodeValue::Mapping(kept),
+                    span: self.span,
+                }
+            }
+            (NodeValue::Sequence(items), Value::Array(values)) => Node {
+                value: NodeValue::Sequence(
+                    values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| match items.get(index) {
+                            Some(item) => item.rewritten(value),
+                            None => Node::placed(value, self.span),
+                        })
+                        .collect(),
+                ),
+                span: self.span,
+            },
+            _ if self.to_json_value() == *value => self.clone(),
+            _ => Node::placed(value, self.span),
+        }
+    }
+
+    /// `value` as a node, all of it at `span`.
+    fn placed(value: &Value, span: Span) -> Node {
+        let value = match value {
+            Value::Null => NodeValue::Null,
+            Value::Bool(value) => NodeValue::Bool(*value),
+            Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+                (Some(value), _) => NodeValue::Integer(value.into()),
+                (None, Some(value)) => NodeValue::Integer(value.into()),
+                (None, None) => NodeValue::Float(number.as_f64().unwrap_or_default()),
+            },
+            Value::String(text) => NodeValue::String(Text {
+                text: text.clone(),
+                style: ScalarStyle::DoubleQuoted,
+                substituted: false,
+            }),
+            Value::Array(items) => {
+                NodeValue::Sequence(items.iter().map(|item| Node::placed(item, span)).collect())
+            }
+            Value::Object(members) => NodeValue::Mapping(
+                members
+                    .iter()
+                    .map(|(key, value)| Entry::placed(key, value, span))
+                    .collect(),
+            ),
+        };
+        Node { value, span }
     }
 
     /// An unquoted integer or number no value of the tree can represent.

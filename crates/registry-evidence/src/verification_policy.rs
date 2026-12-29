@@ -1261,8 +1261,8 @@ maximumAssertionLifetimeSeconds: 3600
         assert_eq!(diagnostic.path, "/expectedOutputs/0/form");
     }
 
-    /// A list form still written under `list` is refused twice over, at the
-    /// form for the `type` it lacks and at `list` with the shape to write.
+    /// A list form still written under `list` is refused at `list` with the
+    /// shape to write. That shape holds the `type` the form lacks.
     #[test]
     fn a_list_form_under_the_removed_list_member_names_the_shape_to_write() {
         let tagged =
@@ -1290,12 +1290,9 @@ maximumAssertionLifetimeSeconds: 3600
                 .collect();
             assert_eq!(
                 found,
-                [
-                    ("config.missing-key", "/expectedOutputs/1/form"),
-                    ("config.removed-key", "/expectedOutputs/1/form/list"),
-                ]
+                [("config.removed-key", "/expectedOutputs/1/form/list")]
             );
-            let removed = &report.diagnostics()[1];
+            let removed = &report.diagnostics()[0];
             assert!(
                 removed.suggested_action.contains("type: list"),
                 "{removed:?}"

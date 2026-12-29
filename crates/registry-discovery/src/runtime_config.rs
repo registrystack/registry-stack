@@ -700,10 +700,13 @@ logLevel: info
                 ),
             false,
         );
-        // Decoding stops at the first value it refuses.
+        // One read reports every value it refuses.
         assert_eq!(
             codes(&check),
-            [("config.out-of-range", "/limits/maximumRequestBytes")]
+            [
+                ("config.out-of-range", "/limits/maximumRequestBytes"),
+                ("config.out-of-range", "/limits/shutdownGraceMilliseconds")
+            ]
         );
         let first = &check.diagnostics[0];
         assert_eq!(first.source.as_ref().unwrap().line, Some(7));

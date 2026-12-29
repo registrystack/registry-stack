@@ -167,6 +167,18 @@ class MutationTest(unittest.TestCase):
         self.assertIn("  id: \n", variant.text)
         self.assertEqual(variant.sites[0].anchors["key"], (5, 3))
 
+    def test_cfg_diag_5_member_and_append_plant_two_mistakes(self) -> None:
+        mutation = {
+            "append": "extra: 1\n",
+            "member": {"role": "requiredText", "value": "true"},
+        }
+        variant = one(runner.mutate(EXAMPLE, mutation, demo_format()))
+        self.assertIn("  id: true\n", variant.text)
+        self.assertTrue(variant.text.endswith("labels: {owner: team}\nextra: 1\n"))
+        site = variant.sites[0]
+        self.assertEqual(site.anchors["value"], (5, 7))
+        self.assertEqual(site.anchors["appended"], (15, 1))
+
     def test_member_role_none_does_not_apply(self) -> None:
         fmt = demo_format(roles={"integer": None})
         with self.assertRaises(runner.NotApplicable):

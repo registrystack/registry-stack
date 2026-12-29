@@ -10,7 +10,8 @@
 //!    when one format is expected, since such a file is usually an older
 //!    layout whose removed header names the fix);
 //! 5. decoding into the format's Rust type, recording every unknown key and
-//!    stopping at the first other error.
+//!    decoding again without each value that was refused, until nothing more
+//!    is found.
 //!
 //! JSON is read the same way, as YAML 1.2 flow content.
 
@@ -31,6 +32,10 @@ pub const MAXIMUM_DOCUMENT_BYTES: usize = 1024 * 1024;
 /// ones by position are kept and one `config.too-many-problems` diagnostic
 /// counts the rest, so a damaged file cannot flood a terminal or a log.
 pub const MAXIMUM_DIAGNOSTICS_PER_FILE: usize = 100;
+
+/// How often one document is decoded at most. Each refused value takes one
+/// pass, and one more for each mapping that cannot do without it.
+const MAXIMUM_DECODE_PASSES: usize = 4 * MAXIMUM_DIAGNOSTICS_PER_FILE;
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
@@ -88,16 +93,34 @@ impl<'h> Reader<'h> {
         Err(report(&file, artifact, removed.into(), document.warnings))
     }
 
-    /// Read a document and decode it into `T`. Every removed and unknown key
-    /// is reported, with the first other decoding error.
+    /// Read a document and decode it into `T`, or report everything the
+    /// decoder refuses in it.
     pub fn decode<T: DeserializeOwned>(
         self,
         bytes: &[u8],
         expect: &Expect<'_>,
     ) -> Result<Decoded<T>, Report> {
         let (document, removed, unrepresentable) = self.read_stages(bytes, expect, true)?;
-        let value = document.decode_with::<T>("", removed, unrepresentable)?;
+        let value = document.decode_with::<T>("", removed, unrepresentable, Vec::new())?;
         Ok(Decoded { value, document })
+    }
+
+    /// Read a document whose product rewrites part of its content before
+    /// decoding it: the document, and a diagnostic for each removed key.
+    /// Give both, with whatever the rewrite refuses, to
+    /// [`Document::decode_rewritten`].
+    pub fn read_for_rewrite(
+        self,
+        bytes: &[u8],
+        expect: &Expect<'_>,
+    ) -> Result<(Document, Vec<Diagnostic>), Report> {
+        let (document, removed, _) = self.read_stages(bytes, expect, false)?;
+        let artifact = Some(document.envelope.kind.as_str());
+        let removed = removed
+            .into_iter()
+            .map(|problem| problem.into_diagnostic(&document.file, artifact))
+            .collect();
+        Ok((document, removed))
     }
 
     /// The document, its removed keys, and, when `decoding`, the unquoted
@@ -294,7 +317,24 @@ impl Document {
 
     /// Decode the whole document into `T`.
     pub fn decode<T: DeserializeOwned>(&self) -> Result<T, Report> {
-        self.decode_with("", Vec::new(), Problems::default())
+        self.decode_with("", Vec::new(), Problems::default(), Vec::new())
+    }
+
+    /// Decode `value`, this document's content after its product rewrote part
+    /// of it, into `T`. A problem is placed at the authored value it was read
+    /// from, or at the nearest authored value around one the rewrite added.
+    /// `found` holds what the product already refused: the read then fails,
+    /// and a problem at the same path is not reported a second time.
+    pub fn decode_rewritten<T: DeserializeOwned>(
+        &self,
+        value: &serde_json::Value,
+        found: Vec<Diagnostic>,
+    ) -> Result<T, Report> {
+        Document {
+            root: self.root.rewritten(value),
+            ..self.clone()
+        }
+        .decode_with("", Vec::new(), Problems::default(), found)
     }
 
     /// Decode the node at an RFC 6901 pointer into `T`. Diagnostics carry
@@ -309,7 +349,7 @@ impl Document {
             );
             return Err(self.report(vec![problem].into()));
         }
-        self.decode_with(pointer, Vec::new(), Problems::default())
+        self.decode_with(pointer, Vec::new(), Problems::default(), Vec::new())
     }
 
     fn decode_with<T: DeserializeOwned>(
@@ -317,6 +357,7 @@ impl Document {
         pointer: &str,
         removed: Vec<Problem>,
         mut unrepresentable: Problems,
+        mut found: Vec<Diagnostic>,
     ) -> Result<T, Report> {
         let (node, key_span) = self
             .root
@@ -330,7 +371,7 @@ impl Document {
         } else {
             Place::Item
         };
-        let ctx = Ctx::new(removed);
+        let ctx = Ctx::new(removed, &found);
         let de = NodeDe::new(
             node,
             pointer.to_string(),
@@ -339,12 +380,22 @@ impl Document {
             place,
             &ctx,
         );
-        let result = T::deserialize(de);
+        for _ in 0..MAXIMUM_DECODE_PASSES {
+            let error = match T::deserialize(de.clone()) {
+                Ok(value) if ctx.is_clean() && unrepresentable.is_empty() && found.is_empty() => {
+                    return Ok(value)
+                }
+                Ok(_) => break,
+                Err(error) => error.into_refusal(node, pointer, &ctx),
+            };
+            if !unrepresentable.is_empty() || !ctx.refuse(error, pointer) {
+                break;
+            }
+        }
         if !unrepresentable.is_empty() {
             // An unrepresentable number fails the read as a structural
             // problem does, so it alone is reported: in the words of the
             // member that read it, or out of range where none did.
-            drop(result);
             let claims = ctx.take_claims();
             for problem in unrepresentable.kept_mut() {
                 if let Some(claim) = claims.iter().find(|claim| claim.pointer == problem.pointer) {
@@ -353,20 +404,13 @@ impl Document {
             }
             return Err(self.report(unrepresentable));
         }
-        let mut problems = Vec::new();
-        let value = match result {
-            Ok(value) => Some(value),
-            Err(error) => {
-                problems.push(error.into_problem(node, pointer));
-                None
-            }
-        };
-        let mut found = ctx.into_problems();
-        found.extend(problems);
-        match value {
-            Some(value) if found.is_empty() => Ok(value),
-            _ => Err(self.report(found)),
-        }
+        found.extend(self.warnings.iter().cloned());
+        Err(report(
+            &self.file,
+            Some(self.envelope.kind.as_str()),
+            ctx.into_problems(),
+            found,
+        ))
     }
 
     fn report(&self, problems: Problems) -> Report {
