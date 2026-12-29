@@ -914,7 +914,7 @@ fn render(
             });
         }
         // Evidence has no bindings: a caller reaches it with a test token.
-        // Messaging has no bindings: a caller reaches it with a test token.
+        // Notifications has no bindings: a caller reaches it with a test token.
         _ => {}
     }
 }
@@ -2256,7 +2256,7 @@ mod tests {
             issuer: "https://identity.example.test/realms/dev".to_owned(),
             external_jwks_uri: None,
             external_breg: None,
-            external_scheduling: None,
+            external_booking: None,
             products: vec![
                 ProductPlan {
                     id: None,

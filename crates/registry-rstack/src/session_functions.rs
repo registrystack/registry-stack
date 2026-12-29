@@ -68,12 +68,12 @@ pub(super) fn run(
     service: &Path,
     session: &Path,
     identity: &Path,
-    scheduling_facts: Option<&Path>,
+    booking_facts: Option<&Path>,
     check: bool,
     format: ReportFormat,
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<(), CliFailure> {
-    let result = prepare(service, session, identity, scheduling_facts, check, run);
+    let result = prepare(service, session, identity, booking_facts, check, run);
     let (block, warnings, public) = match result {
         Ok(value) => value,
         Err(report) => return refuse_service(report, format),
@@ -107,7 +107,7 @@ fn prepare(
     service: &Path,
     session: &Path,
     identity: &Path,
-    scheduling_facts: Option<&Path>,
+    booking_facts: Option<&Path>,
     check: bool,
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<(SessionFunctionsBlock, Report, Vec<PublicFunction>), Report> {
@@ -127,7 +127,7 @@ fn prepare(
     )?;
     let public = public_functions::check(
         &compiled,
-        scheduling_facts,
+        booking_facts,
         Some((&receipt.value, &receipt.document)),
         run,
     )?;

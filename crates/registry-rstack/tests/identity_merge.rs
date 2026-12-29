@@ -3,11 +3,11 @@
 //! The facts of all four products that admit OIDC tokens, merged.
 //!
 //! The four files under `tests/fixtures/identity` are the output of
-//! `bregctl`, `caseworkctl`, `evidencectl` and `messagingctl`
+//! `bregctl`, `caseworkctl`, `evidencectl` and `notificationsctl`
 //! `generate identity-facts` on the products' own examples (the BReg
 //! generic operator workflows fixture, the Casework canonical review example
 //! with the task-authority runtime fixture, the Evidence standalone example,
-//! and the Messaging starter). Each product crate's own test pins the same
+//! and the Notifications starter). Each product crate's own test pins the same
 //! bytes. They are committed rather than regenerated here because a test in
 //! this crate cannot build four product tools.
 
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use registry_thunderid_tooling::identity_facts::{self, ClaimType, MergedFacts};
 use registry_thunderid_tooling::ToolingError;
 
-const PRODUCTS: [&str; 4] = ["breg", "casework", "evidence", "messaging"];
+const PRODUCTS: [&str; 4] = ["breg", "casework", "evidence", "notifications"];
 
 fn fixture(product: &str) -> String {
     let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -68,7 +68,7 @@ fn refused_code(result: Result<MergedFacts, ToolingError>) -> (&'static str, Str
 
 #[test]
 fn the_examples_as_shipped_trust_different_issuers_and_are_refused() {
-    // BReg, Evidence and the Casework/Messaging pair each state their own
+    // BReg, Evidence and the Casework/Notifications pair each state their own
     // example issuer, so an operator must point the products at one.
     let (code, location) = refused_code(merged(&all()));
     assert_eq!(code, "identity.facts.issuer-mismatch");
@@ -97,12 +97,12 @@ fn four_products_with_one_issuer_merge() {
             ("registry_record_status", ClaimType::String),
         ]
     );
-    // Casework's and Messaging's `registry_actor_kind` agree, so they share
+    // Casework's and Notifications’ `registry_actor_kind` agree, so they share
     // one claim; each product keeps its own audience and profiles.
     assert_eq!(merged.products["breg"].access_profiles.len(), 3);
     assert_eq!(merged.products["casework"].access_profiles.len(), 6);
     assert_eq!(merged.products["evidence"].access_profiles.len(), 1);
-    assert_eq!(merged.products["messaging"].access_profiles.len(), 2);
+    assert_eq!(merged.products["notifications"].access_profiles.len(), 2);
     assert_eq!(merged.assertion_issuers.len(), 1);
     // Each product keeps the claims its own profiles require; Casework does
     // not inherit what BReg requires of `registry_principal`.
@@ -129,7 +129,7 @@ fn the_merge_does_not_depend_on_the_order_products_are_given() {
 #[test]
 fn one_claim_with_two_types_is_refused() {
     let mut texts = with_one_issuer(all());
-    // BReg, Evidence and Messaging declare `registry_actor_kind` as a string;
+    // BReg, Evidence and Notifications declare `registry_actor_kind` as a string;
     // Casework now declares it as a list, so the conflict surfaces at the
     // product that states it after BReg. Its profiles' actor-kind
     // requirements go too, since a document that requires a kind must
@@ -150,7 +150,7 @@ fn one_claim_with_two_types_is_refused() {
 #[test]
 fn two_products_sharing_an_audience_are_refused() {
     let mut texts = with_one_issuer(all());
-    texts[3] = texts[3].replace("urn:example:messaging", "urn:example:casework");
+    texts[3] = texts[3].replace("urn:example:notifications", "urn:example:casework");
     let (code, _) = refused_code(merged(&texts));
     assert_eq!(code, "identity.facts.duplicate-audience");
 }

@@ -663,7 +663,10 @@ impl Database {
             .project_key
             .as_deref()
             .filter(|_| !is_rehearsal_label(label));
-        let names = Names::new(project_key.unwrap_or(&self.run_id), label);
+        let names = match project_key {
+            Some(key) => Names::new(key, retained_name(label)),
+            None => Names::new(&self.run_id, label),
+        };
         let retained = project_key.is_some();
         if self.acquisitions.iter().any(|acquisition| {
             matches!(acquisition, Acquisition::Database(database) if database == &names.database)
@@ -1551,6 +1554,18 @@ fn project_database_label(label: &str, kind: u8) -> bool {
 /// directory, so its rows never outlive the run.
 pub(super) const SESSION_LABEL: &str = "session";
 
+/// A managed project reopens its existing volume, roles, audit files and keys.
+/// These are storage names, never product identifiers in a new plan. Leave
+/// operator-defined project IDs (which carry a project prefix) intact.
+pub(super) fn retained_name(name: &str) -> &str {
+    match name {
+        "booking" => "scheduling",
+        "notifications" => "messaging",
+        "document-generation" => "render",
+        _ => name,
+    }
+}
+
 /// Labels whose objects are named by the run, never retained on a kept
 /// volume, and dropped when the run stops or its recovery runs.
 pub(super) fn is_rehearsal_label(label: &str) -> bool {
@@ -1563,8 +1578,8 @@ fn validate_label(label: &str) -> Result<()> {
         "breg"
             | "breg_test"
             | "casework"
-            | "messaging"
-            | "scheduling"
+            | "notifications"
+            | "booking"
             | "documents"
             | "adapter"
             | SESSION_LABEL
@@ -1809,7 +1824,7 @@ mod tests {
 
     #[test]
     fn only_owned_database_labels_are_accepted() {
-        for label in ["breg", "breg_test", "casework", "messaging", "session"] {
+        for label in ["breg", "breg_test", "casework", "notifications", "session"] {
             assert!(validate_label(label).is_ok(), "refused {label}");
         }
         for invalid in [
@@ -2676,7 +2691,7 @@ mod tests {
             ("breg", true, Some(profiles())),
             ("breg_test", false, Some(profiles())),
             ("casework", false, None),
-            ("messaging", false, None),
+            ("notifications", false, None),
         ] {
             let names = Names::new(RUN_ID, label);
             let mut expected = vec![names.migration_role.clone(), names.runtime_role.clone()];
@@ -2718,7 +2733,7 @@ mod tests {
     #[test]
     fn the_session_database_is_per_run_with_two_roles_and_no_postgis() {
         assert!(is_rehearsal_label(SESSION_LABEL));
-        for retained in ["breg", "casework", "messaging", "documents"] {
+        for retained in ["breg", "casework", "notifications", "documents"] {
             assert!(!is_rehearsal_label(retained), "{retained} is retained");
         }
         let prefix = format!("rstack_{RUN_ID}_session");
@@ -2747,7 +2762,7 @@ mod tests {
             ("breg", true, false),
             ("breg", true, true),
             ("casework", false, false),
-            ("messaging", false, false),
+            ("notifications", false, false),
         ] {
             let names = Names::new(RUN_ID, label);
             let batches =
@@ -2850,8 +2865,8 @@ mod tests {
     }
 
     #[test]
-    fn messaging_setup_gives_the_runtime_role_no_public_schema_creation() {
-        let names = Names::new(RUN_ID, "messaging");
+    fn notifications_setup_gives_the_runtime_role_no_public_schema_creation() {
+        let names = Names::new(RUN_ID, "notifications");
         let sql = Batches::new(&names, false, false, "migration-secret", "runtime-secret")
             .unwrap()
             .setup;
@@ -2865,8 +2880,8 @@ mod tests {
         )));
         assert_eq!(
             names.database,
-            format!("rstack_{RUN_ID}_messaging"),
-            "the messaging database is run-scoped"
+            format!("rstack_{RUN_ID}_notifications"),
+            "the notifications database is run-scoped"
         );
     }
 

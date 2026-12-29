@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The mock HTTP gateway a run connects every Messaging `http` provider to.
+//! The mock HTTP gateway a run connects every Notifications `http` provider to.
 //! It speaks the JSON shape of the example provider under
-//! `products/messaging/examples/providers/mock`: a send is a `POST` under
+//! `products/notifications/examples/providers/mock`: a send is a `POST` under
 //! `/<provider id>/v1/`, answered with `{"id": ..., "status": "queued"}`, and
 //! shortly after the gateway posts a signed `{"id": ..., "status": "delivered"}`
 //! report to the runtime's callback route for that provider. A repeat carrying
 //! the same `Idempotency-Key` is answered with the first id and reported once.
 //!
 //! The gateway keeps the sends it took, in memory, and serves them at
-//! `GET /sent` so a developer can look at what Messaging sent. It listens on
+//! `GET /sent` so a developer can look at what Notifications sent. It listens on
 //! loopback only and holds synthetic development data. It stops with the run.
 
 use anyhow::{ensure, Context, Result};
@@ -444,7 +444,7 @@ mod tests {
         provider: String,
     }
 
-    /// A stand-in for the Messaging runtime's callback route.
+    /// A stand-in for the Notifications runtime's callback route.
     fn runtime_stub() -> (String, mpsc::Receiver<Received>, thread::JoinHandle<()>) {
         let (sender, receiver) = mpsc::channel();
         let sender = Arc::new(Mutex::new(sender));

@@ -128,7 +128,7 @@ fn run_with_inputs(
     session: &Value,
     receipt: &Value,
     check: bool,
-    scheduling_facts: Option<&str>,
+    booking_facts: Option<&str>,
     args: &[&str],
 ) -> Output {
     let directory = tempfile::tempdir().unwrap();
@@ -137,7 +137,7 @@ fn run_with_inputs(
         "manifest.yaml",
         "register/registry.yaml",
         "checks/evidence.yaml",
-        "calendar/scheduling.yaml",
+        "calendar/booking.yaml",
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
         "functions/visit/index.ts",
@@ -165,8 +165,8 @@ fn run_with_inputs(
     let breg_access = public_functions::breg_access("permits-functions-reader");
     public_functions::write_breg_tool(root, &breg_access);
     command.env("RSTACK_BREGCTL_BIN", root.join("bregctl"));
-    if let Some(facts) = scheduling_facts {
-        let path = root.join("scheduling-facts.yaml");
+    if let Some(facts) = booking_facts {
+        let path = root.join("booking-facts.yaml");
         fs::write(&path, facts).unwrap();
         command.arg("--facts").arg(path);
     }
@@ -261,7 +261,7 @@ fn projects_a_public_function_without_signed_caller_authority() {
         "manifest.yaml",
         "register/registry.yaml",
         "checks/evidence.yaml",
-        "calendar/scheduling.yaml",
+        "calendar/booking.yaml",
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
         "functions/visit/index.ts",
@@ -361,19 +361,19 @@ fn projects_a_public_function_without_signed_caller_authority() {
 }
 
 #[test]
-fn public_session_functions_check_rebinds_exact_scheduling_facts_and_scopes() {
+fn public_session_functions_check_rebinds_exact_booking_facts_and_scopes() {
     let service = SERVICE
-        .replace("  evidence:\n", "  scheduling: {path: calendar}\n  evidence:\n")
-        .replace("breg: [read, renew], evidence: [run]", "scheduling: [availability]")
+        .replace("  evidence:\n", "  booking: {path: calendar}\n  evidence:\n")
+        .replace("breg: [read, renew], evidence: [run]", "booking: [availability]")
         .replace(
             "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n    asCaller: [permits]\n    asService: {role: reader, products: [permits]}",
-            "    callers: {public: {}}\n    asService: {role: reader, products: [scheduling]}",
+            "    callers: {public: {}}\n    asService: {role: reader, products: [booking]}",
         );
     let facts = "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
 kind: PlatformIdentityFacts
-product: scheduling
+product: booking
 issuer: https://identity.example.test
-audience: urn:scheduling:permits
+audience: urn:booking:permits
 allowedClients: [permits-functions-reader]
 accessProfiles:
   - id: availability
@@ -382,14 +382,14 @@ accessProfiles:
     scopes: [schedule:read]
 ";
     let mut identity = receipt(&service);
-    identity["inputs"]["facts"]["scheduling"] = json!({"digest": sha256_uri(facts.as_bytes())});
-    identity.pointer_mut(ROLE_BINDING).unwrap()["products"] = json!({"scheduling": {
-        "kind": "scheduling", "accessProfiles": ["availability"],
-        "audience": "urn:scheduling:permits", "scopes": ["schedule:availability"]
+    identity["inputs"]["facts"]["booking"] = json!({"digest": sha256_uri(facts.as_bytes())});
+    identity.pointer_mut(ROLE_BINDING).unwrap()["products"] = json!({"booking": {
+        "kind": "booking", "accessProfiles": ["availability"],
+        "audience": "urn:booking:permits", "scopes": ["schedule:availability"]
     }});
     let mut runtime = session();
     runtime["modules"].as_array_mut().unwrap().push(json!({
-        "id": "calendar", "product": "scheduling", "prefix": "/api/schedule", "audience": "urn:scheduling:permits"
+        "id": "calendar", "product": "booking", "prefix": "/api/schedule", "audience": "urn:booking:permits"
     }));
     let output = run_with_inputs(&service, &runtime, &identity, false, Some(facts), &[]);
     assert!(output.status.success(), "{output:?}");
@@ -404,7 +404,7 @@ accessProfiles:
     let listing = String::from_utf8(checked.stdout).unwrap();
     assert!(listing.lines().any(|line| line.contains("renewal")
         && line.contains("reader")
-        && line.contains("scheduling")
+        && line.contains("booking")
         && line.contains("availability")));
 
     assert_refusal(
@@ -417,14 +417,14 @@ accessProfiles:
     assert_refusal(
         run_with_inputs(&service, &runtime, &identity, true, Some(&stale), &[]),
         "rstack.service.function-public-facts-digest",
-        "/inputs/facts/scheduling/digest",
+        "/inputs/facts/booking/digest",
     );
-    identity.pointer_mut(ROLE_BINDING).unwrap()["products"]["scheduling"]["scopes"] =
+    identity.pointer_mut(ROLE_BINDING).unwrap()["products"]["booking"]["scopes"] =
         json!(["schedule:availability", "schedule:read"]);
     assert_refusal(
         run_with_inputs(&service, &runtime, &identity, true, Some(facts), &[]),
         "rstack.service.function-public-scopes",
-        "/functionBindings/serviceRoles/reader/products/scheduling/scopes",
+        "/functionBindings/serviceRoles/reader/products/booking/scopes",
     );
 }
 

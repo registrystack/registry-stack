@@ -155,11 +155,103 @@ fn capture(
     Ok(rows)
 }
 
+// Only the five byte-checked synthetic starter plans use this adapter. Never
+// accept their obsolete keys in normal authoring or modify the archived data.
+fn starter_rename(file: &str) -> Option<(&'static str, plan::Product)> {
+    match file {
+        "products/scheduling/examples/standalone-arrival-window/dev.yaml"
+        | "products/scheduling/examples/standalone-exact-time/dev.yaml"
+        | "products/scheduling/examples/resource-reservations/dev.yaml" => {
+            Some(("scheduling", plan::Product::Booking))
+        }
+        "products/messaging/examples/starter/dev.yaml" => {
+            Some(("messaging", plan::Product::Notifications))
+        }
+        "products/render/examples/starter/dev.yaml" => {
+            Some(("render", plan::Product::DocumentGeneration))
+        }
+        _ => None,
+    }
+}
+
+fn baseline_plan(file: &str, bytes: &[u8]) -> Result<plan::Plan> {
+    use registry_platform_yaml::{Expect, Reader};
+
+    let mut format = plan::FORMAT;
+    format.removed_keys = &[];
+    let reader = Reader::new("dev.yaml");
+    let Some((previous, product)) = starter_rename(file) else {
+        return Ok(reader
+            .decode::<plan::Plan>(bytes, &Expect::one(&format))?
+            .value);
+    };
+    let mut doc = reader.read(bytes, &Expect::one(&format))?.to_json_value();
+    let root = doc.as_object_mut().context("expected a single plan")?;
+    root.remove("apiVersion");
+    root.remove("kind");
+    anyhow::ensure!(
+        doc["products"][0]["product"] == previous,
+        "unexpected starter product"
+    );
+    doc["products"][0]["product"] = Value::from(product.name());
+    for person in doc["people"]
+        .as_object_mut()
+        .context("no people")?
+        .values_mut()
+    {
+        let grants = person["grants"].as_object_mut().context("no grants")?;
+        let grant = grants.remove(previous).context("missing baseline grant")?;
+        anyhow::ensure!(
+            grants.insert(product.key().to_owned(), grant).is_none(),
+            "duplicate grant"
+        );
+    }
+    Ok(serde_json::from_value(doc)?)
+}
+
+// Compare in the vocabulary of the pinned report. A different audience or
+// scope must still fail, even if all the other claims happen to match.
+fn historical_shapes(
+    file: &str,
+    rows: BTreeMap<(String, String), Shape>,
+    candidate: bool,
+) -> Result<BTreeMap<(String, String), Shape>> {
+    let Some((previous, product)) = starter_rename(file) else {
+        return Ok(rows);
+    };
+    rows.into_iter()
+        .map(|((actor, name), mut shape)| {
+            anyhow::ensure!(name == product.name(), "unexpected product for {file}");
+            if candidate {
+                let audience = shape.claims.get_mut("aud").context("missing audience")?;
+                anyhow::ensure!(
+                    *audience == format!("urn:example:{name}"),
+                    "unexpected candidate audience for {file}"
+                );
+                *audience = Value::from(format!("urn:example:{previous}"));
+                for scope in &mut shape.scopes {
+                    let action = match scope.as_str() {
+                        "booking:read" if previous == "scheduling" => "read",
+                        "notifications:send" if previous == "messaging" => "send",
+                        "notifications:operate" if previous == "messaging" => "operate",
+                        "document-generation:render" if previous == "render" => "render",
+                        _ => anyhow::bail!("unexpected candidate permission for {file}"),
+                    };
+                    *scope = format!("{previous}:{action}");
+                }
+            }
+            Ok(((actor, previous.to_owned()), shape))
+        })
+        .collect()
+}
+
 fn comparison_project(root: &Path, relative: &Path, scratch: &Path) -> Result<std::path::PathBuf> {
     let source = root.join(relative);
     let product = match relative.to_str() {
         Some("products/adapter/examples/dev-starter") => Some(plan::Product::Adapter),
-        Some("products/render/examples/starter") => Some(plan::Product::Render),
+        Some("products/document-generation/examples/starter") => {
+            Some(plan::Product::DocumentGeneration)
+        }
         _ => None,
     };
     let Some(product) = product else {
@@ -188,7 +280,6 @@ fn comparison_project(root: &Path, relative: &Path, scratch: &Path) -> Result<st
 #[test]
 #[ignore = "requires a baseline fixture tree and the native product authoring tools"]
 fn compare_dev_fixture_token_shapes() -> Result<()> {
-    use registry_platform_yaml::{Expect, Reader};
     let baseline = std::env::var("RSTACK_ROLE_BASELINE_ROOT")
         .context("set RSTACK_ROLE_BASELINE_ROOT to the checked-out baseline")?;
     let baseline = Path::new(&baseline).canonicalize()?;
@@ -227,23 +318,27 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
             expected.status.success() && expected.stdout == legacy_bytes,
             "baseline fixture bytes differ for {file}"
         );
-        let mut legacy_format = plan::FORMAT;
-        legacy_format.removed_keys = &[];
-        let legacy = Reader::new("dev.yaml")
-            .decode::<plan::Plan>(&legacy_bytes, &Expect::one(&legacy_format))?
-            .value;
+        let legacy = baseline_plan(file, &legacy_bytes)?;
+        let candidate = if let Some((previous, product)) = starter_rename(file) {
+            Path::new("products")
+                .join(product.name())
+                .join(relative.strip_prefix(Path::new("products").join(previous))?)
+        } else {
+            relative.to_owned()
+        };
         // Current tools reject retired project formats. Inspect both plans against
         // the same native projects, keeping the pinned grants as the signer inputs.
-        let project = comparison_project(&current, relative, scratch.path())?;
+        let project = comparison_project(&current, &candidate, scratch.path())?;
         let loaded = plan::load(&project).with_context(|| format!("authored {file}"))?;
         anyhow::ensure!(
             legacy.issuer == loaded.plan.issuer,
             "fixture issuer changed for {file}"
         );
-        let mut old =
-            capture(&project, legacy, None).with_context(|| format!("baseline {file}"))?;
-        let mut new = capture(&project, loaded.plan, Some(loaded.authored_digests))
+        let before = capture(&project, legacy, None).with_context(|| format!("baseline {file}"))?;
+        let after = capture(&project, loaded.plan, Some(loaded.authored_digests))
             .with_context(|| format!("candidate {file}"))?;
+        let mut old = historical_shapes(file, before, false)?;
+        let mut new = historical_shapes(file, after, true)?;
         let safe_rows = |rows: &BTreeMap<(String, String), Shape>| {
             rows.iter().map(|((person, product), shape)| {
                 serde_json::json!({"person": person, "product": product, "shape": shape})

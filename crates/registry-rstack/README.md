@@ -22,7 +22,7 @@ rstack evidence check --help
 The first command installs the launcher alone. Pass component names to the
 installer, or use `--all`, to install them during bootstrap. The installable
 product names are `breg`, `casework`, `discovery`, `evidence`, `manifest`,
-`messaging`, `render`, `scheduling`, and `adapter`, subject to
+`notifications`, `document-generation`, `booking`, and `adapter`, subject to
 availability in the exact release and platform. A selection that mixes available and
 unavailable products fails as a whole. A component's release payload includes
 its required runtime and companion files, with a capability inventory in the
@@ -109,7 +109,7 @@ A one-off request names the service with `--url` and a header file such as the
 one `rstack dev token RUN --as PERSON` writes. The guided connection setup saves
 a remote endpoint and credential references once. In the six product CLIs that
 expose these commands (`breg`, `casework`, `discovery`,
-`evidence`, `messaging`, and `scheduling`), `connection use NAME [PROJECT]`
+`evidence`, `notifications`, and `booking`), `connection use NAME [PROJECT]`
 binds a project's saved default connection and `api PATH [PROJECT]` uses it.
 Omitting `PROJECT` starts the product-marker search in the current directory and
 walks ancestor directories. On `api`, explicit `--url` or `--connection` skips
@@ -144,7 +144,7 @@ Identity generation checks the product grants of public function roles before
 writing the bundle. For BReg, point `--breg-project` at the project named for
 the function in `service.yaml`. The matching `bregctl` checks Record list,
 get and lookup access at the revision that produced the identity facts. For
-Scheduling, the configured runtime must provide the `availability` profile
+Booking, the configured runtime must provide the `availability` profile
 with one distinct scope.
 
 For services with functions, `rstack service session-functions` generates the
@@ -164,8 +164,8 @@ longest-prefix reachability without sign-in (`publicPages` in JSON output,
 emitted as `[]` when no page is public and omitted when `service.yaml` names no
 `session` file, with `shadowedBy` when a longer module or signed page takes
 part of a public prefix). Use a matching `bregctl` for public
-Record functions. For public Scheduling availability, pass `--facts FILE` with
-the Scheduling identity facts generated from the deployed runtime. Pass the
+Record functions. For public Booking availability, pass `--facts FILE` with
+the Booking identity facts generated from the deployed runtime. Pass the
 same facts to `rstack service session-functions` and its `--check` form. They
 verify the receipt's input digest, audience and scopes against those facts.
 The public service client must use a distinct audience for each product it
@@ -173,7 +173,7 @@ reaches.
 
 ## Develop a composed project
 
-Run a project's BReg, Casework, Evidence and Messaging services, alone or
+Run a project's BReg, Casework, Evidence and Notifications services, alone or
 together, with `rstack dev start PROJECT`. Declare the product directories and
 roles in `service.yaml`. Put local settings, including audiences, test people
 and the path to the journeys file, in `dev.yaml`. Existing projects can keep
@@ -197,9 +197,9 @@ See [Run a project for development](https://docs.registrystack.org/configure/run
 | `discoveryctl` | `rstack discovery` |
 | `evidencectl` | `rstack evidence` |
 | `registry-manifest` | `rstack manifest` |
-| `messagingctl` | `rstack messaging` |
-| `registry-render` | `rstack render` |
-| `schedulingctl` | `rstack scheduling` |
+| `notificationsctl` | `rstack notifications` |
+| `registry-document-generation` | `rstack document-generation` |
+| `bookingctl` | `rstack booking` |
 | `adapterctl` | `rstack adapter` |
 | `documentsctl` | `rstack documents` |
 | `breg-mcp` | `rstack breg mcp` |

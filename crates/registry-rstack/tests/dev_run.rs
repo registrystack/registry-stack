@@ -166,11 +166,11 @@ fn every_host_runs_the_service_guard() {
         "bregctl",
         "caseworkctl",
         "evidencectl",
-        "messagingctl",
-        "schedulingctl",
+        "notificationsctl",
+        "bookingctl",
         "documentsctl",
         "adapterctl",
-        "registry-render",
+        "registry-document-generation",
         "discoveryctl",
     ] {
         hidden_guard_dispatch_reaps_workload_when_controller_closes(&host(name));
@@ -178,9 +178,9 @@ fn every_host_runs_the_service_guard() {
 }
 
 #[test]
-fn launcher_selects_scheduling_for_a_scheduling_only_plan() {
+fn launcher_selects_booking_for_a_booking_only_plan() {
     let scratch = tempfile::tempdir().unwrap();
-    let probe = scratch.path().join("schedulingctl");
+    let probe = scratch.path().join("bookingctl");
     write_executable(
         &probe,
         "#!/bin/sh\n[ \"$1\" = rstack-dev ] && [ \"$2\" = check ]\n",
@@ -188,7 +188,7 @@ fn launcher_selects_scheduling_for_a_scheduling_only_plan() {
     );
     fs::write(
         scratch.path().join("dev.yaml"),
-        "products: {scheduling: {path: .}}\naudiences: {scheduling: urn:example:scheduling}\n",
+        "products: {booking: {path: .}}\naudiences: {booking: urn:example:booking}\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
@@ -196,7 +196,7 @@ fn launcher_selects_scheduling_for_a_scheduling_only_plan() {
         .arg(scratch.path().join("install"))
         .args(["dev", "check"])
         .arg(scratch.path())
-        .env("RSTACK_SCHEDULINGCTL_BIN", &probe)
+        .env("RSTACK_BOOKINGCTL_BIN", &probe)
         .env_remove("REGISTRY_STACK_POSTURE")
         .output()
         .unwrap();
@@ -293,9 +293,9 @@ fn product_starters_write_plans_that_pass_dev_check() {
             vec!["--profile", "local", "--template-dir", utf8(&moved_journey)],
         ),
         (
-            "messaging",
-            "messagingctl",
-            "RSTACK_MESSAGINGCTL_BIN",
+            "notifications",
+            "notificationsctl",
+            "RSTACK_NOTIFICATIONSCTL_BIN",
             vec![],
         ),
         (
@@ -305,7 +305,12 @@ fn product_starters_write_plans_that_pass_dev_check() {
             vec![],
         ),
         ("adapter", "adapterctl", "RSTACK_ADAPTERCTL_BIN", vec![]),
-        ("render", "registry-render", "RSTACK_RENDER_BIN", vec![]),
+        (
+            "document-generation",
+            "registry-document-generation",
+            "RSTACK_DOCUMENT_GENERATION_BIN",
+            vec![],
+        ),
         (
             "discovery",
             "discoveryctl",
@@ -333,9 +338,9 @@ fn product_starters_write_plans_that_pass_dev_check() {
         "resource-reservations",
     ] {
         starters.push((
-            "scheduling",
-            "schedulingctl",
-            "RSTACK_SCHEDULINGCTL_BIN",
+            "booking",
+            "bookingctl",
+            "RSTACK_BOOKINGCTL_BIN",
             vec!["--template", template],
         ));
     }
@@ -2655,10 +2660,10 @@ taskTemplates:
     agent: {issuer: https://issuer.example.test, subject: synthetic-agent-marker}
     client: producer
     resource: urn:synthetic:booking-marker
-    scopes: [scheduling:read]
+    scopes: [booking:read]
     purpose: review
     bounds:
-      type: scheduling
+      type: booking
       permissions:
         - {service: status-review, location: review-desk, actions: [appointment.create]}
     subjects: {}
@@ -5696,40 +5701,40 @@ fn assert_missing_evidence_target(with_mocks: bool, path: &str, message: &str) {
     assert_eq!(calls, "", "Evidence refusal ran Docker: {calls}");
 }
 
-/// `rstack dev` with only the Messaging tools: no BReg or Casework binary is
-/// set, so the launcher runs the built `messagingctl` as the host. The fake
+/// `rstack dev` with only the Notifications tools: no BReg or Casework binary is
+/// set, so the launcher runs the built `notificationsctl` as the host. The fake
 /// Docker CLI logs its calls in `docker_state`.
-fn messaging_only_dev(state: &std::path::Path, docker_state: &std::path::Path) -> Command {
+fn notifications_only_dev(state: &std::path::Path, docker_state: &std::path::Path) -> Command {
     let mut command = rstack_dev(state, true);
     command
         .env_remove("RSTACK_BREGCTL_BIN")
         .env_remove("RSTACK_BREG_BIN")
         .env_remove("RSTACK_CASEWORK_BIN")
-        .env("RSTACK_MESSAGINGCTL_BIN", host("messagingctl"))
-        .env("RSTACK_MESSAGING_BIN", host("messaging"))
+        .env("RSTACK_NOTIFICATIONSCTL_BIN", host("notificationsctl"))
+        .env("RSTACK_NOTIFICATIONS_BIN", host("notifications"))
         .env("FAKE_DOCKER_STATE", docker_state);
     command
 }
 
 #[test]
-#[ignore = "requires RSTACK_DEV_DATABASE_URL, RSTACK_DEV_DATABASE_CA and built messagingctl and messaging binaries"]
-fn messaging_alone_runs_end_to_end() {
+#[ignore = "requires RSTACK_DEV_DATABASE_URL, RSTACK_DEV_DATABASE_CA and built notificationsctl and notifications binaries"]
+fn notifications_alone_runs_end_to_end() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     let project = scratch.path().join("project");
     let docker_state = scratch.path().join("docker");
     fs::create_dir(&docker_state).unwrap();
-    copy_tree(&example_project("messaging/examples/starter"), &project);
+    copy_tree(&example_project("notifications/examples/starter"), &project);
 
     let started = with_test_database(
-        messaging_only_dev(&state, &docker_state).args(["start", utf8(&project)]),
+        notifications_only_dev(&state, &docker_state).args(["start", utf8(&project)]),
     )
     .output()
     .unwrap();
     let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     let run_id = report["run_id"].as_str().unwrap_or_default().to_owned();
     if !started.status.success() {
-        messaging_only_dev(&state, &docker_state)
+        notifications_only_dev(&state, &docker_state)
             .args(["stop", &run_id])
             .output()
             .unwrap();
@@ -5742,10 +5747,10 @@ fn messaging_alone_runs_end_to_end() {
     let products = report["products"].as_object().unwrap();
     assert_eq!(products.len(), 1, "{report}");
     assert!(
-        report["runtimeConfigs"]["messaging"]
+        report["runtimeConfigs"]["notifications"]
             .as_str()
             .unwrap()
-            .ends_with("/messaging-runtime.yaml"),
+            .ends_with("/notifications-runtime.yaml"),
         "{report}"
     );
 
@@ -5775,7 +5780,7 @@ fn messaging_alone_runs_end_to_end() {
         "{calls}"
     );
 
-    let stopped = messaging_only_dev(&state, &docker_state)
+    let stopped = notifications_only_dev(&state, &docker_state)
         .args(["stop", &run_id])
         .output()
         .unwrap();

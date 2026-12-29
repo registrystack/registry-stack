@@ -3536,9 +3536,9 @@ functions:
         project(root.path());
         let extra = [
             (Product::Adapter, "project.yaml"),
-            (Product::Render, "render.yaml"),
-            (Product::Messaging, "messaging.yaml"),
-            (Product::Scheduling, "scheduling.yaml"),
+            (Product::DocumentGeneration, "document-generation.yaml"),
+            (Product::Notifications, "notifications.yaml"),
+            (Product::Booking, "booking.yaml"),
             (Product::Documents, "documents.yaml"),
         ];
         let mut projects = String::new();
@@ -3547,7 +3547,7 @@ functions:
             let name = kind.name();
             fs::create_dir(root.path().join(name)).unwrap();
             fs::write(root.path().join(name).join(manifest), "{}\n").unwrap();
-            projects.push_str(&format!("  {name}: {{path: {name}}}\n"));
+            projects.push_str(&format!("  {}: {{path: {name}}}\n", kind.key()));
             plan.products.push(
                 serde_json::from_value(json!({
                     "product": name, "project": name, "audience": format!("urn:{name}"),
@@ -3564,7 +3564,7 @@ functions:
         declare(
             root.path(),
             &projects,
-            "functions:\n  inspect:\n    asCaller: [permits, adapter, render, messaging, scheduling, documents, evidence, casework]\n    callers: {page: {roles: [officer]}}\n",
+            "functions:\n  inspect:\n    asCaller: [permits, adapter, document-generation, notifications, booking, documents, evidence, casework]\n    callers: {page: {roles: [officer]}}\n",
             &["inspect"],
         );
         let build = plan
@@ -3578,9 +3578,9 @@ functions:
             json!([
                 "permits",
                 "adapter",
-                "render",
-                "messaging",
-                "scheduling",
+                "document-generation",
+                "notifications",
+                "booking",
                 "documents",
                 "evidence",
                 "casework"
@@ -3819,18 +3819,22 @@ functions:
     fn function_checks_point_a_single_actor_to_actors_for_other_products() {
         let single = json!({"actor": "applicant", "page": "/", "breg": {}});
         let (report, _) = service_findings(build_with(single, |root| {
-            fs::create_dir(root.join("render")).unwrap();
-            fs::write(root.join("render/render.yaml"), "{}\n").unwrap();
+            fs::create_dir(root.join("document-generation")).unwrap();
+            fs::write(
+                root.join("document-generation/document-generation.yaml"),
+                "{}\n",
+            )
+            .unwrap();
             declare(
                 root,
-                "  render: {path: render}\n",
-                "functions:\n  print:\n    asCaller: [render]\n",
+                "  documentGeneration: {path: document-generation}\n",
+                "functions:\n  print:\n    asCaller: [document-generation]\n",
                 &["print"],
             );
         }));
         assert_eq!(
             message(&report, "/functions/print/asCaller/0"),
-            "Function print reaches render, a render product the preview routes only for actors."
+            "Function print reaches document-generation, a document-generation product the preview routes only for actors."
         );
     }
 
@@ -4373,16 +4377,16 @@ functions:
 
     #[test]
     fn an_actors_preview_refuses_a_product_the_run_does_not_start() {
-        let messaging = build_with(actors(), |root| {
-            fs::create_dir_all(root.join("messaging")).unwrap();
-            fs::write(root.join("messaging/messaging.yaml"), "{}\n").unwrap();
+        let notifications = build_with(actors(), |root| {
+            fs::create_dir_all(root.join("notifications")).unwrap();
+            fs::write(root.join("notifications/notifications.yaml"), "{}\n").unwrap();
             fs::write(
                 root.join("service.yaml"),
-                SERVICE.replace("ui: {", "  messaging: {path: messaging}\nui: {"),
+                SERVICE.replace("ui: {", "  notifications: {path: notifications}\nui: {"),
             )
             .unwrap();
         });
-        assert!(refusal(messaging).starts_with("dev.yaml /preview: "));
+        assert!(refusal(notifications).starts_with("dev.yaml /preview: "));
     }
 
     #[test]

@@ -375,7 +375,7 @@ impl Workspace {
 
     /// [`Self::stub`], writing the facts in `facts` to `--output`.
     fn stub_writing(&self, name: &str, version: &str, facts: &Path) -> PathBuf {
-        let version_suffix = if name == "registry-render" {
+        let version_suffix = if name == "registry-document-generation" {
             " (typst 0.15.1)"
         } else {
             ""
@@ -1776,17 +1776,17 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
             Some("--evidence-project"),
         ),
         (
-            "messaging",
-            "messagingctl",
-            "RSTACK_MESSAGINGCTL_BIN",
-            "--messaging-runtime-config",
+            "notifications",
+            "notificationsctl",
+            "RSTACK_NOTIFICATIONSCTL_BIN",
+            "--notifications-runtime-config",
             None,
         ),
         (
-            "scheduling",
-            "schedulingctl",
-            "RSTACK_SCHEDULINGCTL_BIN",
-            "--scheduling-runtime-config",
+            "booking",
+            "bookingctl",
+            "RSTACK_BOOKINGCTL_BIN",
+            "--booking-runtime-config",
             None,
         ),
         (
@@ -1797,11 +1797,11 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
             Some("--documents-project"),
         ),
         (
-            "render",
-            "registry-render",
-            "RSTACK_RENDER_BIN",
-            "--render-runtime-config",
-            Some("--render-package"),
+            "document-generation",
+            "registry-document-generation",
+            "RSTACK_DOCUMENT_GENERATION_BIN",
+            "--document-generation-runtime-config",
+            Some("--document-generation-package"),
         ),
         (
             "adapter",
@@ -1888,14 +1888,14 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
         Path::new(payment_path).is_absolute() && payment_path.ends_with("/payments.yaml"),
         "{adapter_log}"
     );
-    let render_log = workspace.log("registry-render").unwrap();
+    let document_generation_log = workspace.log("registry-document-generation").unwrap();
     assert!(
-        render_log
+        document_generation_log
             .split_whitespace()
             .nth(2)
             .unwrap()
             .ends_with("/project"),
-        "{render_log}"
+        "{document_generation_log}"
     );
     let verifier_log = workspace.log("evidence-oid4vp").unwrap();
     for role in ["applicant", "evidence"] {
@@ -1925,17 +1925,17 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
 #[test]
 fn a_runtime_file_without_the_selected_issuer_is_refused_with_its_product_named() {
     let workspace = Workspace::new();
-    let stub = workspace.path("messagingctl");
+    let stub = workspace.path("notificationsctl");
     write_executable(
         &stub,
         format!(
-            "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == --version ]]; then printf 'messagingctl {VERSION}\\n'; exit 0; fi\nprintf 'identity.facts.unknown-issuer\\n' >&2\nexit 1\n"
+            "#!/usr/bin/env bash\nset -euo pipefail\nif [[ \"$1\" == --version ]]; then printf 'notificationsctl {VERSION}\\n'; exit 0; fi\nprintf 'identity.facts.unknown-issuer\\n' >&2\nexit 1\n"
         ),
         0o755,
     );
     let mut arguments = identity_arguments();
     arguments.extend([
-        "--messaging-runtime-config",
+        "--notifications-runtime-config",
         "runtime.yaml",
         "--issuer",
         "absent",
@@ -1943,12 +1943,12 @@ fn a_runtime_file_without_the_selected_issuer_is_refused_with_its_product_named(
     let run = workspace.rstack_with(
         &arguments,
         None,
-        &[("RSTACK_MESSAGINGCTL_BIN", stub.to_str().unwrap())],
+        &[("RSTACK_NOTIFICATIONSCTL_BIN", stub.to_str().unwrap())],
     );
     let stderr = text(&run.stderr);
     assert_eq!(run.status.code(), Some(1), "{stderr}");
     assert!(
-        stderr.contains("messaging (messagingctl)")
+        stderr.contains("notifications (notificationsctl)")
             && stderr.contains("identity.facts.unknown-issuer"),
         "{stderr}"
     );

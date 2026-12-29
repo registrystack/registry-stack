@@ -264,7 +264,7 @@ resolves no secret.
   determine admitted clients, scopes and purposes. The generator refuses a
   profile with missing facts, an unknown claim, and a JWK with private members.
 - A public function's generated client receives only checked BReg Record
-  list, get and lookup permissions or the product's dedicated Scheduling
+  list, get and lookup permissions or the product's dedicated Booking
   availability scope. Hosted BReg generation requires the owning access
   explanation for the project and revision that produced its identity facts.
 - `personAudience` (an absolute URI) names the one audience that the products
@@ -285,7 +285,7 @@ resolves no secret.
   can reach must state a scope that no other profile of the product states
   (`identity.deployment.profile-without-own-scope`). A person can sign in
   through any interactive application, and the application decides which
-  profile a token is presented for: the Document Store and Messaging select
+  profile a token is presented for: the Document Store and Notifications select
   the profile by client id, and BReg lets the caller pick it and gates it by
   the clients the profile names. A profile is reachable when its
   `requesterClients` name the application, or name none and the product

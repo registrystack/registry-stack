@@ -4,7 +4,7 @@
 //! so each product CLI that `rstack dev` supports links this crate behind the
 //! hidden [`COMMAND`] subcommand and the launcher execs that host. `check`
 //! and `start` run in the CLI of the plan's first product in the order breg,
-//! casework, evidence, messaging, because the plan needs that CLI anyway. `status`, `token`, and
+//! casework, evidence, notifications, because the plan needs that CLI anyway. `status`, `token`, and
 //! `stop` run in the first host available: a run keeps its state in its run
 //! directory, so any host of the same release serves a run another host
 //! started. This crate links no product crate; it drives each product through
@@ -1182,12 +1182,12 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
             match kind {
                 "smtp" => writeln!(
                     output,
-                    "  Messaging provider {provider} sends to Mailpit at {} (messages at {url})",
+                    "  Notifications provider {provider} sends to Mailpit at {} (messages at {url})",
                     sink["smtp"].as_str().expect("sink SMTP address")
                 )?,
                 _ => writeln!(
                     output,
-                    "  Messaging provider {provider} sends to the mock gateway (messages at {url})"
+                    "  Notifications provider {provider} sends to the mock gateway (messages at {url})"
                 )?,
             }
         }
@@ -3832,11 +3832,14 @@ fn product_tool_info(product: Product) -> (&'static str, &'static str) {
         Product::Breg => ("bregctl", "RSTACK_BREGCTL_BIN"),
         Product::Casework => ("caseworkctl", "RSTACK_CASEWORKCTL_BIN"),
         Product::Evidence => ("evidencectl", "RSTACK_EVIDENCECTL_BIN"),
-        Product::Messaging => ("messagingctl", "RSTACK_MESSAGINGCTL_BIN"),
-        Product::Scheduling => ("schedulingctl", "RSTACK_SCHEDULINGCTL_BIN"),
+        Product::Notifications => ("notificationsctl", "RSTACK_NOTIFICATIONSCTL_BIN"),
+        Product::Booking => ("bookingctl", "RSTACK_BOOKINGCTL_BIN"),
         Product::Documents => ("documentsctl", "RSTACK_DOCUMENTSCTL_BIN"),
         Product::Adapter => ("adapterctl", "RSTACK_ADAPTERCTL_BIN"),
-        Product::Render => ("registry-render", "RSTACK_RENDER_BIN"),
+        Product::DocumentGeneration => (
+            "registry-document-generation",
+            "RSTACK_DOCUMENT_GENERATION_BIN",
+        ),
         Product::Discovery => ("discoveryctl", "RSTACK_DISCOVERYCTL_BIN"),
     }
 }
@@ -3847,12 +3850,12 @@ fn binaries(product: Product) -> Result<Binaries> {
         Product::Breg => binary(product, "RSTACK_BREG_BIN")?,
         Product::Casework => binary(product, "RSTACK_CASEWORK_BIN")?,
         Product::Evidence => binary(product, "RSTACK_EVIDENCE_BIN")?,
-        Product::Messaging => binary(product, "RSTACK_MESSAGING_BIN")?,
-        Product::Scheduling => binary(product, "RSTACK_SCHEDULING_BIN")?,
+        Product::Notifications => binary(product, "RSTACK_NOTIFICATIONS_BIN")?,
+        Product::Booking => binary(product, "RSTACK_BOOKING_BIN")?,
         Product::Documents => binary(product, "RSTACK_DOCUMENTS_BIN")?,
         Product::Adapter => binary(product, "RSTACK_ADAPTER_BIN")?,
         Product::Discovery => binary(product, "RSTACK_DISCOVERY_BIN")?,
-        Product::Render => tool.clone(),
+        Product::DocumentGeneration => tool.clone(),
     };
     Ok(Binaries { tool, runtime })
 }
@@ -4881,7 +4884,7 @@ mod tests {
     }
 
     #[test]
-    fn human_run_report_lists_source_mocks_after_messaging_sinks() {
+    fn human_run_report_lists_source_mocks_after_notifications_sinks() {
         let mut output = Vec::new();
         let host = Ipv4Addr::LOCALHOST;
         emit(
@@ -4902,7 +4905,7 @@ mod tests {
             String::from_utf8(output).unwrap(),
             format!(
                 "Run {RUN_ID} ready
-  Messaging provider sms sends to the mock gateway (messages at http://{host}:9000/sent)
+  Notifications provider sms sends to the mock gateway (messages at http://{host}:9000/sent)
   Evidence connection first calls the source mock in project/mocks/a.yaml at http://{host}:53817
   Evidence connection second calls the source mock in project/mocks/b.yaml at http://{host}:53818
   BReg hook deliveries at http://{host}:9001/received
@@ -5977,7 +5980,7 @@ exit {exit}
         assert_ne!(key, project_key(&first, &second));
         let names = database::run_object_names(
             &key,
-            &database::RunDatabase::without_policy_roles("messaging"),
+            &database::RunDatabase::without_policy_roles("notifications"),
         )
         .unwrap();
         assert!(names

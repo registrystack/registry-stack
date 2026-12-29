@@ -6,7 +6,7 @@ use super::session_receipt::{ServiceProductBinding, ServiceRoleBinding};
 use super::*;
 use crate::function_caller;
 use registry_platform_config::public_function_access::{
-    check_breg_profiles, scheduling_availability_scope,
+    booking_availability_scope, check_breg_profiles,
 };
 use registry_platform_config::service_roles::{ServiceRoles, FORMAT};
 use registry_platform_yaml::{Expect, ExternalId, LocalId, Reader, UniqueList};
@@ -104,7 +104,7 @@ impl ServiceRole {
         &self,
         client_id: &str,
         breg: Option<&Value>,
-        scheduling: Option<&facts_file::IdentityFacts>,
+        booking: Option<&facts_file::IdentityFacts>,
         granted: &Granted<'_>,
     ) -> Result<(), String> {
         for kind in self.products.keys() {
@@ -122,15 +122,14 @@ impl ServiceRole {
                 )
                 .map(|checked| checked.scopes)
                 .map_err(|error| error.to_string())?,
-                "scheduling" => BTreeSet::from([scheduling_availability_scope(
-                    scheduling
-                        .ok_or("Scheduling identity facts are required for public access.")?,
+                "booking" => BTreeSet::from([booking_availability_scope(
+                    booking.ok_or("Booking identity facts are required for public access.")?,
                     &names,
                     client_id,
                 )
                 .map_err(|error| error.to_string())?
                 .to_owned()]),
-                _ => return Err("Only BReg and Scheduling support public reads.".to_owned()),
+                _ => return Err("Only BReg and Booking support public reads.".to_owned()),
             };
             let scopes: BTreeSet<_> = profiles
                 .iter()
@@ -494,7 +493,7 @@ pub(super) fn bind(
                     &format!("{pointer}/asService/products"),
                     "identity.deployment.public-function-authority",
                     "A public function needs at least one product.",
-                    "List BReg or Scheduling under this function's asService.products.",
+                    "List BReg or Booking under this function's asService.products.",
                 );
             }
             for (index, product) in identity.products.iter().enumerate() {
@@ -524,11 +523,11 @@ pub(super) fn bind(
                     );
                     continue;
                 };
-                if public && !matches!(kind.as_str(), "breg" | "scheduling") {
+                if public && !matches!(kind.as_str(), "breg" | "booking") {
                     service_error(
                         &at,
                         "identity.deployment.public-function-authority",
-                        "Only BReg and Scheduling support public reads.",
+                        "Only BReg and Booking support public reads.",
                         "Remove the product from this function's asService.products.",
                     );
                     continue;

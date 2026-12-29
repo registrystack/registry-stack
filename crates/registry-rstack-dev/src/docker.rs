@@ -47,7 +47,7 @@ const DEFAULT_IMAGE: &str =
 const POSTGIS_IMAGE: &str =
     "postgis/postgis:18-3.6@sha256:4a43e3c3e5d55b9208240fc71db543b79c638766280c625a425bd0a2390989c4";
 const POSTGIS_PLATFORM: &str = "linux/amd64";
-/// The mail sink a run starts when a Messaging project declares an `smtp`
+/// The mail sink a run starts when a Notifications project declares an `smtp`
 /// provider.
 const MAILPIT_IMAGE: &str =
     "ghcr.io/axllent/mailpit:v1.31.2@sha256:74d609a42ec279aa63c6b4622a6fa9b5408d1ad5b1d76a1c4be40a265ce0863d";

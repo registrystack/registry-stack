@@ -1026,11 +1026,11 @@ fn a_nonempty_delegating_clients_list_is_refused_outside_breg_and_casework() {
     };
     for product in [
         "documents",
-        "messaging",
-        "scheduling",
+        "notifications",
+        "booking",
         "evidence",
         "adapter",
-        "render",
+        "document-generation",
     ] {
         let yaml = make(product, "delegatingClients: [app]\n");
         let error = read("facts.yaml", yaml.as_bytes()).expect_err(product);

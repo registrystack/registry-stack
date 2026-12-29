@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Messaging under `rstack dev`: the package, the `messaging` database, the
+//! Notifications under `rstack dev`: the package, the `notifications` database, the
 //! sinks the project's providers send to, and the runtime configuration the
-//! run serves. Messaging verifies tokens against the run's static key set, so
+//! run serves. Notifications verifies tokens against the run's static key set, so
 //! a plan that starts it names an HTTPS issuer. This module is part of
 //! `products`, which owns the run's directory, tool spawning and logs.
 //!
@@ -20,7 +20,7 @@ pub(super) enum ProviderKind {
     Http,
 }
 
-/// A provider the project's `messaging.yaml` declares, and what the run needs
+/// A provider the project's `notifications.yaml` declares, and what the run needs
 /// to know of its package to connect it.
 pub(super) struct Provider {
     pub(super) id: String,
@@ -38,7 +38,7 @@ fn read_yaml(path: &Path, field: &str, what: &str) -> Result<Value> {
     let text = fs::read_to_string(path).map_err(|_| {
         plan::SemanticRefusal::new(
             field,
-            format!("The Messaging {what} cannot be read."),
+            format!("The Notifications {what} cannot be read."),
             format!("Restore {name} inside the selected product project."),
         )
     })?;
@@ -47,21 +47,21 @@ fn read_yaml(path: &Path, field: &str, what: &str) -> Result<Value> {
         .map_err(|_| {
             plan::SemanticRefusal::new(
                 field,
-                format!("The Messaging {what} is not valid YAML."),
+                format!("The Notifications {what} is not valid YAML."),
                 format!("Fix {name}, then run the check again."),
             )
         })?;
     Ok(document.map_or(Value::Null, |document| document.to_json_value()))
 }
 
-/// The `smtp` and `http` providers the Messaging project declares. Other
+/// The `smtp` and `http` providers the Notifications project declares. Other
 /// provider types need no sink and are left out.
 pub(super) fn providers(root: &Path, plan: &Plan) -> Result<Vec<Provider>> {
-    let Some(project) = product_root(root, plan, Product::Messaging)? else {
+    let Some(project) = product_root(root, plan, Product::Notifications)? else {
         return Ok(Vec::new());
     };
     let manifest = read_yaml(
-        &project.root.join("messaging.yaml"),
+        &project.root.join("notifications.yaml"),
         &project.field,
         "manifest",
     )?;
@@ -71,8 +71,8 @@ pub(super) fn providers(root: &Path, plan: &Plan) -> Result<Vec<Provider>> {
         _ => {
             return Err(plan::SemanticRefusal::new(
                 &project.field,
-                "The Messaging providers are not a mapping from each provider id to its entry.",
-                "Key each provider by its id in messaging.yaml, then run the check again.",
+                "The Notifications providers are not a mapping from each provider id to its entry.",
+                "Key each provider by its id in notifications.yaml, then run the check again.",
             )
             .into());
         }
@@ -122,20 +122,20 @@ pub(super) fn needs_mailpit(root: &Path, plan: &Plan) -> Result<bool> {
 }
 
 impl ProductRunner<'_> {
-    /// Packages the project, provisions the `messaging` database, starts the
+    /// Packages the project, provisions the `notifications` database, starts the
     /// sinks its providers send to and returns the runtime configuration
-    /// `messaging serve` reads, after `apply` has migrated the database and
+    /// `notifications serve` reads, after `apply` has migrated the database and
     /// activated the package. `docker` is connected when Mailpit needs it.
-    pub(super) fn activate_messaging(
+    pub(super) fn activate_notifications(
         &mut self,
         database: &mut Database,
         docker: &mut Option<Docker>,
         project: &Path,
         bind: &str,
     ) -> Result<PathBuf> {
-        let package = self.root.join("messaging-package");
+        let package = self.root.join("notifications-package");
         self.tool(
-            Product::Messaging,
+            Product::Notifications,
             "package",
             &[
                 project.as_os_str(),
@@ -144,14 +144,20 @@ impl ProductRunner<'_> {
             ],
         )?;
         let urls = database
-            .provision("messaging", false, false)
+            .provision("notifications", false, false)
             .map_err(operational)?;
         let declared = providers(&self.input.project, &self.input.plan)?;
         let connections = self.start_sinks(&declared, docker, bind)?;
-        self.messaging_providers = (!declared.is_empty()).then_some(connections);
-        let config = self.config(Product::Messaging, "messaging", bind, &package, urls)?;
+        self.notifications_providers = (!declared.is_empty()).then_some(connections);
+        let config = self.config(
+            Product::Notifications,
+            "notifications",
+            bind,
+            &package,
+            urls,
+        )?;
         let arguments = ["--runtime-config".as_ref(), config.as_os_str()];
-        self.tool(Product::Messaging, "apply", &arguments)?;
+        self.tool(Product::Notifications, "apply", &arguments)?;
         Ok(config)
     }
 
@@ -198,8 +204,8 @@ impl ProductRunner<'_> {
             .filter(|provider| provider.kind == ProviderKind::Http)
             .collect();
         if !http.is_empty() {
-            let token_file = "messaging-gateway-token";
-            let key_file = "messaging-gateway-callback-key";
+            let token_file = "notifications-gateway-token";
+            let key_file = "notifications-gateway-callback-key";
             let token_ref = self.secret(token_file, random_secret()?.as_bytes())?;
             let key_ref = self.secret(key_file, random_secret()?.as_bytes())?;
             let gateway = GatewayServer::start(GatewaySettings {
@@ -242,7 +248,7 @@ impl ProductRunner<'_> {
     }
 }
 
-const MOCK_LATENCY_ENV: &str = "RSTACK_DEV_MESSAGING_MOCK_LATENCY_MS";
+const MOCK_LATENCY_ENV: &str = "RSTACK_DEV_NOTIFICATIONS_MOCK_LATENCY_MS";
 
 fn mock_gateway_latency(value: Option<&std::ffi::OsStr>) -> Result<Duration> {
     let Some(value) = value else {
@@ -265,12 +271,12 @@ fn smtp_connection(port: u16) -> Value {
     })
 }
 
-/// The Messaging runtime configuration the run writes, before its bindings.
+/// The Notifications runtime configuration the run writes, before its bindings.
 /// `providers` connects each declared provider to its sink; a provider it
 /// omits is not activated, and a message that needs one fails with
 /// `provider-unconfigured`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn messaging_config(
+pub(super) fn notifications_config(
     plan: &Plan,
     name: &str,
     root: &Path,
@@ -282,15 +288,15 @@ pub(super) fn messaging_config(
 ) -> Value {
     let (mut config, oidc) = shared_config(
         plan,
-        Product::Messaging,
+        Product::Notifications,
         name,
         root,
         package,
         &BTreeSet::new(),
         database_transport,
     );
-    config["apiVersion"] = json!("id.registrystack.org/formats/messaging/runtime/v1alpha1");
-    config["kind"] = json!("MessagingRuntimeConfig");
+    config["apiVersion"] = json!("id.registrystack.org/formats/notifications/runtime/v1alpha1");
+    config["kind"] = json!("NotificationsRuntimeConfig");
     config["listener"] = json!({"bind": bind, "tlsTermination": "loopback-plaintext"});
     config["identity"] = json!({"databaseId": identity});
     config["authentication"] = json!({"oidc": super::issuer_set(oidc)});
@@ -328,11 +334,11 @@ mod tests {
         serde_json::from_value(json!({
             "issuer": "https://issuer.example.invalid",
             "products": [{
-                "product": "messaging", "project": ".", "audience": "urn:example:messaging"
+                "product": "notifications", "project": ".", "audience": "urn:example:notifications"
             }],
             "people": {"operator": {
                 "subject": "operator", "client": "operations-console",
-                "grants": {"messaging": {"profile": "operations", "scopes": ["messaging:operate"]}}
+                "grants": {"notifications": {"profile": "operations", "scopes": ["notifications:operate"]}}
             }},
             "journeyFile": "dev-journeys.yaml"
         }))
@@ -342,7 +348,7 @@ mod tests {
     fn project(providers: &str) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         fs::write(
-            root.path().join("messaging.yaml"),
+            root.path().join("notifications.yaml"),
             format!("providers: {providers}\n"),
         )
         .unwrap();
@@ -396,17 +402,17 @@ mod tests {
     #[test]
     fn the_runtime_configuration_names_the_run_issuer_keys_and_the_given_providers() {
         let providers = json!({"mail-relay": smtp_connection(2525)});
-        let config = messaging_config(
+        let config = notifications_config(
             &plan(),
-            "messaging",
+            "notifications",
             Path::new("/run/root"),
-            Path::new("/run/root/messaging-package"),
-            "dev-run-messaging",
+            Path::new("/run/root/notifications-package"),
+            "dev-run-notifications",
             "127.0.0.1:9",
             Some(&providers),
             DatabaseTransport::VerifiedTls,
         );
-        assert_eq!(config["kind"], "MessagingRuntimeConfig");
+        assert_eq!(config["kind"], "NotificationsRuntimeConfig");
         assert_eq!(config["listener"]["bind"], "127.0.0.1:9");
         assert_eq!(config["audit"]["destination"], "file");
         let entry = &config["authentication"]["oidc"]["issuers"]["main"];
@@ -420,12 +426,12 @@ mod tests {
             config["providers"]["mail-relay"]["tls"],
             "loopback-plaintext"
         );
-        let bare = messaging_config(
+        let bare = notifications_config(
             &plan(),
-            "messaging",
+            "notifications",
             Path::new("/run/root"),
-            Path::new("/run/root/messaging-package"),
-            "dev-run-messaging",
+            Path::new("/run/root/notifications-package"),
+            "dev-run-notifications",
             "127.0.0.1:9",
             None,
             DatabaseTransport::VerifiedTls,

@@ -9,7 +9,7 @@ use anyhow::Result;
 use registry_platform_config::{
     identity_facts::{ActorKind, IdentityFacts, ACTOR_KIND_CLAIM},
     public_function_access::{
-        check_breg_profiles, check_public_browse, scheduling_availability_scope, BregPublicList,
+        booking_availability_scope, check_breg_profiles, check_public_browse, BregPublicList,
     },
     service_compiler::ProductKind,
     service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
@@ -58,17 +58,25 @@ pub(super) struct AuthoredPerson {
     #[serde(deserialize_with = "registry_platform_config::identity_facts::set")]
     roles: Vec<String>,
     /// Values of claim names declared by the person's roles, grouped by product.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "decode_product_fields")]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "BTreeMap<Product, AuthoredClaimsSchema>")
+        schemars(schema_with = "product_fields_schema::<AuthoredClaimsSchema>")
     )]
     claims: BTreeMap<Product, BTreeMap<String, Value>>,
     /// Choose a purpose from the purposes the selected product profiles supply.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "decode_product_fields")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "product_fields_schema::<String>")
+    )]
     purposes: BTreeMap<Product, String>,
     /// Synthetic-only variations that keep refusal and observability fixtures reproducible.
-    #[serde(default, deserialize_with = "decode_token_fixtures")]
+    #[serde(default, deserialize_with = "decode_product_fields")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "product_fields_schema::<TokenFixture>")
+    )]
     token_fixtures: BTreeMap<Product, TokenFixture>,
 }
 
@@ -111,52 +119,76 @@ struct TokenFixture {
     scopes: Option<Vec<String>>,
 }
 
-fn decode_token_fixtures<'de, D: serde::Deserializer<'de>>(
+// The product enum is a lower-case local ID in values. An authored person's
+// claims, purposes and fixture objects have fixed camel-case fields instead.
+#[cfg(feature = "schema")]
+fn product_fields_schema<T: schemars::JsonSchema>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    use schemars::JsonSchema;
+    let mut schema = BTreeMap::<Product, T>::json_schema(generator);
+    let fields = schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .expect("a product map has one property per product");
+    let product = Product::DocumentGeneration;
+    let value = fields
+        .remove(product.name())
+        .expect("document generation field");
+    fields.insert(product.key().to_owned(), value);
+    schema
+}
+
+fn decode_product_fields<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<BTreeMap<Product, TokenFixture>, D::Error> {
-    fn present_fixture<'de, D: serde::Deserializer<'de>>(
+) -> std::result::Result<BTreeMap<Product, T>, D::Error> {
+    fn present_field<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
         deserializer: D,
-    ) -> std::result::Result<Option<TokenFixture>, D::Error> {
-        TokenFixture::deserialize(deserializer).map(Some)
+    ) -> std::result::Result<Option<T>, D::Error> {
+        T::deserialize(deserializer).map(Some)
     }
 
     #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Fixtures {
-        #[serde(default, deserialize_with = "present_fixture")]
-        breg: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        casework: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        evidence: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        messaging: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        scheduling: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        documents: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        adapter: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        render: Option<TokenFixture>,
-        #[serde(default, deserialize_with = "present_fixture")]
-        discovery: Option<TokenFixture>,
+    #[serde(
+        deny_unknown_fields,
+        rename_all = "camelCase",
+        bound(deserialize = "T: Deserialize<'de>")
+    )]
+    struct Fields<T> {
+        #[serde(default, deserialize_with = "present_field")]
+        breg: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        casework: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        evidence: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        notifications: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        booking: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        documents: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        adapter: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        document_generation: Option<T>,
+        #[serde(default, deserialize_with = "present_field")]
+        discovery: Option<T>,
     }
 
-    let fixtures = Fixtures::deserialize(deserializer)?;
+    let fields = Fields::<T>::deserialize(deserializer)?;
     Ok([
-        (Product::Breg, fixtures.breg),
-        (Product::Casework, fixtures.casework),
-        (Product::Evidence, fixtures.evidence),
-        (Product::Messaging, fixtures.messaging),
-        (Product::Scheduling, fixtures.scheduling),
-        (Product::Documents, fixtures.documents),
-        (Product::Adapter, fixtures.adapter),
-        (Product::Render, fixtures.render),
-        (Product::Discovery, fixtures.discovery),
+        (Product::Breg, fields.breg),
+        (Product::Casework, fields.casework),
+        (Product::Evidence, fields.evidence),
+        (Product::Notifications, fields.notifications),
+        (Product::Booking, fields.booking),
+        (Product::Documents, fields.documents),
+        (Product::Adapter, fields.adapter),
+        (Product::DocumentGeneration, fields.document_generation),
+        (Product::Discovery, fields.discovery),
     ]
     .into_iter()
-    .filter_map(|(product, fixture)| fixture.map(|fixture| (product, fixture)))
+    .filter_map(|(product, field)| field.map(|value| (product, value)))
     .collect())
 }
 
@@ -189,7 +221,7 @@ pub(super) fn resolve(
         issuer,
         external_jwks_uri,
         external_breg,
-        external_scheduling,
+        external_booking,
         products,
         person_audience,
         people,
@@ -481,7 +513,7 @@ pub(super) fn resolve(
         issuer,
         external_jwks_uri,
         external_breg,
-        external_scheduling,
+        external_booking,
         products,
         person_audience,
         people: resolved,
@@ -688,8 +720,8 @@ fn check_public_grants(
                 breg_lists.insert(product.key().to_owned(), checked.lists);
                 checked.scopes
             }
-            Product::Scheduling => {
-                scheduling_availability_scope(&facts.facts, &profiles, &identity.client)
+            Product::Booking => {
+                booking_availability_scope(&facts.facts, &profiles, &identity.client)
                     .map(|scope| BTreeSet::from([scope.to_owned()]))
                     .map_err(|error| error.to_string())?
             }
@@ -1101,6 +1133,24 @@ pub(super) fn preview_viewer(authored: AuthoredPerson) -> TestPerson {
 mod tests {
     use super::*;
     use registry_platform_config::identity_facts::{Admission, ClaimType};
+
+    #[test]
+    fn product_names_use_the_same_fixed_fields_for_claims_purposes_and_token_fixtures() {
+        let person = |key: &str| {
+            serde_json::from_value::<AuthoredPerson>(json!({
+                "subject": "person", "client": "cli", "roles": ["reader"],
+                "claims": {key: {}}, "purposes": {key: "issue"}, "tokenFixtures": {key: {}},
+            }))
+        };
+        let authored = person("documentGeneration").expect("product fields");
+        let product = Product::DocumentGeneration;
+        assert!(authored.claims.contains_key(&product));
+        assert!(authored.purposes.contains_key(&product));
+        assert!(authored.token_fixtures.contains_key(&product));
+        for invalid in ["document-generation", "documentgeneration", "render"] {
+            assert!(person(invalid).is_err());
+        }
+    }
 
     fn facts() -> IdentityFacts {
         let mut facts = IdentityFacts::new(
