@@ -199,6 +199,15 @@ fn prepare_includes_declared_modules_and_excludes_unbound_siblings() {
 }
 
 #[test]
+fn adding_a_page_role_changes_who_can_call_the_function() {
+    let after = SERVICE.replace("roles: [holder]", "roles: [holder, officer]");
+    let result = host(REVIEW, pair("service.yaml", SERVICE, &after), true);
+    assert_eq!(result["changes"][0]["subject"], "caller");
+    assert_eq!(result["changes"][0]["direction"], "widening");
+    assert_eq!(result["possible"][0]["via"], json!(["page", "officer"]));
+}
+
+#[test]
 fn service_removing_a_caller_product_is_narrowing() {
     let after = SERVICE.replace("    asCaller: [licences]\n", "");
     let result = host(REVIEW, pair("service.yaml", SERVICE, &after), true);
