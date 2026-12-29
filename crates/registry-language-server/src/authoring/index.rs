@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
 };
 use tower_lsp_server::ls_types::Position;
@@ -305,6 +305,65 @@ fn complete(
     }
 }
 
+// Module references in the registry are locks. Only a use in a module
+// declaration describes another dependent. Walk these in native source
+// order, breadth first, so even cyclic drafts have one shortest path each.
+fn module_impact(
+    project: &Project,
+    index: &ProjectIndex,
+    symbol: &IndexedSymbol,
+    target: &Identity,
+    response: &mut Response,
+) -> Result<(), Failure> {
+    partial(response, "declarations-only");
+    response
+        .coverage
+        .relationships
+        .push("module-dependency".into());
+    let modules = index
+        .symbols()
+        .iter()
+        .filter(|s| s.kind.label() == "BReg module")
+        .map(|s| (s.location.path.as_path(), s))
+        .collect::<BTreeMap<_, _>>();
+    let mut visited = BTreeSet::from([symbol.location.path.as_path()]);
+    let mut queue = VecDeque::from([(symbol, vec![target.clone()])]);
+    // Bound the total number of identities, including repeated path prefixes.
+    let mut remaining = MAX_RESULTS;
+    while let Some((current, path)) = queue.pop_front() {
+        for at in index.uses_of(current) {
+            if path.len() == 1 {
+                response.locations.push(location(&at, target, "reference")?);
+            }
+            let Some(&next) = modules.get(at.path.as_path()) else {
+                continue;
+            };
+            if !visited.insert(next.location.path.as_path()) {
+                continue;
+            }
+            let Some(id) = project.identity(index, next) else {
+                partial(response, "unsupported-native-name");
+                continue;
+            };
+            let Some(left) = remaining.checked_sub(path.len() + 1) else {
+                partial(response, "truncated");
+                return Ok(());
+            };
+            remaining = left;
+            response
+                .locations
+                .push(location(&next.location, &id, "module-dependency")?);
+            let mut extended = path.clone();
+            extended.push(id);
+            response
+                .facts
+                .push(json!({"kind":"moduleDependency","impactPath":extended}));
+            queue.push_back((next, extended));
+        }
+    }
+    Ok(())
+}
+
 fn answer(
     project: &Project,
     index: &ProjectIndex,
@@ -416,6 +475,9 @@ fn answer(
                 .locations
                 .push(location(&symbol.location, &target, "definition")?);
         }
+        Operation::Impact if target.product == "breg" && target.kind == "module" => {
+            module_impact(project, index, symbol, &target, response)?;
+        }
         Operation::References | Operation::Impact => {
             for at in index.uses_of(symbol) {
                 response
@@ -432,6 +494,26 @@ fn answer(
         _ => return Err(Failure::Invalid),
     }
     Ok(())
+}
+
+/// Follow a token resolved by another provider back into the native index.
+/// The cursor belongs to the original provider. The native lookup must use
+/// the complete identity, including any service instance and module.
+pub(super) fn references_to(
+    request: &Request,
+    snapshot: &Snapshot,
+    response: &mut Response,
+    target: &Identity,
+) -> Result<(), Failure> {
+    query(
+        &Request {
+            position: None,
+            target: Some(target.clone()),
+            ..request.clone()
+        },
+        snapshot,
+        response,
+    )
 }
 
 pub(super) fn query(

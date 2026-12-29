@@ -216,7 +216,15 @@ fn answer(request: &Request, snapshot: &Snapshot, response: &mut Response) -> Re
                 .target
                 .as_ref()
                 .is_some_and(|target| target.product == "breg");
-            if register && matches!(request.operation, Operation::Impact | Operation::Access) {
+            let module_impact = request.operation == Operation::Impact
+                && response
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.kind == "module");
+            if register
+                && !module_impact
+                && matches!(request.operation, Operation::Impact | Operation::Access)
+            {
                 service::query(request, snapshot, response)?;
             } else if request.operation == Operation::References
                 && (register
@@ -229,6 +237,16 @@ fn answer(request: &Request, snapshot: &Snapshot, response: &mut Response) -> Re
                 rhai::query(request, snapshot, response)?;
             }
         }
+    }
+    if product == "service"
+        && request.operation == Operation::References
+        && matches!(response.coverage.status, Status::Complete | Status::Partial)
+        && response
+            .target
+            .as_ref()
+            .is_some_and(|t| t.product != "service")
+    {
+        service::references(snapshot, response)?;
     }
     response.finish(snapshot)
 }

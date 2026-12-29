@@ -5,7 +5,7 @@
 use super::*;
 use crate::yaml::{SourceMap, YamlPointerResolver};
 use registry_breg::rhai_planner::authoring::{
-    bindings, Analysis, Binding, BindingError, Kind, Literal,
+    bindings_with_assets, Analysis, Binding, BindingError, Kind, Literal,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,7 +98,12 @@ fn collect(
             modules.insert(id.to_owned(), file.text()?);
         }
     }
-    let calls = bindings(&root, &modules).map_err(|e| match e {
+    let calls = bindings_with_assets(&root, &modules, |id, path| {
+        text(snapshot, &format!("{directory}modules/{id}/{path}"))
+            .ok()
+            .map(String::into_bytes)
+    })
+    .map_err(|e| match e {
         BindingError::Limit => Failure::Limit,
         BindingError::Ambiguous => Failure::Invalid,
         BindingError::Unavailable => Failure::Unavailable,
@@ -378,6 +383,9 @@ pub(super) fn query(
     }
     if request.operation == Operation::References {
         if let Some(target) = response.target.clone() {
+            if cursor.is_some() {
+                index::references_to(request, snapshot, response, &target)?;
+            }
             references(snapshot, &calls, &target, response);
         }
     }

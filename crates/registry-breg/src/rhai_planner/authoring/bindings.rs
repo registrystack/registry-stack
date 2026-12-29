@@ -5,8 +5,8 @@
 use super::{analyze, Analysis, Context, Kind};
 use crate::contract::{
     parse_module_yaml, parse_project_yaml, ActionPlanSource, ActionSource, FieldGenerationSource,
-    FieldSource, FieldTypeSource, FunctionCapabilitySource, FunctionSource, Operation,
-    ACTION_PLAN_ABI_V1,
+    FieldSource, FieldTypeSource, FunctionCapabilitySource, FunctionSource, ModuleAssetSource,
+    ModuleLockSource, Operation, RegistryModule, ACTION_PLAN_ABI_V1,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,13 +77,56 @@ pub fn bindings(
     root: &str,
     modules: &BTreeMap<String, String>,
 ) -> Result<Vec<Binding>, BindingError> {
+    bindings_with_assets(root, modules, |_, _| None)
+}
+
+/// Check the same module closure as the compiler. Only a locked digest
+/// needs the declared script bytes, supplied by the admitted inventory.
+pub fn module_matches(
+    module: &RegistryModule,
+    lock: &ModuleLockSource,
+    asset: impl Fn(&str, &str) -> Option<Vec<u8>>,
+) -> bool {
+    if module.id != lock.id || module.version != lock.version {
+        return false;
+    }
+    let Some(digest) = &lock.digest else {
+        return true;
+    };
+    let mut seen = BTreeSet::new();
+    let mut assets = vec![];
+    for function in &module.functions {
+        if !seen.insert(&function.source) {
+            continue;
+        }
+        if !crate::plan::valid_function_path(&function.source) {
+            return false;
+        }
+        let Some(bytes) = asset(&module.id, &function.source) else {
+            return false;
+        };
+        assets.push(ModuleAssetSource {
+            module: Some(module.id.clone()),
+            path: function.source.clone(),
+            bytes,
+        });
+    }
+    *digest == crate::compiler::module_digest_with_assets(module, &assets)
+}
+
+/// Resolve callers with the exact bytes of any digest-pinned module plans.
+pub fn bindings_with_assets(
+    root: &str,
+    modules: &BTreeMap<String, String>,
+    asset: impl Fn(&str, &str) -> Option<Vec<u8>>,
+) -> Result<Vec<Binding>, BindingError> {
     use BindingError::*;
     let root = parse_project_yaml(root.as_bytes()).map_err(|_| Unavailable)?;
     let mut declared = Vec::new();
     for lock in &root.modules {
         let text = modules.get(&lock.id).ok_or(Unavailable)?;
         let module = parse_module_yaml(text.as_bytes()).map_err(|_| Unavailable)?;
-        if module.id != lock.id || module.version != lock.version {
+        if !module_matches(&module, lock, &asset) {
             return Err(Unavailable);
         }
         declared.push(module);

@@ -61,7 +61,7 @@ fn relative(entry: &str, reference: &Path) -> Result<String, Failure> {
         .map_err(|_| Failure::Unavailable)
 }
 
-fn read(selection: &str, source: &str) -> Result<Declaration, Failure> {
+pub(super) fn read(selection: &str, source: &str) -> Result<Declaration, Failure> {
     let declaration =
         Declaration::read(selection, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
     if declaration.projects.len() > MAX_BINDINGS
@@ -541,12 +541,19 @@ impl Register {
             let Ok(parsed) = contract::read_module_yaml(&path, module.as_bytes()) else {
                 return Ok(None);
             };
-            if parsed.value.id != lock.id
-                || parsed.value.version != lock.version
-                || lock.digest.as_ref().is_some_and(|digest| {
-                    *digest != registry_breg::compiler::module_digest(&parsed.value)
-                })
-            {
+            if !registry_breg::rhai_planner::authoring::module_matches(
+                &parsed.value,
+                lock,
+                |_, asset| {
+                    let name = relative(&path, Path::new(asset)).ok()?;
+                    snapshot
+                        .source(&name)
+                        .ok()?
+                        .text()
+                        .ok()
+                        .map(String::into_bytes)
+                },
+            ) {
                 return Ok(None);
             }
             collect(&syntax(&module)?, &path, Some(&lock.id))?;
@@ -1028,6 +1035,54 @@ fn relevant(route: &Route<'_>, target: &Identity) -> bool {
     }
 }
 
+/// Include the service's own references irrespective of whether the caller
+/// started from a role, a native token, or an already resolved identity.
+pub(super) fn references(snapshot: &Snapshot, response: &mut Response) -> Result<(), Failure> {
+    let Some(target) = response.target.clone() else {
+        return Ok(());
+    };
+    let entry = &snapshot.selection;
+    let text = snapshot.source(entry)?.text()?;
+    let declaration = read(entry, &text)?;
+    if target.product == "breg" && target.kind == "access-profile" {
+        let bindings = projects(entry, &declaration)?;
+        let service = Service::new(entry, &declaration, &bindings, &syntax(&text)?)?;
+        for site in service
+            .sites
+            .iter()
+            .filter(|s| !s.definition && s.id == target)
+        {
+            if service
+                .sites
+                .iter()
+                .any(|other| other.range == site.range && other.id != target)
+            {
+                gap(response, "ambiguous-binding");
+                continue;
+            }
+            location(response, entry, Some(site.range), "reference", &target);
+        }
+    }
+    // A declared binding allows a Function to reach this project. It does
+    // not prove a particular call or make the native reference list complete.
+    for function in &declaration.functions {
+        let delegated = function.as_service.iter().flat_map(|s| &s.products);
+        let reaches = function.as_caller.iter().chain(delegated).any(|p| {
+            p.kind.as_str() == target.product
+                && Some(p.project.as_ref().unwrap_or(&p.name).as_str())
+                    == target.instance.as_deref()
+        });
+        if reaches {
+            match handler(snapshot, function)? {
+                "unavailable" => gap(response, "handler-unavailable"),
+                "unanalysed" => gap(response, "code-not-analysed"),
+                _ => (),
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn query(
     request: &Request,
     snapshot: &Snapshot,
@@ -1165,10 +1220,7 @@ pub(super) fn query(
         if target.kind == "access-profile" {
             match request.operation {
                 Operation::References => {
-                    if let Some(service) = &service {
-                        service.locations(response, &target, false, "reference");
-                    }
-                    return Ok(());
+                    return super::index::references_to(request, snapshot, response, &target);
                 }
                 Operation::Definition | Operation::Hover => {
                     let range = register.profile(&target.key).map(|(_, _, range)| range);
@@ -1220,6 +1272,37 @@ kind: RStackService
 products:
   breg: {projects: {breg: {path: ../records}}}
 ";
+
+    #[test]
+    fn a_module_lock_cannot_be_verified_from_a_name_only_plan() {
+        use registry_breg::contract::{parse_module_yaml, ModuleLockSource};
+        let module = parse_module_yaml(
+            b"apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: permits
+version: 0.1.0
+actionPlans:
+  issue:
+    runtime: rhai
+    source: plans/issue.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+    capabilities: []
+    limits: {maximumOperations: 10000, maximumOutputBytes: 8192}
+",
+        )
+        .unwrap();
+        let lock = ModuleLockSource {
+            id: module.id.clone(),
+            version: module.version.clone(),
+            digest: Some(registry_breg::compiler::module_digest(&module)),
+        };
+        assert!(!registry_breg::rhai_planner::authoring::module_matches(
+            &module,
+            &lock,
+            |_, _| None
+        ));
+    }
 
     #[test]
     fn native_paths_are_scoped_to_the_selected_tree() {
