@@ -47,17 +47,26 @@
       "default": "./dist/holder-function.js"
     },
     "./products/document-generation": {
-      "browser": null,
+      "browser": {
+        "types": "./dist/server-only.d.ts",
+        "default": null
+      },
       "types": "./dist/generated/document-generation.d.ts",
       "default": "./dist/generated/document-generation.js"
     },
     "./products/notifications": {
-      "browser": null,
+      "browser": {
+        "types": "./dist/server-only.d.ts",
+        "default": null
+      },
       "types": "./dist/generated/notifications.d.ts",
       "default": "./dist/generated/notifications.js"
     },
     "./products/evidence-oid4vci": {
-      "browser": null,
+      "browser": {
+        "types": "./dist/server-only.d.ts",
+        "default": null
+      },
       "types": "./dist/generated/evidence-oid4vci.d.ts",
       "default": "./dist/generated/evidence-oid4vci.js"
     },
