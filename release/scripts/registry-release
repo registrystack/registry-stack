@@ -2484,7 +2484,10 @@ def validate_client_package_versions(repo: Path, version: str) -> list[Path]:
             raise ReleasePlanError(
                 f"required release surface is missing: {loader_path}"
             ) from exc
-        loader_versions = re.findall(r"bindingPackageVersion !== '([^']+)'", loader)
+        loader_versions = re.findall(
+            r"(?:bindingPackageVersion|__napiStripBuildMetadata\(bindingPackageVersion\)) !== '([^']+)'",
+            loader,
+        )
         if set(loader_versions) != {version}:
             raise ReleasePlanError(
                 f"{relative_path(repo, loader_path)} generated binding loader "
