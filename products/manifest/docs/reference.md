@@ -293,7 +293,7 @@ Source:
 | `codelists` | list of `CodelistManifest` | No | Enumerated value schemes with concept URIs. |
 | `evaluationProfiles` | list of `EvaluationProfileManifest` | No | Public profile-to-ruleset bindings for delegated evaluation. |
 | `modules` | list of `ModuleManifest` | No | Static descriptions of adopter-owned modules. See [Adopter-owned modules](#adopter-owned-modules). |
-| `ecosystemBindings` | list of `EcosystemBindingManifest` | No | Ecosystem-specific integration bindings, such as governed-evidence gateway metadata. See [Ecosystem binding keys](#ecosystem-binding-keys). |
+| `ecosystemBindings` | list of `EcosystemBindingManifest` | No | Ecosystem-specific integration bindings for governed evidence. See [Ecosystem binding keys](#ecosystem-binding-keys). |
 
 ### Collection limits
 
@@ -543,8 +543,9 @@ the `access` block is left to the consuming runtime.
 ### Ecosystem binding keys
 
 Ecosystem bindings declare ecosystem-specific integration metadata. The only binding type
-currently valid is `governed-evidence`, which carries evidence-pack and ODRL enforcement
-metadata for a governed evidence gateway. A complete worked example is the
+currently valid is `governed-evidence`, which describes an evidence pack and its
+ODRL enforcement profile. Registry Evidence does not enforce these terms.
+A complete worked example is the
 `baseline-dpi/v1` binding in
 [`ecosystem_binding_parses_validates_compiles_and_renders_catalog`](../../../crates/registry-manifest-core/tests/metadata_core.rs).
 

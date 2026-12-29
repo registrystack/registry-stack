@@ -29,34 +29,25 @@ Render a service-form JSON Schema:
 cargo run -p registry-manifest-cli -- render products/manifest/fixtures/cpsv-ap/health-linked-child-support.metadata.yaml --artifact-format form-json-schema --form child-support-review-form
 ```
 
-Publish a static metadata directory:
+Publish into a fresh directory for local review. The metadata goes under
+`metadata/` and the two discovery documents under `.well-known/`.
 
 ```sh
-cargo run -p registry-manifest-cli -- publish products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml --output target/metadata/public
+site="$(mktemp -d)"
+cargo run --locked -p registry-manifest-cli -- publish products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
+    --output "$site/metadata" --site-root "$site"
 ```
 
-By default, publishing writes every artifact, including `.well-known/api-catalog`
-and `.well-known/registry-manifest.json`, inside the directory passed to
-`--output`. Serve that directory as `/`; `/metadata/index.json` is the canonical
-metadata entry point, `/.well-known/api-catalog` is the standards-facing
-discovery document, and `/.well-known/registry-manifest.json` remains for
-compatibility with older Registry Manifest clients.
-`/metadata/index.json` includes the canonical `source_manifest_digest`, a
-package-level digest, and SHA-256 digests for each indexed metadata artifact.
+Review every file, including the copied source YAML, before serving any of
+them. With the layout above, `/metadata/index.json` is the canonical entry
+point. It includes the canonical `source_manifest_digest`, a package digest
+and SHA-256 digests for each indexed artifact. `/.well-known/api-catalog` is
+the standards-facing discovery document. Older clients can still use
+`/.well-known/registry-manifest.json`.
 
-If the metadata bundle is a sibling of the site root rather than the site root
-itself (for example, when `--output` points at `/srv/site/metadata-public/`), pass
-`--site-root` so the discovery files land at the URL root:
-
-```sh
-cargo run -p registry-manifest-cli -- publish products/manifest/profiles/example-civil-registration/fixtures/metadata.yaml \
-    --output /srv/site/metadata-public \
-    --site-root /srv/site
-```
-
-With `--site-root SITE`, `.well-known/*` is written under `SITE/.well-known/`
-while the metadata bundle still lands under `--output`. No files are written
-outside `--output` (or `SITE`, when set).
+Without `--site-root`, the CLI writes `.well-known/` and `index.json` directly
+inside `--output`. Map the metadata files to `/metadata/` and the discovery
+documents to `/.well-known/` if using that layout.
 Publishing reports in human-readable form by default. Pass `--format json` for
 the versioned JSON report; artifact files still go only to `--output` and never
 to standard output. The retired `--out` option is refused with `--output` named

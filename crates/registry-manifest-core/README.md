@@ -1,8 +1,9 @@
 # registry-manifest-core
 
-Portable metadata contracts, validators, compilers, and renderers for registry
-catalogs. This crate is the commons contract/schema kernel used by Registry
-Stack metadata workflows and external adopter fixtures such as Solmara Lab.
+This is the portable Rust library behind the
+[Registry Manifest publishing toolkit](../../products/manifest/README.md).
+It provides metadata contracts, validators, compilers and renderers for
+registry catalogs.
 
 This crate is the source of truth for metadata manifests. It stays independent
 of runtime concerns so static publishers, CLIs, and services can share the same

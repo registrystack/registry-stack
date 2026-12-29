@@ -4,11 +4,20 @@
 
 Release label: pre-1.0 technical release for evaluation and integration pilots.
 
-Registry Manifest is the commons contract and schema kernel for registry
-metadata. It is a portable set of Rust crates for modeling, validating, and
-rendering standards-facing registry metadata without running a service.
+## Publication and Discovery
 
-It owns metadata manifests, compiled metadata models, validation, vocabulary prefix expansion, and pure renderers for catalog JSON, DCAT JSON-LD, BRegDCAT-AP JSON-LD, CPSV-AP JSON-LD, SHACL, JSON Schema Draft 2020-12, form JSON Schema, OGC API Records item collections, policy documents, evidence-offering metadata, and embedded SKOS-shaped codelist metadata.
+Registry Manifest is a publishing toolkit. A developer can validate one
+description, preview the public metadata and produce a directory for the
+registry owner to review, all offline. Try the
+[child support example](examples/README.md#publish-a-service-and-its-verification-api)
+with the installed CLI. Applications such as BReg can use the Rust library
+directly.
+
+[Registry Discovery](../discovery/README.md) can index the reviewed DCAT 3
+file or a catalogue from another publisher. Neither tool requires the other
+to be installed. Publishing an endpoint grants no access to it.
+
+Manifest owns metadata manifests, compiled metadata models, validation, vocabulary prefix expansion, and pure renderers for catalog JSON, DCAT JSON-LD, BRegDCAT-AP JSON-LD, CPSV-AP JSON-LD, SHACL, JSON Schema Draft 2020-12, form JSON Schema, OGC API Records item collections, policy documents, evidence-offering metadata, and embedded SKOS-shaped codelist metadata.
 
 Metadata files open with `apiVersion: id.registrystack.org/formats/manifest/metadata/v1` and `kind: ManifestMetadata`.
 Profile descriptors open with `apiVersion: id.registrystack.org/formats/manifest/profile/v1` and `kind: ManifestProfile`.

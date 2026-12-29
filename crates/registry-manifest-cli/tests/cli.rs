@@ -1241,6 +1241,48 @@ fn render_and_publish_cpsv_ap_service_catalogue() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let rendered = Command::new(bin())
+        .arg("render")
+        .arg(&manifest)
+        .args(["--artifact-format", "dcat"])
+        .output()
+        .unwrap();
+    assert!(rendered.status.success(), "{rendered:?}");
+    let published = fs::read(out.join("dcat.jsonld")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&published).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&rendered.stdout).unwrap()
+    );
+    let catalog = registry_manifest_core::dcat_reader::parse_dcat_catalog(
+        &published,
+        "https://child-support.example.gov/metadata/dcat.jsonld",
+    )
+    .unwrap();
+    assert_eq!(catalog.datasets.len(), 2);
+    let [api] = catalog.services.as_slice() else {
+        panic!("expected a single data service");
+    };
+    assert_eq!(
+        api.id,
+        "https://health.example.gov/data-services/coverage-verification"
+    );
+    assert_eq!(api.title.value, "Health coverage verification API");
+    assert_eq!(
+        api.endpoint_url.as_deref(),
+        Some("https://health.example.gov/api/coverage/verify")
+    );
+    let [served] = api.serves_datasets.as_slice() else {
+        panic!("expected one served dataset");
+    };
+    assert_eq!(served.title.as_ref().unwrap().value, "Health Coverage");
+    assert!(catalog.datasets.contains(served));
+    let services: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("cpsv-ap.jsonld")).unwrap()).unwrap();
+    assert!(services["@graph"].as_array().unwrap().iter().any(|node| {
+        node["@id"] == "https://child-support.example.gov/services/health-linked-child-support"
+            && node["registry_manifest:usesDataService"][0]["@id"] == api.id
+    }));
+
     assert!(out.join("cpsv-ap").exists());
     assert!(out.join("cpsv-ap.jsonld").exists());
     assert!(out
@@ -1270,6 +1312,36 @@ fn render_and_publish_cpsv_ap_service_catalogue() {
     assert_index_urls_exist(&out, &index);
     assert_well_known_discovery_matches_index(&out, &index);
     assert_api_catalog_points_at_index_and_catalogs(&out, &index);
+}
+
+#[test]
+fn child_support_refuses_a_dangling_api_reference() {
+    let fixture =
+        manifest_product_root().join("fixtures/cpsv-ap/health-linked-child-support.metadata.yaml");
+    let site = tempfile::tempdir().unwrap();
+    let broken = site.path().join("broken.yaml");
+    let source = fs::read_to_string(fixture).unwrap();
+    fs::write(
+        &broken,
+        source.replacen("- health-coverage-verification-api", "- missing-api", 1),
+    )
+    .unwrap();
+    let refused = Command::new(bin())
+        .arg("validate")
+        .arg(&broken)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "manifest.metadata.unknown-reference"
+    );
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/publicServices/0/dataServices/0"
+    );
 }
 
 #[test]
