@@ -467,18 +467,18 @@ def installation(service, source, env, submitted):
 
     for alias, identity in read(source / "flow.yaml")["connections"].items():
         raw = (source / "contracts/providers" / (identity + ".json")).read_bytes()
-        product = identity.split(".")[0]
+        product = "notifications" if identity == "messaging.address" else identity.partition(".")[0]
         ref = alias.upper() + "_EXPORT"
         env[ref] = raw.decode()
         grants = {}
-        profiles[product] = []
+        profiles[alias] = []
         for name, (contract,) in json.loads(raw)["operations"].items():
             profile = "executor" if name in ("eligible", "apply") else "observer"
             person = profile
             if name == "notify":
                 profile, person = "case-notices", "notifications-case-system"
-            if profile not in profiles[product]:
-                profiles[product].append(profile)
+            if profile not in profiles[alias]:
+                profiles[alias].append(profile)
             token = name.upper() + "_TOKEN"
             env[token] = service.token(person, product)["Authorization"].split(" ", 1)[1]
             chosen = dict(settings=contract["settings"], **variant(name))

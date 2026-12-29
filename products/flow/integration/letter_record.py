@@ -266,7 +266,7 @@ def installation(service, path, env, *, historical=True):
     env["EVENT_KEY"] = (service.source / "fixture/submissions-key").read_text()
     dev = read(service.source / "dev.yaml")
     roles = {"flow-operator": hosted.role(flow=["inspect"]),
-             WORKER: hosted.role(breg=["licensing_read"], **{"document-generation": ["render"]})}
+             WORKER: hosted.role(breg=["licensing_read"], press=["render"])}
     providers = {}
 
     def add(alias, product, profile, actor, operation, variants):
