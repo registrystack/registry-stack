@@ -36,7 +36,20 @@ pub(super) fn write_breg_tool(root: &Path, access: &Value) {
     let path = root.join("bregctl");
     write_executable(
         &path,
-        "#!/usr/bin/env bash\nset -euo pipefail\n[[ $# == 5 && $1 == --format && $2 == json && $3 == explain && $4 == access ]]\ncat \"${0%/*}/breg-report.json\"\n",
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == --format && $2 == json ]]
+if [[ $# == 4 && $3 == check ]]; then
+  printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/breg/ctl-report/v1alpha1","kind":"BRegCtlReport","version":"0.56.0","command":"check","status":"complete","ok":true}'
+  exit
+fi
+[[ $# == 5 && $3 == explain ]]
+case $4 in
+  access) cat "${0%/*}/breg-report.json" ;;
+  actions) cat "$5/owner-explain.json" ;;
+  *) exit 2 ;;
+esac
+"#,
         0o700,
     );
     fs::write(

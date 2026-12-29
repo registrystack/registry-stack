@@ -5,3 +5,4 @@ pub use registry_platform_config::service_authoring::{
     inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure, ReviewToolOutput,
 };
 pub use registry_platform_config::service_compiler::*;
+pub use registry_platform_config::service_projects::{check_projects, OwnerReports, ProjectChecks};
