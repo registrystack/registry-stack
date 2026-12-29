@@ -1,3 +1,4 @@
+use super::flow_contracts::{CONTRACTS_NOT_COMPARED, CONTRACT_OUTDATED};
 use super::*;
 use crate::service_compiler::{plan, Options, ServicePlan};
 use serde_json::json;
@@ -7,6 +8,7 @@ use std::time::Duration;
 
 const HEADER: &str =
     "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\n";
+const OLD: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 const NEW: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
 /// A service whose owning tools answer with canned reports.
@@ -140,6 +142,21 @@ fn report(
         report[name] = value.clone();
     }
     ReviewToolOutput::new(Some(exit), report)
+}
+
+fn flow(contracts: Value) -> ToolResult {
+    Ok(complete(
+        "flow",
+        "check",
+        json!({"plan": {"contracts": contracts}}),
+    ))
+}
+
+fn action(project: &str, revision: &str, action: &str, action_revision: &str) -> Value {
+    json!({"activity": "run-registry-action", "settings": {"action": action}, "native": {
+        "project": project, "revision": revision, "actionRevision": action_revision,
+        "inputs": {}, "outputs": {}, "effects": [],
+    }})
 }
 
 const TWO_REGISTERS: &str = "products:
@@ -319,6 +336,176 @@ fn a_role_is_not_refused_over_a_project_that_could_not_be_read() {
     let findings = service.findings();
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].code, PROJECT_REFUSED);
+}
+
+#[test]
+fn a_flow_contract_made_for_the_current_project_passes() {
+    let mut service = Service::new(TWO_REGISTERS);
+    service.register("births", "births", NEW, &[("enter", NEW)]);
+    // Another project of the service can carry the same native ID.
+    service.register("land", "births", OLD, &[("enter", OLD)]);
+    service.answer(
+        "steps",
+        "check",
+        flow(
+            json!({"register": {"provider": "breg.births", "operations": {
+            "enter": [action("births", NEW, "enter", NEW)],
+        }}, "form": {"provider": "service.form", "operations": {}}}),
+        ),
+    );
+    assert_eq!(service.findings(), []);
+}
+
+#[test]
+fn an_outdated_flow_contract_says_what_changed() {
+    for (current, expected, review) in [
+        (NEW, "Action enter itself has changed.", true),
+        (
+            OLD,
+            "Action enter has not changed. Only something else in the register has.",
+            false,
+        ),
+    ] {
+        let mut service = Service::new(TWO_REGISTERS);
+        service.register("births", "births", NEW, &[("enter", current)]);
+        service.register("land", "land", NEW, &[]);
+        let contract = json!({"provider": "breg.births", "operations": {
+            "enter": [action("births", OLD, "enter", OLD)],
+        }});
+        // Two aliases of one provider document are one finding.
+        service.answer(
+            "steps",
+            "check",
+            flow(json!({"first": contract, "second": contract})),
+        );
+        let [finding] = &service.findings()[..] else {
+            panic!("expected one finding");
+        };
+        assert_eq!(finding.code, CONTRACT_OUTDATED);
+        assert_eq!(finding.severity, Severity::Error);
+        assert_eq!(finding.path, "/products/flow/projects/steps/path");
+        assert!(finding.message.ends_with(expected), "{}", finding.message);
+        assert!(finding
+            .message
+            .contains("contracts/providers/breg.births.json"));
+        let action = &finding.suggested_action;
+        assert!(action.contains("bregctl explain model /"), "{action}");
+        assert!(
+            action.contains("flow export MAPPING --owner-report"),
+            "{action}"
+        );
+        assert_eq!(action.contains("Review what changed"), review, "{action}");
+    }
+}
+
+#[test]
+fn an_action_the_register_dropped_and_a_record_read_are_named_as_such() {
+    let mut service = Service::new(TWO_REGISTERS);
+    service.register("births", "births", NEW, &[]);
+    service.register("land", "land", NEW, &[]);
+    let mut read = action("births", OLD, "enter", OLD);
+    read["activity"] = json!("read-record");
+    read["settings"] = json!({});
+    read["native"]["actionRevision"].take();
+    for (operation, expected) in [
+        (
+            action("births", OLD, "enter", OLD),
+            "Action enter is no longer in the project.",
+        ),
+        (read, "It can be the record the contract reads."),
+    ] {
+        service.answer(
+            "steps",
+            "check",
+            flow(json!({"register": {"provider": "breg.births", "operations": {"one": [operation]}}})),
+        );
+        let findings = service.findings();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].message.ends_with(expected), "{findings:?}");
+    }
+}
+
+#[test]
+fn a_casework_contract_is_compared_with_the_policy_it_asks_for() {
+    let mut service = Service::new(
+        "products:
+  casework: {path: office}
+  flow: {projects: {steps: {path: steps}}}
+",
+    );
+    let explain = |digest: &str| {
+        Ok(complete(
+            "casework",
+            "explain",
+            json!({"project": {"id": "permits"}, "accessProfiles": [],
+                "reviewPolicies": [{"binding": {"id": "decide", "version": "1", "digest": digest}}]}),
+        ))
+    };
+    service.answer(
+        "steps",
+        "check",
+        flow(json!({"office": {"provider": "casework.permits", "operations": {
+            "ask": [{"activity": "request-decision", "settings": {"policy": "decide", "version": "1"},
+                "native": {"project": "permits", "revision": OLD, "inputs": {}, "outputs": {}, "effects": []}}],
+        }}})),
+    );
+    service.answer("office", "explain", explain(OLD));
+    assert_eq!(service.findings(), []);
+    service.answer("office", "explain", explain(NEW));
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, CONTRACT_OUTDATED);
+    assert!(findings[0]
+        .message
+        .ends_with("Policy decide itself has changed."));
+    assert!(findings[0]
+        .suggested_action
+        .contains("caseworkctl explain /"));
+}
+
+#[test]
+fn a_flow_contract_that_cannot_be_compared_is_a_warning() {
+    let mut unpinned = action("births", OLD, "enter", OLD);
+    unpinned["native"].take();
+    for (operation, unavailable, expected) in [
+        (
+            unpinned,
+            false,
+            "does not say which version of a BReg project",
+        ),
+        (
+            action("elsewhere", OLD, "enter", OLD),
+            false,
+            "which this service does not name",
+        ),
+        (
+            action("births", OLD, "enter", OLD),
+            true,
+            "a BReg project of this service could not be read",
+        ),
+    ] {
+        let mut service = Service::new(TWO_REGISTERS);
+        service.register("births", "births", OLD, &[("enter", OLD)]);
+        service.register("land", "land", OLD, &[]);
+        service.answer(
+            "steps",
+            "check",
+            flow(json!({"register": {"provider": "breg.births", "operations": {"one": [operation]}}})),
+        );
+        if unavailable {
+            service.answer("births", "check", Err(ReviewToolFailure::Unavailable));
+        }
+        let findings = service.findings();
+        assert!(findings
+            .iter()
+            .all(|finding| finding.severity == Severity::Warning));
+        let compared = findings
+            .iter()
+            .filter(|finding| finding.code == CONTRACTS_NOT_COMPARED)
+            .collect::<Vec<_>>();
+        assert_eq!(compared.len(), 1, "{findings:?}");
+        assert!(compared[0].message.contains(expected), "{findings:?}");
+    }
 }
 
 #[test]
