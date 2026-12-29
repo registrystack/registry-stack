@@ -57,6 +57,12 @@ fn only_the_reviewed_owner_classifies_a_filter_change() {
     assert_eq!(change["after"], json!(["holder-name", "licence-number"]));
     assert_eq!(change["required"], json!(["licence-number"]));
     assert_eq!(change["minimum"], 4);
+    let effects = answer["possible"].as_array().expect("affected operations");
+    assert_eq!(effects.len(), 1);
+    assert_eq!(effects[0]["via"], json!(["public-search", "licence"]));
+    assert!(!effects[0]["label"].as_str().unwrap().is_empty());
+    let untouched = host(REVIEW, pair("registry.yaml", source, source), true);
+    assert_eq!(untouched["possible"], json!([]));
     input["after"]["files"][0]["sha256"] = json!("0".repeat(64));
     assert!(host(REVIEW, input, false).get("changes").is_none());
 }
@@ -80,21 +86,25 @@ const SERVICE: &str = include_str!(
 const REGISTRY: &str = include_str!(
     "../../../products/platform/examples/service-previews/medical-renewal/project/registry.yaml"
 );
-#[test]
-fn prepare_real_renewal_and_invalidate_missing_or_mismatched_inputs() {
-    let discovery = host("--authoring-capabilities", json!({}), true);
-    assert_eq!(discovery["hostActions"], json!(["prepare", "review"]));
-    let snapshot = Snapshot {
+
+fn renewal(service: &str) -> Snapshot {
+    Snapshot {
         selection: "service.yaml".into(),
         basis: Basis::Editing,
         files: vec![
-            File::source("service.yaml".into(), SERVICE, 0),
+            File::source("service.yaml".into(), service, 0),
             File::source("project/registry.yaml".into(), REGISTRY, 0),
             File::source("project/plans/issue.rhai".into(),include_str!("../../../products/platform/examples/service-previews/medical-renewal/project/plans/issue.rhai"),0),
             File::source("project/plans/renew.rhai".into(),include_str!("../../../products/platform/examples/service-previews/medical-renewal/project/plans/renew.rhai"),0),
         ],
-    };
-    let mut body = json!({"protocol":PROTOCOL,"snapshot":snapshot});
+    }
+}
+
+#[test]
+fn prepare_real_renewal_and_invalidate_missing_or_mismatched_inputs() {
+    let discovery = host("--authoring-capabilities", json!({}), true);
+    assert_eq!(discovery["hostActions"], json!(["prepare", "review"]));
+    let mut body = json!({"protocol":PROTOCOL,"snapshot":renewal(SERVICE)});
     let mode = "--authoring-prepare";
     let result = host(mode, body.clone(), true);
     assert_eq!(result["functions"]["renew"]["products"]["licences"], "breg");
@@ -110,6 +120,84 @@ fn prepare_real_renewal_and_invalidate_missing_or_mismatched_inputs() {
     body["snapshot"]["files"].as_array_mut().unwrap().pop();
     assert!(host(mode, body, false).get("registers").is_none());
 }
+
+fn prepare(snapshot: &Snapshot) -> Value {
+    host(
+        "--authoring-prepare",
+        json!({"protocol":PROTOCOL,"snapshot":snapshot}),
+        true,
+    )
+}
+
+#[test]
+fn prepare_lists_only_consumed_sources_but_revises_the_entire_capture() {
+    let mut snapshot = renewal(SERVICE);
+    snapshot
+        .files
+        .push(File::source("archive/registry.yaml".into(), REGISTRY, 0));
+    let first = prepare(&snapshot);
+    assert_eq!(
+        first["dependencies"],
+        json!([
+            "project/plans/issue.rhai",
+            "project/plans/renew.rhai",
+            "project/registry.yaml",
+            "service.yaml"
+        ])
+    );
+    assert_eq!(first["registers"].as_object().unwrap().len(), 1);
+    *snapshot.files.last_mut().unwrap() =
+        File::source("archive/registry.yaml".into(), "# changed", 1);
+    let next = prepare(&snapshot);
+    assert_eq!(first["dependencies"], next["dependencies"]);
+    assert_eq!(first["registers"], next["registers"]);
+    assert_ne!(first["revision"], next["revision"]);
+}
+
+#[test]
+fn withdrawing_the_last_caller_preserves_the_declared_client_without_granting_access() {
+    let withdrawn = SERVICE.replace("    asCaller: [licences]\n", "");
+    let result = prepare(&renewal(&withdrawn));
+    let register = &result["registers"]["licences"];
+    assert_eq!(register["member"], "licences");
+    assert_eq!(register["project"], "project/registry.yaml");
+    assert!(register["openapi"].is_string());
+    assert_eq!(result["functions"]["renew"]["products"], json!({}));
+    assert_eq!(result["functions"]["renew"]["serviceProducts"], json!({}));
+    let renamed = withdrawn.replace("      licences:", "      local-licences:");
+    let renamed = prepare(&renewal(&renamed));
+    assert_eq!(
+        renamed["registers"]["local-licences"]["member"],
+        "localLicences"
+    );
+    assert_eq!(renamed["functions"]["renew"]["products"], json!({}));
+}
+
+#[test]
+fn prepare_includes_declared_modules_and_excludes_unbound_siblings() {
+    let mut snapshot = renewal(SERVICE);
+    snapshot.files.truncate(1);
+    let text = include_str!("fixtures/authoring/licences/registry.yaml");
+    let (project, body) = text.split_once("recordTypes:").unwrap();
+    let (records, profiles) = body.split_once("accessProfiles:").unwrap();
+    let project =
+        format!("{project}modules:\n  core: {{version: 0.1.0}}\naccessProfiles:{profiles}");
+    let module = format!("apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: core\nversion: 0.1.0\nrecordTypes:{records}");
+    snapshot.files.extend([
+        File::source("project/registry.yaml".into(), &project, 0),
+        File::source("project/modules/core/module.yaml".into(), &module, 0),
+        File::source("project/modules/other/module.yaml".into(), &module, 0),
+    ]);
+    assert_eq!(
+        prepare(&snapshot)["dependencies"],
+        json!([
+            "project/modules/core/module.yaml",
+            "project/registry.yaml",
+            "service.yaml"
+        ])
+    );
+}
+
 #[test]
 fn service_removing_a_caller_product_is_narrowing() {
     let after = SERVICE.replace("    asCaller: [licences]\n", "");
@@ -117,4 +205,8 @@ fn service_removing_a_caller_product_is_narrowing() {
     assert_eq!(result["changes"][0]["label"], "renew");
     assert_eq!(result["changes"][0]["direction"], "narrowing");
     assert_eq!(result["changes"][0]["owner"], "service");
+    assert_eq!(
+        result["possible"],
+        json!([{"label":"renew","via":["asCaller","licences"]}])
+    );
 }
