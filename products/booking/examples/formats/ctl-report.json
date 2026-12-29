@@ -1,0 +1,50 @@
+{
+  "ok": true,
+  "command": "check",
+  "status": "complete",
+  "apiVersion": "id.registrystack.org/formats/booking/ctl-report/v1alpha1",
+  "kind": "BookingCtlReport",
+  "version": "0.63.0-dev",
+  "databaseAccess": false,
+  "effective": {
+    "holdPolicy": {
+      "maximumPerCaller": 3,
+      "ttlMinutes": 5
+    },
+    "offerings": {
+      "count": 2,
+      "ids": [
+        "fold-day-update-30",
+        "registry-update-30"
+      ]
+    },
+    "openings": {
+      "count": 2,
+      "ids": [
+        "bangkok-counter-hours",
+        "new-york-hall-hours"
+      ]
+    },
+    "policyDigest": "sha256:e89c29748b89bd16aa195229e2a9e64e9d4defe0cae138e833d054907801f8b5",
+    "projectId": "registry-updates",
+    "projectVersion": "1",
+    "services": {
+      "count": 1,
+      "ids": [
+        "registry-update"
+      ]
+    },
+    "windows": {
+      "count": 0,
+      "ids": []
+    }
+  },
+  "filesChecked": 5,
+  "networkAccess": false,
+  "project": "products/booking/examples/standalone-exact-time",
+  "posture": {
+    "value": "production",
+    "source": "default"
+  },
+  "diagnostics": []
+}

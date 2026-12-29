@@ -1,0 +1,356 @@
+apiVersion: registry.registrystack.org/product-contract/v1
+product: booking
+scope: mvp
+purpose: >-
+  Behaviour a reader could reasonably mistake for an oversight, recorded as
+  deliberate. Each entry states what the product does or refuses, and cites
+  the tests that hold it. A change that alters one of these behaviours
+  updates or removes its entry in the same commit.
+decisions:
+  - id: BOOKING-DEC-01
+    subject: Releasing a hold whose lifetime has passed answers 204
+    decision: >-
+      A release names the hold's state, not its clock. The release path admits
+      any claim that is still a hold in the active state and closes it as
+      released, so a hold whose lifetime has passed but whose row the sweeper
+      has not yet touched releases cleanly and answers 204 No Content.
+    alsoTrue: >-
+      A release carries no caller-chosen idempotency key: the hold's own
+      identifier is the key, so a retried release replays the first answer.
+      A hold that is still a hold but no longer in the active state answers
+      hold.released rather than a not-found, so a caller watching one id
+      across its lifetime sees a released outcome, not a new refusal,
+      whether a background sweep has already run. An id that never named a
+      hold at all, or that names something else, answers
+      operation.not-authorized before the transaction opens and before any
+      permission is checked, the same answer a hold the caller's grant does
+      not reach would give, so a caller cannot learn the id's existence from
+      its own authorization. Confirmation resolves a hold by the same rule.
+      A grant with too much lifetime left on the offline path answers
+      operation.not-authorized on every route that names an existing hold or
+      appointment, so the lifetime answer does not tell a caller whether an
+      id exists. Only a route that names no existing id answers
+      grant.lifetime-too-long.
+      A hold belonging to another caller is refused inside the transaction,
+      where the refusal is audited. A hold consumes capacity only while its
+      state is active and its expiry is still ahead of the transaction's
+      clock, so an expired hold consumes nothing everywhere capacity is
+      computed, whether or not any process has written the expired state
+      yet.
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: an_expired_hold_returns_capacity_and_refuses_confirmation}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_release_returns_capacity_answers_replay_and_blocks_confirmation}
+      - {path: crates/registry-booking-core/src/admission.rs, name: an_expired_hold_consumes_nothing_and_cannot_be_confirmed}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: release_hold_refuses_indistinguishably_for_missing_and_unauthorized_holds}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: confirm_appointment_refuses_indistinguishably_for_missing_and_unauthorized_holds}
+      - {path: crates/registry-booking/tests/postgres_commitments/review_regressions.rs, name: an_id_addressed_route_answers_an_existing_and_an_unknown_id_alike_under_a_long_grant}
+  - id: BOOKING-DEC-02
+    subject: Cancellation never answers policy.changed
+    decision: >-
+      The cancel path does not read the policy revision at all. It is guarded
+      by the observed appointment revision, the caller's ownership, and the
+      cancellation cutoff, and by nothing else.
+    alsoTrue: >-
+      An appointment stays cancellable under whatever policy currently
+      governs its offering, including after the operator republishes the
+      policy.
+    contrast: >-
+      Reschedule does check, and lets the policy guard outrank the revision
+      guard. Hold creation and direct appointment creation check too. Hold
+      confirmation compares the held offerings instead (BOOKING-DEC-14).
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: cancellation_respects_the_cutoff_and_replays_its_verdict}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_reschedule_moves_under_the_observed_revision_and_refuses_stale_ones}
+      - {path: crates/registry-booking-core/src/admission.rs, name: policy_change_outranks_a_window_revision_mismatch}
+  - id: BOOKING-DEC-03
+    subject: The commit-error projection lives in the service, not beside the enum
+    decision: >-
+      CommitError is declared in the runtime's store module, where the
+      transaction raises it, and the single projection from it to a public
+      problem code lives in the service module, in one exhaustive match with no
+      wildcard arm.
+    alsoTrue: >-
+      The source-neutral core stays free of every HTTP library and owns only
+      the numeric status pinned to each problem code, so one binding cannot
+      answer a different status from another.
+    safeguard: >-
+      The match is exhaustive over a closed enum that is not marked
+      non-exhaustive, so a tenth variant fails the build rather than falling
+      through to a wrong status, and there is exactly one projection site.
+    evidence:
+      - {path: crates/registry-booking/src/service.rs, name: commit_errors_project_to_their_public_codes}
+      - {path: crates/registry-booking/src/service.rs, name: problem_receipts_carry_the_pinned_problem_without_a_trace}
+  - id: BOOKING-DEC-04
+    subject: Subquotas are ceilings, not reserved floors
+    decision: >-
+      A channel subquota caps how much of a published window that channel may
+      take. It reserves nothing for that channel: an unclaimed subquota is
+      available to the window's other channels up to the published total.
+    alsoTrue: >-
+      Reserved floors are not implemented. Reapplying a retained window
+      with the same subquotas in a different order keeps its stored record
+      and published revision.
+    evidence:
+      - {path: crates/registry-booking-core/src/admission.rs, name: subquota_channels_are_checked_before_the_total}
+      - {path: crates/registry-booking-core/src/policy.rs, name: subquota_slices_may_not_overdraw_the_window}
+      - {path: crates/registry-booking/tests/postgres_commitments/multi_window.rs, name: reapplying_a_mapped_window_retains_legacy_subquota_bytes_and_revision}
+  - id: BOOKING-DEC-05
+    subject: One staffing pool cannot back independently counted overlapping supply
+    decision: >-
+      The authoring check refuses a resource pool that serves an exact-time
+      offering and a published window at the same time. It also refuses two
+      overlapping windows backed by the same pool, whatever reservedMembers
+      either window declares. Those are not supported configurations;
+      disjoint windows may reuse the pool.
+    alsoTrue: >-
+      Exact-time commitments count pool members while arrival commitments
+      count window units, and two windows count separate window ids. The
+      ledger does not enforce staffing partitions, and reservedMembers
+      records operator intent without creating that enforcement.
+    evidence:
+      - {path: crates/registry-booking-core/src/policy.rs, name: an_unpartitioned_shared_staffing_block_is_rejected}
+      - {path: crates/registry-booking-core/src/policy.rs, name: overlapping_windows_may_not_share_a_staffing_pool}
+  - id: BOOKING-DEC-06
+    subject: Listing cursors carry no actor binding field
+    decision: >-
+      A stored cursor holds its identity, its listing context, its position,
+      and its expiry. It is not keyed by the caller.
+    alsoTrue: >-
+      Catalogue availability is public to any reader with the read scope.
+      Appointment history sits behind the ownership check, which is
+      re-applied before the cursor is honoured rather than trusted from the
+      cursor. A listing that is neither public nor ownership-checked must
+      add the binding.
+    evidence:
+      - {path: crates/registry-booking/src/cursors.rs, name: a_cursor_binds_to_its_listing_context_and_expires}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: cursors_page_their_own_listing_and_refuse_foreign_contexts}
+  - id: BOOKING-DEC-07
+    subject: Member selection reads under the pool lock without SKIP LOCKED
+    decision: >-
+      Selecting a member for an exact-time commitment locks the pool row the
+      offering anchors on, then reads the pool's members and their occupancy
+      with plain queries inside that lock. The member rows themselves are
+      never locked.
+    alsoTrue: >-
+      The pool row is the serialization point for every offering that sells
+      that pool, so every commitment against the pool runs one at a time and
+      member selection cannot race another selection. Members are not
+      independently selectable, and a hot pool serializes every commitment
+      on one row.
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_direct_create_books_without_a_hold_and_exhausts_capacity}
+      - {path: crates/registry-booking-core/src/admission.rs, name: the_second_caller_against_the_last_unit_is_refused}
+  - id: BOOKING-DEC-08
+    subject: Source facts preserve commitment truth and guard changes to occupied supply
+    decision: >-
+      `records apply` replaces the environment facts wholesale, but not
+      unconditionally. The swap takes every supply anchor in the anchor's own
+      order before it reads a claim, and refuses the whole apply when any
+      active booking, or any hold whose lifetime is still ahead, occupies a
+      pool member the incoming records move between pools, or when incoming window
+      records remove, move, or reduce capacity below standing commitments.
+      Physical inventory loss and dated unavailability remain representable:
+      existing allocation rows survive and continue to consume the same
+      resource identity if it returns. New allocation and hold confirmation
+      recheck actual supply. Nothing partial is written and source updates
+      never silently cancel commitments.
+    alsoTrue: >-
+      Window facts and their lock anchors are replaced in the same
+      transaction as locations, pools, members, and exceptions. An expired
+      hold occupies nothing, matching the live-predicate rule the rest of
+      the ledger uses, so it never blocks a swap. A capacity transaction
+      holds its own anchor from its snapshot until it commits, so no
+      commitment is mid-evaluation against a member about to be deleted, and
+      a claim written a moment later is seen by the guard. Exact, bundle,
+      and window transactions lock their supply anchors in order before the
+      revision guard, and the swap reserves window resources while it holds
+      every anchor. The swap keeps retained physical allocations for unchanged
+      windows at their recorded revision regardless of list position, releases
+      removed and revised windows first, and reserves resources for new and
+      revised windows in authored list order. Changing or recomputing an
+      existing window's allocation requires advancing that window's revision.
+    residual: >-
+      Applying physical loss does not resolve its operational impact. The
+      institution still arranges replacement resources or explicitly changes
+      affected appointments; source publication performs neither action.
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_records_swap_preserves_an_active_allocation_when_physical_inventory_is_lost}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_records_swap_waits_for_the_capacity_transaction_holding_the_pool}
+      - {path: crates/registry-booking/tests/postgres_commitments/multi_window.rs, name: window_admission_and_records_publication_follow_one_lock_order}
+      - {path: crates/registry-booking/tests/postgres_commitments/multi_window.rs, name: authored_window_order_decides_reservations_and_reverse_rolls_back}
+      - {path: crates/registry-booking/tests/postgres_commitments/multi_window.rs, name: mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_records_swap_refuses_to_move_an_occupied_resource_between_pools}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: records_replacement_refuses_to_move_a_window_with_standing_commitments}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_records_swap_waits_for_the_capacity_transaction_holding_the_pool}
+      - {path: crates/registry-bookingctl/tests/records_apply_postgres.rs, name: records_apply_replaces_facts_wholesale_and_audits_each_write}
+  - id: BOOKING-DEC-09
+    subject: Any valid package applies, an earlier one included, and the active one answers unchanged
+    decision: >-
+      bookingctl apply accepts any package that verifies and checks,
+      including one this database served before, and records each as a new
+      ledger row with the package it replaced as its predecessor. Applying
+      the package that is already active answers `change: none` with exit code
+      0 and writes no row. It does so only when no schema version is pending
+      or newer, and the database id, posture, project id, policy digest,
+      runtime role, role mode, and grants all match. Any other difference is
+      applied or refused.
+    alsoTrue: >-
+      The exit code no longer tells a no-op from an activation; `change`
+      does. An update of several products that stops half way is repeated with
+      the same commands, and a refusal there reads as a failure. The answer
+      covers the database only, so a service that still runs the earlier
+      package needs a restart. Applying an earlier package advances the
+      policy revision. When a schema version is pending, or the runtime role
+      was rotated or its role mode changed, the active package applies,
+      because the apply is what migrates and grants.
+    evidence:
+      - {path: crates/registry-bookingctl/tests/activation_postgres.rs, name: apply_records_one_row_per_activation_and_a_previous_package_is_a_new_row, features: [postgres-test]}
+      - {path: crates/registry-bookingctl/tests/activation_postgres.rs, name: repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row, features: [postgres-test]}
+      - {path: crates/registry-bookingctl/tests/activation_postgres.rs, name: repeating_the_active_package_refuses_a_database_that_is_not_at_the_target, features: [postgres-test]}
+      - {path: crates/registry-bookingctl/tests/activation_postgres.rs, name: rotating_the_runtime_role_reapplies_the_active_package, features: [postgres-test]}
+  - id: BOOKING-DEC-10
+    subject: The runtime role keeps write access to the product tables
+    decision: >-
+      In split role mode apply revokes the runtime role's writes only on the
+      activation ledger and the schema history. The runtime keeps SELECT,
+      INSERT, UPDATE, and DELETE on every other Booking table, including
+      the policy revisions and scheduling_meta.
+    alsoTrue: >-
+      The runtime writes claims, receipts, outbox rows, and delivery state
+      on every request. Startup refuses whatever the ledger does not name,
+      so a runtime that rewrote a policy row still cannot make a restart
+      serve a package no operator applied.
+    residual: >-
+      A compromised runtime credential can still corrupt product data it
+      serves from; the ledger and the audit stream are where that is
+      detected, not prevented.
+    evidence:
+      - {path: crates/registry-bookingctl/tests/activation_postgres.rs, name: split_roles_deny_the_runtime_a_ledger_write_and_the_service_still_serves, features: [postgres-test]}
+  - id: BOOKING-DEC-11
+    subject: Clear terminal claim owners without deleting the ledger
+    decision: >-
+      claimOwnerRetentionDays bounds the raw issuer and subject from 1 through
+      365 days after the earliest applicable terminal instant, with a placeholder
+      default of seven days. Keep a per-claim digest and erasure time, never
+      authority. Keep the claim, its history, and audit unchanged.
+    alsoTrue: >-
+      Live ownership survives audit-key rotation. Receipt observation and
+      replay check the current owner, so a longer receipt window cannot
+      bypass erasure. Mutation reads are locked against erasure.
+    residual: >-
+      A digest permits candidate matching, and existing keyed actor pseudonyms
+      remain under the separate history and audit retention contracts.
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: claim_owner_retention_clears_only_elapsed_claims_and_preserves_the_ledger}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_cleared_claim_owner_cannot_read_list_or_observe_a_retained_receipt}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_mutation_waiting_on_owner_erasure_rechecks_ownership_before_writing}
+  - id: BOOKING-DEC-12
+    subject: Reminder purposes share one outbound transport
+    decision: >-
+      The fallback and every typed reminder purpose use the same origin and
+      destination transport selection. Booking requires HTTPS or loopback
+      HTTP for every reminder route.
+    alsoTrue: >-
+      A purpose can vary the fixed path and signing key. Configuration checks
+      and activation use the same route preparation, before reminder key
+      resolution.
+    evidence:
+      - {path: crates/registry-booking/src/config.rs, name: signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures}
+      - {path: crates/registry-booking/src/runtime.rs, name: reminder_prepares_every_written_path_before_resolving_keys}
+  - id: BOOKING-DEC-13
+    subject: The dedicated availability scope admits the bounded listing
+    decision: >-
+      A distinct availabilityScope admits GET /v1/availability. The physical
+      capacity preview continues to require readsScope. The listing uses the
+      same bounds for callers admitted through either scope.
+    alsoTrue: >-
+      Booking requires a minimized audit receipt before returning a page
+      to a caller admitted through availabilityScope.
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments/public_availability.rs, name: the_availability_scope_reads_only_the_bounded_availability_route, features: [postgres-test]}
+      - {path: crates/registry-booking/tests/postgres_commitments/public_availability.rs, name: a_public_availability_answer_requires_a_value_free_audit_receipt, features: [postgres-test]}
+  - id: BOOKING-DEC-14
+    subject: A live hold survives a policy publication that leaves its offerings alone
+    decision: >-
+      A hold is confirmed under the current policy revision when the whole
+      entry of every offering it uses, primary and additional, equals the
+      entry of the revision the hold was made under. Both are read by the
+      running release and compared as typed values, never as stored bytes or
+      a digest. Any other hold is refused as policy.changed, books nothing,
+      and stays live until it is released or expires.
+    alsoTrue: >-
+      Every authored member of the entry counts, its label and reason
+      included, and a member added to offerings later counts without a list
+      to extend. Services, openings, holiday sets, channels, hold length,
+      holds per caller, hooks, and retention are not part of the entry, and
+      neither are the records of locations, pools, and windows. The entry
+      names its service, location, pool, and window by identifier, so a
+      service label can change under a hold, while naming another service
+      refuses it. A confirmation of an exact-time or a window hold runs the
+      opening check of a new booking under the current policy and records, so
+      a day closed since the hold was made refuses it. An exact-time
+      confirmation also checks that each held resource is still in its pool,
+      has the required capabilities, and is available for the held time. A
+      records swap that would move an occupied pool member, or remove or move
+      a held window or cut it below its commitments, is refused before any
+      confirmation can meet it (BOOKING-DEC-08). A held revision that is absent, or stored in
+      an earlier release's form, refuses the hold as policy.changed. A
+      process that does not serve the current policy revision answers
+      service.unavailable and stores no receipt, so the same key works after
+      the restart. The appointment, its receipt, and its notice name the
+      current revision, and the consumed hold keeps its own.
+    residual: >-
+      The comparison sees a default as equal to the same value written out. A
+      release that changes what an omitted offering member means would
+      therefore confirm a hold under the later meaning, so a change to such a
+      default reviews this entry.
+    evidence:
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_hold_confirms_after_another_offering_changes}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_hold_whose_offering_changed_is_refused_and_stays_live}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_bundle_hold_is_refused_when_only_an_additional_offering_changed}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_hold_confirms_when_the_offering_is_published_back}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_rewritten_policy_document_does_not_void_a_hold}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: an_unreadable_held_revision_is_refused_not_confirmed}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_window_hold_is_not_confirmed_into_a_day_the_policy_closed}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_window_hold_is_not_confirmed_into_a_day_the_records_closed}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_confirm_that_waited_for_a_publication_books_nothing_and_its_key_still_works}
+      - {path: crates/registry-booking/tests/postgres_commitments/hold_publication.rs, name: a_publication_waits_for_a_confirm_in_flight}
+  - id: BOOKING-DEC-15
+    subject: Renaming the product preserves a live policy revision
+    decision: >-
+      Booking verifies a predecessor package against its original manifest and
+      accepts exactly one policy file with the matching envelope. New authored
+      projects must use booking.yaml and BookingProject. The comparison with
+      stored policy history normalizes the former envelope in memory. Policy
+      identity continues to use the original canonical envelope.
+    alsoTrue: >-
+      Repackaging changes the package digest. A deployment with an expected
+      digest must pin the new manifest explicitly. The policy revision stays
+      the same when only the product spelling changed. Stored claims, history,
+      receipts and signed bytes stay in place.
+    residual: >-
+      The old policy filename remains readable in verified packages. A mixed
+      package or a mismatched envelope is refused.
+    evidence:
+      - {path: crates/registry-booking/src/config.rs, name: verified_predecessor_package_keeps_its_identity_but_is_not_an_authored_alias}
+      - {path: crates/registry-booking/src/store.rs, name: predecessor_history_accepts_only_the_matching_envelope_and_keeps_the_digest}
+      - {path: crates/registry-bookingctl/tests/api_cli.rs, name: retired_policy_filename_never_selects_or_overwrites_an_authored_project}
+      - {path: crates/registry-bookingctl/tests/activation_postgres.rs, name: repackaging_the_predecessor_keeps_one_policy_revision_and_both_activations, features: [postgres-test]}
+  - id: BOOKING-DEC-16
+    subject: Existing delivery attempts keep the original event source
+    decision: >-
+      Each confirmation, cancellation and reminder records its issuing
+      product at creation. A row created before migration 202 retains the
+      Scheduling event type, source and data schema on every attempt. A new
+      intent uses Booking. The webhook ID and canonical body are stable
+      across a retry.
+    alsoTrue: >-
+      Observer hooks already retain their canonical bytes. The destination
+      binding digest still uses its original domain. No existing payload,
+      audit entry or idempotency key is rewritten.
+    residual: >-
+      During the transition a receiver can see both product namespaces.
+      Keep accepting the earlier one until all earlier deliveries finish.
+    evidence:
+      - {path: crates/registry-booking/src/runtime.rs, name: a_retained_intent_retries_under_the_original_product_identity}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_retained_confirmation_retries_the_same_body_and_webhook_id, features: [postgres-test]}
