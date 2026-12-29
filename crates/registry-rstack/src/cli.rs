@@ -248,6 +248,8 @@ enum ServiceCommand {
     /// The owning tool of each project runs its own check. A tool that is not
     /// installed is a warning. The check also compares the access profiles of
     /// the roles, and the pinned contracts of Flow projects, with the projects.
+    /// The values of document and message steps are compared with the templates
+    /// of the service's own projects.
     Check {
         /// Authored service.yaml file.
         file: PathBuf,

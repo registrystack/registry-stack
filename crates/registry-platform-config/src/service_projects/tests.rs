@@ -1,4 +1,5 @@
 use super::flow_contracts::{CONTRACTS_NOT_COMPARED, CONTRACT_OUTDATED};
+use super::templates::{TEMPLATES_NOT_COMPARED, TEMPLATE_NAMES_DIFFER, TEMPLATE_VALUES_REFUSED};
 use super::*;
 use crate::service_compiler::{development_plan, plan, Options, ServicePlan, DEV_FORMAT};
 use registry_platform_yaml::{Expect, Reader};
@@ -87,13 +88,18 @@ impl Service {
             .unwrap()
             .to_str()
             .unwrap();
+        let (name, reported) = match args[0].as_str() {
+            "check" if args.contains(&"--template-contracts".to_owned()) => ("compare", "check"),
+            "generate" => ("generate", "generate templates"),
+            command => (command, command),
+        };
         self.reports
-            .get(&(project.to_owned(), args[0].clone()))
+            .get(&(project.to_owned(), name.to_owned()))
             .cloned()
             .unwrap_or_else(|| {
                 Ok(complete(
                     product,
-                    &args[0],
+                    reported,
                     json!({"plan": {}, "accessProfiles": []}),
                 ))
             })
@@ -544,6 +550,205 @@ fn a_flow_contract_that_cannot_be_compared_is_a_warning() {
         assert_eq!(compared.len(), 1, "{findings:?}");
         assert!(compared[0].message.contains(expected), "{findings:?}");
     }
+}
+
+/// A proposal step as `flow export` pins it.
+fn proposal(revision: &str, action_revision: &str) -> Value {
+    json!({"activity": "proposal-operation",
+        "settings": {"action": "enter", "version": "1"},
+        "proposal": {"command": "submit"},
+        "native": {"project": "births", "revision": revision, "actionRevision": action_revision,
+            "inputs": {}, "outputs": {}, "effects": []}})
+}
+
+#[test]
+fn an_exported_proposal_contract_is_compared_with_its_action() {
+    let mut wait = proposal(OLD, OLD);
+    wait["activity"] = json!("await-proposal");
+    wait.as_object_mut().unwrap().remove("proposal");
+    for (step, current, expected) in [
+        (proposal(NEW, NEW), NEW, None),
+        (
+            proposal(OLD, OLD),
+            NEW,
+            Some("Action enter itself has changed."),
+        ),
+        (wait, OLD, Some("Only something else in the register has.")),
+    ] {
+        let mut service = Service::new(TWO_REGISTERS);
+        service.register("births", "births", NEW, &[("enter", current)]);
+        service.register("land", "land", NEW, &[]);
+        service.answer(
+            "steps",
+            "check",
+            flow(json!({"register": {"provider": "breg.births", "operations": {"one": [step]}}})),
+        );
+        let findings = service.findings();
+        let Some(expected) = expected else {
+            assert_eq!(findings, []);
+            continue;
+        };
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, CONTRACT_OUTDATED);
+        assert!(findings[0].message.ends_with(expected), "{findings:?}");
+    }
+}
+
+#[test]
+fn a_proposal_contract_without_a_pin_says_whether_export_can_write_it() {
+    for (command, expected) in [
+        ("submit", "Write the contract with flow export"),
+        ("add", "flow export does not write it"),
+    ] {
+        let mut step = proposal(NEW, NEW);
+        step["native"].take();
+        step["proposal"]["command"] = json!(command);
+        let mut service = Service::new(TWO_REGISTERS);
+        service.answer(
+            "steps",
+            "check",
+            flow(json!({"register": {"provider": "breg.births", "operations": {"one": [step]}}})),
+        );
+        let findings = service.findings();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].code, CONTRACTS_NOT_COMPARED);
+        assert!(
+            findings[0].suggested_action.contains(expected),
+            "{findings:?}"
+        );
+    }
+}
+
+const WITH_TEMPLATES: &str = "products:
+  flow: {projects: {steps: {path: steps}, more: {path: more}}}
+  documentGeneration: {path: letters}
+  notifications: {path: notices}
+";
+
+/// A Flow project that creates a document and sends a message.
+fn sends_values() -> ToolResult {
+    flow(json!({
+        "letters": {"provider": "letters", "operations": {"create": [{"activity": "render-document"}]}},
+        "notices": {"provider": "notices", "operations": {"send": [{"activity": "send-message"}]}},
+    }))
+}
+
+fn compared(findings: Value) -> ToolResult {
+    Ok(complete("flow", "check", json!({"diagnostics": findings})))
+}
+
+#[test]
+fn the_values_of_a_flow_are_compared_with_the_templates_of_the_service() {
+    let mut service = Service::new(WITH_TEMPLATES);
+    service.answer("steps", "check", sends_values());
+    assert_eq!(service.findings(), []);
+    let calls = std::mem::take(&mut *service.calls.lock().unwrap());
+    let root = service.plan.file.parent().unwrap();
+    // The project without such a step is not checked a second time.
+    assert_eq!(calls.len(), 7, "{calls:?}");
+    let mut exports = Vec::new();
+    for (project, options) in [
+        (
+            "letters",
+            &["generate", "templates", "--format", "json"][..],
+        ),
+        ("notices", &["generate", "templates"][..]),
+    ] {
+        let (_, args) = calls
+            .iter()
+            .find(|(_, args)| {
+                args[0] == "generate" && Path::new(args.last().unwrap()) == root.join(project)
+            })
+            .unwrap();
+        assert_eq!(&args[..options.len()], options);
+        let output = &args[args.iter().position(|arg| arg == "--output").unwrap() + 1];
+        assert!(!Path::new(output).starts_with(root), "{output}");
+        assert!(!Path::new(output).parent().unwrap().exists(), "{output}");
+        exports.push(output.clone());
+    }
+    let (product, args) = calls.last().unwrap();
+    assert_eq!(product, "flow");
+    let (letters, notices, steps) = (&exports[0], &exports[1], root.join("steps"));
+    assert_eq!(
+        args,
+        &[
+            "check",
+            "--template-contracts",
+            notices,
+            "--template-contracts",
+            letters,
+            steps.to_str().unwrap(),
+        ]
+    );
+}
+
+#[test]
+fn a_value_that_a_template_does_not_take_refuses_the_service() {
+    let mut service = Service::new(WITH_TEMPLATES);
+    service.answer("steps", "check", sends_values());
+    service.answer("steps", "compare", refused("flow"));
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, TEMPLATE_VALUES_REFUSED);
+    assert_eq!(findings[0].severity, Severity::Error);
+    assert_eq!(findings[0].path, "/products/flow/projects/steps/path");
+    for command in [
+        "registry-document-generation generate templates /",
+        "notificationsctl generate templates /",
+        "flow check /",
+        "--template-contracts",
+    ] {
+        assert!(
+            findings[0].suggested_action.contains(command),
+            "{findings:?}"
+        );
+    }
+    assert!(!format!("{findings:?}").contains("private"));
+
+    service.answer(
+        "steps",
+        "compare",
+        compared(json!([{"severity": "warning", "code": "flow.template.renamed"}])),
+    );
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, TEMPLATE_NAMES_DIFFER);
+    assert_eq!(findings[0].severity, Severity::Warning);
+}
+
+#[test]
+fn templates_that_cannot_be_compared_are_said_once() {
+    // A project that its own tool refuses is reported already.
+    let mut service = Service::new(WITH_TEMPLATES);
+    service.answer("steps", "check", sends_values());
+    service.answer("letters", "check", refused("document-generation"));
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, PROJECT_REFUSED);
+
+    let mut service = Service::new(WITH_TEMPLATES);
+    service.answer("steps", "check", sends_values());
+    service.answer("letters", "generate", Err(ReviewToolFailure::Failed));
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, PROJECT_CHECK_FAILED);
+    assert_eq!(findings[0].path, "/products/documentGeneration/path");
+
+    let mut service = Service::new(
+        "products:
+  flow: {projects: {steps: {path: steps}}}
+  notifications: {path: notices}
+",
+    );
+    service.answer("steps", "check", sends_values());
+    let findings = service.findings();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, TEMPLATES_NOT_COMPARED);
+    assert_eq!(findings[0].severity, Severity::Warning);
+    assert!(
+        findings[0].message.contains("Document Generation"),
+        "{findings:?}"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 //! The provider contracts of a Flow project against the projects they pin.
 
-use super::{decode, shell_word, ProjectFacts};
+use super::{decode, shell_word, templates, ProjectFacts};
 use crate::service_authoring::ReviewToolFailure;
 use crate::service_compiler::Product;
 use registry_platform_yaml::{Diagnostic, Digest, Document, LocalId, Severity};
@@ -49,6 +49,8 @@ impl Owner {
 /// The provider contracts of one checked Flow project.
 pub(super) struct FlowContracts {
     providers: Vec<Provider>,
+    /// The products whose templates receive values of this project.
+    pub(super) template_owners: BTreeSet<&'static str>,
 }
 
 struct Provider {
@@ -80,7 +82,24 @@ struct FlowOperation {
     #[serde(default)]
     settings: FlowSettings,
     #[serde(default)]
+    proposal: Option<FlowProposal>,
+    #[serde(default)]
     native: Option<Native>,
+}
+
+impl FlowOperation {
+    /// Whether flow export can write this operation. Proposal steps that
+    /// carry a file or free text stay handwritten.
+    fn exportable(&self) -> bool {
+        self.proposal
+            .as_ref()
+            .is_none_or(|step| !matches!(step.command.as_str(), "add" | "answer" | "message"))
+    }
+}
+
+#[derive(Deserialize)]
+struct FlowProposal {
+    command: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -112,6 +131,13 @@ struct Difference {
 impl FlowContracts {
     pub(super) fn read(report: &Value) -> Result<Self, ReviewToolFailure> {
         let report: FlowReport = decode(Ok(report.clone()))?;
+        let template_owners = report
+            .plan
+            .contracts
+            .values()
+            .flat_map(|contract| contract.operations.values().flatten())
+            .filter_map(|operation| templates::owner(&operation.activity))
+            .collect();
         // Several aliases can bind one provider document.
         let mut names = BTreeSet::new();
         let providers = report
@@ -129,7 +155,10 @@ impl FlowContracts {
                     .collect(),
             })
             .collect();
-        Ok(Self { providers })
+        Ok(Self {
+            providers,
+            template_owners,
+        })
     }
 
     /// Whether a contract pins a project of this product.
@@ -161,14 +190,26 @@ impl FlowContracts {
         };
         for provider in &self.providers {
             let file = provider.file(flow);
-            if let Some((owner, _)) = provider
-                .operations
-                .iter()
-                .find(|(_, operation)| operation.native.is_none())
+            // One finding for each file. An operation that can be exported
+            // comes first, because its finding has a remedy.
+            let unpinned = || {
+                provider
+                    .operations
+                    .iter()
+                    .filter(|(_, operation)| operation.native.is_none())
+            };
+            if let Some((owner, operation)) = unpinned()
+                .find(|(_, operation)| operation.exportable())
+                .or_else(|| unpinned().next())
             {
                 findings.push(warning(
                     format!("Contract {file} does not say which version of a {} project it was made for, so it was not compared.", owner.label()),
-                    "Write the contract with flow export where the project supports it, or compare it with the project yourself.".to_owned(),
+                    if operation.exportable() {
+                        "Write the contract with flow export."
+                    } else {
+                        "Compare it with the project yourself, because flow export does not write it. Keep these steps in a separate contract, so that it can write the others."
+                    }
+                    .to_owned(),
                 ));
             }
             let mut targets: Vec<(Owner, &str)> = Vec::new();

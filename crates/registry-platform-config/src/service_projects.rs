@@ -23,6 +23,7 @@ use std::thread;
 
 mod flow_contracts;
 use flow_contracts::{FlowContracts, Owner};
+mod templates;
 
 /// How many owning tools run at once.
 const CONCURRENT_TOOLS: usize = 4;
@@ -110,8 +111,8 @@ pub struct ProjectChecks {
 }
 
 /// Run the offline check of every project the service names, then compare the
-/// access profiles of its roles and the contracts of its Flow projects with
-/// what the owning projects declare.
+/// access profiles of its roles, the contracts of its Flow projects and the
+/// values they send to templates with what the owning projects declare.
 pub fn check_projects(
     service: &Document,
     products: &[Product],
@@ -197,6 +198,7 @@ pub fn check_projects(
         profiles_not_stated =
             compare_profiles(service, products, roles, &projects, &checks, &mut findings);
     }
+    templates::compare(service, products, &checks, &contracts, run, &mut findings)?;
     for (flow, contracts) in contracts {
         match contracts {
             Ok(contracts) => contracts.compare(service, flow, &projects, unread, &mut findings),
