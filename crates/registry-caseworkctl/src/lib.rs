@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+mod deadline;
 #[cfg(test)]
 mod fixture_tests;
 mod identity;
@@ -56,6 +57,8 @@ enum Command {
         /// Starter to create.
         #[arg(long, default_value = "standalone-decision", value_parser = templates::TEMPLATE_NAMES)]
         template: String,
+        #[command(flatten)]
+        deadline: deadline::DeadlineArgs,
     },
     /// Validate policy, closed context schemas and required provider capabilities offline.
     Check(CheckArgs),
@@ -255,6 +258,8 @@ enum ProviderCommand {
         /// Matching bregctl executable used for public project and package inspection; otherwise use the rstack-selected helper or bregctl on PATH.
         #[arg(long, value_name = "BINARY")]
         bregctl_bin: Option<PathBuf>,
+        #[command(flatten)]
+        deadline: deadline::DeadlineArgs,
     },
     /// Verify native context and reader authority, then optionally retain its provider export.
     Pair {
@@ -1007,8 +1012,11 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
     match command {
         Command::Serve(_) => unreachable!("serve replaces the ctl process before report dispatch"),
         Command::Init {
-            project, template, ..
-        } => project::init(&project, &template),
+            project,
+            template,
+            deadline,
+            ..
+        } => project::init_with_deadline(&project, &template, deadline.deadline().as_ref()),
         Command::Check(args) => {
             if let Some(provider) = args.review_package_provider.as_deref() {
                 return project::check_review_package(&args.project, provider);
@@ -1077,6 +1085,7 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                     breg_package,
                     package_output,
                     bregctl_bin,
+                    deadline,
                 },
         } => {
             let bregctl = bregctl_binary(bregctl_bin.as_deref())?;
@@ -1088,6 +1097,7 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
                 breg_package.as_deref(),
                 package_output.as_deref(),
                 &bregctl,
+                deadline.deadline().as_ref(),
                 posture(),
             )
         }

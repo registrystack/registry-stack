@@ -2066,6 +2066,7 @@ pub(super) fn add(
     breg_package: Option<&Path>,
     package_output: Option<&Path>,
     bregctl: &Path,
+    deadline: Option<&crate::deadline::Deadline>,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<Value> {
     let deny_runtime_warnings = declared.posture == registry_platform_config::Posture::Production;
@@ -2176,6 +2177,10 @@ pub(super) fn add(
                 report["dryRun"] = json!(true);
             }
         }
+        let mut next = "The existing project is in agreement. Replace the .test identities and bind the declared endpoints and secret references before deployment.".to_owned();
+        if deadline.is_some() {
+            next.push_str(" The deadline options apply only to a new project: this project's clocks were neither compared nor changed.");
+        }
         return report(
             true,
             ProviderAddData {
@@ -2197,7 +2202,7 @@ pub(super) fn add(
                 pairing,
                 package,
                 source_writes: false,
-                next: "The existing project is in agreement. Replace the .test identities and bind the declared endpoints and secret references before deployment.".into(),
+                next,
             },
         );
     }
@@ -2216,6 +2221,9 @@ pub(super) fn add(
         &export,
         &schema_path,
     )?;
+    if let Some(deadline) = deadline {
+        deadline.write(&staged_project)?;
+    }
     let mut check = confirmed(
         crate::project::check(&staged_project, false, false)?,
         "caseworkctl check",
@@ -2330,6 +2338,11 @@ pub(super) fn add(
     } else {
         next.to_owned()
     };
+    let next = if deadline.is_some() {
+        format!("{next} {}", crate::deadline::NEXT)
+    } else {
+        next
+    };
     report(
         true,
         ProviderAddData {
@@ -2365,6 +2378,30 @@ mod tests {
         };
 
     use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        project: &Path,
+        breg_project: &Path,
+        action: &str,
+        pattern: &str,
+        breg_package: Option<&Path>,
+        package_output: Option<&Path>,
+        bregctl: &Path,
+        declared: registry_platform_config::DeclaredPosture,
+    ) -> Result<Value> {
+        super::add(
+            project,
+            breg_project,
+            action,
+            pattern,
+            breg_package,
+            package_output,
+            bregctl,
+            None,
+            declared,
+        )
+    }
 
     #[cfg(unix)]
     fn fake_bregctl(
@@ -4237,6 +4274,93 @@ exit 1
             json!(["currentAddressLine"])
         );
         assert_eq!(compose().unwrap()["outcome"], "in-agreement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chosen_deadline_is_written_once_and_never_compared() {
+        let temporary = crate::canonical_tempdir();
+        let fake_root = temporary.path().join("fake");
+        fs::create_dir(&fake_root).unwrap();
+        let (proposals, actions, access) = facility_explanations();
+        let bregctl = fake_bregctl(&fake_root, &proposals, &actions, &access, true, None);
+        let project = temporary.path().join("review");
+        let breg_project = temporary.path().join("breg-project");
+        fs::create_dir(&breg_project).unwrap();
+        let deadline = |days: &str| {
+            use clap::FromArgMatches as _;
+            #[derive(clap::Parser)]
+            struct Options {
+                #[command(flatten)]
+                deadline: crate::deadline::DeadlineArgs,
+            }
+            let matches = <Options as clap::CommandFactory>::command()
+                .try_get_matches_from([
+                    "options",
+                    "--deadline-working-days",
+                    days,
+                    "--working-week",
+                    "monday,tuesday,thursday",
+                    "--timezone",
+                    "America/Lima",
+                ])
+                .unwrap();
+            Options::from_arg_matches(&matches)
+                .unwrap()
+                .deadline
+                .deadline()
+                .unwrap()
+        };
+        let compose = |deadline: Option<&crate::deadline::Deadline>| {
+            super::add(
+                &project,
+                &breg_project,
+                "correct-address",
+                "technical-check-then-authorization",
+                None,
+                None,
+                &bregctl,
+                deadline,
+                DEVELOPMENT_POSTURE,
+            )
+            .unwrap()
+        };
+        let created = compose(Some(&deadline("20")));
+        assert_eq!(created["outcome"], "created");
+        assert!(created["next"]
+            .as_str()
+            .unwrap()
+            .ends_with(crate::deadline::NEXT));
+        let policy = fs::read(project.join("casework.yaml")).unwrap();
+        let authored = Reader::new("casework.yaml")
+            .scan(&policy)
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        assert_eq!(
+            authored["reviewPolicies"]["facility-address-review"]["clocks"],
+            json!(["review-deadline"])
+        );
+        assert_eq!(
+            authored["clocks"]["review-deadline"]["after"]["workingDays"],
+            20
+        );
+        assert!(project.join("holiday-sets/holidays-1.yaml").is_file());
+
+        // The same command, another number of days and no deadline all agree.
+        for requested in [Some("20"), Some("3"), None] {
+            let requested = requested.map(&deadline);
+            let rerun = compose(requested.as_ref());
+            assert_eq!(rerun["outcome"], "in-agreement");
+            assert_eq!(
+                rerun["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("neither compared nor changed"),
+                requested.is_some()
+            );
+            assert_eq!(fs::read(project.join("casework.yaml")).unwrap(), policy);
+        }
     }
 
     #[cfg(unix)]
