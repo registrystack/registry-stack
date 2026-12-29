@@ -53,7 +53,9 @@ export const PRODUCT_PAGES = Object.freeze({
     'reference/apis/registry-coordinator',
     'security/coordinator',
   ]),
-  'registry-flow': Object.freeze(['start/flow']),
+  'registry-flow': Object.freeze([
+    'start/flow', 'configure/flow', 'operate/flow', 'reference/flow-configuration', 'security/flow',
+  ]),
   'registry-documents': Object.freeze([
     'start/documents',
     'tutorials/first-documents',

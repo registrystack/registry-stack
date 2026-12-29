@@ -45,15 +45,23 @@ export function entrySlugToOutputPath(entryId: string): string {
   return entryId;
 }
 
-// A fenced block, an inline code span, an MDX comment or an MDX import line.
-// Code comes first, so nothing inside it matches as MDX.
-const CODE_OR_MDX =
-  /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)|\{\/\*[\s\S]*?\*\/\}|^import [^\n]*['"];?[ \t]*$/gm;
+// Match code before looking for MDX or the start of a relative Markdown link.
+// Leave example links in fenced blocks and inline code exactly as written.
+const MARKDOWN_TOKENS =
+  /^[ \t>]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t>]*\1[`~]*[ \t]*$|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)|\{\/\*[\s\S]*?\*\/\}|^import [^\n]*['"];?[ \t]*$|\]\(((?:\.\.\/)+|\.\/)/gm;
 
-/** Remove what only the site build reads: MDX comments and import lines. */
-function withoutMdxSource(body: string): string {
+function markdownBody(body: string, entryId: string): string {
+  // The HTML page /start/flow/ is one directory deeper than /start/flow.md.
+  // Root and standalone .md sources already use their final directory.
+  const directory = entryId && entryId !== 'index' ? entrySlugToOutputPath(entryId).split('/').pop() : '';
   return body
-    .replace(CODE_OR_MDX, (match, fence, span) => (fence || span ? match : '\0'))
+    .replace(MARKDOWN_TOKENS, (match, fence, span, prefix) => {
+      if (fence || span) return match;
+      if (!prefix) return '\0'; // MDX comment or import
+      if (!directory) return match;
+      if (prefix === './') return `](./${directory}/`;
+      return '](' + (prefix.slice('../'.length) || './');
+    })
     .replace(/(?:^[ \t]*\0[ \t]*\n(?:[ \t]*\n)*)|\0/gm, '')
     .trim();
 }
@@ -65,17 +73,19 @@ function withoutMdxSource(body: string): string {
  * @param description - Optional description from frontmatter.
  * @param body - Raw Markdown body (entry.body from the content collection,
  *               which excludes frontmatter).
+ * @param entryId - Collection entry for links relative to the corresponding HTML page.
  */
 export function buildPageMarkdown(
   title: string,
   description: string | undefined,
   body: string,
   publicBase: string | undefined = '/',
+  entryId: string = '',
 ): string {
   const parts: string[] = [discoveryHeaderForBase(publicBase), '', `# ${title}`];
   if (description) {
     parts.push('', `> ${description}`);
   }
-  parts.push('', withoutMdxSource(body));
+  parts.push('', markdownBody(body, entryId));
   return parts.join('\n');
 }

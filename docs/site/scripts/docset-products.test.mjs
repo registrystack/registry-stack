@@ -70,7 +70,9 @@ test('the development docset replaces Coordinator with source-only Flow', () => 
     UNRELEASED_PRODUCT_VERSION);
   const archive = selectedDocset(manifest, { DOCS_DOCSET: 'v0.62.0' });
   for (const [docset, hasFlow] of [[latest, true], [archive, false]]) {
-    assert.equal(isEntryGatedOut('start/flow', docset), !hasFlow);
+    for (const id of ['start/flow', 'configure/flow', 'operate/flow', 'reference/flow-configuration', 'security/flow']) {
+      assert.equal(isEntryGatedOut(id, docset), !hasFlow, id);
+    }
     for (const id of [...PRODUCT_PAGES['registry-coordinator'], 'reference/cli/coordinatorctl/start']) {
       assert.equal(isEntryGatedOut(id, docset), hasFlow, id);
     }

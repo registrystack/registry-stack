@@ -45,7 +45,7 @@ test('both upgrade entry points flag Coordinator dependencies before downtime', 
 });
 
 test('operators can tell when a cancellation has taken effect', async () => {
-  const guide = await readFile(page, 'utf8');
+  const guide = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
   const recovery = guide.split('## Recover a run')[1].split('\n## ')[0];
   assert.match(recovery, /cancel.*terminal receipt/i);
   assert.match(recovery, /blocked.*reconcile/i);
@@ -57,7 +57,8 @@ test('existing cases stay on the original installation', async () => {
   assert.match(guide, /no supported migration/i);
   assert.match(guide, /v\/0\.62\.0\/operate\/coordinator\//);
   assert.doesNotMatch(pageText, /cutover|stop new submissions|changing any routing/i);
-  for (const reason of ['delivery-unknown', 'delivered-access-inactive']) assert.ok(pageText.includes(reason));
+  const operations = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
+  for (const reason of ['delivery-unknown', 'delivered-access-inactive']) assert.ok(operations.includes(reason));
   const redirects = coordinatorRetirementRedirects({ products: { 'registry-flow': {} } }, (url) => '/dev' + url);
   for (const url of ['/reference/apis/registry-coordinator/', '/reference/apis/coordinator/operations/startrun/',
     '/reference/cli/coordinatorctl/status/', '/operate/coordinator.md']) {
@@ -100,9 +101,9 @@ test('the second service reuses the same approval mapping and checks both decisi
 });
 
 test('the licensing exercise keeps an office answer separate from authority to write', async () => {
-  const guide = await readFile(page, 'utf8');
+  const guide = await readFile(new URL('../configure/flow.mdx', page), 'utf8');
   const instructions = await readFile(new URL('../../owner-exports.md', permit), 'utf8');
-  assert.ok(guide.includes('owner-exports.md#check-a-decision-that-can-change-the-register'));
+  assert.ok(guide.includes('../../operate/flow/'));
   assert.ok(instructions.includes('products/flow/integration/build.sh'));
   assert.ok(instructions.includes('hosted.py enquiry --bin-dir "$BIN" --candidate "$D" --expected-digest "$APPROVED"'));
   assert.ok(instructions.includes('hosted.py renewal --bin-dir "$BIN"'));
@@ -133,4 +134,53 @@ test('the local permit exercise makes both operator checks available in a fresh 
   const followUp = readme.split('## Exercise installed owners')[1].split('## ')[0];
   assert.ok(followUp.includes('owners=' + ownerDir), 'reuse the permit exercise’s Cargo target');
   assert.ok(followUp.includes('--bin-dir "$owners"'));
+});
+
+test('a reader can follow a renewal from the first example to an installed check', async () => {
+  const guide = await readFile(page, 'utf8');
+  const author = await readFile(new URL('../configure/flow.mdx', page), 'utf8');
+  const operator = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
+  const reference = await readFile(new URL('../reference/flow-configuration.mdx', page), 'utf8');
+  const limits = await readFile(new URL('../security/flow.mdx', page), 'utf8');
+  assert.ok(guide.includes('../../configure/flow/'));
+  assert.ok(author.includes('../../reference/flow-configuration/'));
+  assert.ok(operator.includes('../../security/flow/'));
+  assert.ok(limits.includes('../../operate/flow/'));
+  const process = await readFile(new URL('../renewal/processes/service.bpmn', permit), 'utf8');
+  const review = process.split('<userTask id="review">')[1].split('</userTask>')[0];
+  const action = process.split('<serviceTask id="renew">')[1].split('</serviceTask>')[0];
+  const date = review.match(/<flow:input name="newExpiry" [^>]+\/>/)[0];
+  assert.ok(action.includes(date), 'the officer and register get the same proposed date');
+  for (const mapping of [date, action.match(/<flow:input name="approval" [^>]+\/>/)[0]]) {
+    assert.ok(author.includes(mapping), mapping);
+  }
+  for (const op of ['register.read', 'offices.ask', 'offices.review', 'register.action']) {
+    assert.ok(reference.includes(op), op);
+  }
+});
+
+test('the local runner checks the copy the reader reviewed, including its refusal route', async () => {
+  const author = await readFile(new URL('../configure/flow.mdx', page), 'utf8');
+  const operator = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
+  const project = new URL('../renewal/', permit);
+  for (const [source, target] of [
+    ['owners/licensing', 'owners'], ['mappings/renewal', 'mappings'], ['examples/renewal', 'project'],
+  ]) {
+    await access(new URL('../../' + source, permit));
+    assert.ok(author.includes('cp -R products/flow/' + source + ' "$D/' + target + '"'));
+  }
+  for (const [source, target] of [['owners/licensing', 'owners'], ['mappings/renewal', 'mappings']]) {
+    const check = 'diff -qr products/flow/' + source + ' "$D/' + target + '"';
+    assert.ok(operator.includes(check) && operator.indexOf(check) < operator.indexOf('hosted.py renewal'), check);
+  }
+  const process = await readFile(new URL('processes/service.bpmn', project), 'utf8');
+  const declined = JSON.parse(await readFile(new URL('examples/declined.json', project), 'utf8'));
+  const previous = declined.expect.end;
+  assert.equal(process.split('"' + previous + '"').length - 1, 2);
+  const next = author.match(/Expected (\w+), received (\w+)/);
+  assert.equal(next[1], previous);
+  assert.ok(operator.includes(next[2]));
+  assert.ok(author.includes('flow review "$D/project" --against products/flow/examples/renewal'));
+  assert.ok(operator.includes('flow verify "$D/package" --digest "$APPROVED"'));
+  assert.ok(operator.includes('hosted.py renewal --bin-dir "$BIN" --candidate "$D" --expected-digest "$APPROVED"'));
 });

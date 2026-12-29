@@ -133,8 +133,12 @@ export const PRODUCTS = [
     id: 'flow',
     title: 'Registry Flow',
     docsetProduct: 'registry-flow',
-    checkPage: 'start/flow',
-    references: [{ label: 'Check a permit procedure', page: 'start/flow' }],
+    checkPage: 'reference/flow-configuration',
+    references: [
+      { label: 'Check a permit procedure', page: 'start/flow' },
+      { label: 'Configure a procedure', page: 'configure/flow' },
+      { label: 'Run a renewal with connected products', page: 'operate/flow' },
+    ],
   },
   {
     id: 'platform',

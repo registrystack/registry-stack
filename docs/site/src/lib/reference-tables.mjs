@@ -44,7 +44,7 @@ const bounds = (groups) => groups.map((group) => group.map(code).join(' and ') |
 
 function formatChecksTable(page, tag) {
   const product = tag.match(/^<ConfigurationFormatChecks\s+product\s*=\s*(["'])([\w-]+)\1\s*\/>$/)?.[2];
-  const expectedPage = product === 'flow' ? 'start/flow' : `reference/${product}-configuration`;
+  const expectedPage = `reference/${product}-configuration`;
   if (!product || page !== expectedPage) {
     throw new Error(`Invalid configuration format product on ${page}`);
   }
@@ -76,8 +76,8 @@ function configurationTable(contract, compact) {
 
 /** @param {string} body @param {Record<string, Array<{id: string, columns: string[], rows: string[][]}>>} [sources] @param {string} [page] */
 export function expandReferenceTables(body, sources, page) {
-  const configuration = ['reference/evidence-configuration', 'reference/breg-configuration', 'start/flow'].includes(page);
-  if (page === 'start/flow') {
+  const configuration = ['reference/evidence-configuration', 'reference/breg-configuration', 'reference/flow-configuration'].includes(page);
+  if (page === 'reference/flow-configuration') {
     body = body.replace(/^import ConfigurationFormatChecks from '[^']+';\r?\n/m, '');
   }
   const parts = configuration ? /([ \t]*<Configuration(?:Reference|FormatChecks)\b[\s\S]*?\/>|.*(?:\r?\n|$))/ : /(.*(?:\r?\n|$))/;
@@ -93,7 +93,7 @@ export function expandReferenceTables(body, sources, page) {
     if (configuration && line.trimStart().startsWith('<Configuration')) {
       const tag = line.trim();
       if (tag.startsWith('<ConfigurationFormatChecks')) return formatChecksTable(page, tag);
-      if (page !== 'start/flow' && tag.startsWith('<ConfigurationReference')) {
+      if (page !== 'reference/flow-configuration' && tag.startsWith('<ConfigurationReference')) {
         const compact = /\scompact\b/.test(tag);
         return configurationContracts(page, tag).map((contract) => configurationTable(contract, compact)).join('\n\n');
       }

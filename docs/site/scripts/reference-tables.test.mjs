@@ -25,12 +25,12 @@ test('refuses unknown tables, sources, dynamic attributes and unsupported attrib
   }
 });
 
-test('the Flow tutorial exposes real check commands to Markdown readers', () => {
-  const body = readFileSync(new URL('../src/content/docs/start/flow.mdx', import.meta.url), 'utf8');
-  const rendered = expandReferenceTables(body, undefined, 'start/flow');
+test('the Flow reference exposes real check commands to Markdown readers', () => {
+  const body = readFileSync(new URL('../src/content/docs/reference/flow-configuration.mdx', import.meta.url), 'utf8');
+  const rendered = expandReferenceTables(body, undefined, 'reference/flow-configuration');
   assert.match(rendered, /\| .+ \| `flow check <project>` \|/);
   assert.doesNotMatch(rendered, /ConfigurationFormatChecks/);
-  assert.throws(() => expandReferenceTables('<ConfigurationFormatChecks product="breg" />', undefined, 'start/flow'),
+  assert.throws(() => expandReferenceTables('<ConfigurationFormatChecks product="breg" />', undefined, 'reference/flow-configuration'),
     /Invalid configuration format product/);
 });
 
