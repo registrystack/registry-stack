@@ -73,6 +73,15 @@ pub trait DeliverySeams: Send + Sync + 'static {
         self.verify_transaction(transaction).await
     }
 
+    /// Select the single expected envelope source from the deployed identity
+    /// and the schema captured on the leased delivery. A product that renamed
+    /// its source can recognise a retained schema for the same deployment.
+    /// Return `None` to refuse an unknown schema. The worker still checks
+    /// the exact source, schema, digest and other fields against the body.
+    fn delivery_source_for_schema(&self, configured: &str, _data_schema: &str) -> Option<String> {
+        Some(configured.to_owned())
+    }
+
     /// The activated destination for a compiled logical destination id, or
     /// `None` when that id is not activated.
     fn destination(&self, logical_destination_id: &str) -> Option<Self::Destination>;
