@@ -220,6 +220,48 @@ pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowP
 }
 
 impl Installation {
+    /// Check grant bounds and destinations without opening any provider files.
+    pub fn check_grants(
+        file: &cfg::RuntimeFileCheck<Self>,
+    ) -> Vec<registry_platform_yaml::Diagnostic> {
+        let mut diagnostics = Vec::new();
+        let Some(loaded) = &file.loaded else {
+            return diagnostics;
+        };
+        for (alias, provider) in &loaded.config.providers {
+            for (name, grant) in &provider.operations {
+                let Some(variants) = &grant.variants else {
+                    continue;
+                };
+                let path = format!("/providers/{alias}/operations/{name}/variants");
+                if !Grant::VARIANT_COUNT.contains(&variants.len()) {
+                    diagnostics.push(file.error_at(
+                        ENVELOPE.kind,
+                        "config.invalid-value",
+                        &path,
+                        "An operation must have between 1 and 128 variants when variants are specified.",
+                        "Supply one variant for each approved settings tuple, up to 128.",
+                    ));
+                }
+                for (index, variant) in variants.iter().enumerate() {
+                    let (component, ranges) = if let Some(config) = &variant.external {
+                        ("external", &config.allowed_private_cidrs)
+                    } else if let Some(config) = &variant.direct_http {
+                        ("directHttp", &config.allowed_private_cidrs)
+                    } else {
+                        continue;
+                    };
+                    diagnostics.extend(ranges.check_file(
+                        &format!("{path}/{index}/{component}/allowedPrivateCidrs"),
+                        file,
+                        ENVELOPE.kind,
+                    ));
+                }
+            }
+        }
+        diagnostics
+    }
+
     pub fn binding(&self, operation: &str, installed_bytes: &[u8]) -> Result<Binding> {
         let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
         let provider = self
