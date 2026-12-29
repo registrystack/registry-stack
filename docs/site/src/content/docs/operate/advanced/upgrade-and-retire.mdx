@@ -1932,15 +1932,15 @@ Restoring a database cannot undo a message sent or an appointment confirmed afte
 If you cannot account for every effect, keep traffic stopped and repair the upgraded deployment.
 :::
 
-- For Messaging, a restored queue sends again on an ordinary start. While Messaging is stopped,
+- For Notifications, a restored queue sends again on an ordinary start. While Notifications is stopped,
   [mark the messages that may have left](../back-up-and-restore/#mark-messages-that-may-have-left), and settle each from provider records.
   Do not cancel a message that may have left: `cancelled` says that it was never sent.
   Compare the id, the acceptance time and the attempt time, never the id alone. Retry only eligible failed sends.
   Prevent callers from repeating submissions that are missing from the restored database.
   The stable message id is [a safety net, not a recovery step](../../../reference/apis/registry-notifications/#idempotency-and-receipt-recovery), and releases before v0.63.0 do not have it.
-- For Scheduling, rebook missing appointments through their owning product or reduce the affected supply.
+- For Booking, rebook missing appointments through their owning product or reduce the affected supply.
   Check which bookings already exist before rebooking. Tell affected people about any change.
-- For Scheduling and Document Store, restore the pre-upgrade database, because v0.60.0 refuses to start on one that retains
+- When returning to v0.60.0, restore the pre-upgrade database for Scheduling and Document Store. That release refuses to start on one that retains
   a blocked hook delivery or one captured with a different timeout or attempt count than its destination now has.
 - For Session, restore its pre-upgrade database. v0.60.x refuses to start on one that v0.61.0 has opened. Everyone may have to sign in again.
 - For Coordinator, never point v0.60.x at the database of v0.61.0, or the other way round. Neither can read it.
