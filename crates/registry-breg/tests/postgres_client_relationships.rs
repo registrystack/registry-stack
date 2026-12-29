@@ -225,6 +225,95 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
     fixture.finish().await;
 }
 
+/// A list permission without a readable field answers no list. It still admits
+/// its profile to the read paths it names, and its Record type to the metadata.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_path_answers_under_a_list_permission_without_a_readable_field() {
+    let mut project: Value = serde_json::from_str(UNGRANTED_TARGET_PROJECT).unwrap();
+    project["accessProfiles"]["path-reader"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["registry.read"], "requiredPurposes": ["case-management"],
+        "permissions": {"records": [{
+            "recordType": "household", "rowBoundaries": "unrestricted", "operations": ["list"],
+            "readPaths": [{"path": "people", "readableFields": ["person-code"]}]
+        }]}
+    });
+    let fixture = client_http::ClientFixture::start(
+        compile(&project.to_string(), "path-reader project"),
+        claims(),
+    )
+    .await;
+    let client = &fixture.http.client;
+    let operator = client.registry_contract(Some("operator")).await.unwrap();
+    let writer = client.registry_contract(Some("writer")).await.unwrap();
+    let household = client
+        .create_record(
+            &create_binding(&operator.value, "records.household.create", "operator"),
+            &create(json!({"householdCode":"HH-1"})),
+            &key("path-reader-household"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+    let person = client
+        .create_record(
+            &create_binding(&writer.value, "records.person.create", "writer"),
+            &create(json!({"personCode":"P-1"})),
+            &key("path-reader-person"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+    client
+        .create_record(
+            &create_binding(&writer.value, "records.membership.create", "writer"),
+            &create(json!({
+                "household": household.value.data.record_id,
+                "person": person.value.data.record_id
+            })),
+            &key("path-reader-membership"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap();
+
+    let page = client
+        .list_relationship_records(
+            "households",
+            &household.value.data.record_id,
+            "people",
+            &relationship_request("path-reader", "personCode"),
+        )
+        .await
+        .expect("the path grant alone authorizes the read");
+    assert_eq!(page.value.value.items.len(), 1);
+    assert_eq!(
+        page.value.value.items[0].record_id,
+        person.value.data.record_id
+    );
+
+    let refused = client
+        .list_records(
+            "households",
+            &BRegListRequest::default().options(
+                BRegRecordOptions::default()
+                    .access_profile("path-reader")
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect_err("a list that can return no field is refused");
+    assert_eq!(refused.status(), Some(400));
+    assert_eq!(refused.problem_code(), Some(BRegProblemCode::QueryInvalid));
+
+    let metadata = client.registry_contract(Some("path-reader")).await.unwrap();
+    assert_eq!(
+        metadata.value.record_surface("household"),
+        Some(("households", "test-dataset"))
+    );
+    fixture.finish().await;
+}
+
 /// #1391: a read path answers on the source profile's path grant, so a
 /// profile with no permission entry at all for the path's target entity
 /// still reads what the generated target policy authorizes. A profile that

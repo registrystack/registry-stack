@@ -391,9 +391,6 @@ fn compile_with_source_rules(
         source_rules,
         &mut diagnostics,
     );
-    if source_rules == SourceRules::Current {
-        validate_list_projections(project, &sources, &mut diagnostics);
-    }
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
     crate::access::validate_reference_targets(
         &sources,
@@ -422,6 +419,7 @@ fn compile_with_source_rules(
         &module_profiles,
     ));
     findings.extend(create_required_field_findings(&sources));
+    findings.extend(list_projection_findings(project, &sources));
     findings.extend(lookup_uniqueness_findings(&sources));
     findings.extend(disclosure::withheld_field_probe_findings(&sources));
     validate_derived_assets(
@@ -7027,15 +7025,17 @@ fn create_required_field_findings(entities: &BTreeMap<String, EntitySource>) -> 
     findings
 }
 
-/// Refuses a list that can return no field and serves nothing else. Three uses
-/// of a list grant need no field of the Record type, so they stand: the root of
-/// an external view, the Record types a Manifest names, and the count a
-/// hierarchy move answers.
-fn validate_list_projections(
+/// Reports a list that can return no field. Three uses of a list grant need no
+/// field of the Record type, so it is no finding for them: the root of an
+/// external view, the Record types a Manifest names, and the count a hierarchy
+/// move answers. Other uses remain, among them the grant's own read paths, the
+/// rows a derived field is computed from, and the metadata a caller sees, so
+/// this is a finding and not a refusal.
+fn list_projection_findings(
     project: &RegistryProject,
     entities: &BTreeMap<String, EntitySource>,
-    errors: &mut Vec<Diagnostic>,
-) {
+) -> Vec<Diagnostic> {
+    let mut findings = Vec::new();
     for entity in entities.values() {
         for access in &entity.access_profiles {
             if !access.operations.contains(&Operation::List) || !access.readable_fields.is_empty() {
@@ -7077,17 +7077,18 @@ fn validate_list_projections(
                 && !publishes_manifest
                 && !counts_hierarchy_moves(entity, access, entities)
             {
-                errors.push(Diagnostic::error(
+                findings.push(Diagnostic::finding(
                     "breg.access-profile.list-readable-fields-empty",
                     format!(
                         "recordTypes[id={}].accessProfiles[id={}].readableFields",
                         entity.id, access.id
                     ),
-                    "a permission that grants list must name at least one readable field, because the registry refuses a list that can return none",
+                    "this permission grants list and names no readable field, so BReg refuses every list request under it. Callers still see the Record type in their metadata, and another use may read through the permission, such as a read path or a derived field",
                 ));
             }
         }
     }
+    findings
 }
 
 /// Whether a move in a hierarchy can answer, under this grant, how many Records

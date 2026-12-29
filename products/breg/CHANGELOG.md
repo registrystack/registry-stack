@@ -59,8 +59,8 @@
     networkExposure: container-private
   ```
 
-- BREAKING: `bregctl check` refuses four mistakes in a project that it let pass
-  before. BReg did not start with the first one, and the other three granted or
+- BREAKING: `bregctl check` refuses three mistakes in a project that it let pass
+  before. BReg did not start with the first one, and the other two granted or
   wrote something that did nothing or failed. Run `bregctl check PROJECT` of the
   new release and correct what it reports. This release does not start on a
   package of an earlier one, so you build the project again for the upgrade in
@@ -71,10 +71,6 @@
     one claim with fields whose type, limits or operator differ. Give both
     fields the same type and limits and use the same operator, or use a separate
     claim for each.
-  - `breg.access-profile.list-readable-fields-empty`: a profile grants `list`
-    and reads no field, so a list returns nothing. Add `readableFields`, or
-    remove `list`. A grant that serves an external view, names the Record type in
-    a Manifest, or counts what a hierarchy move touched needs no field.
   - `breg.access-profile.revision-access-without-revisions`: a profile sets
     `revisionAccess: true` without the `revisions` operation, so it opens no
     history. Add the operation, or remove the member.
@@ -109,6 +105,15 @@
   each stage, or accept the warning in `check-acceptances.yaml` with a reason.
   With that policy, the requester's sign-in must state a person. A check with
   `--deny-warnings` fails until you do one of them.
+- Added: `bregctl check` warns with
+  `breg.access-profile.list-readable-fields-empty` when a profile grants `list`
+  on a Record type and names no readable field. BReg refuses every list request
+  under that grant, but callers still see the Record type in their metadata. Add
+  `readableFields`, or remove `list`. If the grant serves another purpose, such
+  as a read path or a derived field, accept the warning in
+  `check-acceptances.yaml` with a reason. The check does not warn when the grant
+  serves an external view, names the Record type in a Manifest, or counts what a
+  hierarchy move touched.
 - Added: `bregctl check` warns with
   `breg.proposal.submit-boundary-field-changed` when a grant with `submit` bounds
   a Record type by a field that the Proposal Action changes. Submit refuses each

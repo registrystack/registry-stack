@@ -1733,38 +1733,42 @@ fn explain_access_reports_unreadable_lookup_selector_fields_without_inventing_so
     );
 }
 
+/// The paths of the findings about a list permission without a readable field.
+fn lists_without_fields(value: &Value) -> Vec<String> {
+    compile(value)
+        .expect("the finding refuses nothing")
+        .findings()
+        .iter()
+        .filter(|finding| finding.code == "breg.access-profile.list-readable-fields-empty")
+        .map(|finding| finding.path.clone())
+        .collect()
+}
+
+const READER_FIELDS: &str = "recordTypes[id=entry].accessProfiles[id=reader].readableFields";
+
 /// The list route refuses every request whose permission names no readable
-/// field, so the permission is refused where it is written.
+/// field. Other parts of the registry may still use the permission, so it is a
+/// finding and not a refusal.
 #[test]
-fn a_list_permission_without_a_readable_field_is_refused() {
+fn a_list_permission_without_a_readable_field_is_a_finding() {
     let mut value = source();
     let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
     grant["readableFields"] = json!([]);
     grant["filterableFields"] = json!([]);
-    let failure = compile(&value).unwrap_err();
-    let refusals = failure
-        .diagnostics()
-        .iter()
-        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
-        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        refusals,
-        [(
-            "breg.access-profile.list-readable-fields-empty",
-            "recordTypes[id=entry].accessProfiles[id=reader].readableFields"
-        )]
-    );
+    assert_eq!(lists_without_fields(&value), [READER_FIELDS]);
 
     let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
     grant["readableFields"] = json!(["code"]);
-    compile(&value).expect("one readable field is enough");
+    assert!(
+        lists_without_fields(&value).is_empty(),
+        "one readable field is enough"
+    );
 }
 
 /// The profile a Manifest is projected for decides which Record types it names.
 /// A list grant names one without telling any of its fields.
 #[test]
-fn a_list_permission_that_names_a_record_type_in_the_manifest_needs_no_readable_field() {
+fn a_list_permission_that_names_a_record_type_in_the_manifest_is_no_finding() {
     let mut value = source();
     value["manifestProjection"] = json!({
         "accessProfile": "reader", "classificationCeiling": "internal",
@@ -1781,6 +1785,7 @@ fn a_list_permission_that_names_a_record_type_in_the_manifest_needs_no_readable_
     let grant = &mut value["accessProfiles"]["reader"]["permissions"]["records"][0];
     grant["readableFields"] = json!([]);
     grant["filterableFields"] = json!([]);
+    assert!(lists_without_fields(&value).is_empty());
     let compiled = compile(&value).expect("the Manifest names the Record type");
     let manifest: Value = serde_json::from_slice(
         &compiled
@@ -1802,26 +1807,14 @@ fn a_list_permission_that_names_a_record_type_in_the_manifest_needs_no_readable_
         .unwrap()
         .remove("default");
     value["manifestProjection"]["datasets"][0]["accessProfile"] = json!("publisher");
-    let failure = compile(&value).expect_err("the Manifest reads another profile");
-    assert_eq!(
-        failure
-            .diagnostics()
-            .iter()
-            .filter(|diagnostic| diagnostic.code.starts_with("breg.access-profile."))
-            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
-            .collect::<Vec<_>>(),
-        [(
-            "breg.access-profile.list-readable-fields-empty",
-            "recordTypes[id=entry].accessProfiles[id=reader].readableFields"
-        )]
-    );
+    assert_eq!(lists_without_fields(&value), [READER_FIELDS]);
 }
 
 /// A move in a hierarchy answers how many Records of a referencing type it
 /// touched, to a profile whose list grant counts every one of them. That grant
 /// needs no readable field.
 #[test]
-fn a_list_permission_that_counts_a_hierarchy_move_needs_no_readable_field() {
+fn a_list_permission_that_counts_a_hierarchy_move_is_no_finding() {
     let mut counting = source();
     counting["recordTypes"]["area"] = json!({
         "primaryDataset": "test-dataset", "route": "areas", "mutationMode": "mutable",
@@ -1841,7 +1834,10 @@ fn a_list_permission_that_counts_a_hierarchy_move_needs_no_readable_field() {
         "recordType": "entry", "operations": ["list"], "allowCount": true,
         "rowBoundaries": "unrestricted"
     });
-    compile(&counting).expect("the grant counts the Records a move touches");
+    assert!(
+        lists_without_fields(&counting).is_empty(),
+        "the grant counts the Records a move touches"
+    );
 
     let grant = "/accessProfiles/reader/permissions/records/0";
     for (member, value) in [
@@ -1853,14 +1849,14 @@ fn a_list_permission_that_counts_a_hierarchy_move_needs_no_readable_field() {
     ] {
         let mut bounded = counting.clone();
         bounded.pointer_mut(grant).unwrap()[member] = value;
-        assert_refused(&bounded, "breg.access-profile.list-readable-fields-empty");
+        assert_eq!(lists_without_fields(&bounded), [READER_FIELDS]);
     }
     let mut flat = counting.clone();
     flat["recordTypes"]["area"]
         .as_object_mut()
         .unwrap()
         .remove("hierarchy");
-    assert_refused(&flat, "breg.access-profile.list-readable-fields-empty");
+    assert_eq!(lists_without_fields(&flat), [READER_FIELDS]);
 }
 
 /// `revisionAccess` opens the history routes only beside the `revisions`
