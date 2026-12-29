@@ -2936,7 +2936,7 @@ fn validate_written_field(
                 entity.id,
                 names(profile.writable_fields.iter())
             ),
-            "Remove the field from the request, or add it to the access profile's writableFields.",
+            "Remove the field from the request, or add it to the access profile's writableFields. If the step only shows that this write is refused, remove the step: this check already shows it.",
         ));
     }
     Ok(())

@@ -3317,7 +3317,8 @@ pub struct EntitySource {
     #[serde(default)]
     pub temporal: Option<TemporalSource>,
     /// Read-only fields that SQL calculates from Records. The SQL sees only the rows the
-    /// reader may read, so two readers can get different totals.
+    /// reader may read, so two readers can get different totals. Refused in registry.yaml,
+    /// because only a module brings SQL files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<DerivedSource>,
     /// Ways to find one Record by exact values instead of its id. Nobody can use one
@@ -5678,8 +5679,7 @@ pub struct DerivedSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
-    /// The file with the SQL query, as a `.sql` path inside the project or module without
-    /// `..`.
+    /// The file with the SQL query, as a `.sql` path inside the module without `..`.
     pub sql: String,
     /// The column that says which Record a row belongs to. It must be `id`.
     pub key: String,
@@ -9191,7 +9191,11 @@ fn refuse_field_options(
                     "config.invalid-value",
                     &format!("{path}/{option}"),
                     &format!("option `{option}` is incompatible with field type `{kind}`"),
-                    &format!("Remove `{option}` or choose a field type that accepts it."),
+                    &if kind == "int64" && matches!(option, "minimum" | "maximum") {
+                        format!("Remove `{option}`. To limit the number, add a constraint with `type: int-range`, `field` and `minimum` or `maximum` to the Record type that stores it.")
+                    } else {
+                        format!("Remove `{option}` or choose a field type that accepts it.")
+                    },
                 ));
             }
         }

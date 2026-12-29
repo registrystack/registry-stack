@@ -8565,7 +8565,11 @@ fn validate_derived_assets(
                 errors.push(Diagnostic::error(
                     "breg.derived.sql-asset-missing",
                     path,
-                    "derived SQL must be supplied as a compilation asset",
+                    if owner.is_none() {
+                        "a derived field cannot stand in registry.yaml, because only a module brings SQL files; move it to a module, for example under `extendRecordTypes`, with the SQL file below that module's directory, then run `bregctl project lock`"
+                    } else {
+                        "the module has no SQL file at the path that `sql` names"
+                    },
                 ));
                 continue;
             };

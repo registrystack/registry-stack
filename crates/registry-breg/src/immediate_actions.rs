@@ -371,8 +371,8 @@ fn compile_action(
     if permissions.is_empty() && !timer_actions.contains(&action.id) && !action.is_proposal() {
         errors.push(Diagnostic::error(
             "breg.action.permission-missing",
-            "project.accessProfiles[].permissions.actions",
-            "an Action requires at least one explicit invoke permission",
+            format!("actions[id={}]", action.id),
+            &format!("no access profile may call Action `{}`; name it in `permissions.actions` of an access profile, with `operations: [invoke]` and its `targets`", action.id),
         ));
     }
     let condition_route = (!action.is_proposal()
@@ -2076,6 +2076,24 @@ fn compile_effects(
                     errors,
                 );
             }
+            if let Some(input) = value.from_field.as_ref().filter(|input| {
+                target_field.required
+                    && value.value.is_none()
+                    && value.from_effect.is_none()
+                    && value.on_missing.is_none()
+                    && inputs
+                        .get(input.as_str())
+                        .is_some_and(|input| !input.required)
+            }) {
+                errors.push(Diagnostic::error(
+                    "breg.action.effect-value-nullable",
+                    format!(
+                        "actions[id={}].plan.effects[{effect_selector}].set.{field}",
+                        action.id
+                    ),
+                    &format!("Action `{}` sets the required field `{field}` of Record type `{}` from the optional input `{input}`; write `required: true` on the input, or make the field optional (`onMissing: clear` clears only an optional field)", action.id, target_entity.id),
+                ));
+            }
             let compiled = if value.from_system.is_some() || value.on_missing.is_some() {
                 approval::compile_patch_value(action, effect, target_field, value, inputs, errors)
             } else {
@@ -2400,13 +2418,6 @@ fn compile_value(
                 ));
                 return None;
             };
-            if target_required && !input.required {
-                errors.push(Diagnostic::error(
-                    "breg.action.effect-value-nullable",
-                    "actions[].plan.effects[].set",
-                    "a nullable action input cannot populate a required target field",
-                ));
-            }
             if !compatible_field_types(&input.field_type, target_type) {
                 errors.push(Diagnostic::error(
                     "breg.action.effect-value-type-mismatch",
@@ -2777,7 +2788,13 @@ fn compile_permissions(
                 !hook_profiles.contains(profile.id.as_str()),
                 errors,
             );
-            validate_permission_covers_uses(&target_locks, target_uses, errors);
+            validate_permission_covers_uses(
+                &action.id,
+                &profile.id,
+                &target_locks,
+                target_uses,
+                errors,
+            );
             let targets = discriminate_permission_targets(&target_locks, target_uses, errors);
             for result in grant.results.iter() {
                 if !result_effects.contains(result) {
@@ -2977,21 +2994,26 @@ fn discriminate_permission_targets(
 }
 
 fn validate_permission_covers_uses(
+    action_id: &str,
+    profile_id: &str,
     targets: &[PermissionTargetLock],
     target_uses: &[CompiledActionTargetUse],
     errors: &mut Vec<Diagnostic>,
 ) {
-    for use_ in target_uses {
-        if !targets
-            .iter()
-            .any(|target| target.entity_id == use_.entity_id)
-        {
-            errors.push(Diagnostic::error(
-                "breg.action.permission-targets-incomplete",
-                "project.accessProfiles[].permissions.actions[].targets",
-                "action permissions must cover every created, patched, and referenced Record type",
-            ));
-        }
+    let missing = target_uses
+        .iter()
+        .map(|use_| use_.entity_id.as_str())
+        .filter(|entity_id| !targets.iter().any(|target| target.entity_id == *entity_id))
+        .collect::<BTreeSet<_>>();
+    if !missing.is_empty() {
+        errors.push(Diagnostic::error(
+            "breg.action.permission-targets-incomplete",
+            format!("accessProfiles[id={profile_id}].permissions.actions[action={action_id}].targets"),
+            &format!(
+                "action permissions must cover every created, patched, and referenced Record type; for Action `{action_id}`, the `targets` of access profile `{profile_id}` also need: `{}`",
+                missing.into_iter().collect::<Vec<_>>().join("`, `")
+            ),
+        ));
     }
 }
 
@@ -4437,8 +4459,8 @@ fn compile_execution(
             if !valid_api_name(name) || reserved_logical_name(name) {
                 errors.push(Diagnostic::error(
                     "breg.proposal.context-name-invalid",
-                    "actions[].execution.proposal.reviewContext.fields",
-                    "review-context fields must use distinct public API names",
+                    format!("actions[id={}].execution.proposal.reviewContext.fields.{name}", action.id),
+                    &format!("Action `{}` names the review-context field `{name}`, which is not an API name; write it in camelCase with letters and digits only, such as `fullName`, and not as a name every Record has: `id`, `recordId`, `revision`, `createdAt`, `updatedAt` or `deletedAt`", action.id),
                 ));
             }
             use crate::contract::ProposalContextValueSource;

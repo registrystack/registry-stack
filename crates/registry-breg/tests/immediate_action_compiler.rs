@@ -655,13 +655,46 @@ fn action_grants_must_cover_every_derived_target_and_result() {
 
     let failure = compile_json(source.as_bytes())
         .expect_err("partial target authority and unknown results are refused");
-    let codes = failure
+    assert_eq!(
+        diagnostics_of(&failure, "breg.action.permission-targets-incomplete"),
+        [(
+            "accessProfiles[id=contact-registrar].permissions.actions[action=register-household-contact].targets",
+            "action permissions must cover every created, patched, and referenced Record type; for Action `register-household-contact`, the `targets` of access profile `contact-registrar` also need: `group-membership`, `person`"
+        )]
+    );
+    assert!(failure
         .diagnostics()
         .iter()
-        .map(|diagnostic| diagnostic.code.as_str())
-        .collect::<Vec<_>>();
-    assert!(codes.contains(&"breg.action.permission-targets-incomplete"));
-    assert!(codes.contains(&"breg.action.permission-result-unknown"));
+        .any(|diagnostic| diagnostic.code == "breg.action.permission-result-unknown"));
+}
+
+/// The path and message of each diagnostic with `code`.
+fn diagnostics_of<'a>(
+    failure: &'a registry_breg::CompileFailure,
+    code: &str,
+) -> Vec<(&'a str, &'a str)> {
+    failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code == code)
+        .map(|diagnostic| (diagnostic.path.as_str(), diagnostic.message.as_str()))
+        .collect()
+}
+
+#[test]
+fn an_immediate_action_nobody_may_call_is_named() {
+    let mut source: serde_json::Value =
+        serde_json::from_str(&household_contact_project("")).unwrap();
+    source["accessProfiles"]["contact-registrar"]["permissions"] = serde_json::json!({});
+    let failure = compile_json(&serde_json::to_vec(&source).unwrap())
+        .expect_err("no access profile may call the Action");
+    assert_eq!(
+        diagnostics_of(&failure, "breg.action.permission-missing"),
+        [(
+            "actions[id=register-household-contact]",
+            "no access profile may call Action `register-household-contact`; name it in `permissions.actions` of an access profile, with `operations: [invoke]` and its `targets`"
+        )]
+    );
 }
 
 #[test]
@@ -714,10 +747,13 @@ fn action_effect_graph_rejects_invalid_sources_cycles_and_overlaps() {
     );
     let failure = compile_json(nullable_required.as_bytes())
         .expect_err("nullable inputs cannot populate required fields");
-    assert!(failure
-        .diagnostics()
-        .iter()
-        .any(|diagnostic| diagnostic.code == "breg.action.effect-value-nullable"));
+    assert_eq!(
+        diagnostics_of(&failure, "breg.action.effect-value-nullable"),
+        [(
+            "actions[id=register-household-contact].plan.effects[id=person].set.person-code",
+            "Action `register-household-contact` sets the required field `person-code` of Record type `person` from the optional input `person-code`; write `required: true` on the input, or make the field optional (`onMissing: clear` clears only an optional field)"
+        )]
+    );
 
     let overlap = household_contact_project("").replace(
         r#""set":{"contact-person":{"fromEffect":"person"}}"#,
