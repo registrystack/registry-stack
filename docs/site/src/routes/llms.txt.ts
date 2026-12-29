@@ -6,7 +6,7 @@ import { starlightLllmsTxtContext as context } from 'virtual:starlight-llms-txt/
 import config from 'virtual:starlight/user-config';
 import docsetsManifest from '../data/generated/docsets.json';
 import { selectedDocset } from '../lib/docset-products.mjs';
-import { describedVersion, pageIndexSections } from '../lib/llms-index.mjs';
+import { describedVersion, pageIndexSections, TOOL_ADVICE } from '../lib/llms-index.mjs';
 import { publicRoot } from '../lib/page-markdown';
 import { publishedPages } from '../lib/published-pages';
 import { page as verifyExtract } from '../pages/examples/population-extract/verify.md';
@@ -22,6 +22,7 @@ export const GET: APIRoute = async () => {
     `> ${context.description}`,
     describedVersion(selectedDocset(docsetsManifest, process.env)),
     context.details,
+    TOOL_ADVICE,
     '## Documentation Sets',
     `- [Abridged documentation](${root}llms-small.txt): all pages in one compact file, without the API reference
 - [Complete documentation](${root}llms-full.txt): all pages in one file`,

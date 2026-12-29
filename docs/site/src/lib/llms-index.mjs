@@ -71,6 +71,18 @@ export function describedVersion({ label, status }) {
 }
 
 /**
+ * Short advice above the page index, for a tool that writes configuration. It
+ * says the same as crates/registry-bregctl/src/agent_rules.rs.
+ */
+export const TOOL_ADVICE = `If you write configuration for a user:
+
+- Run \`rstack --version\` or \`bregctl --version\` first. Read the documentation of that release at \`https://docs.registrystack.org/v/VERSION/\`, with its number in place of VERSION. For a nightly or development build, read \`https://docs.registrystack.org/dev/\`.
+- Start with \`service.yaml\`. It names the roles and the project of each product. \`configure/run-a-project-with-rstack-dev.md\` explains it.
+- Put the products that serve one office in one service, with one \`service.yaml\` and one \`dev.yaml\`. Each \`init\` command writes these files for its own product only.
+- Run \`rstack dev check\` and the check of each product after every change. Where a check disagrees with a page, the check is right.
+- Ask a person before you widen who can read or change data.`;
+
+/**
  * One H2 section for each top-level folder and one for the command pages, with
  * a link to the Markdown twin of each page. The pages of single commands are
  * left out, and so is the description of a program, which only repeats its
