@@ -157,6 +157,41 @@ class ProductsTable(unittest.TestCase):
 
 
 class BookingAcceptance(unittest.TestCase):
+    def test_provider_and_promotion_use_the_booking_starters_allowed_client(self):
+        example = REPO / "products/booking/examples/standalone-exact-time/runtime.example.yaml"
+        issuer = yaml.safe_load(example.read_text(encoding="utf-8"))["authentication"]["oidc"]["issuers"]["main"]
+        [allowed] = issuer["allowedClients"]
+        provider = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        promote = (TABLES / "promote.sh").read_text(encoding="utf-8")
+        realm = json.loads((TABLES / "keycloak/realm.json").read_text(encoding="utf-8"))
+        registration = re.search(r"^write_thunderid_chunk_registration\(\) \{.*?^PY\n\}", provider, re.M | re.S)
+        self.assertIsNotNone(registration)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "registration.json"
+            subprocess.run(
+                ["bash", "-eu", "-c", registration.group(0) +
+                 '\nWRONG_AUDIENCE_URI=urn:wrong write_thunderid_chunk_registration "$1" booking',
+                 "bash", str(path)], check=True,
+            )
+            clients = json.loads(path.read_text(encoding="utf-8"))["issuer"]["clientResources"]
+        with self.subTest(provider="ThunderID"):
+            self.assertEqual({allowed: "urn:example:booking"}, clients)
+        with self.subTest(provider="Keycloak"):
+            self.assertIn(allowed, {client["clientId"] for client in realm["clients"]})
+            self.assertEqual([allowed], [user["serviceAccountClientId"] for user in realm["users"]
+                                         if "urn:example:booking" in user["clientRoles"]])
+        for source, name in ((provider, "recipe"), (promote, "call_recipe")):
+            with self.subTest(recipe=name):
+                recipe = re.search(rf"^{name}\(\) \{{\n.*?^\}}", source, re.M | re.S)
+                self.assertIsNotNone(recipe)
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", recipe.group(0) +
+                     '\nfield() { :; }; journey_bin() { :; }; journey_workdir() { :; }\n' +
+                     name + ' booking\nprintf "%s" "$CLIENT"'],
+                    text=True, check=True, capture_output=True,
+                )
+                self.assertEqual(allowed, result.stdout)
+
     def test_stock_table_stops_at_hook_and_thunderid_requires_pass(self):
         stock = load("expected-failures.yaml")
         self.assertFalse(any(cell(row) == ("own-provider", "booking")
@@ -556,7 +591,7 @@ class KeycloakRecipe(unittest.TestCase):
             ("breg", "directory-client", ["directory-client"]),
             ("casework", "casework-client", ["casework-client"]),
             ("notifications", "case-system", ["case-system", "operations-console"]),
-            ("booking", "booking-booking-agent", ["booking-booking-agent"]),
+            ("booking", "booking-agent", ["booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", "unrestricted"),
@@ -1323,7 +1358,7 @@ class ThunderIdRecipe(unittest.TestCase):
             ("breg", "directory-client", ["directory-client"]),
             ("casework", "casework-client", ["casework-client"]),
             ("notifications", "case-system", ["case-system", "operations-console"]),
-            ("booking", "booking-booking-agent", ["booking-booking-agent"]),
+            ("booking", "booking-agent", ["booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", "unrestricted"),

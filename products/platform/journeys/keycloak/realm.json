@@ -40,7 +40,7 @@
 
     {"clientId": "urn:example:booking", "name": "Booking API", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false},
-    {"clientId": "booking-booking-agent", "name": "Booking caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
+    {"clientId": "booking-agent", "name": "Booking caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "secret": "${JOURNEY_CLIENT_SECRET_BOOKING}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
      "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
 
@@ -80,7 +80,7 @@
      "clientRoles": {"urn:example:casework": ["access"]}},
     {"username": "service-account-case-system", "enabled": true, "serviceAccountClientId": "case-system",
      "clientRoles": {"urn:example:notifications": ["access"]}},
-    {"username": "service-account-booking-booking-agent", "enabled": true, "serviceAccountClientId": "booking-booking-agent",
+    {"username": "service-account-booking-agent", "enabled": true, "serviceAccountClientId": "booking-agent",
      "clientRoles": {"urn:example:booking": ["access"]}},
     {"username": "service-account-case-portal", "enabled": true, "serviceAccountClientId": "case-portal",
      "clientRoles": {"urn:example:documents": ["access"]}},

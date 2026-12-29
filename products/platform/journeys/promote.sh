@@ -414,7 +414,7 @@ call_recipe() {
 		CALL_OPTIONS=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-first-call' --data-file "$work/call-body.json")
 		;;
 	booking)
-		CLIENT="booking-booking-agent"
+		CLIENT="booking-agent"
 		CALL_PATH=/v1/locations
 		;;
 	documents)
