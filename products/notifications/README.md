@@ -195,8 +195,10 @@ restore. Never start both generations against one installation.
    previous digest and history. A second apply should report `change: none`.
    The existing `messaging_*` tables, applied migrations, provider keys and
    request bindings remain in use. Do not create a second database.
-   Retain the earlier operator journal and collect the new `notificationsctl`
-   journal alongside it. Update consumers of audit events and metrics.
+   Keep collecting the same operator journal. For `audit.path` set to
+   `audit.ndjson`, `notificationsctl` appends to `audit.messagingctl.ndjson`.
+   Read new entries as `registry-notifications-audit/v1` and keep the
+   `registry-messaging-audit/v1` reader for historical entries.
 
 4. To edit the project, start from the source tree. Rename `messaging.yaml` to
    `notifications.yaml`. In the following three documents, change the
