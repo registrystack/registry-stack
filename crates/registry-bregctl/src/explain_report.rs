@@ -67,6 +67,16 @@ fn field_rules(id: &str, value: &Value, keys: &[(&str, bool)], depth: usize, lin
     }
 }
 
+/// The whole numbers that every field filled from one input accepts.
+fn stored_range(range: &Value) -> Option<String> {
+    match (range["minimum"].as_i64(), range["maximum"].as_i64()) {
+        (Some(minimum), Some(maximum)) => Some(format!("from {minimum} to {maximum}")),
+        (Some(minimum), None) => Some(format!("{minimum} or more")),
+        (None, Some(maximum)) => Some(format!("{maximum} or less")),
+        (None, None) => None,
+    }
+}
+
 /// The Record rules a form of this Action cannot follow, each with the reason.
 fn uncarried_rules(rules: &Value, lines: &mut Lines) {
     if items(rules).next().is_none() {
@@ -212,6 +222,9 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
                 3,
                 lines,
             );
+            if let Some(range) = stored_range(&input["storedRange"]) {
+                lines.listed(3, &format!("{} must be {range}", text(&input["id"])));
+            }
         }
         for (id, slot) in action["execution"]["proposal"]["attachments"]
             .as_object()
@@ -1280,6 +1293,33 @@ mod tests {
             rendered.contains("termination-reason must be empty unless status is terminated"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn action_summary_prints_the_stored_range_of_an_input() {
+        let value = json!([{
+            "id": "register",
+            "execution": { "mode": "immediate" },
+            "inputs": [
+                { "id": "age", "storedRange": { "minimum": 0, "maximum": 130 } },
+                { "id": "siblings", "storedRange": { "minimum": 1 } },
+                { "id": "balance", "storedRange": { "maximum": -5 } },
+                { "id": "name" }
+            ],
+            "plan": { "effects": [] },
+            "permissions": []
+        }]);
+        let mut lines = Lines::new();
+        actions(&value, &mut lines);
+        let rendered = lines.finish();
+        for expected in [
+            "age must be from 0 to 130",
+            "siblings must be 1 or more",
+            "balance must be -5 or less",
+        ] {
+            assert!(rendered.contains(expected), "{rendered}");
+        }
+        assert!(!rendered.contains("name must be"), "{rendered}");
     }
 
     #[test]

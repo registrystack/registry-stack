@@ -1195,9 +1195,9 @@ fn compact_event_condition(value: &mut Value) {
 }
 
 /// Author inspection of an Action with its served schema, and with the Record
-/// rules its commit checks and that schema leaves out. Only the author's
-/// reports list those rules: a caller's document stays silent, since the
-/// caller may not read the field.
+/// rules and whole-number ranges its commit checks and that schema leaves out.
+/// Only the author's reports state them: a caller's document stays silent,
+/// since the caller may not read the field.
 pub fn inspect_registered_action(
     registry: &crate::model::CompiledRegistry,
     action: &CompiledAction,
@@ -1212,6 +1212,15 @@ pub fn inspect_registered_action(
     let rules = crate::record_rule_coverage::uncarried_rules(action, registry.entities());
     if !rules.is_empty() {
         inspection["uncarriedRules"] = json!(rules);
+    }
+    let ranges = crate::record_rule_coverage::stored_ranges(action, registry.entities());
+    for input in inspection["inputs"]
+        .as_array_mut()
+        .expect("inspected inputs are a list")
+    {
+        if let Some(range) = input["id"].as_str().and_then(|id| ranges.get(id)) {
+            input["storedRange"] = json!(range);
+        }
     }
     inspection
 }

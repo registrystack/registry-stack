@@ -4,7 +4,8 @@
 //!
 //! A Record rule becomes a rule of the Action's inputs only when a create
 //! fills every field of the rule from an input of its own. The commit checks
-//! the other rules all the same, so the author's report lists them.
+//! the other rules all the same, so the author's report lists them. The report
+//! also states the whole-number range of a field that an input fills directly.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +13,7 @@ use registry_platform_predicate::{evaluate_expr, EvalContext, PredicateExpr};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::contract::Operation;
+use crate::contract::{ConstraintSource, Operation};
 use crate::diagnostics::Diagnostic;
 use crate::model::{
     CompiledAction, CompiledActionInventory, CompiledEntity, CompiledPlanEffect,
@@ -266,6 +267,68 @@ pub(crate) fn uncarried_rules<'a>(
         }
     }
     found
+}
+
+/// The stored whole-number range that a value of one input must meet.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+pub(crate) struct StoredRange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum: Option<i64>,
+}
+
+/// The range of each input that a create or patch writes unchanged to fields
+/// with an `int-range` constraint. An input that fills several fields must
+/// meet all their ranges. A script can change a value before it is stored, so
+/// a scripted plan states none.
+pub(crate) fn stored_ranges<'a>(
+    action: &'a CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> BTreeMap<&'a str, StoredRange> {
+    let mut ranges: BTreeMap<&str, StoredRange> = BTreeMap::new();
+    if action.handler.is_some() {
+        return ranges;
+    }
+    for effect in &action.effects {
+        let Some(entity) = entities.get(&effect.target.entity_id) else {
+            continue;
+        };
+        if !matches!(effect.operation, Operation::Create | Operation::Patch) {
+            continue;
+        }
+        for mutation in &effect.mutations {
+            let CompiledPlanMutation::Set {
+                field: written,
+                value:
+                    CompiledPlanValue::FromInput { input }
+                    | CompiledPlanValue::FromInputOrClear { input },
+            } = mutation
+            else {
+                continue;
+            };
+            for constraint in entity.constraints.values() {
+                let ConstraintSource::IntRange {
+                    field,
+                    minimum,
+                    maximum,
+                    ..
+                } = constraint
+                else {
+                    continue;
+                };
+                if field == written {
+                    let range = ranges.entry(input).or_default();
+                    range.minimum = range.minimum.max(*minimum);
+                    range.maximum = match (range.maximum, *maximum) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
+            }
+        }
+    }
+    ranges
 }
 
 fn record_rules(
