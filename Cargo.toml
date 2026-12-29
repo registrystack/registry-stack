@@ -372,7 +372,7 @@ rustls-pki-types = { version = "1" }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "aws-lc-rs"] }
 ryu-js = { version = "=1.0.4" }
 # The 0.4 reader accepts a tab after a colon before a plain scalar (CFG-YAML-8).
-saphyr-parser = { version = "=0.3.4" }
+saphyr-parser = { version = "=0.4.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 schemars = { version = "=1.2.3" }

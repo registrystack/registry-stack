@@ -22,7 +22,7 @@ registry-platform-config.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-script.workspace = true
 rhai.workspace = true
-roxmltree = "=0.21.1"
+roxmltree = "=0.21.3"
 schemars = { workspace = true, optional = true, features = ["chrono04"] }
 serde.workspace = true
 serde_json.workspace = true
