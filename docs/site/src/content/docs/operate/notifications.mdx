@@ -355,7 +355,7 @@ error, or sets `applied: true` under `--format json`.
 
 File audit logs (`audit.path`) fsync every accepted entry, rotate at `audit.rotateBytes`, and
 delete sealed segments after `audit.retentionDays` (ship off-host before deletion, `stdout` mode
-is best-effort). `notificationsctl` writes to a sibling `<stem>.notificationsctl<ext>` file (or stderr in
+is best-effort). `notificationsctl` keeps the existing sibling `<stem>.messagingctl<ext>` file (or stderr in
 `stdout` mode), so operators need write permission in the audit directory. A failed audit writer
 stays unhealthy (`503` on `/ready`) until restart. If an outcome entry fails after DB commit, the
 DB write stands. Audited operations write a `*.requested` entry first (an operation that stops
