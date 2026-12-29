@@ -48,7 +48,7 @@ impl DocumentGenerationClient {
         document_type: String,
         request: String,
     ) -> PyResult<String> {
-        let token = BearerToken::new(token).map_err(|_| {
+        let token = BearerToken::new(token).map_err(|_invalid_bearer| {
             mapped(document_generation_client_sdk::DocumentGenerationClientError::invalid_request())
         })?;
         let request = parse_json_strict(request.as_bytes()).map_err(|_| fixed())?;
@@ -58,8 +58,9 @@ impl DocumentGenerationClient {
                     .block_on(self.inner.render(&token, &document_type, &request))
             })
             .map_err(mapped)?;
-        serde_json::to_string(&value)
-            .map_err(|_| PyRuntimeError::new_err("Document Generation response conversion failed"))
+        serde_json::to_string(&value).map_err(|_may_quote_document| {
+            PyRuntimeError::new_err("Document Generation response conversion failed")
+        })
     }
     fn seal(
         &self,
@@ -68,7 +69,7 @@ impl DocumentGenerationClient {
         document_type: String,
         request: String,
     ) -> PyResult<String> {
-        let token = BearerToken::new(token).map_err(|_| {
+        let token = BearerToken::new(token).map_err(|_invalid_bearer| {
             mapped(document_generation_client_sdk::DocumentGenerationClientError::invalid_request())
         })?;
         let request = parse_json_strict(request.as_bytes()).map_err(|_| fixed())?;
@@ -78,8 +79,9 @@ impl DocumentGenerationClient {
                     .block_on(self.inner.seal(&token, &document_type, &request))
             })
             .map_err(mapped)?;
-        serde_json::to_string(&value)
-            .map_err(|_| PyRuntimeError::new_err("Document Generation response conversion failed"))
+        serde_json::to_string(&value).map_err(|_may_quote_document| {
+            PyRuntimeError::new_err("Document Generation response conversion failed")
+        })
     }
 }
 #[pyfunction]

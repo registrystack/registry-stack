@@ -100,7 +100,9 @@ impl BookingClient {
             user_agent: config.user_agent.as_deref(),
             trusted_root_certificates: config.trusted_root_certificates.as_deref(),
         })
-        .map_err(|_| BookingClientError::configuration("the HTTP client could not be built"))?;
+        .map_err(|_transport_details| {
+            BookingClientError::configuration("the HTTP client could not be built")
+        })?;
         Ok(Self {
             trace: None,
             peer_policy: config.peer_policy,
@@ -710,8 +712,9 @@ impl BookingClient {
 
     fn url_from_constant(&self, path: &str) -> Result<Url, BookingClientError> {
         let segments = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-        append_path_segments(self.base_url.as_url(), &segments)
-            .map_err(|_| BookingClientError::invalid_request("a route identifier is invalid"))
+        append_path_segments(self.base_url.as_url(), &segments).map_err(|_route_details| {
+            BookingClientError::invalid_request("a route identifier is invalid")
+        })
     }
 
     async fn send_json<T: DeserializeOwned>(
@@ -745,8 +748,9 @@ impl BookingClient {
             .map_err(|error| BookingClientError::Transport {
                 kind: read_failure_kind(&error),
             })?;
-        let value = serde_json::from_slice(&body)
-            .map_err(|_| protocol(status, BookingProtocolFailure::Body, Some(trace_id.clone())))?;
+        let value = serde_json::from_slice(&body).map_err(|_may_quote_body| {
+            protocol(status, BookingProtocolFailure::Body, Some(trace_id.clone()))
+        })?;
         Ok(BookingComplete { value, trace_id })
     }
 
@@ -821,7 +825,9 @@ impl BookingClient {
         };
         let document = match ProblemDocument::parse_exact(&body, MAXIMUM_PROBLEM_BYTES as usize) {
             Ok(value) => value,
-            Err(_) => return protocol(status, BookingProtocolFailure::Problem, trace),
+            Err(_may_quote_problem) => {
+                return protocol(status, BookingProtocolFailure::Problem, trace)
+            }
         };
         domain_problem(status, trace.as_deref(), &document)
     }
@@ -890,7 +896,9 @@ fn response_trace(
 ) -> Result<String, BookingClientError> {
     response_trace_id(headers)
         .map(|value| value.as_str().to_owned())
-        .map_err(|_| protocol(status, BookingProtocolFailure::TraceContext, None))
+        .map_err(|_invalid_trace_header| {
+            protocol(status, BookingProtocolFailure::TraceContext, None)
+        })
 }
 
 fn exact_media_type(headers: &reqwest::header::HeaderMap, expected: &str) -> bool {

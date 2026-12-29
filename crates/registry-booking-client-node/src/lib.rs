@@ -93,9 +93,10 @@ impl BookingClient {
     #[napi(constructor)]
     pub fn new(config: Value) -> Result<Self> {
         reject_null_configuration_members(&config)?;
-        let config: BookingClientConfig = serde_json::from_value(config).map_err(|_| {
-            binding_error("configuration", "Booking client configuration is invalid")
-        })?;
+        let config: BookingClientConfig =
+            serde_json::from_value(config).map_err(|_may_quote_config| {
+                binding_error("configuration", "Booking client configuration is invalid")
+            })?;
         let base_url = Url::parse(&config.base_url).map_err(|_| {
             binding_error("configuration", "Booking client configuration is invalid")
         })?;
@@ -511,8 +512,9 @@ fn outcome<T: Serialize>(
     value: std::result::Result<BookingComplete<T>, BookingClientError>,
 ) -> Result<BookingOutcome> {
     let value = value.map_err(client_error)?;
-    let serialized = serde_json::to_value(value.value)
-        .map_err(|_| binding_error("protocol", "Booking result is not representable"))?;
+    let serialized = serde_json::to_value(value.value).map_err(|_may_quote_result| {
+        binding_error("protocol", "Booking result is not representable")
+    })?;
     ensure_safe_integers(&serialized)?;
     Ok(BookingOutcome {
         kind: "complete".into(),

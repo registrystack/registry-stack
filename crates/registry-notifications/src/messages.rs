@@ -1653,7 +1653,7 @@ async fn predecessor_acceptance(
     )
     .await
     .map(|row| row.is_some())
-    .map_err(|_| ProblemCode::ServiceUnavailable)
+    .map_err(|_database_details| ProblemCode::ServiceUnavailable)
 }
 
 /// The idempotency record under `key_reference`, the

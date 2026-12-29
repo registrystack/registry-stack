@@ -667,7 +667,7 @@ fn freeze_oauth(
         8_192,
         MAX_DESTINATION_TARGET_BYTES + MAX_DESTINATION_REQUEST_HEADER_BYTES + 8_192,
     )
-    .map_err(|_| {
+    .map_err(|_token_endpoint_details| {
         invalid(
             "authentication.tokenEndpoint",
             "the token request shape could not be compiled",

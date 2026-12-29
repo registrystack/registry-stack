@@ -174,7 +174,7 @@ fn input<T: DeserializeOwned>(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyRes
             "Notifications client arguments are invalid",
         )
     })?;
-    serde_json::from_value(value).map_err(|_| {
+    serde_json::from_value(value).map_err(|_may_quote_input| {
         binding_error(
             py,
             "invalid-request",
@@ -346,7 +346,7 @@ impl NotificationsClient {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|_| {
+            .map_err(|_runtime_details| {
                 PyRuntimeError::new_err("the client's internal runtime could not start")
             })?;
         Ok(Self { inner, runtime })

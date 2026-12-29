@@ -92,7 +92,7 @@ impl NotificationsClient {
             user_agent: config.user_agent.as_deref(),
             trusted_root_certificates: config.trusted_root_certificates.as_deref(),
         })
-        .map_err(|_| {
+        .map_err(|_transport_details| {
             NotificationsClientError::configuration("the HTTP client could not be built")
         })?;
         Ok(Self {
@@ -328,7 +328,7 @@ impl NotificationsClient {
 
     fn url_from_constant(&self, path: &str) -> Result<Url, NotificationsClientError> {
         let segments = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-        append_path_segments(self.base_url.as_url(), &segments).map_err(|_| {
+        append_path_segments(self.base_url.as_url(), &segments).map_err(|_route_details| {
             NotificationsClientError::configuration("the service base URL is not usable")
         })
     }
@@ -498,7 +498,9 @@ impl NotificationsClient {
         };
         let document = match ProblemDocument::parse_exact(&body, MAXIMUM_PROBLEM_BYTES as usize) {
             Ok(value) => value,
-            Err(_) => return protocol(status, NotificationsProtocolFailure::Problem, trace),
+            Err(_may_quote_problem) => {
+                return protocol(status, NotificationsProtocolFailure::Problem, trace)
+            }
         };
         domain_problem(status, trace.as_deref(), &document, retry_after)
     }
@@ -610,7 +612,9 @@ fn response_trace(
 ) -> Result<String, NotificationsClientError> {
     response_trace_id(headers)
         .map(|value| value.as_str().to_owned())
-        .map_err(|_| protocol(status, NotificationsProtocolFailure::TraceContext, None))
+        .map_err(|_invalid_trace_header| {
+            protocol(status, NotificationsProtocolFailure::TraceContext, None)
+        })
 }
 
 fn exact_media_type(headers: &reqwest::header::HeaderMap, expected: &str) -> bool {

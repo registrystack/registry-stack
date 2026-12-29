@@ -53,12 +53,13 @@ impl NotificationsClient {
     #[napi(constructor)]
     pub fn new(config: Value) -> Result<Self> {
         reject_null_configuration_members(&config)?;
-        let config: NotificationsClientConfig = serde_json::from_value(config).map_err(|_| {
-            binding_error(
-                "configuration",
-                "Notifications client configuration is invalid",
-            )
-        })?;
+        let config: NotificationsClientConfig =
+            serde_json::from_value(config).map_err(|_may_quote_config| {
+                binding_error(
+                    "configuration",
+                    "Notifications client configuration is invalid",
+                )
+            })?;
         let base_url = Url::parse(&config.base_url).map_err(|_| {
             binding_error(
                 "configuration",
@@ -186,8 +187,9 @@ fn outcome<T: Serialize>(
     value: std::result::Result<NotificationsComplete<T>, NotificationsClientError>,
 ) -> Result<NotificationsOutcome> {
     let value = value.map_err(client_error)?;
-    let serialized = serde_json::to_value(value.value)
-        .map_err(|_| binding_error("protocol", "Notifications result is not representable"))?;
+    let serialized = serde_json::to_value(value.value).map_err(|_may_quote_result| {
+        binding_error("protocol", "Notifications result is not representable")
+    })?;
     ensure_safe_integers(&serialized)?;
     Ok(NotificationsOutcome {
         kind: "complete".into(),

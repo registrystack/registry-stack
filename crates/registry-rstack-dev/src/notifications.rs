@@ -44,7 +44,7 @@ fn read_yaml(path: &Path, field: &str, what: &str) -> Result<Value> {
     })?;
     let document = registry_platform_yaml::Reader::new(path.display().to_string())
         .scan(text.as_bytes())
-        .map_err(|_| {
+        .map_err(|_may_quote_yaml| {
             plan::SemanticRefusal::new(
                 field,
                 format!("The Notifications {what} is not valid YAML."),

@@ -518,7 +518,9 @@ impl NotificationsPins {
             &PackageLimits::default(),
             "notificationsctl package",
         )
-        .map_err(|_| anyhow!("the Notifications package changed or could not be verified"))?;
+        .map_err(|_package_details| {
+            anyhow!("the Notifications package changed or could not be verified")
+        })?;
         ensure!(
             verified.digest() == self.package,
             "the Notifications package changed"

@@ -256,8 +256,10 @@ fn render_envelope(
     });
     let envelope_bytes = canonical_bytes(&envelope)?;
     let data_sha256 = sha256_hex(&envelope_bytes);
-    let envelope_json = String::from_utf8(envelope_bytes.clone())
-        .map_err(|_| DocumentGenerationProblem::new(ProblemKind::Internal, "envelope not UTF-8"))?;
+    let envelope_json =
+        String::from_utf8(envelope_bytes.clone()).map_err(|_invalid_envelope_bytes| {
+            DocumentGenerationProblem::new(ProblemKind::Internal, "envelope not UTF-8")
+        })?;
 
     // Fresh world and library per render; inputs ride the library.
     let world = RenderWorld::new(
@@ -362,7 +364,7 @@ fn render_envelope(
                 format!("PDF export failed: {detail}"),
             )
         })?,
-        Err(_) => return Err(DocumentGenerationProblem::new(
+        Err(_private_panic_payload) => return Err(DocumentGenerationProblem::new(
             ProblemKind::RenderPanicked,
             "the renderer hit an internal error while exporting the PDF; the worker is recycled",
         )),

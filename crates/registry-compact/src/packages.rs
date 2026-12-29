@@ -523,7 +523,8 @@ fn notifications_matches(
     project: &Path,
     prepared: &registry_notifications::package::LoadedPackage,
 ) -> Comparison {
-    let source = registry_notifications::package::load_project(project).map_err(|_| None)?;
+    let source =
+        registry_notifications::package::load_project(project).map_err(|_project_details| None)?;
     if source.files == prepared.files {
         return Ok(());
     }

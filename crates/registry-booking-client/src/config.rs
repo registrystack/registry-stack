@@ -86,8 +86,9 @@ impl BookingClientConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<ServiceBaseUrl, BookingClientError> {
-        let base_url = ServiceBaseUrl::new(self.base_url.clone())
-            .map_err(|_| BookingClientError::configuration("the service base URL is not usable"))?;
+        let base_url = ServiceBaseUrl::new(self.base_url.clone()).map_err(|_may_quote_url| {
+            BookingClientError::configuration("the service base URL is not usable")
+        })?;
         if self.attempt_timeout.is_zero() || self.connect_timeout.is_zero() {
             return Err(BookingClientError::configuration(
                 "client timeouts must be greater than zero",

@@ -595,7 +595,9 @@ fn compile_schema(schema: &Value) -> Result<JSONSchema, NotificationsFinding> {
         .should_validate_formats(true)
         .with_resolver(NoRemoteSchemas)
         .compile(schema)
-        .map_err(|_| NotificationsFinding::in_file(FindingReason::SchemaInvalid, SCHEMA_FILE, None))
+        .map_err(|_may_quote_schema| {
+            NotificationsFinding::in_file(FindingReason::SchemaInvalid, SCHEMA_FILE, None)
+        })
 }
 
 /// The JSON Pointer of the first reference keyword pointing outside the
