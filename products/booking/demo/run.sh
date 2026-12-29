@@ -74,8 +74,10 @@ else
   export CARGO_INCREMENTAL=0
   cargo build --manifest-path "$root/Cargo.toml" --locked \
     -p registry-booking -p registry-bookingctl --bins >/dev/null
-  booking="$root/target/debug/booking"
-  bookingctl="$root/target/debug/bookingctl"
+  target_dir=$(cargo metadata --locked --manifest-path "$root/Cargo.toml" --no-deps --format-version 1 |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+  booking="$target_dir/debug/booking"
+  bookingctl="$target_dir/debug/bookingctl"
 fi
 
 if [[ -e "$run_dir" ]]; then

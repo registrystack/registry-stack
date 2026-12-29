@@ -62,7 +62,7 @@ expect fail "cargo failed after printing a pass" "$one_pass" 101
 expect fail "another test passed instead" "running 1 test\ntest dev_facts::tests::another ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out\n"
 expect fail "two test binaries each ran it" "${one_pass}${one_pass}"
 expect fail "no notificationsctl was given" "$one_pass" 0 ""
-expect fail "a relative notificationsctl" "$one_pass" 0 "target/debug/notificationsctl"
+expect fail "a relative notificationsctl" "$one_pass" 0 "bin/notificationsctl"
 expect fail "a missing notificationsctl" "$one_pass" 0 "$sandbox/missing"
 
 run_check "$one_pass" 0 "$notificationsctl"

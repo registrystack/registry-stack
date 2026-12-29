@@ -2002,32 +2002,31 @@ mod tests {
 
     #[test]
     fn canonical_command_shapes_and_default_format_are_stable() {
-        let cli = Cli::try_parse_from(["bookingctl", "check", "/tmp/project"]).unwrap();
+        let cli = Cli::try_parse_from(["bookingctl", "check", "project"]).unwrap();
         assert_eq!(cli.format, OutputFormat::Human);
         let Command::Check(args) = cli.command else {
             panic!("expected check")
         };
-        assert_eq!(args.project, PathBuf::from("/tmp/project"));
+        assert_eq!(args.project, PathBuf::from("project"));
         assert!(!args.deny_warnings);
         assert!(args.runtime_config.is_none() && !args.environment);
 
         // `--format` matches every sibling ctl's value names: `human` and
         // `json`, never `text`.
-        let cli = Cli::try_parse_from(["bookingctl", "--format", "human", "check", "/tmp/project"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["bookingctl", "--format", "human", "check", "project"]).unwrap();
         assert_eq!(cli.format, OutputFormat::Human);
         assert!(
-            Cli::try_parse_from(["bookingctl", "--format", "text", "check", "/tmp/project"])
-                .is_err()
+            Cli::try_parse_from(["bookingctl", "--format", "text", "check", "project"]).is_err()
         );
 
         let cli = Cli::try_parse_from([
             "bookingctl",
             "check",
-            "/tmp/project",
+            "project",
             "--deny-warnings",
             "--runtime-config",
-            "/tmp/runtime.yaml",
+            "runtime.yaml",
             "--environment",
         ])
         .unwrap();
@@ -2035,27 +2034,21 @@ mod tests {
             panic!("expected check")
         };
         assert!(args.deny_warnings && args.environment);
-        assert_eq!(
-            args.runtime_config,
-            Some(PathBuf::from("/tmp/runtime.yaml"))
-        );
+        assert_eq!(args.runtime_config, Some(PathBuf::from("runtime.yaml")));
         // Substitution applies only to a runtime file the check reads.
+        assert!(Cli::try_parse_from(["bookingctl", "check", "project", "--environment"]).is_err());
         assert!(
-            Cli::try_parse_from(["bookingctl", "check", "/tmp/project", "--environment"]).is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["bookingctl", "check", "/tmp/project", "--deny-findings"])
-                .is_err()
+            Cli::try_parse_from(["bookingctl", "check", "project", "--deny-findings"]).is_err()
         );
 
-        let cli = Cli::try_parse_from(["bookingctl", "--format", "json", "test", "/tmp/project"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["bookingctl", "--format", "json", "test", "project"]).unwrap();
         assert_eq!(cli.format, OutputFormat::Json);
 
         let cli = Cli::try_parse_from([
             "bookingctl",
             "init",
-            "/tmp/project",
+            "project",
             "--template",
             "standalone-exact-time",
         ])
@@ -2066,7 +2059,7 @@ mod tests {
         assert_eq!(args.template, "standalone-exact-time");
 
         for command in ["test", "explain"] {
-            let cli = Cli::try_parse_from(["bookingctl", command, "/tmp/project"]).unwrap();
+            let cli = Cli::try_parse_from(["bookingctl", command, "project"]).unwrap();
             match command {
                 "test" => assert!(matches!(cli.command, Command::Test(_))),
                 _ => assert!(matches!(cli.command, Command::Explain(_))),
@@ -2074,22 +2067,22 @@ mod tests {
         }
         // `package` writes a new directory or plans one, never both and
         // never beside the project.
-        assert!(Cli::try_parse_from(["bookingctl", "package", "/tmp/project"]).is_err());
+        assert!(Cli::try_parse_from(["bookingctl", "package", "project"]).is_err());
         assert!(Cli::try_parse_from([
             "bookingctl",
             "package",
-            "/tmp/project",
+            "project",
             "--output",
-            "/tmp/package",
+            "package",
             "--dry-run",
         ])
         .is_err());
         let Command::Package(args) = Cli::try_parse_from([
             "bookingctl",
             "package",
-            "/tmp/project",
+            "project",
             "--output",
-            "/tmp/package",
+            "package",
             "--revision",
             "change 42",
         ])
@@ -2098,10 +2091,10 @@ mod tests {
         else {
             panic!("expected package")
         };
-        assert_eq!(args.output, Some(PathBuf::from("/tmp/package")));
+        assert_eq!(args.output, Some(PathBuf::from("package")));
         assert_eq!(args.revision.as_deref(), Some("change 42"));
         let Command::Package(args) =
-            Cli::try_parse_from(["bookingctl", "package", "/tmp/project", "--dry-run"])
+            Cli::try_parse_from(["bookingctl", "package", "project", "--dry-run"])
                 .unwrap()
                 .command
         else {
