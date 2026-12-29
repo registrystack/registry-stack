@@ -2426,6 +2426,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "openssl-src"
+version = "400.0.2+4.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2093956673b8dbda85c87fa4fb78e70698ce6c5978a2837d1613f661d3bef76"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "openssl-sys"
 version = "0.9.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2433,6 +2442,7 @@ checksum = "22848cd05d6e4ca75458b03a9723dfec6c9d8827032e53a0d1dc32f2a6e06608"
 dependencies = [
  "cc",
  "libc",
+ "openssl-src",
  "pkg-config",
  "vcpkg",
 ]
@@ -2944,6 +2954,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-cli-reference"
+version = "0.63.0"
+dependencies = [
+ "clap",
+ "serde",
+]
+
+[[package]]
 name = "registry-cli-report"
 version = "0.63.0"
 dependencies = [
@@ -3057,11 +3075,14 @@ dependencies = [
  "duroxide",
  "duroxide-pg",
  "jsonwebtoken",
+ "native-tls",
+ "registry-cli-reference",
  "registry-cli-report",
  "registry-flow-core",
  "registry-platform-activation",
  "registry-platform-audit",
  "registry-platform-authcommon",
+ "registry-platform-buildinfo",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-crypto",
@@ -3146,6 +3167,7 @@ dependencies = [
  "clap",
  "registry-breg-client",
  "registry-casework-client",
+ "registry-cli-reference",
  "registry-document-generation-client",
  "registry-documents-client",
  "registry-evidence-client",
@@ -3153,6 +3175,7 @@ dependencies = [
  "registry-flow-core",
  "registry-flow-delivery",
  "registry-notifications-client",
+ "registry-platform-buildinfo",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-dispatch",
@@ -3249,6 +3272,10 @@ dependencies = [
  "ulid",
  "zeroize",
 ]
+
+[[package]]
+name = "registry-platform-buildinfo"
+version = "0.63.0"
 
 [[package]]
 name = "registry-platform-calendar"

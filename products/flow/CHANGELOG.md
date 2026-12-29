@@ -10,7 +10,13 @@
   provider IDs, verified contract digests, message IDs and retry keys.
   `bookingId` continues to identify a reservation. The office protocol at
   `/v1/notifications` remains separate from the sender's `/v1/messages`.
-
+- The planned `flow` component installs `flow`, `flow-host` and `flow-runtime`
+  together. Check the release manifest before using `rstack install flow`.
+  The checker and both hosts now report the same build identity.
+- Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
+  with distinct migration and serving logins. Existing preview ledgers stay
+  in development. Keep using `--posture development` for those ledgers.
+  Use the private `/health` and `/ready` probes to check a running host.
 - BREAKING: Stop writers, run `migrate` and check `plan` before serving.
   Review any listed prior bindings and unavailable returns. One `reconcile` checks
   each eligible held request. Verified late results can settle the original

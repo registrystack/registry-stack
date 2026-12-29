@@ -30,10 +30,25 @@ def validate(body: object, versions: dict[str, Draft202012Validator]) -> None:
     versions[version].validate(body)
 
 
+def check_build_identity(tools: Path) -> str:
+    """The offline checker and both installed hosts must name the same build."""
+    version = ""
+    for binary in ("flow", "flow-runtime", "flow-host"):
+        result = subprocess.run(
+            [tools / binary, "--version"], capture_output=True, text=True, check=True
+        )
+        if binary == "flow":
+            version = result.stdout.removeprefix("flow ").strip()
+        if result.stderr or len(version.split()) != 1 or result.stdout != f"{binary} {version}\n":
+            raise ValueError(f"{binary} must report its command name and the same version as flow")
+    return version
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", required=True, type=Path)
     tools = parser.parse_args().bin_dir.resolve()
+    version = check_build_identity(tools)
     reports = validators("report")
     examples = validators("example")
 
@@ -45,6 +60,8 @@ def main() -> None:
             raise RuntimeError(f"{binary} {args} exited {result.returncode} or wrote to stderr")
         body = json.loads(result.stdout)
         validate(body, reports)
+        if body["version"] != version:
+            raise ValueError(f"{binary} {args} reported a different build than --version")
         if body["ok"] != (code == 0) or (code and not body["diagnostics"]):
             raise ValueError(f"{binary} {args} did not report the expected outcome")
 

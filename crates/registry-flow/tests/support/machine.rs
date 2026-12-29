@@ -9,13 +9,20 @@ use std::{
 };
 
 pub fn access(key: &PrivateJwk, scope: &str) -> String {
+    access_with(key, scope, json!({}))
+}
+
+pub fn access_with(key: &PrivateJwk, scope: &str, overrides: Value) -> String {
     let now = chrono::Utc::now().timestamp();
     let part = |v: Value| BASE64.encode(v.to_string());
     let header = part(json!({"alg":"ES256","typ":"at+jwt","kid":key.kid}));
-    let claims = part(
-        json!({"iss":"https://issuer.example/flow","aud":"registry-flow","sub":"counter",
-        "client_id":"counter","scope":scope,"iat":now,"exp":now+120,"jti":uuid::Uuid::new_v4(),"actor_kind":"service"}),
-    );
+    let mut claims = json!({"iss":"https://issuer.example/flow","aud":"registry-flow","sub":"counter",
+        "client_id":"counter","scope":scope,"iat":now,"exp":now+120,"jti":uuid::Uuid::new_v4(),"registry_actor_kind":"service"});
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(overrides.as_object().unwrap().clone());
+    let claims = part(claims);
     let input = format!("{header}.{claims}");
     let signature = BASE64.encode(sign(input.as_bytes(), key).unwrap());
     format!("{input}.{signature}")

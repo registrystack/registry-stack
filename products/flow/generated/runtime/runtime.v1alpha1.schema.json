@@ -520,6 +520,7 @@
           }
         }
       ],
+      "description": "Production requires separate runtime and migration logins on the same database. Only migrate and apply resolve the migration credential. Plaintext requires numeric loopback.",
       "unevaluatedProperties": false
     },
     "databaseId": {
@@ -533,7 +534,8 @@
       "type": "string"
     },
     "listener": {
-      "$ref": "#/$defs/PrivateListenerConfig"
+      "$ref": "#/$defs/PrivateListenerConfig",
+      "description": "Production accepts loopback-plaintext on loopback or operator-controlled-upstream behind a TLS terminator. Only container-private permits a wildcard bind. Development requires loopback."
     },
     "maximumDelaySeconds": {
       "format": "uint32",

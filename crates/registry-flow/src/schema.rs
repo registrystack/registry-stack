@@ -28,6 +28,9 @@ fn runtime() -> serde_json::Result<Value> {
     }
     doc["properties"]["package"] =
         json!({"allOf":[{"$ref":"#/$defs/PackageConfig"},{"required":["expectedDigest"]}]});
+    doc["properties"]["listener"]["description"] = json!(
+        "Production accepts loopback-plaintext on loopback or operator-controlled-upstream behind a TLS terminator. Only container-private permits a wildcard bind. Development requires loopback."
+    );
     doc["properties"]["authentication"] = json!({
         "unevaluatedProperties":false,
         "allOf":[{"$ref":"#/$defs/OidcIssuerConfig"},
@@ -38,6 +41,7 @@ fn runtime() -> serde_json::Result<Value> {
         }}}]
     });
     doc["properties"]["database"] = json!({"unevaluatedProperties":false,
+        "description":"Production requires separate runtime and migration logins on the same database. Only migrate and apply resolve the migration credential. Plaintext requires numeric loopback.",
         "allOf":[{"$ref":"#/$defs/DatabaseConfig"},
         {"properties":{"transport":{"enum":["loopback-plaintext","verified-tls"]}}}]});
     doc["$defs"]["ExternalId"] = serde_json::to_value(ExternalId::json_schema(
@@ -66,6 +70,8 @@ fn add<T: JsonSchema>(schemas: &mut Value, name: &str) -> serde_json::Result<()>
 }
 
 fn openapi() -> serde_json::Result<Value> {
+    use registry_platform_httputil::probe::{HEALTH_PATH, READY_PATH};
+
     let mut schemas = json!({});
     add::<Admission>(&mut schemas, "Admission")?;
     add::<Command>(&mut schemas, "Command")?;
@@ -222,6 +228,30 @@ fn openapi() -> serde_json::Result<Value> {
         }
         let method = if body.is_some() { "post" } else { "get" };
         doc["paths"][path][method] = op;
+    }
+    for (path, operation, status) in [
+        (HEALTH_PATH, "health", "ok"),
+        (READY_PATH, "ready", "ready"),
+    ] {
+        let headers = json!({"Cache-Control":{"schema":{"type":"string","const":"no-store"}}});
+        let mut responses = json!({"200":{
+            "description":"Probe succeeded",
+            "headers":headers,
+            "content":{"application/json":{"schema":{
+                "type":"object","additionalProperties":false,"required":["status"],
+                "properties":{"status":{"type":"string","const":status}}
+            }}}
+        }});
+        if path == READY_PATH {
+            responses["503"] = json!({
+                "description":"The active deployment or audit destination is unavailable",
+                "headers":headers,
+                "content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
+            });
+        }
+        doc["paths"][path]["get"] = json!({
+            "operationId":operation,"security":[],"responses":responses
+        });
     }
     Ok(doc)
 }

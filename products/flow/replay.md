@@ -99,9 +99,18 @@ writer if it expires.
 ## Compare both readers
 
 Each reader starts from its own complete copy of the old database. Leave
-the writer databases untouched. The two v1 tests resume the wait by lookup,
-handle duplicate wakes, start the queued ticket and assert that the original
-receipts, operation identities, bindings and versions survive.
+the writer databases untouched. Keep `flow_reference` on the previous reader's
+schema. The comparison reads its results in one read-only transaction.
+Only the new reader migrates `flow_upgrade` and `flow_v2_upgrade` and checks
+that they meet the current serving requirements.
+
+The two v1 tests resume the wait by lookup, handle duplicate wakes, start the
+queued ticket and assert that the original receipts, operation identities,
+bindings and versions survive.
+
+The following commands omit grants for disposable development databases.
+For a [production restore](../../crates/registry-flow/README.md#backup-and-recovery),
+keep the grants for the serving login.
 
 ```sh
 for db in flow_reference flow_upgrade

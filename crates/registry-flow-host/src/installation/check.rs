@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Structural installation checks. Only startup may resolve credentials or
 //! open providers. The version and the typed read share one admitted file.
-use super::{selectors, Grant, Installation, ENVELOPE, ENVELOPE_V2, MAXIMUM_EXTERNAL_TIMEOUT_MS};
+use super::{
+    selectors, Grant, Installation, Provider, ENVELOPE, ENVELOPE_V2, MAXIMUM_EXTERNAL_TIMEOUT_MS,
+};
 use crate::delivery::Config as Delivery;
 use registry_flow::Error;
 use registry_flow_core::target::MAXIMUM_HOOKS;
 use registry_platform_config as cfg;
-use registry_platform_posture::DeclaredPosture;
+use registry_platform_posture::{DeclaredPosture, Posture};
 use registry_platform_yaml::{Diagnostic, Reader, Refusal, Report, ScalarHook, ScalarSite};
 use std::{collections::BTreeMap, path::Path};
 
@@ -306,6 +308,44 @@ fn structural(
     errors
 }
 
+// A provider can serve several operations. Check its URL once against the
+// strictest product requirement. External operations have their own policy.
+fn service_endpoint(
+    provider: &Provider,
+    posture: Posture,
+    uses_variants: bool,
+) -> Result<(), &'static str> {
+    // Missing or malformed variant lists already have a structural diagnostic.
+    // They cannot tell us whether this operation uses a product client.
+    let grants = provider
+        .operations
+        .values()
+        .filter(|grant| match &grant.variants {
+            Some(variants) => Grant::VARIANT_COUNT.contains(&variants.len()),
+            None => !uses_variants,
+        });
+    if !provider.operations.is_empty() && grants.clone().all(|g| g.external() || g.direct()) {
+        return Ok(());
+    }
+    let url = provider.service_endpoint().map_err(|_invalid_service_endpoint| {
+        "Use an HTTPS service URL or HTTP on numeric loopback. Remove query strings and fragments and use a nonzero port."
+    })?;
+    for variant in grants.flat_map(|g| g.variants.iter().flatten()) {
+        if posture == Posture::Production
+            && (variant.evidence.is_some() || variant.adapter.is_some())
+            && url.scheme() != "https"
+        {
+            return Err("Use HTTPS for Evidence and Adapter in production.");
+        }
+        if let Some(pin) = &variant.function {
+            crate::function::gateway(url.clone(), pin).map_err(|_invalid_gateway_origin| {
+                "Use the Session gateway's numeric loopback origin without a path, query or fragment."
+            })?;
+        }
+    }
+    Ok(())
+}
+
 // These checks cover declarations only. Resolving a reference and opening a
 // connection still require the installed site and its runtime permissions.
 fn connections(
@@ -391,8 +431,46 @@ fn connections(
     }
     for (alias, provider) in &site.providers {
         let path = format!("/providers/{alias}");
+        let endpoint_path = format!("{path}/endpoint");
+        let endpoint = provider
+            .endpoint
+            .as_ref()
+            .filter(|_| !check.defers(&endpoint_path));
+        let insecure = |action: &str| {
+            check.error_at(
+                ENVELOPE.kind,
+                "flow.runtime.insecure-url",
+                &endpoint_path,
+                "The endpoint does not meet the installed operation's transport policy.",
+                action,
+            )
+        };
+        if endpoint.is_some() {
+            if let Err(fix) =
+                service_endpoint(provider, posture.posture, site.capability_version.is_some())
+            {
+                report(Error::Denied, insecure(fix));
+            }
+        }
         for (name, grant) in &provider.operations {
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
+                if posture.posture == Posture::Production
+                    && variant
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|config| config.local_assurance())
+                {
+                    let field = format!(
+                        "{path}/operations/{name}/variants/{index}/evidence/assuranceProfile"
+                    );
+                    if !check.defers(&field) {
+                        report(Error::Incompatible, invalid(
+                            &field,
+                            "The local Evidence assurance profile requires development posture.",
+                            "Choose the approved production or evidence-grade assurance profile.",
+                        ));
+                    }
+                }
                 let cidrs = match (&variant.external, &variant.direct_http) {
                     (Some(external), _) => &external.allowed_private_cidrs,
                     (_, Some(http)) => &http.allowed_private_cidrs,
@@ -408,6 +486,17 @@ fn connections(
                         report(Error::Denied, problem);
                     }
                     continue;
+                }
+                if let (Some(http), Some(url)) = (&variant.direct_http, endpoint) {
+                    if http.protected()
+                        && (!url.is_https()
+                            || (!check.defers_within(&ranges)
+                                && http.check_origin(&url.to_url()).is_err()))
+                    {
+                        report(Error::Denied, insecure(
+                            "Use a fixed HTTPS origin permitted by the direct HTTP network and allowed private ranges.",
+                        ));
+                    }
                 }
                 let Some(config) = &variant.external else {
                     continue;
@@ -425,7 +514,6 @@ fn connections(
                     );
                     break;
                 };
-                let endpoint_path = format!("{path}/endpoint");
                 if check.defers(&endpoint_path) || check.defers_within(&ranges) {
                     continue;
                 }

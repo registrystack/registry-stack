@@ -145,6 +145,7 @@ struct Site {
     path: PathBuf,
     envelope: cfg::RuntimeEnvelope,
     posture: DeclaredPosture,
+    report: cfg::PostureReport,
     revision: String,
     config: Installation,
     resolver: Arc<SecretResolver>,
@@ -180,17 +181,28 @@ impl Site {
             }
             error
         })?;
-        let witness = loaded.development.as_ref().ok_or(Error::Incompatible)?;
         let providers = &loaded.config.secret_providers;
+        if let (None, Some(file)) = (&loaded.development, &providers.file) {
+            cfg::validate_secret_root(&file.root).map_err(|error| {
+                let mut problem = error.diagnostic();
+                problem.artifact = Some(envelope.kind.to_owned());
+                *diagnostic = Some(problem);
+                match error {
+                    cfg::SecretRootError::Unavailable => Error::Unavailable,
+                    _ => Error::Invalid,
+                }
+            })?;
+        }
         let resolver = Arc::new(
             providers
-                .resolver(Some(witness))
+                .resolver(loaded.development.as_ref())
                 .map_err(|_invalid_secret_root| Error::Invalid)?,
         );
         Ok(Self {
             path: path.to_owned(),
             envelope,
             posture,
+            report: loaded.posture,
             revision: loaded.effective_digest,
             config: loaded.config,
             resolver,
@@ -274,20 +286,7 @@ impl Site {
     }
 
     fn endpoint(&self, alias: &str) -> Result<url::Url> {
-        let url = self
-            .provider(alias)?
-            .endpoint
-            .as_ref()
-            .ok_or(Error::Incompatible)?
-            .to_url();
-        if url.query().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
-                && !matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback())
-        {
-            return Err(Error::Denied);
-        }
-        Ok(url)
+        self.provider(alias)?.service_endpoint()
     }
 
     fn bind(
@@ -833,7 +832,7 @@ pub async fn run_with_prior_diagnostic(
             dispatch.site.providers(dispatch.clone())?,
         )
     };
-    let runtime = load(&cli.runtime)?;
+    let runtime = load(&cli.runtime)?.with_installation_posture(dispatch.site.report.clone());
     // The handoff journal and runtime share a single verified pool when
     // serving. A prior version can never choose a separate journal.
     let database = if dispatch.site.config.documents.is_none()
@@ -852,14 +851,7 @@ pub async fn run_with_prior_diagnostic(
     } else if matches!(cli.command, Operation::Serve { .. }) {
         Some(runtime.database(false).await?)
     } else {
-        Some(
-            Database::from_runtime(
-                &cli.runtime,
-                cli.posture.as_deref(),
-                matches!(cli.command, Operation::Migrate),
-            )
-            .await?,
-        )
+        Some(runtime.provider_database().await?)
     };
     let mut owners = BTreeMap::new();
     let proposed = matches!(

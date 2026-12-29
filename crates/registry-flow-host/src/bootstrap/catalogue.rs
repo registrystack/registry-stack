@@ -49,6 +49,10 @@ fn invalid_installation(error: Error, problem: Option<super::Diagnostic>) -> Exp
         _ => false,
     };
     let mut error = failure(error, if known { path } else { "/installation" });
+    if known && problem.code == "flow.runtime.insecure-url" {
+        error.diagnostic.message = problem.message;
+        error.diagnostic.suggested_action = problem.suggested_action;
+    }
     error.diagnostic.source = problem.source;
     error
 }
@@ -68,18 +72,6 @@ fn approved_site(
     let site = Site::load(installation, posture, &mut problem)
         .map_err(|error| invalid_installation(error, problem))?;
     let providers = &site.config.secret_providers;
-    for (alias, provider) in &site.config.providers {
-        if provider.endpoint.is_some()
-            && (provider.operations.is_empty()
-                || provider
-                    .operations
-                    .values()
-                    .any(|g| !g.external() && !g.direct()))
-        {
-            site.endpoint(alias.as_str())
-                .map_err(|e| failure(e, &format!("/providers/{alias}/endpoint")))?;
-        }
-    }
     for (process, hook) in &site.config.hooks {
         hook.check_projection(process)?;
         for (field, reference) in [

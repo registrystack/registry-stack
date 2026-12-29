@@ -472,22 +472,47 @@ fn a_denied_grant_cannot_probe_a_document_provider() {
 
 #[test]
 fn catalogue_option_exports_new_service_target_without_runtime_or_secrets() {
-    use std::process::Command;
+    catalogue_export(Some("development"));
+}
+
+#[test]
+fn installed_posture_exports_an_https_catalogue_by_default() {
+    catalogue_export(None);
+}
+
+fn isolated_host() -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_flow-host"));
+    command.env_clear();
+    // Keep the AWS-LC FIPS library available without inheriting operator inputs.
+    #[cfg(target_os = "macos")]
+    if let Some(path) = std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH") {
+        command.env("DYLD_FALLBACK_LIBRARY_PATH", path);
+    }
+    command
+}
+
+fn catalogue_export(posture: Option<&str>) {
     let f = renewal();
     let dir = tempfile::tempdir().unwrap();
-    let site = dir.path().join("installation.yaml");
-    let service = dir.path().join("service.yaml");
-    let output = dir.path().join("office.json");
+    let root = dir.path().canonicalize().unwrap();
+    let site = root.join("installation.yaml");
+    let service = root.join("service.yaml");
+    let output = root.join("office.json");
     let mut config = f.site.clone();
+    if posture.is_none() {
+        config["providers"]["register"]["endpoint"] = json!("https://register.example.org");
+    }
     config["apiVersion"] = json!("id.registrystack.org/formats/flow/installation/v1alpha1");
     config["kind"] = json!("FlowInstallation");
     let roles = json!({"apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1",
         "kind":"RStackService","roles":f.roles});
     fs::write(&service, serde_json::to_vec_pretty(&roles).unwrap()).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flow-host"));
+    let mut command = isolated_host();
+    if let Some(value) = posture {
+        command.args(["--posture", value]);
+    }
     command
-        .env_clear()
-        .args(["--posture", "development", "--installation"])
+        .arg("--installation")
         .arg(&site)
         .args(["catalogue", "--service"])
         .arg(&service);
@@ -542,6 +567,11 @@ fn catalogue_option_exports_new_service_target_without_runtime_or_secrets() {
     assert!(!command.output().unwrap().status.success());
     assert_eq!(fs::read(&output).unwrap(), bytes);
     for (pointer, value, code) in [
+        (
+            "/providers/register/endpoint",
+            json!("http://CANARY.invalid"),
+            "flow.target.denied",
+        ),
         (
             "/providers/register/operations/read/profile",
             json!("CANARY.invalid"),
@@ -715,8 +745,7 @@ fn the_approved_fixed_read_matches_without_disclosing_the_route() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("target.json");
     let installation = fs::canonicalize("../../products/flow/examples/installation-v2").unwrap();
-    let response = std::process::Command::new(env!("CARGO_BIN_EXE_flow-host"))
-        .env_clear()
+    let response = isolated_host()
         .env("HOURS_EXPORT", include_str!("../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"))
         .args(["--posture", "development", "--installation"])
         .arg(installation.join("installation.yaml"))

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod posture;
 pub(crate) mod upgrade;
 use crate::{ownership, Error, InstalledPlan, Package, Plan, Result};
 use deadpool_postgres::{Client, Manager, Pool};
@@ -30,7 +31,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -39,6 +40,8 @@ pub struct Database {
     retention: Option<crate::runtime::Retention>,
     url: Arc<Zeroizing<String>>,
     database: String,
+    login: String,
+    production: Option<posture::Production>,
     _ca: Option<Arc<tempfile::NamedTempFile>>,
     verified: bool,
 }
@@ -55,8 +58,33 @@ fn activation_unavailable(_operation_failed: activation::Error) -> Error {
 }
 
 fn layout() -> activation::Layout {
-    activation::Layout::new("flow", "flow_activations", "flow_migrations", &[], true)
-        .expect("static SQL names")
+    // The installed delivery adapter maintains its protected handoffs with
+    // these triggers. Unknown triggers still fail the split-role check.
+    const DELIVERY: &[activation::KnownTrigger] = &[
+        activation::KnownTrigger {
+            relation: "flow_effects",
+            trigger: "flow_retire_delivery_children",
+            function: "flow_retire_delivery_children",
+        },
+        activation::KnownTrigger {
+            relation: "flow_runs",
+            trigger: "flow_clear_ended_content",
+            function: "flow_clear_ended_content",
+        },
+        activation::KnownTrigger {
+            relation: "flow_delivery_content",
+            trigger: "flow_guard_staging",
+            function: "flow_guard_staging",
+        },
+    ];
+    activation::Layout::new(
+        "flow",
+        "flow_activations",
+        "flow_migrations",
+        DELIVERY,
+        true,
+    )
+    .expect("static SQL names")
 }
 
 fn table() -> JobTable {
@@ -90,14 +118,14 @@ pub(crate) async fn audit(
 /// upgrade also check for connections using the ledger role, including idle
 /// pool members. This is a backstop, not permission to restart writers before
 /// migration completes. The operator must fence reconnects throughout.
-async fn require_quiescence(tx: &Transaction<'_>) -> Result<()> {
+async fn require_quiescence(tx: &Transaction<'_>, runtime_role: &str) -> Result<()> {
     let occupied = tx
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity s
            WHERE s.datname=current_database() AND s.pid<>pg_backend_pid()
-             AND (s.usename=current_user
+             AND (s.usename=current_user OR s.usename=$1
                   OR s.usename IN (SELECT runtime_role FROM flow_activations)))",
-            &[],
+            &[&runtime_role],
         )
         .await?
         .get::<_, bool>(0);
@@ -131,16 +159,10 @@ impl Database {
         self
     }
 
-    /// Explicit local development transport. Both database drivers must use
+    /// Explicit numeric loopback transport. Both database drivers must use
     /// the identical numeric loopback host, role and named database.
     pub async fn local(url: &str) -> Result<Self> {
-        let mut endpoint = Self::endpoint(url)?;
-        if !matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]"))
-            || endpoint.query().is_some_and(|s| s != "sslmode=disable")
-        {
-            return Err(Error::Invalid);
-        }
-        endpoint.set_query(Some("sslmode=disable"));
+        let endpoint = Self::transport_endpoint(url, false)?;
         let config = pg::parse_database_url(endpoint.as_str(), false)
             .map_err(|_private_connection_settings| Error::Invalid)?;
         let config = pg::loopback_postgres_connection(
@@ -151,8 +173,8 @@ impl Database {
         Self::connect(config, endpoint, false, None)
     }
 
-    fn endpoint(url: &str) -> Result<url::Url> {
-        let endpoint = url::Url::parse(url).map_err(|_invalid_database_url| Error::Invalid)?;
+    pub(crate) fn transport_endpoint(url: &str, verified: bool) -> Result<url::Url> {
+        let mut endpoint = url::Url::parse(url).map_err(|_invalid_database_url| Error::Invalid)?;
         if !matches!(endpoint.scheme(), "postgres" | "postgresql")
             || endpoint.host_str().is_none()
             || endpoint.username().is_empty()
@@ -162,20 +184,24 @@ impl Database {
         {
             return Err(Error::Invalid);
         }
+        match (verified, endpoint.query()) {
+            (true, None | Some("sslmode=verify-full" | "sslmode=require")) => {
+                endpoint.set_query(Some("sslmode=verify-full"));
+            }
+            (false, None | Some("sslmode=disable"))
+                if matches!(endpoint.host_str(), Some("127.0.0.1" | "[::1]")) =>
+            {
+                endpoint.set_query(Some("sslmode=disable"));
+            }
+            _ => return Err(Error::Invalid),
+        }
         Ok(endpoint)
     }
 
     /// Require chain and hostname verification in *both* drivers. Supplying
     /// only a CA path to one of them would permit a different engine store.
     pub async fn verified(url: &str, ca: Option<&[u8]>) -> Result<Self> {
-        let mut endpoint = Self::endpoint(url)?;
-        if endpoint
-            .query()
-            .is_some_and(|q| q != "sslmode=verify-full" && q != "sslmode=require")
-        {
-            return Err(Error::Invalid);
-        }
-        endpoint.set_query(Some("sslmode=verify-full"));
+        let endpoint = Self::transport_endpoint(url, true)?;
         let config = pg::parse_database_url(endpoint.as_str(), true)
             .map_err(|_private_connection_settings| Error::Invalid)?;
         Self::connect(config, endpoint, true, ca)
@@ -187,6 +213,7 @@ impl Database {
         verified: bool,
         ca: Option<&[u8]>,
     ) -> Result<Self> {
+        let login = config.get_user().ok_or(Error::Invalid)?.to_owned();
         let database = config
             .get_dbname()
             .filter(|s| !s.is_empty())
@@ -236,6 +263,8 @@ impl Database {
             retention: None,
             url: Arc::new(Zeroizing::new(endpoint.into())),
             database,
+            login,
+            production: None,
             _ca: certificate,
             verified,
         })
@@ -249,27 +278,37 @@ impl Database {
     }
 
     pub(crate) async fn provider(&self, migrate: bool) -> Result<Arc<PostgresProvider>> {
+        self.require_connection(migrate)?;
+        self.open_provider(migrate).await
+    }
+
+    async fn open_provider(&self, migrate: bool) -> Result<Arc<PostgresProvider>> {
+        let client = self.client().await?;
+        let ledger = self.verify_schema(&**client, migrate).await?;
         let mut config = ProviderConfig::url(self.url.as_str());
         config.schema_name = Some(ENGINE_SCHEMA.to_string());
-        if !migrate {
-            config.migration_policy = MigrationPolicy::VerifyOnly;
-        }
+        config.migration_policy = if migrate {
+            MigrationPolicy::ApplyAll
+        } else {
+            MigrationPolicy::VerifyOnly
+        };
         let provider = PostgresProvider::new_with_config(config)
             .await
             .map_err(|_may_include_provider_url| Error::Unavailable)?;
-        let role = self
-            .client()
-            .await?
+        let role = client
             .query_one(
-                "SELECT current_user::text, current_database(), pg_has_role(nspowner,'USAGE'),
-             has_schema_privilege(oid,'USAGE'),(SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()) FROM pg_namespace WHERE nspname=$1",
-                &[&ENGINE_SCHEMA],
+                "SELECT current_user::text, current_database(), ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+                &[],
             )
             .await?;
-        let (user, database, usage, ssl): (String, String, bool,bool) = sqlx::query_as(
-            "SELECT current_user::text,current_database()::text,
-             has_schema_privilege('registry_flow_engine','USAGE') AND
-             has_table_privilege('registry_flow_engine.instances','SELECT,INSERT,UPDATE'),(SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())",
+        let (user, database, engine_ledger, ssl): (String, String, String, bool) = sqlx::query_as(
+            "SELECT current_user::text,current_database()::text,ledger_id::text,
+               (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid())
+             FROM registry_flow.flow_ledger WHERE current_user=session_user
+               AND has_schema_privilege('registry_flow_engine','USAGE')
+               AND has_table_privilege('registry_flow_engine.instances','SELECT')
+               AND has_table_privilege('registry_flow_engine.instances','INSERT')
+               AND has_table_privilege('registry_flow_engine.instances','UPDATE')",
         )
         .fetch_one(provider.pool())
         .await
@@ -277,11 +316,9 @@ impl Database {
         if role.get::<_, String>(0) != user
             || role.get::<_, String>(1) != database
             || self.database != database
-            || !role.get::<_, bool>(2)
-            || !role.get::<_, bool>(3)
-            || !usage
+            || engine_ledger != ledger.to_string()
             || ssl != self.verified
-            || role.get::<_, bool>(4) != self.verified
+            || role.get::<_, bool>(2) != self.verified
             || provider.schema_name() != ENGINE_SCHEMA
         {
             return Err(Error::Incompatible);
@@ -298,17 +335,35 @@ impl Database {
     /// Scoped connection for installed adapters. Callers must acquire a
     /// session per operation and release it before the next worker turn.
     pub async fn protected_session(&self) -> Result<Client> {
-        self.client().await
+        self.require_connection(false)?;
+        let client = self.client().await?;
+        self.verify_schema(&**client, false).await?;
+        Ok(client)
     }
 
-    pub async fn verify_migrations(&self, migrations: &[Migration]) -> Result<()> {
-        let client = self.client().await?;
-        let state = activation::schema_state(&**client, &layout(), SCHEMA_VERSIONS)
+    async fn verify_schema(
+        &self,
+        client: &impl tokio_postgres::GenericClient,
+        migrate: bool,
+    ) -> Result<Uuid> {
+        let state = activation::schema_state(client, &layout(), SCHEMA_VERSIONS)
             .await
             .map_err(unverified_ledger)?;
         if state.applied != SCHEMA_VERSIONS {
             return Err(Error::Incompatible);
         }
+        let ledger = self.ledger(client).await?;
+        self.check_roles(client).await?;
+        if !migrate {
+            self.check_grants(client).await?;
+        }
+        Ok(ledger)
+    }
+
+    pub async fn verify_migrations(&self, migrations: &[Migration]) -> Result<()> {
+        self.require_connection(false)?;
+        let client = self.client().await?;
+        self.verify_schema(&**client, false).await?;
         for migration in migrations {
             let expected = migration.digest()?;
             if client
@@ -326,6 +381,7 @@ impl Database {
     }
 
     pub async fn migrate_with(&self, migrations: &[Migration]) -> Result<()> {
+        self.require_connection(true)?;
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
         tx.batch_execute(pg::migration_lock_timeout_sql()).await?;
@@ -344,8 +400,24 @@ impl Database {
             return Err(Error::Incompatible);
         }
         let upgrading = !schema.applied.is_empty() && schema.applied != SCHEMA_VERSIONS;
-        if upgrading {
-            require_quiescence(&tx).await?;
+        if self.production.is_some()
+            && schema.applied.len() < 11
+            && (upgrading
+                || tx
+                    .query_one(
+                        "SELECT EXISTS(SELECT 1 FROM pg_class WHERE relnamespace IN
+                    ('registry_flow'::regnamespace,'registry_flow_engine'::regnamespace))",
+                        &[],
+                    )
+                    .await?
+                    .get::<_, bool>(0))
+        {
+            return Err(Error::Incompatible);
+        }
+        self.check_roles(&*tx).await?;
+        // Even when Flow is current, Duroxide may have independent DDL.
+        if upgrading || (self.production.is_some() && !schema.applied.is_empty()) {
+            require_quiescence(&tx, self.runtime_role()).await?;
         }
         if schema.applied.is_empty() {
             tx.batch_execute(include_str!("../migrations/001.sql"))
@@ -393,6 +465,18 @@ impl Database {
                 .await?;
             crate::worker::execution::returns::backfill(&tx).await?;
         }
+        if schema.applied.len() < 11 {
+            tx.batch_execute(include_str!("../migrations/011.sql"))
+                .await?;
+            if let Some(production) = &self.production {
+                tx.execute(
+                    "UPDATE flow_ledger SET posture='production',runtime_role=$1",
+                    &[&production.runtime_role],
+                )
+                .await?;
+            }
+        }
+        self.ledger(&*tx).await?;
         for migration in migrations {
             let expected = migration.digest()?;
             if let Some(row) = tx
@@ -406,8 +490,8 @@ impl Database {
                     return Err(Error::Incompatible);
                 }
             } else {
-                if !schema.applied.is_empty() && !upgrading {
-                    require_quiescence(&tx).await?;
+                if self.production.is_none() && !schema.applied.is_empty() && !upgrading {
+                    require_quiescence(&tx, self.runtime_role()).await?;
                 }
                 tx.batch_execute(migration.sql).await?;
                 tx.execute(
@@ -417,8 +501,18 @@ impl Database {
                 .await?;
             }
         }
+        self.check_roles(&*tx).await?;
         tx.commit().await?;
-        self.provider(true).await?;
+        // Release both migration connections before a subsequent quiescence check.
+        drop(client);
+        self.provider(true).await?.pool().close().await;
+        if self.production.is_some() {
+            let mut client = self.client().await?;
+            let tx = client.transaction().await?;
+            self.verify_schema(&*tx, true).await?;
+            self.grant_runtime(&tx).await?;
+            tx.commit().await?;
+        }
         Ok(())
     }
 
@@ -499,6 +593,7 @@ impl Database {
             expected,
             operator_hash,
             upgrade::Approval {
+                expected_ledger: None,
                 priors,
                 blocked: &[],
             },
@@ -515,6 +610,10 @@ impl Database {
         operator_hash: &str,
         approval: upgrade::Approval<'_>,
     ) -> Result<Uuid> {
+        self.require_connection(true)?;
+        if self.production.is_some() && approval.expected_ledger.is_none() {
+            return Err(Error::Incompatible);
+        }
         if package.binding_revision()? != binding_revision
             || package.bytes.is_empty()
             || package.package_digest.is_empty()
@@ -526,13 +625,20 @@ impl Database {
         let policy = self.retention.as_ref().ok_or(Error::Incompatible)?;
         policy.check(&package.bindings)?;
         let verified = Arc::new(InstalledPlan::restore(package)?);
-        self.provider(false).await?;
+        self.open_provider(false).await?;
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
         // Fence admissions (FOR SHARE on flow_packages) before the first
         // snapshot, so even repeatable read sees every admission we waited for.
         tx.batch_execute("LOCK TABLE flow_activations, flow_packages IN EXCLUSIVE MODE")
             .await?;
+        let ledger = self.verify_schema(&*tx, false).await?;
+        if approval
+            .expected_ledger
+            .is_some_and(|expected| expected != ledger)
+        {
+            return Err(Error::Incompatible);
+        }
         let layout = layout();
         let prior = activation::active_activation(&*tx, &layout)
             .await
@@ -543,18 +649,24 @@ impl Database {
         if prior.as_ref().is_some_and(|x| x.database_id != database_id) {
             return Err(Error::Incompatible);
         }
-        let role: String = tx.query_one("SELECT current_user::text", &[]).await?.get(0);
+        let role = self.runtime_role();
         if prior
             .as_ref()
-            .is_some_and(|x| x.runtime_role.as_ref() != Some(&role))
+            .is_some_and(|x| x.runtime_role.as_deref() != Some(role))
         {
             return Err(Error::Denied);
         }
-        let observed = activation::observe_role(&*tx, &layout, None, &[])
-            .await
-            .map_err(activation_unavailable)?
-            .ok_or(Error::Incompatible)?;
-        if !observed.grants_current || observed.mode != activation::RoleMode::Single {
+        let observed =
+            activation::observe_role(&*tx, &layout, self.production.as_ref().map(|_| role), &[])
+                .await
+                .map_err(activation_unavailable)?
+                .ok_or(Error::Incompatible)?;
+        // The shared profile expects CRUD on all non-ledger tables. Flow's
+        // split role uses the narrower grants checked by verify_schema.
+        if observed.mode != self.role_mode()
+            || !observed.readable
+            || (self.production.is_none() && !observed.grants_current)
+        {
             return Err(Error::Denied);
         }
         upgrade::apply(&tx, verified.clone(), approval, operator_hash).await?;
@@ -585,8 +697,8 @@ impl Database {
             operator_reference_hash: Some(operator_hash),
             backup_references: &[],
             role_mode: observed.mode,
-            posture: Posture::Development,
-            runtime_role: Some(&role),
+            posture: self.posture(),
+            runtime_role: Some(role),
         };
         activation::append_activation(&*tx, &layout, &record)
             .await
@@ -635,6 +747,7 @@ impl Database {
     }
 
     pub(crate) async fn verify(&self, package: &Package, database_id: &str) -> Result<Uuid> {
+        self.provider(false).await?;
         let client = self.client().await?;
         let policy = self.retention.as_ref().ok_or(Error::Incompatible)?;
         let a = activation::check_active_package(
@@ -642,7 +755,7 @@ impl Database {
             &layout(),
             database_id,
             &package.package_digest,
-            Posture::Development,
+            self.posture(),
         )
         .await
         .map_err(|_unverified_active_package| Error::Incompatible)?;

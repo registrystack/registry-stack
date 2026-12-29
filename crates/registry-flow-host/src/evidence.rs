@@ -94,6 +94,10 @@ pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result
 }
 
 impl Config {
+    pub(crate) fn local_assurance(&self) -> bool {
+        self.assurance_profile == AssuranceProfile::Local
+    }
+
     fn expired(&self) -> bool {
         self.operations
             .as_ref()
@@ -165,8 +169,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<
         || ctx.binding.owner_expiry
         || ctx.binding.business_uniqueness != wallet
         || ctx.peer == PeerPolicy::RefuseDevelopmentPeer
-            && (ctx.endpoint.scheme() != "https"
-                || config.assurance_profile == AssuranceProfile::Local)
+            && (ctx.endpoint.scheme() != "https" || config.local_assurance())
     {
         return Err(Error::Incompatible);
     }

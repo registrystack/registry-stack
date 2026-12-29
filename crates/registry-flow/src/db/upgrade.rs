@@ -16,6 +16,7 @@ use uuid::Uuid;
 type Deployments = HashMap<Uuid, Arc<dyn Plan>>;
 
 pub(crate) struct Approval<'a> {
+    pub expected_ledger: Option<Uuid>,
     pub priors: &'a [Arc<dyn Plan>],
     pub blocked: &'a [BlockedRun],
 }
