@@ -1,0 +1,34 @@
+[package]
+name = "registry-notifications-client-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Python binding for the Registry Notifications client, via PyO3."
+readme = "README.md"
+repository.workspace = true
+publish = false
+
+[lib]
+name = "registry_notifications_client"
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3.workspace = true
+# Keep the SDK name distinct from this extension's Python module name.
+notifications-client-sdk = { package = "registry-notifications-client", path = "../registry-notifications-client", version = "0.63.0" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[build-dependencies]
+pyo3-build-config.workspace = true
+
+[dev-dependencies]
+pyo3 = { workspace = true, features = ["auto-initialize"] }

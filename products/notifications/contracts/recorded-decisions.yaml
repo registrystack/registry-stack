@@ -1,0 +1,550 @@
+apiVersion: registry.registrystack.org/product-contract/v1
+product: notifications
+scope: mvp
+purpose: >-
+  Behaviour a reader could reasonably mistake for an oversight, recorded as
+  deliberate. Each entry states what the product does or refuses, and cites
+  the tests that hold it. A change that alters one of these behaviours
+  updates or removes its entry in the same commit.
+decisions:
+  - id: NOTIFICATIONS-DEC-01
+    subject: The status route answers message.not-visible for a missing message
+    decision: >-
+      Every authenticated read of a message the caller may not see answers
+      404 message.not-visible, and so does a read of a message that does not
+      exist. The cancel route answers a caller the same way.
+    evidence:
+      - {path: crates/registry-notifications-core/src/visibility.rs, name: a_missing_message_answers_exactly_like_an_invisible_one}
+      - {path: crates/registry-notifications/src/http.rs, name: an_authenticated_caller_is_told_an_unknown_message_is_not_visible}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_message_is_visible_to_its_submitter_and_an_operator_only}
+  - id: NOTIFICATIONS-DEC-02
+    subject: Authentication refusals are counted, not audited
+    decision: >-
+      A refused credential increments a closed-label counter on the private
+      metrics listener and writes no audit record.
+    alsoTrue: >-
+      The counter carries the route template and the refusal reason, never
+      the message identifier or a token value.
+    evidence:
+      - {path: crates/registry-notifications/src/http.rs, name: the_metrics_listener_serves_counters_and_nothing_else}
+      - {path: crates/registry-notifications/src/metrics.rs, name: labels_are_closed}
+  - id: NOTIFICATIONS-DEC-03
+    subject: One client resolves to exactly one access profile
+    decision: >-
+      A client identifier listed in two access profiles is refused when the
+      package loads, and a token resolves to the one profile its client is
+      listed in.
+    evidence:
+      - {path: crates/registry-notifications-core/src/access.rs, name: a_client_in_two_profiles_is_refused}
+      - {path: crates/registry-notifications-core/src/access.rs, name: a_token_resolves_to_the_profile_its_client_is_listed_in}
+  - id: NOTIFICATIONS-DEC-04
+    subject: Operators read and act on messages but never submit them
+    decision: >-
+      The operator role sees every message and will settle, retry, and cancel
+      them; submission belongs to the sender role only.
+    evidence:
+      - {path: crates/registry-notifications-core/src/access.rs, name: a_submission_outside_the_callers_sender_profiles_or_templates_is_refused}
+  - id: NOTIFICATIONS-DEC-05
+    subject: Environment expressions are refused in credential references
+    decision: >-
+      The runtime configuration uses the shared RuntimeConfigLoader. It
+      parses YAML first, then substitutes expressions inside string values;
+      keys remain literal, and expressions in credential references and
+      secret-provider declarations are refused.
+    evidence:
+      - {path: crates/registry-notifications/src/config.rs, name: shared_runtime_loader_refuses_environment_expressions_in_secret_references}
+      - {path: crates/registry-notifications/src/config.rs, name: an_environment_expression_reaching_a_credential_field_through_an_alias_is_refused}
+      - {path: crates/registry-platform-config/src/loader_tests.rs, name: substitution_is_refused_in_every_reference_field}
+  - id: NOTIFICATIONS-DEC-06
+    subject: The shared activation ledger binds the database and package the runtime serves
+    decision: >-
+      notificationsctl plan reads the schema, shared activation ledger, and
+      effective runtime grants without writing. notificationsctl apply uses the
+      migration credential to migrate, bind identity.databaseId, record the
+      package digest in messaging_activations, and establish split runtime
+      grants in one transaction. The runtime starts and remains ready only
+      while that identity, digest, schema, and role boundary match. A pinned
+      package.expectedDigest must match before any database operation, and a
+      package change takes effect when the runtime restarts.
+    evidence:
+      - {path: crates/registry-notifications/src/config.rs, name: runtime_package_digest_pin_names_the_found_digest}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: plan_is_read_only_and_apply_records_once_and_is_idempotent}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: the_runtime_refuses_a_package_the_ledger_does_not_name_active}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: a_pinned_digest_must_match_the_package_before_any_ledger_write}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: a_template_version_renders_the_same_bytes_across_a_package_upgrade}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: split_role_activation_binds_identity_and_withholds_both_ledgers}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: reapplying_the_active_package_over_stale_grants_records_the_repair}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: an_unchanged_apply_answers_its_own_request_and_names_the_active_activation}
+      - {path: crates/registry-notifications/tests/postgres_package.rs, name: a_post_migration_role_refusal_rolls_back_the_whole_activation_and_is_audited}
+  - id: NOTIFICATIONS-DEC-07
+    subject: A replay is authorized and rendered again before its key is looked up
+    decision: >-
+      POST /v1/messages authorizes the caller, validates the body, and renders
+      the template on every request, including one that repeats an
+      idempotency key, and only then consults the key. A different request
+      under the key answers idempotency.key-reused whether or not its receipt
+      expired, the exact request past the receipt horizon answers
+      idempotency.expired, and a key is scoped to the issuer and subject of
+      the caller that used it (NOTIFICATIONS-DEC-17). An exact retry refused
+      with 403 or 422 therefore says nothing about the first attempt, which
+      may have been accepted under the package or profile active then.
+    alsoTrue: >-
+      The request hash covers the canonical request body, so one key never
+      stands for two different requests. An operator drains senders before
+      activating a package that removes what an in-flight retry needs.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_idempotency_key_replays_one_request_and_refuses_another}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: concurrent_submissions_under_one_key_record_one_message}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_idempotency_key_is_scoped_to_the_issuer_as_well_as_the_subject}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_exact_retry_the_caller_may_no_longer_send_is_refused_while_the_first_attempt_stands}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent}
+  - id: NOTIFICATIONS-DEC-08
+    subject: The recipient is masked for every reader, the operator included
+    decision: >-
+      The message view names the recipient's kind and replaces the contact
+      with the literal redacted, for the submitter, for an operator on the
+      status route, and in notificationsctl messages show. No read returns the
+      body or the template data.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_message_is_visible_to_its_submitter_and_an_operator_only}
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: list_and_show_report_messages_with_the_contact_masked}
+  - id: NOTIFICATIONS-DEC-09
+    subject: Only a message nothing may have sent cancels; unknown answers dispatch-started
+    decision: >-
+      Cancellation applies to a queued message only when no attempt of its
+      current generation may have reached its provider: a message never
+      attempted, or one waiting to retry after attempts that all ended
+      transient, cancels. A message being sent, submitted to its provider,
+      in an unknown outcome, or waiting to retry after an attempt that ended
+      maybe-sent or was interrupted by a lapsed lease answers 409
+      message.dispatch-started, and one in any other final state answers 409
+      message.terminal.
+    alsoTrue: >-
+      A retry of a maybe-sent or interrupted attempt carries the same
+      provider idempotency key, so letting it run is no second delivery. If
+      it cannot run, because its attempts are spent or its expiry passes
+      first, the message stops unknown for the operator to settle, never
+      expired. A transient attempt is known not to have left, so withdrawing
+      its retry is still the truth.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_queued_message_cancels_once_and_a_claimed_one_does_not}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_cancellation_racing_a_claim_has_one_winner}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_message_retrying_after_transient_failures_cancels}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_message_retrying_after_an_attempt_that_may_have_been_sent_does_not_cancel}
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: cancel_refuses_a_queued_message_whose_earlier_attempt_may_have_been_sent}
+  - id: NOTIFICATIONS-DEC-10
+    subject: The transport classifies its own timeout; an overrun is maybe-sent
+    decision: >-
+      Every attempt has a budget of its transport's timeout, between 1 and 60
+      seconds. The transport enforces the budget itself: an attempt that runs
+      out of time before anything left is transient, and one cut off after
+      the request was written is maybe-sent. The dispatcher stops waiting one
+      second after the budget is spent and records a transport that overruns
+      it as maybe-sent, which the default hold policy moves to unknown and the
+      retry policy retries while attempts and time remain, then moves to
+      unknown.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_hanging_send_is_cut_off_and_held_as_unknown}
+      - {path: crates/registry-notifications/src/providers/tests.rs, name: a_dispatched_http_attempt_classifies_its_own_timeout_before_the_worker_stops_waiting}
+      - {path: crates/registry-notifications/src/providers/tests.rs, name: a_dispatched_smtp_attempt_classifies_its_own_timeout_before_the_worker_stops_waiting}
+      - {path: crates/registry-notifications/src/dispatch.rs, name: a_transport_timeout_outside_one_to_sixty_seconds_is_refused}
+  - id: NOTIFICATIONS-DEC-11
+    subject: The provider idempotency key changes with the generation
+    decision: >-
+      The idempotency key a transport sends its provider is derived from the
+      message, its generation, and a digest of the rendered content, so every
+      attempt of one generation carries the same key and an operator requeue
+      starts a new one.
+    alsoTrue: >-
+      A message whose attempt may have reached its provider never ends
+      failed, expired, or cancelled on the dispatcher's own decision: when
+      `onUncertain: retry` has no attempt or time left, its expiry passes
+      while its retry waits, or the row is quarantined, it stops unknown,
+      and only an operator who settles it decides whether another delivery
+      is wanted. That holds when a later attempt failed transiently or was
+      refused permanently, since the later answer does not prove the earlier
+      attempt did not land. A message never attempted, or whose attempts all
+      ended transient or permanent, is known not to have left and still
+      fails or expires.
+    evidence:
+      - {path: crates/registry-notifications/src/dispatch.rs, name: the_provider_key_is_stable_per_generation_and_binds_the_content}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_retrying_message_that_spends_its_attempts_maybe_sent_ends_unknown}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_retrying_message_spent_by_transient_failures_after_a_maybe_sent_attempt_ends_unknown}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_retrying_message_refused_permanently_after_a_maybe_sent_attempt_ends_unknown}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_retrying_message_without_a_maybe_sent_attempt_still_fails}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_lapsed_lease_that_cannot_be_recovered_is_quarantined_unknown}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_poisoned_retry_after_a_maybe_sent_attempt_is_quarantined_unknown}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_retrying_message_past_its_expiry_after_a_maybe_sent_attempt_ends_unknown}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_retrying_message_past_its_expiry_without_a_maybe_sent_attempt_expires}
+  - id: NOTIFICATIONS-DEC-12
+    subject: A provider without a transport fails its messages permanently
+    decision: >-
+      A message whose provider has no transport registered in the running
+      binary is failed with the attempt failure code provider-unconfigured,
+      without a send, and a warning names the code. A message whose payload
+      retention already erased fails permanently with payload-erased, also
+      without a send.
+    alsoTrue: >-
+      An operator retries the message once the provider is configured.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_message_for_an_unconfigured_provider_fails_without_a_send}
+  - id: NOTIFICATIONS-DEC-13
+    subject: Operator actions preview by default and use a separate audit stream
+    decision: >-
+      notificationsctl messages retry, settle, and cancel report what they would
+      do and change nothing unless --apply is given; an action the message is
+      not in the state for is refused either way. An applied action writes
+      request to its process audit writer before the protected change and
+      records the outcome after the commit is established, attributed to the
+      operator tool. A failed response append after commit reports unavailable
+      without undoing or replaying the committed effect.
+    alsoTrue: >-
+      Each process has one audit writer and its own stream; the runtime and
+      operator streams have no total order. File acceptance is durable but
+      audit and PostgreSQL are separate systems, so an unmatched request or
+      an unknown outcome is recorded when a commit cannot be proven.
+      Operator stdout is reserved for command results.
+    evidence:
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: actions_preview_by_default_and_change_the_message_only_with_apply}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: operator_actions_preview_by_default_and_apply_on_request}
+  - id: NOTIFICATIONS-DEC-14
+    subject: The provider reference is never journaled
+    decision: >-
+      An attempt record says whether the provider returned a reference, and
+      the reference itself stays in the message store for receipt matching.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: no_contact_content_data_or_credential_reaches_the_dispatch_journal_or_log}
+  - id: NOTIFICATIONS-DEC-15
+    subject: Status reads are not journaled
+    decision: >-
+      GET /v1/messages/{message_id} and notificationsctl messages list and show
+      answer from the message store and write no audit record, whether the
+      caller sees the message or not.
+    alsoTrue: >-
+      A message view releases no contact, part, template data, or provider
+      reference.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_status_read_writes_no_audit_record}
+  - id: NOTIFICATIONS-DEC-16
+    subject: Retention periods count from the terminal state
+    decision: >-
+      A payload is erased retention.payloadRetentionDays, and a record deleted
+      retention.recordRetentionDays, after the message's dispatch job reached
+      a terminal state, not after acceptance. A message's expiresAt stays
+      capped at acceptance plus payloadRetentionDays, so a message never waits
+      to send past the point its payload could be erased.
+    alsoTrue: >-
+      The terminal instant is read from the dispatch job row; no deadline is
+      stored for the sweep.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: a_payload_is_erased_payload_days_after_a_terminal_state_and_never_while_sending_or_unknown}
+  - id: NOTIFICATIONS-DEC-17
+    subject: A spent idempotency key belongs to the caller's issuer and subject
+    decision: >-
+      An idempotency row is keyed by an unkeyed SHA-256 digest over a fixed
+      domain and the caller's verified issuer and subject, the operation,
+      and the key, length-prefixed, and never by the caller's keyed audit
+      pseudonym. The raw issuer, subject, and key stay beside the digest
+      only while the submission receipt does: when retention erases the
+      receipt it clears all three (NOTIFICATIONS-SEC-11) and keeps the message
+      and the request hash, so past the receipt horizon the same caller's
+      exact retry is refused with idempotency.expired and a changed one with
+      idempotency.key-reused. When a record is deleted its row stays with
+      the message and the request hash nulled too, so the digest row alone
+      keeps the key spent indefinitely and every repeat of it by the same
+      caller, which can then no longer be told exact or changed, is refused
+      with idempotency.expired. Another caller's identical key is fresh.
+      Rotating audit.hashKeyRef changes pseudonyms only: an exact retry
+      after the rotation replays its receipt or is refused as expired, and
+      never sends again. The audit journal keeps naming the caller by
+      pseudonym.
+      An authorized sender can explicitly settle the original request.
+      The first transaction to claim the key determines its outcome.
+      Acceptance preserves the original receipt. Prevention writes a spent
+      key with a separate digest over the key reference, original key and
+      canonical request hash. It creates no message or receipt. Settlement
+      never turns expired, inconsistent or missing receipt evidence from
+      an accepted submission into proof of prevention.
+    alsoTrue: >-
+      The raw issuer and subject name the authenticated caller, not a
+      recipient, and under a profile that admits a human or agent actor or
+      reads the principal from a claim other than sub they may identify a
+      person, such as a staff member's email address. They are kept for at
+      most receiptRetentionDays, no longer than the message row already
+      holds them, and the spent-key row holds them no longer. Existing
+      pseudonym-scoped state is not upgraded in place; apply to a new
+      database.
+    residual: >-
+      An unkeyed digest lets anyone who reads the table and can guess a
+      caller's issuer, subject, and key confirm that the caller spent that
+      key, which a random key makes impractical. For a prevention, knowing
+      the original key would also allow checking a guessed request against
+      the retained digest.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: message_settlement_prevents_only_the_original_senders_key_across_restart}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: message_settlement_racing_submission_has_one_durable_outcome}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: message_settlement_returns_the_committed_receipt_and_never_promotes_expiry_to_prevention}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_idempotency_key_replays_one_request_and_refuses_another}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_idempotency_key_is_scoped_to_the_issuer_as_well_as_the_subject}
+      - {path: crates/registry-notifications/tests/postgres_migrate.rs, name: the_runtime_scopes_spent_keys_to_the_verified_caller}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: a_record_is_deleted_record_days_after_a_terminal_state_with_everything_it_holds}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: a_submission_receipt_expires_after_its_period_and_its_key_stays_spent}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: the_schema_refuses_a_spent_key_that_keeps_part_of_its_caller}
+      - {path: crates/registry-notifications/src/messages.rs, name: a_key_reference_digests_a_domain_and_the_length_prefixed_caller_operation_and_key}
+      - {path: crates/registry-notifications/src/messages.rs, name: a_key_reference_keeps_every_caller_and_key_apart}
+  - id: NOTIFICATIONS-DEC-18
+    subject: The runtime sweeps hourly and journals only what it erased
+    decision: >-
+      The runtime runs retention once at start and then every hour under its
+      own credential, with the database's clock as the cutoff, and writes a
+      notifications.retention.erased record only when a run erased something. A
+      failed run is logged once until a run succeeds again and does not stop
+      the runtime.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: the_runtime_sweep_erases_on_its_interval}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: a_retention_run_is_journaled_with_its_counts_only}
+  - id: NOTIFICATIONS-DEC-19
+    subject: notificationsctl retention erase-expired previews by default
+    decision: >-
+      notificationsctl retention erase-expired --before <instant> reports what is
+      due and erases nothing unless --apply is given, like every other
+      notificationsctl action. It connects with the migration credential, takes
+      the same advisory lock as the runtime's sweep for each batch, journals
+      every applied run, batch by batch, through its process audit writer as
+      operator-tool, and refuses a cutoff later
+      than the local clock before any input or output and later than the
+      database's clock inside the run.
+    alsoTrue: >-
+      The lock and each batch's database transaction keep an operator run
+      and the runtime's sweep from interleaving within a batch or forking
+      the journal.
+    evidence:
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: retention_previews_by_default_and_erases_only_expired_terminal_messages_with_apply}
+      - {path: crates/registry-notificationsctl/src/lib.rs, name: a_malformed_or_future_cutoff_is_refused_before_any_file_or_database}
+  - id: NOTIFICATIONS-DEC-20
+    subject: A caller's request rate is per process and charged before the body
+    decision: >-
+      An access profile's requestsPerMinute and burst are a token bucket per
+      caller, keyed by the caller's keyed principal pseudonym and held in
+      the runtime process. A submission is charged after the role check and
+      before the body is read, a replay included; past the burst it is
+      refused with 429 rate-limit.exceeded and Retry-After, and a limiter
+      that cannot decide answers 503 service.unavailable. Explicit settlement
+      uses this same sender admission and rate check. Original receipt
+      observation does not consume or require this submission budget, is
+      not throttled, and publishes no 429.
+    alsoTrue: >-
+      The bucket is per replica, so each replica enforces the configured rate
+      on its own and the rate holds for a deployment only with one replica. The raw
+      subject never enters the limiter. There is no separate read budget:
+      the deployment's edge proxy bounds repeated lookups.
+    evidence:
+      - {path: crates/registry-notifications/src/http.rs, name: a_caller_past_its_profile_rate_is_refused_with_the_wait_needed}
+      - {path: crates/registry-notifications/src/limits.rs, name: callers_and_profiles_have_separate_budgets}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: original_receipt_reads_neither_spend_nor_require_submission_budget}
+      - {path: crates/registry-notifications/src/schema.rs, name: the_receipt_read_publishes_no_rate_limit_answer, features: [schema]}
+  - id: NOTIFICATIONS-DEC-21
+    subject: A profile's daily limit is counted from its accepted messages
+    decision: >-
+      maximumMessagesPerDay bounds the messages one access profile, all its callers
+      together, accepted in the last 24 hours. The acceptance transaction
+      counts them under a transaction advisory lock of the profile; past the
+      limit the submission is refused with 429 quota.exceeded and
+      Retry-After set to when the oldest counted message leaves the window.
+      A replay is not counted again.
+    alsoTrue: >-
+      A restart or a second replica does not reset the count. The accepted
+      messages are the count, so no counter table exists, and a record is
+      deleted only well after it leaves the window.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_profile_past_its_daily_limit_is_refused_across_a_restart}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: concurrent_submissions_never_take_more_than_the_daily_limit}
+  - id: NOTIFICATIONS-DEC-22
+    subject: A provider's send rate paces the worker inside the lease
+    decision: >-
+      An http provider's capabilities.ratePerSecond is enforced in-process by
+      the worker: a leased attempt holds one of the connection's
+      maximumConcurrentRequests sends in flight and then waits in turn for the
+      provider's next send slot, with a ten-second allowance added to its
+      time budget that never runs past the message's expiresAt, and an
+      attempt whose slot does not open in time is a transient failure with
+      nothing sent.
+    alsoTrue: >-
+      Pacing happens inside the lease, after the claim and only once an
+      in-flight slot is held, so other providers' messages keep moving and
+      attempts leave spaced rather than back to back.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_paced_provider_starts_one_send_per_interval}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_paced_provider_below_the_worker_concurrency_still_sends_one_per_interval}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_message_that_expires_before_its_pacing_slot_expires_unsent}
+      - {path: crates/registry-notifications/src/limits.rs, name: an_attempt_takes_its_turn_only_once_it_holds_an_in_flight_slot}
+      - {path: crates/registry-notifications/src/limits.rs, name: a_slot_that_opens_after_the_deadline_is_refused_without_waiting}
+  - id: NOTIFICATIONS-DEC-23
+    subject: Readiness includes the package ledger
+    decision: >-
+      /ready answers 200 only while the store carries the expected schema
+      and its package ledger names active the package digest the runtime
+      loaded at start. After notificationsctl apply records another
+      package, a running runtime answers 503 service.unavailable until it
+      is restarted. /health stays 200 while the process serves.
+    alsoTrue: >-
+      Nothing restarts the process on its own; the operator's restart is the
+      apply.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: the_runtime_is_ready_only_while_the_ledger_names_its_package_active}
+  - id: NOTIFICATIONS-DEC-24
+    subject: Symbolic links in the package stay refused
+    decision: >-
+      The package loader refuses a symbolic link anywhere under
+      package.root, including the ones a Kubernetes ConfigMap or Secret
+      volume uses to publish its files. Operators copy the package into
+      place, for example from an init container, before the runtime starts.
+    evidence:
+      - {path: crates/registry-notifications/src/package.rs, name: a_symbolic_link_anywhere_in_the_package_is_refused}
+  - id: NOTIFICATIONS-DEC-25
+    subject: The dispatch queue is sampled from the store at scrape
+    decision: >-
+      messaging_dispatch_jobs reports the pending, leased, and unknown
+      dispatch jobs by reading the store on each scrape of the metrics
+      listener, in one read-only transaction with a two-second statement
+      timeout, over the partial indexes the schema keeps for each of the
+      three states. Terminal states are not counted. A scrape the store cannot
+      answer has no samples for the gauge and logs a warning. Attempt,
+      limit, and retention counters are in-process and start at zero.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: the_metrics_sample_the_queue_and_count_attempts_by_outcome}
+      - {path: crates/registry-notifications/src/metrics.rs, name: the_dispatch_queue_is_exposed_only_when_it_was_sampled}
+  - id: NOTIFICATIONS-DEC-26
+    subject: A plaintext SMTP relay is limited to loopback in either posture
+    decision: >-
+      SMTP `tls: loopback-plaintext` is accepted in either deployment posture.
+      It requires a loopback host, an explicit port other than 587 and 465, and
+      a resolved loopback address.
+    evidence:
+      - {path: crates/registry-notificationsctl/src/lib.rs, name: a_plaintext_loopback_relay_is_admitted_behind_a_tls_edge}
+      - {path: crates/registry-notifications/src/smtp/settings.rs, name: plaintext_is_refused_for_a_host_that_is_not_loopback}
+      - {path: crates/registry-notificationsctl/src/lib.rs, name: a_retired_smtp_mode_names_loopback_plaintext}
+  - id: NOTIFICATIONS-DEC-27
+    subject: The stack runner owns the local Notifications deployment
+    decision: >-
+      rstack dev runs Notifications under the development posture with a loopback
+      Mailpit SMTP relay and signed mock gateway callbacks. A run either uses
+      its own test issuer or the exact issuer and key endpoint declared in the
+      development plan. The runtime still checks the configured audience and
+      current issuer keys. The test-dev.sh and test-dev-shared-issuer.sh
+      journeys exercise the bundled and external issuers, respectively.
+      products/platform/scripts/test-rstack-dev.py --notifications runs a whole
+      deployment with its relay and gateway before a Notifications change merges.
+    evidence:
+      - {path: crates/registry-rstack-dev/src/notifications.rs, name: gateway_latency_is_optional_and_below_the_provider_timeout}
+      - {path: crates/registry-rstack-dev/src/plan.rs, name: an_external_issuer_accepts_loopback_keys_and_requires_an_empty_journey_pack}
+      - {path: crates/registry-notifications/src/http.rs, name: a_credential_for_another_audience_is_challenged}
+  - id: NOTIFICATIONS-DEC-28
+    subject: Provider callbacks are charged to a fixed per-provider rate before they are verified
+    decision: >-
+      Each provider the runtime configuration gives a callbackVerifier has a
+      token bucket of 6000 callbacks a minute with a burst of 600, held in
+      the runtime process and keyed by the configured provider id. Every
+      other callback path, an unknown provider or one that receives no
+      callbacks, shares a single bucket of the same size. A callback is
+      charged before its signature or token is verified and before its
+      receipt script or the store is reached; past the burst it is refused
+      with 429 rate-limit.exceeded and Retry-After, counted in
+      notifications_limit_refusals_total{limit="callback"} and not in
+      notifications_provider_callbacks_total, and a limiter that cannot decide
+      answers 503 service.unavailable. The rate is fixed, not configured.
+    alsoTrue: >-
+      The callback routes are the only public routes that take no bearer
+      token, so the request rate is the only bound on the verification,
+      receipt-script, and store work an anonymous sender can cause. A flood
+      naming a provider spends that provider's budget and delays its genuine
+      callbacks; the bucket is per provider so it cannot delay another
+      provider's, and a provider retries a 429. The unrouted paths share one
+      bucket so that the refusal, like 403 callback.unverified, does not
+      tell which providers receive callbacks.
+    evidence:
+      - {path: crates/registry-notifications/src/http.rs, name: callbacks_past_the_rate_are_refused_before_they_are_verified}
+      - {path: crates/registry-notifications/src/limits.rs, name: each_callback_provider_and_the_unrouted_paths_have_separate_budgets}
+  - id: NOTIFICATIONS-DEC-29
+    subject: An access profile states the scopes it requires, or says unrestricted
+    decision: >-
+      `requiredScopes` is a required member of every access profile: a list
+      of at least one scope, each listed once, or the word `unrestricted` to
+      require none. An omitted member, an empty list, `null`, and any other
+      word are refused when the project or package is read, at the member.
+      `requesterClients` likewise lists at least one client, each once.
+    evidence:
+      - {path: crates/registry-notifications-core/src/access.rs, name: required_scopes_are_unrestricted_or_listed_never_empty}
+  - id: NOTIFICATIONS-DEC-30
+    subject: A message identifier is derived from the caller and the idempotency key
+    decision: >-
+      The identifier of an accepted message is a version 8 UUID over an
+      unkeyed digest of the submitter's issuer, subject, operation and
+      idempotency key, so a submission repeated after a restore to before it
+      keeps its identifier and, for the same content, its provider key. The
+      request is not part of the digest, because the identifier is visible
+      outside the runtime and would then confirm a guessed recipient. The
+      email `Message-ID` header adds the stored acceptance time in
+      microseconds, and nothing derived from the content or the recipient,
+      because relays log it. Every attempt for one stored message keeps its
+      header. A submission accepted again after a restore gets another header,
+      so a repeated email is sent again and never dropped as known. A
+      submission whose identifier an existing message already holds answers
+      503 service.unavailable and changes nothing. After a restore, or in
+      another database, one identifier can name two messages with different
+      content, so an operator compares the identifier, the acceptance time and
+      the attempt time, never the identifier alone. The installation is not
+      part of the digest, so a copy or test installation needs its own
+      provider account.
+    evidence:
+      - {path: crates/registry-notifications/src/messages.rs, name: a_message_id_never_changes_for_one_caller_and_key}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider_key}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_submission_meeting_a_message_that_holds_its_id_is_refused_and_changes_nothing}
+      - {path: crates/registry-notifications/src/smtp/tests.rs, name: the_message_id_header_names_the_stored_acceptance_and_nothing_of_the_content}
+      - {path: crates/registry-notifications/tests/postgres_dispatch.rs, name: every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_predicted_message_id_does_not_tell_another_caller_whether_it_exists}
+  - id: NOTIFICATIONS-DEC-31
+    subject: After a restore, every message that may have left is parked as unknown
+    decision: >-
+      notificationsctl messages park-restored moves each queued or sending message
+      accepted before the operator's cutoff to unknown, with an interrupted
+      attempt whose code is restore-parked. That includes a message waiting for
+      a later retry and one past its expiry, because either may have been sent
+      after the backup. It previews unless --apply is given, runs in one
+      transaction, journals counts only, and refuses a cutoff in the future.
+    alsoTrue: >-
+      A message whose notBefore is still to come, and that was never attempted
+      or queued again, stays queued, because it cannot have left. The report
+      counts it as scheduled. A message settled as not sent is queued again,
+      so a further run parks it again until it is sent. A message accepted at
+      or after the cutoff is left as it is and counted, because before the
+      first start any such message shows that the cutoff is too early.
+    evidence:
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: park_restored_marks_what_may_have_left_and_leaves_the_rest}
+      - {path: crates/registry-notificationsctl/src/lib.rs, name: a_missing_malformed_or_future_acceptance_cutoff_is_refused_before_any_file}
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: a_parked_message_is_cancelled_after_it_is_settled_not_sent}
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: a_park_run_that_is_rolled_back_is_journaled_as_refused}
+  - id: NOTIFICATIONS-DEC-32
+    subject: A verified Messaging package retains its identity and grants
+    decision: >-
+      Notifications reads the original project, provider and template formats
+      together only from a verified package with messaging.yaml. Editing needs
+      notifications.yaml and the current envelopes. Mixed packages and a
+      predecessor runtime configuration are refused. No scope is translated
+      while loading a package.
+    alsoTrue: >-
+      The messaging_ tables and applied migrations keep their names and bytes.
+      Message identifiers, spent keys, settlement bindings, provider keys and
+      audit references keep their original inputs across the transition.
+      A retained version 4 UUID can establish acceptance only when the
+      original receipt, caller, key, operation and transaction time agree
+      with the indexed records. Other IDs must match the derived value.
+    evidence:
+      - {path: crates/registry-notifications/src/package.rs, name: predecessor_packages_keep_their_bytes_but_authors_must_move_to_notifications}
+      - {path: crates/registry-notifications/src/package.rs, name: a_provider_or_template_cannot_mix_package_generations}
+      - {path: crates/registry-notifications/src/config.rs, name: a_predecessor_runtime_requires_the_new_envelope}
+      - {path: crates/registry-notifications/src/dispatch.rs, name: the_provider_key_is_stable_per_generation_and_binds_the_content}
+      - {path: crates/registry-notifications-core/src/wire.rs, name: settlement_keeps_the_original_key_and_request_bytes_across_releases}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: settlement_checks_a_predecessor_receipt_against_its_original_acceptance}

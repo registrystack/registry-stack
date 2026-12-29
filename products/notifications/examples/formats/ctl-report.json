@@ -1,0 +1,66 @@
+{
+  "ok": true,
+  "command": "check",
+  "status": "complete",
+  "apiVersion": "id.registrystack.org/formats/notifications/ctl-report/v1alpha1",
+  "kind": "NotificationsCtlReport",
+  "version": "0.63.0-dev",
+  "accessProfiles": [
+    {
+      "actsAs": "sender",
+      "id": "case-notices"
+    },
+    {
+      "actsAs": "operator",
+      "id": "operations"
+    }
+  ],
+  "filesChecked": 18,
+  "project": "products/notifications/examples/starter",
+  "projectDigest": "sha256:51f3b3309010daf60f6457189250ea13b0f30390cfddf0e0906e0a779309b1a8",
+  "projectFiles": 18,
+  "templates": [
+    {
+      "channel": "email",
+      "id": "appointment-reminder",
+      "locales": [
+        "en",
+        "fr"
+      ],
+      "samples": [
+        {
+          "locale": "en",
+          "sms": null
+        },
+        {
+          "locale": "fr",
+          "sms": null
+        }
+      ],
+      "version": "1"
+    },
+    {
+      "channel": "sms",
+      "id": "appointment-reminder-sms",
+      "locales": [
+        "en"
+      ],
+      "samples": [
+        {
+          "locale": "en",
+          "sms": {
+            "encoding": "gsm7",
+            "segments": 1,
+            "units": 85
+          }
+        }
+      ],
+      "version": "1"
+    }
+  ],
+  "posture": {
+    "value": "production",
+    "source": "default"
+  },
+  "diagnostics": []
+}
