@@ -21,6 +21,10 @@ use crate::api::{
 use crate::postgres::GuardedTransaction;
 
 mod approval;
+// Compile the private storage candidate against the native transaction API.
+// No runtime caller until owner admission and the schema change are approved.
+#[cfg(test)]
+mod association;
 
 type ActionInputs = Map<String, Value>;
 
@@ -2697,14 +2701,7 @@ impl MutationTransaction {
             return Err(MutationError::IdempotencyConflict);
         }
         if intent == ActionIntent::SettleReceipt && (stored.is_none() || prevented) {
-            let response = HeldResponse::from_json(
-                200,
-                &json!({"settlement":"prevented"}),
-                BTreeMap::from([(
-                    PermittedResponseHeader::ContentType,
-                    b"application/json".to_vec(),
-                )]),
-            )?;
+            let response = prevented_action_response()?;
             let metadata = StoredResultMetadata::ImmediateAction { result_count: 0 };
             // Never interpret damaged or inconsistent application evidence
             // as proof that no business write took effect.
@@ -2752,21 +2749,31 @@ impl MutationTransaction {
             let StoredResultMetadata::ImmediateAction { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
             };
-            self.authorize_stored_action_results(
-                guarded,
-                registry,
-                action,
-                claims,
-                target_authority,
-                &binding.key_reference,
-            )
-            .await?;
-            let application_reference = stored_action_application_reference(
+            let results = self
+                .authorize_stored_action_results(
+                    guarded,
+                    registry,
+                    action,
+                    claims,
+                    target_authority,
+                    &binding.key_reference,
+                )
+                .await?;
+            let (application_id, application_reference) = stored_action_application(
                 guarded.transaction(),
                 self.audit.profile(),
                 &binding.key_reference,
+                &action.id,
             )
             .await?;
+            verify_action_receipt(
+                &stored.response,
+                &action.id,
+                claims.acting_for(),
+                application_id,
+                result_count,
+                &results,
+            )?;
             let entry = action_terminal_entry(
                 self.audit.profile(),
                 TerminalAudit {
@@ -3567,14 +3574,16 @@ impl MutationTransaction {
         claims: &ActionClaimContext,
         target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
         key_reference: &str,
-    ) -> Result<(), MutationError> {
+    ) -> Result<Map<String, Value>, MutationError> {
+        let mut disclosed = Map::new();
         if claims.result_effects().is_empty() {
-            return Ok(());
+            return Ok(disclosed);
         }
         let rows = guarded
             .transaction()
             .query(
-                "SELECT effect_id, target_entity_id, target_record_id, target_record_revision
+                "SELECT effect_id, target_entity_id, target_record_id, target_record_revision,
+                        action_id
                    FROM registry_internal.registry_immediate_action_results
                   WHERE key_reference = $1
                   ORDER BY effect_id COLLATE \"C\"",
@@ -3587,15 +3596,22 @@ impl MutationTransaction {
             let effect_id = row.get::<_, String>(0);
             let entity_id = row.get::<_, String>(1);
             let record_uuid = row.get::<_, Uuid>(2);
-            let _revision = row.get::<_, i64>(3);
+            let revision = row.get::<_, i64>(3);
             if !claims.result_effect_allowed(action, &effect_id) {
                 continue;
+            }
+            if row.get::<_, &str>(4) != action.id {
+                return Err(MutationError::Unavailable);
             }
             let effect = action
                 .effects
                 .iter()
                 .find(|effect| effect.id == effect_id && effect.target.entity_id == entity_id)
                 .ok_or(MutationError::Unavailable)?;
+            disclosed.insert(
+                effect_id,
+                action_result_json(&entity_id, &record_uuid.to_string(), revision),
+            );
             targets
                 .entry((entity_id, record_uuid))
                 .or_default()
@@ -3675,7 +3691,8 @@ impl MutationTransaction {
         .await;
         guarded
             .leave_policy_role(authorized, MutationError::Unavailable)
-            .await
+            .await?;
+        Ok(disclosed)
     }
 }
 
@@ -4486,6 +4503,48 @@ fn action_effect_document(
     Ok(data)
 }
 
+fn action_result_json(entity_id: &str, record_id: &str, revision: i64) -> Value {
+    json!({"recordType": entity_id, "recordId": record_id, "revision": revision})
+}
+
+fn prevented_action_response() -> Result<HeldResponse, MutationError> {
+    HeldResponse::from_json(
+        200,
+        &json!({"settlement":"prevented"}),
+        BTreeMap::from([(
+            PermittedResponseHeader::ContentType,
+            b"application/json".to_vec(),
+        )]),
+    )
+    .map_err(MutationError::from)
+}
+
+// Current rows establish visibility. Only the links committed with this
+// application establish which named records and revisions the answer reports.
+fn verify_action_receipt(
+    held: &HeldResponse,
+    action_id: &str,
+    acting_for: Option<Uuid>,
+    application_id: Uuid,
+    result_count: u16,
+    disclosed: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    let body: Value = serde_json::from_slice(held.body())
+        .map_err(|_may_quote_held_receipt| MutationError::Unavailable)?;
+    if held.status() != 200
+        || body.get("settlement").is_some()
+        || application_id.is_nil()
+        || body["applicationId"] != application_id.to_string()
+        || body["action"] != action_id
+        || body.get("actingFor") != acting_for.map(|party| json!(party.to_string())).as_ref()
+        || disclosed.len() != usize::from(result_count)
+        || body["results"].as_object() != Some(disclosed)
+    {
+        return Err(MutationError::Unavailable);
+    }
+    Ok(())
+}
+
 fn action_held_response(
     action: &CompiledAction,
     claims: &ActionClaimContext,
@@ -4500,11 +4559,7 @@ fn action_held_response(
         .map(|result| {
             (
                 result.effect_id.clone(),
-                json!({
-                    "recordType": result.entity_id,
-                    "recordId": result.record_id,
-                    "revision": result.record_revision,
-                }),
+                action_result_json(&result.entity_id, &result.record_id, result.record_revision),
             )
         })
         .collect::<serde_json::Map<_, _>>();
@@ -4655,24 +4710,30 @@ fn action_application_reference(
         .map_err(|_| MutationError::Unavailable)
 }
 
-async fn stored_action_application_reference(
+async fn stored_action_application(
     transaction: &Transaction<'_>,
     profile: &AuditProfile,
     key_reference: &str,
-) -> Result<String, MutationError> {
+    action_id: &str,
+) -> Result<(Uuid, String), MutationError> {
+    // A continued Action can replay an earlier binding. Compare the two
+    // original rows, even when the current package revision has changed.
     let row = transaction
         .query_opt(
-            "SELECT application_id, package_revision
-               FROM registry_internal.registry_immediate_action_applications
-              WHERE key_reference = $1",
-            &[&key_reference],
+            "SELECT application.application_id, application.package_revision
+               FROM registry_internal.registry_immediate_action_applications AS application
+               JOIN registry_internal.registry_idempotency AS receipt
+                    USING (key_reference, binding_reference, result_count)
+              WHERE application.key_reference = $1 AND application.action_id = $2",
+            &[&key_reference, &action_id],
         )
         .await
         .map_err(|_| MutationError::Unavailable)?
         .ok_or(MutationError::Unavailable)?;
     let application_id = row.get::<_, Uuid>(0);
     let package_revision = row.get::<_, String>(1);
-    action_application_reference(profile, &package_revision, application_id)
+    let reference = action_application_reference(profile, &package_revision, application_id)?;
+    Ok((application_id, reference))
 }
 
 async fn insert_action_application(
@@ -5490,6 +5551,108 @@ pub(crate) async fn erase_expired_action_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovered_action_matches_the_original_named_results_and_party() {
+        let application = Uuid::from_u128(1);
+        let party = Uuid::from_u128(2);
+        let parent = Uuid::from_u128(3);
+        let child = Uuid::from_u128(4);
+        let links = Map::from_iter([
+            (
+                "created".into(),
+                action_result_json("child", &child.to_string(), 1),
+            ),
+            (
+                "updated".into(),
+                action_result_json("parent", &parent.to_string(), 7),
+            ),
+        ]);
+        let body = json!({
+            "applicationId": application.to_string(),
+            "action": "attach",
+            "actingFor": party.to_string(),
+            "results": {
+                "created": {"recordType": "child", "recordId": child.to_string(), "revision": 1},
+                "updated": {"recordType": "parent", "recordId": parent.to_string(), "revision": 7}
+            }
+        });
+        let check = |body: &Value, count| {
+            let held = HeldResponse::from_json(200, body, BTreeMap::new()).unwrap();
+            verify_action_receipt(&held, "attach", Some(party), application, count, &links)
+        };
+        check(&body, 2).unwrap();
+        assert!(matches!(check(&body, 1), Err(MutationError::Unavailable)));
+        for (path, value) in [
+            ("/applicationId", json!(parent.to_string())),
+            ("/action", json!("detach")),
+            ("/actingFor", json!(child.to_string())),
+            ("/results/created/recordType", json!("parent")),
+            ("/results/created/recordId", json!(parent.to_string())),
+            ("/results/updated/revision", json!(8)),
+            ("/results/updated/revision", json!("7")),
+            ("/results", json!({})),
+        ] {
+            let mut changed = body.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(matches!(
+                check(&changed, 2),
+                Err(MutationError::Unavailable)
+            ));
+        }
+        let mut renamed = body.clone();
+        let results = renamed["results"].as_object_mut().unwrap();
+        let created = results.remove("created").unwrap();
+        results.insert("other".into(), created);
+        assert!(matches!(
+            check(&renamed, 2),
+            Err(MutationError::Unavailable)
+        ));
+        let mut missing = body;
+        missing.as_object_mut().unwrap().remove("actingFor");
+        assert!(matches!(
+            check(&missing, 2),
+            Err(MutationError::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn a_prevention_marker_cannot_also_report_a_committed_application() {
+        let application = Uuid::from_u128(1);
+        let mut body = json!({
+            "applicationId": application.to_string(),
+            "action": "attach",
+            "results": {}
+        });
+        for settlement in [json!("prevented"), Value::Null, json!(false)] {
+            body["settlement"] = settlement;
+            let held = HeldResponse::from_json(200, &body, BTreeMap::new()).unwrap();
+            assert!(matches!(
+                verify_action_receipt(&held, "attach", None, application, 0, &Map::new()),
+                Err(MutationError::Unavailable)
+            ));
+        }
+    }
+
+    #[test]
+    fn recovered_action_preserves_an_empty_disclosure() {
+        let application = Uuid::from_u128(1);
+        let mut body = json!({
+            "applicationId": application.to_string(),
+            "action": "attach",
+            "results": {}
+        });
+        let check = |body: &Value| {
+            let held = HeldResponse::from_json(200, body, BTreeMap::new()).unwrap();
+            verify_action_receipt(&held, "attach", None, application, 0, &Map::new())
+        };
+        check(&body).unwrap();
+        body["actingFor"] = json!(Uuid::from_u128(2).to_string());
+        assert!(matches!(check(&body), Err(MutationError::Unavailable)));
+        body.as_object_mut().unwrap().remove("actingFor");
+        body["results"]["hidden"] = action_result_json("child", &Uuid::from_u128(3).to_string(), 1);
+        assert!(matches!(check(&body), Err(MutationError::Unavailable)));
+    }
 
     #[test]
     fn hooks_refuse_claim_and_membership_boundaries_on_the_same_path() {
