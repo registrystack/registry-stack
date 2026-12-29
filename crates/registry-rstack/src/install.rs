@@ -1273,7 +1273,7 @@ fn stage_asset(
             &raw,
             destination,
             archived_binary,
-            !matches!(binary, "discovery" | "rstack"),
+            !matches!(binary, "discovery" | "rstack" | "flow"),
         )?;
         fs::rename(destination.join(archived_binary), destination.join(binary))
             .map_err(|error| format!("cannot stage executable {binary}: {error}"))?;

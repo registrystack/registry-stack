@@ -37,7 +37,7 @@ mod service_provision;
 #[path = "session_functions.rs"]
 mod session_functions;
 
-const PRODUCTS: [&str; 10] = [
+const PRODUCTS: [&str; 11] = [
     "breg",
     "casework",
     "discovery",
@@ -48,6 +48,7 @@ const PRODUCTS: [&str; 10] = [
     "booking",
     "adapter",
     "documents",
+    "flow",
 ];
 
 fn component_names() -> impl Iterator<Item = &'static str> {
@@ -886,15 +887,15 @@ fn report_arguments(arguments: &[OsString]) -> (bool, bool, bool, Option<Request
     let mut occurrences = 0;
     let mut json = false;
     let mut requested = None;
-    let mut values = arguments.iter().skip(1);
-    while let Some(argument) = values.next() {
+    let mut values = arguments.iter().enumerate().skip(1);
+    while let Some((index, argument)) = values.next() {
         if argument == "--" {
             break;
         }
         if argument == "--format" {
             occurrences += 1;
-            if let Some(value) = values.next() {
-                requested = Some(requested_report_format(value));
+            if let Some((_, value)) = values.next() {
+                requested = Some(requested_report_format(value.to_str(), &arguments[..index]));
                 json |= matches!(requested, Some(RequestedReportFormat::Json));
             }
         } else if let Some(value) = argument
@@ -902,16 +903,21 @@ fn report_arguments(arguments: &[OsString]) -> (bool, bool, bool, Option<Request
             .and_then(|text| text.strip_prefix("--format="))
         {
             occurrences += 1;
-            requested = Some(requested_report_format(&OsString::from(value)));
+            requested = Some(requested_report_format(Some(value), &arguments[..index]));
             json |= matches!(requested, Some(RequestedReportFormat::Json));
         }
     }
     (occurrences > 1, json, occurrences > 0, requested)
 }
 
-fn requested_report_format(value: &OsString) -> RequestedReportFormat {
-    match value.to_str() {
+fn requested_report_format(value: Option<&str>, prefix: &[OsString]) -> RequestedReportFormat {
+    match value {
         Some("human") => RequestedReportFormat::Human,
+        // Native Flow help calls the human format "text". Keep the alias local
+        // to Flow by requiring the product name before the format option.
+        Some("text") if command_tokens(prefix).starts_with(&["flow"]) => {
+            RequestedReportFormat::Human
+        }
         Some("json") => RequestedReportFormat::Json,
         Some("junit") => RequestedReportFormat::Junit,
         _ => RequestedReportFormat::Invalid,
@@ -927,8 +933,9 @@ fn command_tokens(arguments: &[OsString]) -> Vec<&str> {
     let mut command = Vec::new();
     let mut index = 1;
     while index < arguments.len() {
+        // A native path may contain non-UTF-8 bytes after the command.
         let Some(argument) = arguments[index].to_str() else {
-            return Vec::new();
+            break;
         };
         if argument == "--" {
             break;
@@ -1822,6 +1829,12 @@ fn product_help_request(
             path.push(value.to_owned());
         }
     }
+    // The installed companions own their command trees in the Flow workspace.
+    if arguments.first().is_some_and(|product| product == "flow")
+        && matches!(path.first().map(String::as_str), Some("host" | "runtime"))
+    {
+        return Ok(None);
+    }
     if help
         && arguments
             .first()
@@ -1836,7 +1849,7 @@ fn product_help_request(
 
 fn parse_report_format(value: &OsString) -> Result<ReportFormat, CliFailure> {
     match value.to_str() {
-        Some("human") => Ok(ReportFormat::Human),
+        Some("human" | "text") => Ok(ReportFormat::Human),
         Some("json") => Ok(ReportFormat::Json),
         _ => Err("--format must be human or json".into()),
     }
@@ -1854,6 +1867,7 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
         "booking" => "bookingctl",
         "adapter" => "adapterctl",
         "documents" => "documentsctl",
+        "flow" => "flow",
         _ => return Err(format!("unknown component {product}").into()),
     };
     let catalog: Value = serde_json::from_str(include_str!("../../registry-cli-docs/catalog.json"))
@@ -1869,6 +1883,13 @@ fn product_help(product: &str, format: ReportFormat, path: &[String]) -> Result<
         .ok_or_else(|| format!("offline command catalogue lacks {product}"))?;
     rewrite_reference(&mut reference, entrypoint, &format!("rstack {product}"));
     reference["name"] = Value::String(product.to_owned());
+    if product == "flow" {
+        reference["long_about"] = Value::String(format!(
+            "{}\nUse rstack flow host --help for installed product bindings and \
+             rstack flow runtime --help for standalone execution.",
+            reference["about"].as_str().unwrap_or_default()
+        ));
+    }
     for token in path {
         if token.starts_with('-') {
             return Err(format!("unknown offline help option {token}").into());
@@ -1960,7 +1981,9 @@ fn help_text(command: &Value) -> String {
 
 fn rewrite_reference(value: &mut Value, private: &str, public: &str) {
     match value {
-        Value::String(text) if private != "manifest" && text.contains(private) => {
+        Value::String(text)
+            if !matches!(private, "manifest" | "flow") && text.contains(private) =>
+        {
             *text = text.replace(private, public);
         }
         Value::Array(items) => {
@@ -1969,10 +1992,20 @@ fn rewrite_reference(value: &mut Value, private: &str, public: &str) {
             }
         }
         Value::Object(fields) => {
+            if private == "flow"
+                && fields
+                    .get("display")
+                    .is_some_and(|v| v == "--format <FORMAT>")
+            {
+                fields.insert("default_values".into(), json!(["human"]));
+                fields.insert("possible_values".into(), json!(["human", "json"]));
+            }
             for (name, item) in fields.iter_mut() {
-                if private == "manifest" && matches!(name.as_str(), "invocation" | "usage") {
+                if matches!(private, "manifest" | "flow")
+                    && matches!(name.as_str(), "invocation" | "usage")
+                {
                     if let Value::String(text) = item {
-                        if let Some(rest) = text.strip_prefix("manifest") {
+                        if let Some(rest) = text.strip_prefix(private) {
                             if rest.is_empty() || rest.starts_with(' ') {
                                 *text = format!("{public}{rest}");
                             }
@@ -3024,6 +3057,71 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
     )))
 }
 
+// Only the companions' check action accepts a report format. Skip the native
+// options before the action, including paths that happen to be named "check".
+fn flow_companion_check(arguments: &[OsString]) -> bool {
+    let mut args = arguments.iter();
+    while let Some(arg) = args.next() {
+        let mut option = arg.as_encoded_bytes().splitn(2, |byte| *byte == b'=');
+        match option.next() {
+            Some(b"--installation" | b"--prior-installation" | b"--runtime" | b"--posture") => {
+                if option.next().is_none() {
+                    args.next();
+                }
+            }
+            _ => return arg == "check",
+        }
+    }
+    false
+}
+
+// Flow calls the launcher's human format "text". Put the format after the
+// action so the native hosts' check commands receive it, too.
+fn flow_invocation(
+    arguments: &[OsString],
+    inherited: Option<ReportFormat>,
+) -> (&'static str, Vec<OsString>) {
+    let end = arguments
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(arguments.len());
+    let mut args = Vec::new();
+    let mut format = inherited.map(|value| match value {
+        ReportFormat::Human => OsString::from("human"),
+        ReportFormat::Json => OsString::from("json"),
+    });
+    let mut index = 0;
+    while index < end {
+        if let Some(value) = take_report_format(arguments, &mut index, end) {
+            format = Some(value);
+        } else {
+            args.push(arguments[index].clone());
+            index += 1;
+        }
+    }
+    let binary = match args.first().and_then(|arg| arg.to_str()) {
+        Some("host") => "flow-host",
+        Some("runtime") => "flow-runtime",
+        _ => "flow",
+    };
+    if binary != "flow" {
+        args.remove(0);
+        if !flow_companion_check(&args) {
+            format = None;
+        }
+    }
+    if let Some(value) = format {
+        args.push("--format".into());
+        args.push(if value == "human" {
+            "text".into()
+        } else {
+            value
+        });
+    }
+    args.extend_from_slice(&arguments[end..]);
+    (binary, args)
+}
+
 fn dispatch_product(
     cli: &Cli,
     product: &str,
@@ -3044,12 +3142,19 @@ fn dispatch_product(
     let component = manifest.components.components.get(product).ok_or_else(|| {
         CliFailure::operational(format!("selected release lacks component {product}"))
     })?;
+    let format = cli.format.first().copied().unwrap_or(ReportFormat::Human);
+    let flow =
+        (product == "flow").then(|| flow_invocation(arguments, format_supplied.then_some(format)));
+    let (binary, arguments) = match &flow {
+        Some((binary, args)) => (*binary, args.as_slice()),
+        None => (component.entrypoint.as_str(), arguments),
+    };
     let executable = lease
         .path()
         .join("components")
         .join(product)
-        .join(&component.entrypoint)
-        .join(&component.entrypoint);
+        .join(binary)
+        .join(binary);
     let mut command = ProcessCommand::new(&executable);
     set_selected_generation_environment(&mut command, lease.path(), &selection, &manifest)?;
     let delimiter = arguments
@@ -3062,7 +3167,6 @@ fn dispatch_product(
                 .to_str()
                 .is_some_and(|value| value.starts_with("--format="))
     });
-    let format = cli.format.first().copied().unwrap_or(ReportFormat::Human);
     let inherited_format = (format_supplied && !product_has_format).then_some(match format {
         ReportFormat::Human => "human",
         ReportFormat::Json => "json",
@@ -3085,7 +3189,7 @@ fn dispatch_product(
         command.args(&arguments[..delimiter]);
         command.args(["--format", "junit"]);
         command.args(&arguments[delimiter..]);
-    } else if format_supplied && !product_has_format {
+    } else if flow.is_none() && format_supplied && !product_has_format {
         let format = match format {
             ReportFormat::Human => "human",
             ReportFormat::Json => "json",
@@ -3260,6 +3364,68 @@ fn set_selected_generation_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_companions_accept_report_formats_only_for_the_check_action() {
+        for companion in ["host", "runtime"] {
+            let args =
+                [companion, "--runtime", "check", "plan", "--prior", "check"].map(OsString::from);
+            let (_, forwarded) = flow_invocation(&args, Some(ReportFormat::Json));
+            assert_eq!(forwarded, args[1..]);
+
+            let args = [
+                companion,
+                "--posture=development",
+                "--runtime",
+                "plan",
+                "check",
+                "--format=human",
+            ]
+            .map(OsString::from);
+            let (_, forwarded) = flow_invocation(&args, Some(ReportFormat::Json));
+            assert_eq!(
+                forwarded,
+                [
+                    "--posture=development",
+                    "--runtime",
+                    "plan",
+                    "check",
+                    "--format",
+                    "text"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn flow_routes_only_the_action_and_keeps_delimited_arguments_intact() {
+        let args = [
+            "--format=json",
+            "host",
+            "--installation",
+            "site.yaml",
+            "check",
+            "--",
+            "--format",
+            "human",
+        ]
+        .map(OsString::from);
+        let (binary, forwarded) = flow_invocation(&args, None);
+        assert_eq!(binary, "flow-host");
+        assert_eq!(
+            forwarded,
+            [
+                "--installation",
+                "site.yaml",
+                "check",
+                "--format",
+                "json",
+                "--",
+                "--format",
+                "human"
+            ]
+        );
+    }
 
     #[test]
     fn update_summary_names_the_step_and_the_added_components() {

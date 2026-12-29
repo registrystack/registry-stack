@@ -140,7 +140,7 @@ class NightlyWorkflowTest(unittest.TestCase):
                     if step.get("uses", "").startswith("actions/cache@")
                 )
                 self.assertEqual(
-                    cache["with"]["key"], prefix + "${{ hashFiles('Cargo.lock') }}"
+                    cache["with"]["key"], prefix + "${{ hashFiles('Cargo.lock', 'crates/registry-flow/Cargo.lock') }}"
                 )
                 self.assertEqual(cache["with"]["restore-keys"].strip(), prefix)
         build = next(

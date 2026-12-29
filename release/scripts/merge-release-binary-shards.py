@@ -165,6 +165,11 @@ def rosters(
                 f"documentsctl-{tag}-linux-amd64",
             ]
         )
+    if release_roster.standard_service_images(parsed):
+        for binary in release_roster.FLOW_BINARIES:
+            asset = f"{binary}-{tag}-linux-amd64"
+            common.append(asset)
+            image_bins.append((binary, asset))
     # Nightlies carry neither the shared process binary nor its image.
     if nightly_tag is None and release_roster.compact_in_release(parsed):
         compact = f"registry-compact-{tag}-linux-amd64"

@@ -49,29 +49,46 @@ class StandardServiceTests(unittest.TestCase):
             "image-sbom/registry-service-tools.spdx.json", "syft/registry-service-tools.syft.json",
             "grype/registry-service-tools.grype.json",
         })
+        flow_assets = {
+            f"{binary}-vVERSION-{suffix}": "binary"
+            for binary in ("flow", "flow-host", "flow-runtime")
+            for suffix in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz")
+        }
         for channel in (False, True):
             def assets(version):
                 return {name.replace(version, "VERSION"): kind for name, kind in
                         candidate._release_payload_inventory(version, nightly=channel).items()}
-            self.assertEqual(assets("0.63.0"), assets("0.64.0"))
+            previous = assets("0.63.99")
+            self.assertTrue(flow_assets.keys().isdisjoint(previous))
+            self.assertEqual(previous | flow_assets, assets("0.64.0"))
             tag = f"v0.64.0-nightly.20261229.{REVISION}" if channel else None
             shards, images = merge.rosters("0.64.0", tag, exclude_discovery=True)
             products = {"breg", "casework", "documents", "evidence", "notifications", "booking"}
             commands = products | {name + "ctl" for name in products}
+            commands.update(("flow", "flow-host", "flow-runtime"))
             for command in commands | pair:
                 asset = dict(images)[command]
                 self.assertEqual(1, sum(group.count(asset) for group in shards.values()))
             self.assertNotIn("discovery", dict(images))
-            self.assertNotIn("flow", dict(images))
+            for binary in ("flow", "flow-host", "flow-runtime"):
+                self.assertEqual(dict(images)[binary], f"{binary}-{tag or 'v0.64.0'}-linux-amd64")
         for version in ("0.63.0", "0.64.0"):
             tag = f"v{version}-nightly.20261229.{REVISION}"
             roster = nightly.current_roster(version, tag)
             frozen = nightly.frozen_roster(nightly.V2_11_ROSTER_PROFILE, tag)
-            self.assertEqual(roster["payloads"], frozen["payloads"])
+            expected = set(frozen["payloads"])
+            if version == "0.64.0":
+                expected.update(name.replace("vVERSION", tag) for name in flow_assets)
+                broken = dict(
+                    roster, payloads=sorted(expected - {f"flow-host-{tag}-linux-amd64"})
+                )
+                with self.assertRaisesRegex(nightly.NightlyError, "frozen profile"):
+                    nightly.validate_v2_roster(broken, tag)
+            self.assertEqual(roster["payloads"], sorted(expected))
             self.assertEqual(roster["installers"], frozen["installers"])
             self.assertEqual(set(roster["images"]), set(nightly.V2_11_IMAGES) |
                              (pair if version == "0.64.0" else set()))
-            profile = "v2.12" if version == "0.64.0" else "v2.11"
+            profile = "v2.13" if version == "0.64.0" else "v2.11"
             self.assertEqual(roster["profile"], "registry-stack.nightly-roster." + profile)
             self.assertEqual(roster, nightly.validate_v2_roster(roster, tag))
             self.assertEqual(roster["images"], nightly.image_names(version))
@@ -89,10 +106,15 @@ class StandardServiceTests(unittest.TestCase):
     def test_standard_commands_match_the_two_selector_roles(self):
         from release_roster import SERVICE_COMMANDS
 
-        services = ("breg", "casework", "documents", "evidence", "notifications", "booking")
-        self.assertEqual(SERVICE_COMMANDS[NAME], services)
-        self.assertEqual(SERVICE_COMMANDS["registry-service-tools"],
-                         tuple(name + "ctl" for name in services) + ("evidence",))
+        self.assertEqual(
+            SERVICE_COMMANDS[NAME],
+            ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking"),
+        )
+        self.assertEqual(
+            SERVICE_COMMANDS["registry-service-tools"],
+            ("bregctl", "caseworkctl", "documentsctl", "evidencectl", "notificationsctl",
+             "bookingctl", "evidence", "flow", "flow-host", "flow-runtime"),
+        )
 
     def standard_layout(self, name=NAME, version="0.64.0"):
         # Extend the real OCI fixture with the recipe's final per-command COPY layers.
@@ -191,6 +213,65 @@ class StandardServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "serving image"):
             single.build(tools.root, tools.application_id, "casework", image.root / "bad", run=False)
 
+    def test_flow_host_is_the_only_flow_serving_layer_and_all_three_tools_are_bound(self):
+        from release_roster import SERVICE_COMMANDS, SERVICE_TOOLS
+
+        commands = {"flow", "flow-host", "flow-runtime"}
+        self.assertEqual(commands.intersection(SERVICE_COMMANDS[NAME]), {"flow-host"})
+        self.assertEqual(commands.intersection(SERVICE_COMMANDS[SERVICE_TOOLS]), commands)
+        single = import_module("build-single-product-image")
+        image = self.standard_layout()
+        target = image.root / "host"
+        single.build(image.root, image.application_id, "flow-host", target, run=False)
+        context = single.layouts.manifest_context(target)
+        config = json.loads(single.layouts.verified_digest_blob(target, context["config_digest"]).read_text())
+        self.assertEqual(config["config"]["Entrypoint"], ["/usr/local/bin/flow-host"])
+        self.assertEqual(len(context["ordered_layer_digests"]), 3)
+        for name in (NAME, SERVICE_TOOLS):
+            image = self.standard_layout(name)
+            image.sums.write_text(image.sums.read_text().replace("  flow-host\n", "  other\n"))
+            result = image.verify("--version", "0.64.0", "--checksums", str(image.sums))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("flow-host", result.stderr)
+
+    def test_flow_smoke_distinguishes_serving_from_operator_commands(self):
+        from release_roster import SERVICE_COMMANDS, SERVICE_TOOLS
+
+        verify = import_module("verify-service-runtime-image")
+        for name in (NAME, SERVICE_TOOLS, "flow-host"):
+            image = self.standard_layout(SERVICE_TOOLS if name == SERVICE_TOOLS else NAME)
+            commands = SERVICE_COMMANDS.get(name, ())
+            observed = []
+
+            def docker(argv, **kwargs):
+                if argv[1] == "image":
+                    return subprocess.CompletedProcess(argv, 0)
+                args = argv[argv.index(image.application_id) + 1:]
+                observed.append(args)
+                if commands and (not args or args[0] not in commands) and args != ["--version"]:
+                    return subprocess.CompletedProcess(argv, 2, "", "Choices: " + ", ".join(commands))
+                if args[-1:] == ["--version"]:
+                    return subprocess.CompletedProcess(argv, 0, f"{args[0] if len(args) > 1 else name} 0.64.0\n", "")
+                if args[-2:] == ["migrate", "--help"]:
+                    return subprocess.CompletedProcess(argv, 0, "Usage: migrate", "")
+                if args == ["flow"]:
+                    return subprocess.CompletedProcess(argv, 2, "", "Usage: flow")
+                return subprocess.CompletedProcess(argv, 1, "", "missing file")
+
+            with mock.patch.object(subprocess, "run", docker):
+                verify.smoke(name, image.blobs / image.application_id[7:], "manifest",
+                             image.blobs / image.image_id[7:], [], "0.64.0", commands)
+            if name == SERVICE_TOOLS:
+                for command in ("flow-host", "flow-runtime"):
+                    self.assertIn([command, "migrate", "--help"], observed)
+            else:
+                prefix = ["flow-host"] if name == NAME else []
+                self.assertIn(prefix + ["--installation", "/missing.yaml", "--runtime",
+                                        "/missing.yaml", "serve"], observed)
+                if name == NAME:
+                    self.assertIn(["flow"], observed)
+                    self.assertIn(["flow-runtime"], observed)
+
     def test_single_product_rejects_mutable_and_foreign_references(self):
         for image in (f"ghcr.io/registrystack/{NAME}:latest",
                       "example.invalid/runtime@sha256:" + "a" * 64,
@@ -205,6 +286,44 @@ class StandardServiceTests(unittest.TestCase):
 
 
 class ServingImageGuideTests(unittest.TestCase):
+    def test_flow_rollout_preserves_approval_and_separates_credentials(self):
+        guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
+        self.assertIn("## Deploy Flow", guide)
+        section = guide.split("## Deploy Flow", 1)[1].split("\n## ", 1)[0]
+        script = "\n".join(chunk.split("```", 1)[0] for chunk in section.split("```bash\n")[1:])
+        runs = subprocess.run(
+            ["bash", "-eu", "-c", 'docker() { printf "%s\\n" "$*"; }\n' + script],
+            env={"PATH": os.environ["PATH"], "FLOW_NETWORK": "private", "FLOW_DIR": "/office",
+                 "FLOW_ALIAS": "office-renewal",
+                 "TOOLS_IMAGE": "tools", "runtime_image": "runtime",
+                 "APPROVED_PLAN": "reviewed", "OPERATOR": "ops"},
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        steps = [("flow-host", "check"), ("flow-runtime", "check"), ("flow-host", "migrate"),
+                 ("flow-host", "plan"), ("flow-host", "apply"), ("flow-host", "serve")]
+        self.assertEqual(len(runs), len(steps))
+        for (command, step), run in zip(steps, runs, strict=True):
+            self.assertIn(step, run.split())
+            self.assertIn("runtime flow-host" if step == "serve" else f"tools {command}", run)
+            self.assertEqual("--network-alias office-renewal" in run, step == "serve")
+            self.assertEqual("--network none" in run, step == "check")
+            self.assertEqual("/office/admin" in run, step in {"migrate", "apply"})
+            self.assertEqual("/office/worker" in run, step in {"plan", "serve"})
+            self.assertEqual("/office/audit" in run, step in {"apply", "serve"})
+            self.assertIn("--read-only", run)
+            self.assertIn("--tmpfs /tmp:", run)
+            if step == "apply":
+                self.assertIn("--approved-plan reviewed --operator ops", run)
+
+    def test_flow_uses_the_installed_host_in_production(self):
+        guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
+        command = next(line for line in guide.splitlines() if line.startswith("| Flow ("))
+        self.assertIn("flow-host --posture production --installation", command)
+        self.assertIn("--runtime /run/flow/runtime.yaml serve", command)
+        notes = (ROOT / "release/notes/v0.64.0.md").read_text()
+        self.assertIn("rstack install flow", notes)
+        self.assertNotIn("Flow stays development-only", notes)
+
     def test_tools_must_be_verified_in_the_same_release(self):
         guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
         script = guide.split("## Use a numbered release", 1)[1].split("```bash\n", 2)[2].split("```", 1)[0]

@@ -81,7 +81,8 @@ never carry it.
 ``registry-service-runtime`` image and its evidence from v0.61.0. It adds no
 standalone binary or installer. From STANDARD_SERVICE_IMAGES_FIRST_RELEASE
 the runtime contains the existing Linux amd64 product binaries. The matching
-tools image and both nightly images join at the same boundary.
+tools image, both nightly images and all three native Flow executables join
+at the same boundary. Flow uses the pair only, with no separate image.
 
 ``COMPACT_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-compact`` binary, which serves several products from one process,
@@ -165,11 +166,18 @@ SERVICE_RUNTIME_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
 STANDARD_SERVICE_IMAGES_FIRST_RELEASE = (0, 64, 0)
 SERVICE_RUNTIME = "registry-service-runtime"
 SERVICE_TOOLS = "registry-service-tools"
-SERVICE_PRODUCTS = ("breg", "casework", "documents", "evidence", "notifications", "booking")
+FLOW_BUILDS = (
+    ("registry-flowctl", "flow"),
+    ("registry-flow-host", "flow-host"),
+    ("registry-flow", "flow-runtime"),
+)
+FLOW_BINARIES = tuple(binary for _, binary in FLOW_BUILDS)
+SERVICE_PRODUCTS = ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking")
 SERVICE_COMMANDS = {
     SERVICE_RUNTIME: SERVICE_PRODUCTS,
-    # Evidence also has administration commands on the runtime executable.
-    SERVICE_TOOLS: tuple(f"{name}ctl" for name in SERVICE_PRODUCTS) + ("evidence",),
+    # Evidence and the installed Flow host also expose operator commands.
+    SERVICE_TOOLS: ("bregctl", "caseworkctl", "documentsctl", "evidencectl",
+                    "notificationsctl", "bookingctl", "evidence", *FLOW_BINARIES),
 }
 
 COMPACT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
@@ -272,10 +280,11 @@ def additional_platform_builds(version: tuple[int, int, int], *, nightly: bool =
         "registry-documents": documents_in_release(version),
         "registry-documentsctl": documents_in_release(version),
     }
-    return tuple(
+    builds = tuple(
         (release_name(version, crate), release_name(version, binary))
         for crate, binary in _ORIGINAL_PLATFORM_BUILDS if enabled.get(crate, True)
     )
+    return builds + FLOW_BUILDS if standard_service_images(version) else builds
 
 
 def additional_installers(version: tuple[int, int, int]):

@@ -150,6 +150,30 @@ fn change_first_byte(path: &Path) {
 }
 
 #[test]
+fn older_release_has_no_flow_and_refuses_a_mixed_install() {
+    let release = "v0.61.0";
+    let assets = fixture(release);
+    let installation = Installation::unchecked(release, &[]);
+    let before = installation.active();
+    let report = installation.json(&assets, &["components", "list"], 0);
+    let flow = report["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "flow")
+        .unwrap();
+    assert_eq!(flow["available"], false);
+    assert_eq!(flow["installed"], false);
+    let refusal = installation.json(&assets, &["install", "breg", "flow"], 1);
+    let message = refusal["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("flow") && message.contains(release),
+        "{message}"
+    );
+    assert_eq!(installation.active(), before);
+}
+
+#[test]
 fn update_with_a_wrong_bundle_leaves_the_active_version_unchanged() {
     let installation = Installation::unchecked("v0.60.0", &["evidence"]);
     let assets = copy_of("v0.61.0");

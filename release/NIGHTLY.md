@@ -69,13 +69,26 @@ That profile replaces Scheduling, Messaging and Render asset names with
 Booking, Notifications and Document Generation. Earlier builds with the
 same base version still verify against the profile in their manifest.
 Use the installer from the exact build when working with a frozen profile.
-From the planned v0.64.0 base, `registry-stack.nightly-roster.v2.12` adds
-`registry-service-runtime` and `registry-service-tools` to v2.11. The Linux
-amd64 build verifies and smokes the exact layouts before private staging.
-The public digest checks, SPDX reports, scans and provenance apply to both.
-The native and installer inventories remain unchanged. The shared images
-include Documents commands. The separate Documents image remains numbered
-only. The experimental arm64 job still builds the original ten images.
+Profile `registry-stack.nightly-roster.v2.12` adds `registry-service-runtime`
+and `registry-service-tools` to v2.11 without changing native downloads.
+The planned v0.64.0 base selects `registry-stack.nightly-roster.v2.13`.
+It adds `flow`, `flow-host` and `flow-runtime` to v2.12 on all three
+native platforms. Each reports the full dated nightly version.
+Verify their named downloads against the same
+`nightly.json` and checksum file. The Linux amd64 build verifies and smokes
+the exact layouts before private staging. The public digest checks, SPDX
+reports, scans and provenance apply to both images.
+The installer inventory stays unchanged. In v2.13 the shared images include
+the Document Store and [Flow commands](SERVICE-RUNTIME.md#coverage-and-exceptions).
+The separate Document Store image remains numbered only.
+The experimental arm64 job still builds the original ten images.
+
+The workflow holds the whole build if its roster includes an image listed in
+[`HELD_NIGHTLY_IMAGES`](scripts/nightly_release.py). Booking, Notifications,
+Document Generation and both shared images remain on hold.
+Complete [image onboarding](OPERATIONS.md#onboard-a-new-release-image)
+and review each digest before lifting its hold in source.
+
 No profile carries the Session binary or image. Numbered releases add the
 binary in v0.51.0 and the image in v0.52.0.
 An incompatible inventory requires a new schema and profile. The reader still accepts frozen

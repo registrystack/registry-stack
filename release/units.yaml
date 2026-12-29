@@ -134,6 +134,16 @@
       "dependencies": ["breg-casework-evidence"],
       "candidate": null
     },
+    "flow": {
+      "display_name": "Registry Flow",
+      "status": "held",
+      "tag_prefix": "flow/",
+      "asset_prefix": "registry-flow",
+      "members": ["flow", "flow-host", "flow-runtime"],
+      "artifact_patterns": ["flow-v*-*", "flow-host-v*-*", "flow-runtime-v*-*"],
+      "dependencies": [],
+      "candidate": null
+    },
     "language-server": {
       "display_name": "Registry Stack Language Server",
       "status": "held",

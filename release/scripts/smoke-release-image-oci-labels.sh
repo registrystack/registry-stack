@@ -8,7 +8,8 @@ image_builder="${script_dir}/build-release-image.sh"
 layout_comparator="${script_dir}/compare-release-image-layouts.py"
 images=(evidence evidence-oid4vci evidence-oid4vp discovery registry-document-generation breg breg-mcp breg-review casework booking notifications adapter documents registry-session registry-service-runtime registry-service-tools registry-compact)
 # The stateful product images carry their operator tool beside the runtime.
-operator_tools=(evidencectl bregctl caseworkctl bookingctl notificationsctl adapterctl documentsctl)
+# The shared images also need Flow commands, which have no separate image.
+extra_binaries=(evidencectl bregctl caseworkctl bookingctl notificationsctl adapterctl documentsctl flow flow-host flow-runtime)
 sample_dockerfile="${repo_root}/release/docker/Dockerfile.evidence"
 
 source_label="https://github.com/registrystack/registry-stack"
@@ -30,12 +31,8 @@ true_binary=/bin/true
 if [[ ! -x "${true_binary}" ]]; then
   true_binary="$(type -P true)"
 fi
-operator_tool_stand_ins=()
-for binary in "${images[@]}" "${operator_tools[@]}"; do
+for binary in "${images[@]}" "${extra_binaries[@]}"; do
   cp "${true_binary}" "${context_dir}/dist/image-bin/${binary}"
-done
-for tool in "${operator_tools[@]}"; do
-  operator_tool_stand_ins+=("${context_dir}/dist/image-bin/${tool}")
 done
 cp "${repo_root}/LICENSE" "${context_dir}/LICENSE"
 cp "${repo_root}/THIRD_PARTY_NOTICES" "${context_dir}/THIRD_PARTY_NOTICES"
@@ -61,12 +58,12 @@ build_layout() {
     RELEASE_IMAGE_OCI_LAYOUT="${layout}" \
     RELEASE_BUILDX_BUILDER="${smoke_builder}" \
     "${image_builder}" \
-      "${name}" \
-      "example.invalid/${name}:oci-label-smoke" \
-      "${source_label}" \
-      "${revision}" \
-      "${version}" \
-      "${metadata}" >&2
+    "${name}" \
+    "example.invalid/${name}:oci-label-smoke" \
+    "${source_label}" \
+    "${revision}" \
+    "${version}" \
+    "${metadata}" >&2
 }
 
 build_negative_layout() {
@@ -104,37 +101,27 @@ expect_failure() {
 }
 
 # Check the standard recipe as well as the original optional image.
-standard_layout="$tmp_root/correct-registry-service-runtime-standard"
-build_layout registry-service-runtime "$standard_layout-first" "$revision_label" "0.64.0"
-build_layout registry-service-runtime "$standard_layout-second" "$revision_label" "0.64.0"
-python3 "$checker" "oci-layout://$standard_layout-first" \
-  --source "$source_label" --revision "$revision_label" --version "0.64.0"
-python3 "$layout_comparator" "$standard_layout-first" "$standard_layout-second"
-
-for image in "${images[@]}"; do
-  image_version="$version_label"
-  if [[ "$image" == registry-service-tools ]]; then image_version="0.64.0"; fi
-  first_layout="${tmp_root}/correct-${image}-first"
-  second_layout="${tmp_root}/correct-${image}-second"
-  touch -t 200001010101 \
-    "${context_dir}/dist/image-bin/${image}" \
-    "${operator_tool_stand_ins[@]}" \
-    "${context_dir}/LICENSE" \
-    "${context_dir}/THIRD_PARTY_NOTICES"
-  build_layout "${image}" "${first_layout}" "${revision_label}" "${image_version}"
+# Both use the same image name. The version selects the Dockerfile.
+inputs=("${context_dir}"/dist/image-bin/* "${context_dir}/LICENSE" "${context_dir}/THIRD_PARTY_NOTICES")
+for recipe in registry-service-runtime-standard "${images[@]}"; do
+  image="${recipe%-standard}"
+  version="${version_label}"
+  if [[ "${recipe}" == registry-service-runtime-standard || "${recipe}" == registry-service-tools ]]; then
+    version="0.64.0"
+  fi
+  first_layout="${tmp_root}/correct-${recipe}-first"
+  second_layout="${tmp_root}/correct-${recipe}-second"
+  touch -t 200001010101 "${inputs[@]}"
+  build_layout "${image}" "${first_layout}" "${revision_label}" "${version}"
   python3 "${checker}" "oci-layout://${first_layout}" \
     --source "${source_label}" \
     --revision "${revision_label}" \
-    --version "${image_version}"
+    --version "${version}"
 
   # Source mtimes and uncached RUN timestamps must not affect release-owned
   # layers. The exporter also normalizes inherited layers to the fixed epoch.
-  touch -t 203001010101 \
-    "${context_dir}/dist/image-bin/${image}" \
-    "${operator_tool_stand_ins[@]}" \
-    "${context_dir}/LICENSE" \
-    "${context_dir}/THIRD_PARTY_NOTICES"
-  build_layout "${image}" "${second_layout}" "${revision_label}" "${image_version}"
+  touch -t 203001010101 "${inputs[@]}"
+  build_layout "${image}" "${second_layout}" "${revision_label}" "${version}"
   python3 "${layout_comparator}" "${first_layout}" "${second_layout}"
 done
 
@@ -144,25 +131,25 @@ wrong_revision_layout="${tmp_root}/wrong-revision"
 
 expect_failure "lower-case image config template" \
   python3 "${checker}" "oci-layout://${correct_layout}" \
-    --source "${source_label}" \
-    --revision "${revision_label}" \
-    --version "${version_label}" \
-    --format-template '{{json .Image.config}}'
+  --source "${source_label}" \
+  --revision "${revision_label}" \
+  --version "${version_label}" \
+  --format-template '{{json .Image.config}}'
 
 build_negative_layout "${sample_dockerfile}" "${missing_version_layout}" "${revision_label}"
 expect_failure "image missing the version label" \
   python3 "${checker}" "oci-layout://${missing_version_layout}" \
-    --source "${source_label}" \
-    --revision "${revision_label}" \
-    --version "${version_label}"
+  --source "${source_label}" \
+  --revision "${revision_label}" \
+  --version "${version_label}"
 
 build_negative_layout "${sample_dockerfile}" "${wrong_revision_layout}" \
   "${wrong_revision_label}" "${version_label}"
 expect_failure "image with the wrong revision label" \
   python3 "${checker}" "oci-layout://${wrong_revision_layout}" \
-    --source "${source_label}" \
-    --revision "${revision_label}" \
-    --version "${version_label}"
+  --source "${source_label}" \
+  --revision "${revision_label}" \
+  --version "${version_label}"
 python3 "${layout_comparator}" "${correct_layout}" "${wrong_revision_layout}" \
   --rootfs-only
 

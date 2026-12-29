@@ -18,7 +18,8 @@ usage() {
 usage: check-glibc-floor.sh <binary>...
 
 Fails when any named binary requires a glibc newer than the release floor,
-or when a binary imports a strong symbol no library version can satisfy.
+when a binary imports a strong symbol no library version can satisfy,
+or when a Flow executable needs system OpenSSL.
 USAGE
 }
 
@@ -70,6 +71,23 @@ for binary in "$@"; do
     failures=$((failures + 1))
     continue
   fi
+
+  # Both shared images use the base without libssl. Inspect the staged
+  # executable on each architecture, even when the builder provides OpenSSL.
+  case "${binary##*/}" in
+    flow | flow-host | flow-runtime | flow-v* | flow-host-v* | flow-runtime-v*)
+      if ! dynamic="$(LC_ALL=C readelf --dynamic --wide "$binary" 2>&1)"; then
+        printf '%s could not be read by readelf:\n%s\n' "$binary" "$dynamic" >&2
+        failures=$((failures + 1))
+        continue
+      fi
+      if grep -Eq '\(NEEDED\).*\[lib(ssl|crypto)\.so(\.|\])' <<<"$dynamic"; then
+        printf '%s requires system OpenSSL, unavailable in the shared images\n' "$binary" >&2
+        failures=$((failures + 1))
+        continue
+      fi
+      ;;
+  esac
 
   # An import with no version and no weak marker binds to whatever the host
   # happens to export, which is how a binary passes a version check and still

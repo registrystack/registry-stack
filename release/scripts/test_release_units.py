@@ -39,6 +39,7 @@ class ReleaseUnitsTest(TestCase):
                 "documents",
                 "evidence-oid4vci",
                 "evidence-oid4vp",
+                "flow",
                 "language-server",
                 "manifest",
                 "booking",
@@ -67,6 +68,11 @@ class ReleaseUnitsTest(TestCase):
                     self.module.UnitRegistryError, "not enabled for the release pilot"
                 ):
                     registry.require_pilot(held)
+
+    def test_flow_unit_owns_each_native_payload(self):
+        registry = self.module.load_registry()
+        for binary in ("flow", "flow-host", "flow-runtime"):
+            self.assertEqual("flow", registry.artifact_owner(f"{binary}-v0.64.0-linux-amd64"))
 
     def test_language_server_owns_only_its_standalone_artifacts(self) -> None:
         registry = self.module.load_registry()

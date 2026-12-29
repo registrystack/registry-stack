@@ -126,7 +126,9 @@ executable and `THIRD_PARTY_NOTICES`. Archives for commands linked to
 AWS-LC-FIPS contain one or more shared libraries. Starting with v0.44.0,
 `rstack` and `discovery` are plain two-file archives with no dylib. Starting
 with v0.47.0, `registry-language-server` is also a plain two-file archive;
-`discoveryctl` and the other archived commands retain their FIPS libraries.
+`discoveryctl` retains its FIPS libraries. From the planned v0.64.0 release,
+`flow` has a plain two-file archive. Both `flow-host` and `flow-runtime`
+require the FIPS libraries.
 Linux assets and releases through v0.32.0 retain their existing formats.
 
 After authenticating `SHA256SUMS` and checking every payload, verify the closed
@@ -142,7 +144,7 @@ if (( major > 0 || minor >= 33 )); then
     stem="${bundle%.tar.gz}"
     require_libraries=1
     case "${stem}" in
-      rstack-*|discovery-v*|registry-language-server-v*) require_libraries=0 ;;
+      rstack-*|discovery-v*|registry-language-server-v*|flow-v*) require_libraries=0 ;;
     esac
     tar -tzf "${bundle}" | awk \
       -v executable="${stem}" \
@@ -458,6 +460,11 @@ released; build it from the release source.
 From `v0.57.0`, the Document Store runtime `documents` and operator tool
 `documentsctl` join that payload on all three platforms with their installer
 pair, under `DOCUMENTS_FIRST_RELEASE`. Earlier releases require a source build.
+The planned v0.64.0 roster adds `flow`, `flow-host` and `flow-runtime` on all
+three platforms. Verify all three downloads for your platform and check
+each `--version` against the release. The `flow` component of `rstack`
+groups these commands. On Linux amd64 the [shared images](SERVICE-RUNTIME.md)
+carry the same executables. There is no separate Flow image.
 
 ## Verify client registries
 

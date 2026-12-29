@@ -221,6 +221,13 @@ V2_11_PAYLOAD_TEMPLATES = tuple(sorted(
 # The pair adds two amd64 images without adding native downloads.
 V2_12_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.12"
 V2_12_IMAGES = tuple(sorted((*V2_11_IMAGES, "registry-service-runtime", "registry-service-tools")))
+V2_13_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.13"
+V2_13_PAYLOAD_TEMPLATES = tuple(sorted((
+    *V2_11_PAYLOAD_TEMPLATES,
+    "flow-{tag}-linux-amd64", "flow-{tag}-linux-arm64", "flow-{tag}-macos-arm64.tar.gz",
+    "flow-host-{tag}-linux-amd64", "flow-host-{tag}-linux-arm64", "flow-host-{tag}-macos-arm64.tar.gz",
+    "flow-runtime-{tag}-linux-amd64", "flow-runtime-{tag}-linux-arm64", "flow-runtime-{tag}-macos-arm64.tar.gz",
+)))
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -235,6 +242,7 @@ V2_ROSTER_PROFILES = {
     V2_10_ROSTER_PROFILE: (V2_IMAGES, V2_10_INSTALLERS, V2_10_PAYLOAD_TEMPLATES),
     V2_11_ROSTER_PROFILE: (V2_11_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
     V2_12_ROSTER_PROFILE: (V2_12_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
+    V2_13_ROSTER_PROFILE: (V2_12_IMAGES, V2_11_INSTALLERS, V2_13_PAYLOAD_TEMPLATES),
 }
 INSTALLERS["booking"] = ("registry-booking", "BOOKING", ("bookingctl", "booking"))
 INSTALLERS.update(release_roster.PREVIOUS_INSTALLERS)
@@ -437,7 +445,7 @@ def current_roster(version: str, tag: str) -> dict:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
     if release_roster.standard_service_images(parsed):
-        return frozen_roster(V2_12_ROSTER_PROFILE, tag)
+        return frozen_roster(V2_13_ROSTER_PROFILE, tag)
     if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
         return frozen_roster(V2_11_ROSTER_PROFILE, tag)
     if parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
@@ -484,7 +492,7 @@ def validate_v2_roster(value: object, tag: str) -> dict:
         ):
             raise NightlyError(f"invalid nightly roster {field}")
     base, _ = identity(tag)
-    if value["profile"] == V2_12_ROSTER_PROFILE and not release_roster.standard_service_images(
+    if value["profile"] in (V2_12_ROSTER_PROFILE, V2_13_ROSTER_PROFILE) and not release_roster.standard_service_images(
         release_roster.parse_version(base)
     ):
         raise NightlyError("nightly base predates the standard service images")

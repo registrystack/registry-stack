@@ -12,7 +12,9 @@ use registry_rstack::GenerationStore;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -85,6 +87,14 @@ fn asset_name_for(binary: &str, release: &str, platform: &str) -> String {
 }
 
 fn write_versioned_executable(path: &Path, binary: &str, version: &str) {
+    if FLOW_BINARIES.contains(&binary) {
+        write_executable(
+            path,
+            format!("#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' '{binary} {version}'\nif [[ $1 != --version ]]; then printf '%s\\n' \"$@\"; fi\n"),
+            0o755,
+        );
+        return;
+    }
     let version_suffix = if binary == "registry-render" {
         " (typst 0.15.1)"
     } else {
@@ -120,7 +130,7 @@ fn component_asset_for(
         );
         fs::write(contents.join("THIRD_PARTY_NOTICES"), "test fixture\n").unwrap();
         let mut entries = vec![archived_binary.to_owned(), "THIRD_PARTY_NOTICES".to_owned()];
-        if !matches!(binary, "discovery" | "rstack") {
+        if !matches!(binary, "discovery" | "rstack" | "flow") {
             let fips_library = format!("libaws_lc_fips_{binary}.dylib");
             fs::write(contents.join(&fips_library), "test fixture\n").unwrap();
             entries.push(fips_library);
@@ -339,6 +349,16 @@ impl Fixture {
         evidence_depends_on_breg: bool,
         evidence_available: bool,
     ) {
+        self.write_target(release, evidence_depends_on_breg, evidence_available, &[]);
+    }
+
+    fn write_target(
+        &self,
+        release: &str,
+        evidence_depends_on_breg: bool,
+        evidence_available: bool,
+        flow_binaries: &[&str],
+    ) {
         let platform = target_platform();
         let launcher_name = asset_name_for("rstack", release, platform);
         let (_, launcher_bytes) = component_asset_for(&self.assets, "rstack", release, platform);
@@ -392,6 +412,26 @@ impl Fixture {
                 }),
             );
         }
+        if !flow_binaries.is_empty() {
+            let mut assets = Vec::new();
+            for binary in flow_binaries {
+                let (name, bytes) = component_asset_for(&self.assets, binary, release, platform);
+                let mut asset =
+                    json!({"name": name, "size": bytes.len(), "sha256": digest(&bytes)});
+                assets.push(asset.clone());
+                asset["kind"] = json!("binary");
+                payloads.push(asset);
+            }
+            components.insert(
+                "flow",
+                json!({
+                    "entrypoint":"flow", "dependencies":[],
+                    "platforms":{(platform):{
+                        "assets":assets, "capabilities":{"tooling":true, "runtime":true}
+                    }}
+                }),
+            );
+        }
         let manifest_name = format!("registry-stack-{release}-release-manifest.json");
         let manifest = json!({
             "schema_version": "registry-stack.release-candidate.v2",
@@ -429,6 +469,220 @@ impl Fixture {
         fs::write(self.assets.join("SHA256SUMS"), &list).unwrap();
         fs::write(self.bundle(release), invented_bundle(list.as_bytes())).unwrap();
     }
+
+    fn run(&self, arguments: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .arg("--install-root")
+            .arg(&self.install_root)
+            .arg("--bin-dir")
+            .arg(&self.bin_dir)
+            .arg("--asset-dir")
+            .arg(&self.assets)
+            .args(arguments)
+            .output()
+            .unwrap()
+    }
+}
+
+const FLOW_BINARIES: &[&str] = &["flow", "flow-host", "flow-runtime"];
+
+#[test]
+fn flow_requires_a_complete_component_before_activation() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&[]);
+    let before = fixture.active_name();
+    let target = next_release();
+    fixture.write_target(&target, false, true, &["flow", "flow-runtime"]);
+    let error = update(&fixture.manager_options(), &target, true).unwrap_err();
+    assert!(error.message.contains("flow-host"), "{error}");
+    assert_eq!(fixture.active_name(), before);
+}
+
+#[test]
+fn flow_dispatch_does_not_inject_formats_into_native_worker_actions() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&[]);
+    let release = next_release();
+    fixture.write_target(&release, false, true, FLOW_BINARIES);
+    let options = fixture.manager_options();
+    update(&options, &release, false).unwrap();
+    install(options, vec!["flow".into()], false).unwrap();
+
+    for (companion, flags) in [
+        (
+            "host",
+            &[
+                "--installation",
+                "check",
+                "--prior-installation=old",
+                "--runtime",
+                "office.yaml",
+            ][..],
+        ),
+        ("runtime", &["--runtime=check"]),
+    ] {
+        for format in [&["--format", "text"][..], &["--format=text"]] {
+            let args = [&["flow", companion][..], flags, &["check"], format].concat();
+            let output = fixture.run(&args);
+            assert!(output.status.success(), "{args:?} {output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                stdout.lines().skip(1).collect::<Vec<_>>(),
+                [flags, &["check", "--format", "text"]].concat(),
+                "{args:?}"
+            );
+        }
+        let tail = ["--prior", "check", "--", "--format", "human"];
+        let native = [flags, &["plan"], &tail].concat();
+        for args in [
+            [&["--format", "json", "flow", companion][..], &native].concat(),
+            [&["flow", "--format=json", companion][..], &native].concat(),
+            [
+                &["flow", companion][..],
+                flags,
+                &["plan", "--format=human"],
+                &tail,
+            ]
+            .concat(),
+        ] {
+            let output = fixture.run(&args);
+            assert!(output.status.success(), "{args:?} {output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                stdout.lines().skip(1).collect::<Vec<_>>(),
+                native,
+                "{args:?}"
+            );
+        }
+    }
+    let output = fixture.run(&[
+        "--format=json",
+        "flow",
+        "host",
+        "--installation=office",
+        "check",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output
+        .stdout
+        .ends_with(b"--installation=office\ncheck\n--format\njson\n"));
+}
+
+#[test]
+fn flow_install_dispatch_and_update_keep_the_three_binaries_together() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&[]);
+    let first = next_release();
+    fixture.write_target(&first, false, true, FLOW_BINARIES);
+    let options = fixture.manager_options();
+    update(&options, &first, false).unwrap();
+    let missing = fixture.run(&["flow", "host", "--help"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("rstack install flow"));
+
+    // The real launcher must refuse the synthetic signature.
+    let refused = fixture.run(&["install", "flow"]);
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("cannot confirm who published"));
+    let installed = install(options.clone(), vec!["flow".into()], false).unwrap();
+    assert_eq!(installed.components, ["flow"]);
+    let native_path = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .arg("--install-root")
+        .arg(&fixture.install_root)
+        .args(["flow", "check"])
+        .arg(OsStr::from_bytes(b"office-\xff"))
+        .arg("--format=text")
+        .output()
+        .unwrap();
+    assert!(native_path.status.success(), "{native_path:?}");
+    assert!(native_path
+        .stdout
+        .ends_with(b"\ncheck\noffice-\xff\n--format\ntext\n"));
+    assert_eq!(installed.publisher.publisher, "checked");
+    let lease = fixture.store().acquire_current().unwrap();
+    assert_eq!(read_selection(lease.path()).unwrap().components, ["flow"]);
+    assert_eq!(fs::read_dir(&fixture.bin_dir).unwrap().count(), 1);
+    for (args, expected) in [
+        (
+            &["--format", "human", "flow", "check", "host"][..],
+            "flow VERSION\ncheck\nhost\n--format\ntext\n",
+        ),
+        (
+            &[
+                "flow",
+                "check",
+                "office",
+                "--format=text",
+                "--",
+                "--format=text",
+            ],
+            "flow VERSION\ncheck\noffice\n--format\ntext\n--\n--format=text\n",
+        ),
+        (
+            &["flow", "test", ".", "--format=json"],
+            "flow VERSION\ntest\n.\n--format\njson\n",
+        ),
+        (&["flow", "host", "--help"], "flow-host VERSION\n--help\n"),
+        (
+            &[
+                "flow",
+                "runtime",
+                "--runtime",
+                "office.yaml",
+                "check",
+                "--format",
+                "human",
+            ],
+            "flow-runtime VERSION\n--runtime\noffice.yaml\ncheck\n--format\ntext\n",
+        ),
+    ] {
+        let output = fixture.run(args);
+        assert!(output.status.success(), "{args:?} {output:?}");
+        assert_eq!(
+            output.stdout,
+            expected.replace("VERSION", &first[1..]).as_bytes()
+        );
+    }
+    let second = format!("{}.1", first.strip_suffix(".0").unwrap());
+    fixture.write_target(&second, false, true, FLOW_BINARIES);
+    let preview = update(&options, &second, true).unwrap();
+    assert_eq!(preview.components, ["flow"]);
+    assert_eq!(fixture.active_name(), installed.generation);
+    let host = fixture
+        .assets
+        .join(asset_name_for("flow-host", &second, target_platform()));
+    let bytes = fs::read(&host).unwrap();
+    fs::write(&host, vec![0; bytes.len()]).unwrap();
+    let error = update(&options, &second, false).unwrap_err();
+    assert!(
+        error.message.contains("flow-host") && error.message.contains("digest"),
+        "{error}"
+    );
+    assert_eq!(fixture.active_name(), installed.generation);
+    fs::write(&host, bytes).unwrap();
+    let updated = update(&options, &second, false).unwrap();
+    assert!(updated.activated);
+    assert_eq!(updated.components, ["flow"]);
+    for (args, binary) in [
+        (&["flow", "--version"][..], "flow"),
+        (&["flow", "host", "--version"], "flow-host"),
+        (&["flow", "runtime", "--version"], "flow-runtime"),
+    ] {
+        let output = fixture.run(args);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.stdout,
+            format!("{binary} {}\n", &second[1..]).as_bytes()
+        );
+    }
+    let refused = update(&options, &first, false).unwrap_err();
+    assert!(refused.message.contains("downgrade"), "{refused}");
+    assert_eq!(fixture.active_name(), updated.generation.unwrap());
+    let cleanup = fixture.store().lock_mutation().unwrap().cleanup().unwrap();
+    assert_eq!(
+        cleanup.reason_for(lease.generation().name()),
+        Some(registry_rstack::PreserveReason::InUse)
+    );
 }
 
 #[test]
@@ -493,21 +747,9 @@ fn install_accepts_plain_macos_discovery_archive() {
 fn named_session_install_and_cli_uninstall_complete_the_asset_lifecycle() {
     let fixture = Fixture::new();
     fixture.bootstrap(&[]);
-    let run = |arguments: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .arg("--install-root")
-            .arg(&fixture.install_root)
-            .arg("--bin-dir")
-            .arg(&fixture.bin_dir)
-            .arg("--asset-dir")
-            .arg(&fixture.assets)
-            .args(arguments)
-            .output()
-            .unwrap()
-    };
 
     // The program itself cannot confirm an invented release.
-    let refused = run(&["install", "session"]);
+    let refused = fixture.run(&["install", "session"]);
     assert_eq!(refused.status.code(), Some(3), "{refused:?}");
     let stderr = String::from_utf8(refused.stderr).unwrap();
     assert!(stderr.contains("cannot confirm who published"), "{stderr}");
@@ -524,7 +766,7 @@ fn named_session_install_and_cli_uninstall_complete_the_asset_lifecycle() {
         .exists());
     drop(current);
 
-    let removed = run(&["uninstall", "session"]);
+    let removed = fixture.run(&["uninstall", "session"]);
     assert!(removed.status.success(), "{removed:?}");
     let current = fixture.store().acquire_current().unwrap();
     assert!(read_selection(current.path())

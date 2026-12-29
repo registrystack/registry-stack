@@ -358,7 +358,7 @@ jobs:
             .cargo-home/registry
             .cargo-home/git
             target
-          key: registry-stack-release-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('rust-toolchain.toml', 'release/scripts/build-release-binaries.sh', 'release/docker/Dockerfile.builder', 'release/requirements/ziglang-0.12.1.txt', 'release/glibc-floor.env', 'release/scripts/zig-glibc-compiler', 'release/scripts/zig-glibc-toolchain.sh') }}-${{ hashFiles('Cargo.lock') }}
+          key: registry-stack-release-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('rust-toolchain.toml', 'release/scripts/build-release-binaries.sh', 'release/docker/Dockerfile.builder', 'release/requirements/ziglang-0.12.1.txt', 'release/glibc-floor.env', 'release/scripts/zig-glibc-compiler', 'release/scripts/zig-glibc-toolchain.sh') }}-${{ hashFiles('Cargo.lock', 'crates/registry-flow/Cargo.lock') }}
           restore-keys: |
             registry-stack-release-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('rust-toolchain.toml', 'release/scripts/build-release-binaries.sh', 'release/docker/Dockerfile.builder', 'release/requirements/ziglang-0.12.1.txt', 'release/glibc-floor.env', 'release/scripts/zig-glibc-compiler', 'release/scripts/zig-glibc-toolchain.sh') }}-
 
@@ -607,6 +607,11 @@ jobs:
           if [[ "${standard_service_images}" == true ]]; then
             test "$(dist/image-bin/registry-service-tools --version)" = \
               "registry-service-tools ${{ needs.validate.outputs.version }}"
+            for binary in flow flow-host flow-runtime; do
+              test "$("dist/bin/$binary-${{ needs.validate.outputs.tag }}-linux-amd64" --version)" = \
+                "$binary ${{ needs.validate.outputs.version }}"
+              cmp "dist/bin/$binary-${{ needs.validate.outputs.tag }}-linux-amd64" "dist/image-bin/$binary"
+            done
           fi
           compact_in_release="$(python3 release/scripts/release_roster.py \
             compact-in-release "${{ needs.validate.outputs.version }}")"

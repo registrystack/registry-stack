@@ -741,6 +741,20 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
                 # A nightly never carries the Document Store image.
                 self.assertEqual(held_nightly[1], MODULE.rosters("0.57.0", nightly_tag)[1])
 
+    def test_flow_core_builds_and_stages_both_locked_workspaces(self):
+        recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text()
+        flat = " ".join(recipe.replace("\\\n", "").split())
+        self.assertIn("cargo build --release --locked -p registry-flowctl --bin flow", flat)
+        self.assertIn("dist/image-bin/flow check products/flow/examples/quote --deny-warnings", flat)
+        self.assertIn(
+            "SOURCE_DATE_EPOCH=0 cargo build --release --locked --manifest-path crates/registry-flow/Cargo.toml",
+            flat,
+        )
+        for package in ("registry-flow", "registry-flow-host"):
+            self.assertIn(f'-p "{package}@$version"', flat)
+        for binary in ("flow", "flow-host", "flow-runtime"):
+            self.assertIn(f"cp target/release/{binary} dist/image-bin/{binary}", recipe)
+
     def test_core_recipe_builds_each_document_store_binary_in_its_own_invocation(
         self,
     ) -> None:

@@ -515,6 +515,21 @@ build_payload() {
       fi
     fi
 
+    if [[ "$standard_services" == true ]]; then
+      cargo build --release --locked -p registry-flowctl --bin flow
+      # Vendored OpenSSL embeds the build time in its generated version data.
+      SOURCE_DATE_EPOCH=0 cargo build --release --locked --manifest-path crates/registry-flow/Cargo.toml \
+        -p "registry-flow@$version" -p "registry-flow-host@$version" --bins
+      cp target/release/flow dist/image-bin/flow
+      cp target/release/flow-host dist/image-bin/flow-host
+      cp target/release/flow-runtime dist/image-bin/flow-runtime
+      dist/image-bin/flow check products/flow/examples/quote --deny-warnings
+      local binary
+      for binary in flow flow-host flow-runtime; do
+        cp "target/release/$binary" "dist/bin/$binary-${RELEASE_TAG}-linux-amd64"
+        check_version "dist/bin/$binary-${RELEASE_TAG}-linux-amd64" "$binary ${RELEASE_TAG#v}"
+      done
+    fi
     if [[ "${include_compact}" -eq 1 ]]; then
       cargo build --release --locked -p registry-compact --bin registry-compact
       cp target/release/registry-compact "dist/bin/registry-compact-${RELEASE_TAG}-linux-amd64"
@@ -940,6 +955,12 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     if [[ "${include_documents_image}" -eq 1 ]]; then
       image_bin_binaries+=(documents documentsctl)
     fi
+  fi
+  if [[ "$standard_services" == true ]]; then
+    for binary in flow flow-host flow-runtime; do
+      bin_assets+=("$binary-${tag}-linux-amd64")
+      image_bin_binaries+=("$binary")
+    done
   fi
   if [[ "${include_compact}" -eq 1 ]]; then
     bin_assets+=("registry-compact-${tag}-linux-amd64")

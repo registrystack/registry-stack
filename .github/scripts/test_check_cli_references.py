@@ -26,9 +26,16 @@ CATALOG = gate.read_catalog(
                 command("check", options=(("--transport <T>", "sqlite", "http"),), arguments=("DIR",), above="bregctl ")),
         command("evidencectl", command("init", arguments=("DIR",), above="evidencectl ")),
         command("evidence", command("serve", above="evidence "), options=(("--config <FILE>",),)),
+        command("flow", command("check", arguments=("PROJECT",), above="flow ")),
         command("rstack", command("up", above="rstack ")),
     ]}),
-    {"breg": "bregctl"},
+    {"breg": "bregctl", "flow": "flow"},
+    [
+        command("flow-host", command("serve", above="flow-host "), options=(("--installation <FILE>",),)),
+        command("flow-runtime",
+                command("check", above="flow-runtime ", options=(("--format <FORMAT>", "text", "json"),)),
+                options=(("--runtime <FILE>",),)),
+    ],
 )
 
 
@@ -44,6 +51,13 @@ class ProblemTest(unittest.TestCase):
             ("bregctl apply --packages ./out", "`bregctl apply` has no flag `--packages`"),
             ("rstack breg migrate", "`bregctl` has no command `migrate`"),
             ("evidencectl runtime check", "`evidence` has no command `check`"),
+            ("flow host", "`flow` has no command `host`"),
+            ("rstack flow hoste serve", "`flow` has no command `hoste`"),
+            ("rstack flow host serving", "`flow-host` has no command `serving`"),
+            ("rstack flow runtime --installation file check", "`flow-runtime` has no flag `--installation`"),
+            ("flow-runtime check --runtime file", "`flow-runtime check` has no flag `--runtime`"),
+            ("flow-runtime --runtime file check --format human", "`flow-runtime check --format` does not take `human`"),
+            ("rstack flow runtime check --format csv", "`flow-runtime check --format` does not take `csv`"),
             ("bregctl check . --transport ftp", "`bregctl check --transport` does not take `ftp`"),
             ("bregctl check --transport=ftp .", "`bregctl check --transport` does not take `ftp`"),
         ):
@@ -59,6 +73,12 @@ class ProblemTest(unittest.TestCase):
             "bregctl check --transport TRANSPORT .",
             "bregctl help apply",
             "evidencectl runtime --config evidence.yaml serve",
+            "rstack flow check project",
+            "rstack flow host --installation file serve",
+            "rstack flow runtime --runtime file check",
+            "rstack flow runtime --runtime file check --format human",
+            "rstack flow host --format json --installation file serve",
+            "flow-runtime --runtime file check --format text",
         )
 
     def test_a_placeholder_ends_the_reading(self) -> None:

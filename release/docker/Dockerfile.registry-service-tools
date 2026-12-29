@@ -48,5 +48,8 @@ COPY --chmod=0755 dist/image-bin/evidencectl /usr/local/bin/evidencectl
 COPY --chmod=0755 dist/image-bin/notificationsctl /usr/local/bin/notificationsctl
 COPY --chmod=0755 dist/image-bin/bookingctl /usr/local/bin/bookingctl
 COPY --chmod=0755 dist/image-bin/evidence /usr/local/bin/evidence
+COPY --chmod=0755 dist/image-bin/flow /usr/local/bin/flow
+COPY --chmod=0755 dist/image-bin/flow-host /usr/local/bin/flow-host
+COPY --chmod=0755 dist/image-bin/flow-runtime /usr/local/bin/flow-runtime
 
 ENTRYPOINT ["/usr/local/bin/registry-service-tools"]

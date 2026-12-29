@@ -95,6 +95,8 @@ class ReleaseRepeatabilityWorkflowTest(unittest.TestCase):
         # Manifest artifact names gate the map, so a held product adds nothing.
         self.assertIn('"documents": "documents"', self.workflow)
         self.assertIn('"documentsctl": "documentsctl"', self.workflow)
+        for binary in ("flow", "flow-host", "flow-runtime"):
+            self.assertIn(f'"{binary}": "{binary}"', self.workflow)
         self.assertIn(
             'if release_roster.session_image_in_release(parsed_version):\n'
             '              binary_names["registry-session"] = "registry-session"',

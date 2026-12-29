@@ -194,7 +194,8 @@ def smoke(name, application, media_type, config, layers, version, commands=()) -
     if result.returncode != 0 or result.stdout != f"{name} {version}\n":
         raise ValueError(f"{name} failed version smoke")
     if commands:
-        for args in ((), ("multi",), ("/usr/local/bin/breg",), ("flow",), ("--development",)):
+        wrong_role = (("flow",), ("flow-runtime",)) if name == SERVICE_RUNTIME else (("breg",),)
+        for args in ((), ("multi",), ("/usr/local/bin/breg",), *wrong_role, ("--development",)):
             result = run(*args)
             if result.returncode != 2 or "Choices: " + ", ".join(commands) not in result.stderr:
                 raise ValueError(f"{name} did not report its command list for {args}")
@@ -205,7 +206,9 @@ def smoke(name, application, media_type, config, layers, version, commands=()) -
     if (name == SERVICE_RUNTIME and commands) or name in release_roster.SERVICE_PRODUCTS:
         for product in commands or [name]:
             args = ["--runtime-config", "/missing.yaml"]
-            if product == "evidence":
+            if product == "flow-host":
+                args = ["--installation", "/missing.yaml", "--runtime", "/missing.yaml", "serve"]
+            elif product == "evidence":
                 args.insert(0, "serve")
             elif product != "breg":
                 args.append("serve")
@@ -215,7 +218,11 @@ def smoke(name, application, media_type, config, layers, version, commands=()) -
             if result.returncode not in (1, 2) or not result.stderr or "Usage:" in result.stderr:
                 raise ValueError(f"{product} failed native missing-config smoke")
         return image_id
-    if commands:
+    if name == SERVICE_TOOLS:
+        for command in ("flow-host", "flow-runtime"):
+            result = run(command, "migrate", "--help")
+            if result.returncode != 0 or "migrate" not in result.stdout:
+                raise ValueError(f"{command} failed migration help smoke")
         return image_id
     if name == COMPACT:
         for args, status, text in (
