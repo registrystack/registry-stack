@@ -302,3 +302,6 @@ such a connection could make the names fit, the check gives the warning
 `flow.template.renamed`. Use the same names on both sides, and add
 `--deny-warnings` to require it. The report lists the steps that no export
 covered under `notCompared`.
+
+For a service that names these projects in `service.yaml`,
+`rstack service check` exports the templates and makes this comparison itself.

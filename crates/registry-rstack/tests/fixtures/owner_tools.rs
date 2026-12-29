@@ -2,8 +2,9 @@
 
 //! Stand-ins for the product tools that a service check runs. Each accepts
 //! every project, unless a file beside the project's manifest says otherwise:
-//! `refuse-check` makes the check refuse, `owner-explain.json` is the report
-//! of an explain command. Every run is one line in the `calls` file.
+//! `refuse-check` makes the check refuse, `refuse-templates` makes a check
+//! with template exports refuse, `owner-explain.json` is the report of an
+//! explain command. Every run is one line in the `calls` file.
 
 use super::executable::write_executable;
 use serde_json::json;
@@ -81,8 +82,9 @@ if [[ $1 == --format ]]; then command=$3; fi
 if [[ $command == explain ]]; then
   exec cat "$project/owner-explain.json"
 fi
-identity='"apiVersion":"id.registrystack.org/formats/{format}","kind":"{kind}","version":"1.0.0","command":"check"'
-if [[ -f $project/refuse-check ]]; then
+if [[ $command == generate ]]; then command='generate templates'; fi
+identity='"apiVersion":"id.registrystack.org/formats/{format}","kind":"{kind}","version":"1.0.0","command":"'$command'"'
+if [[ -f $project/refuse-check || ( -f $project/refuse-templates && $* == *--template-contracts* ) ]]; then
   printf '{{%s,"ok":false,"status":"domain-refusal","diagnostics":[{{"severity":"error","code":"owner.finding","path":"/private","message":"private-owner-finding","suggestedAction":"Correct it."}}]}}\n' "$identity"
   exit 1
 fi

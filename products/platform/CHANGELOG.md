@@ -108,8 +108,24 @@
   else in the register has. A contract that names no version, or a project that
   the service does not have, is the warning
   `rstack.service.action-contracts-not-compared`.
+  This covers record reads, immediate Actions, proposal steps, questions and
+  decisions. The warning for a contract without a version says whether
+  `flow export` can write it.
   - Migration: review the change, then write the contract again with the
     `explain` and `flow export` commands in the message, and run `flow test`.
+  - Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- BREAKING: `rstack service check` and `rstack service plan` compare the values
+  that Flow steps send to documents and messages with the templates of the
+  Document Generation and Notifications projects of the service. They export
+  the templates to a private temporary directory and run
+  `flow check --template-contracts`. A step whose values the template does not
+  accept is refused with `rstack.service.template-values-refused`. Names that
+  only an installation can connect are the warning
+  `rstack.service.template-names-differ`. A template of a product that the
+  service does not name is the warning
+  `rstack.service.templates-not-compared`.
+  - Migration: run the commands in the message, and correct the provider
+    contract and the process, or the template.
   - Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - `rstack dev` runs a service that also names Flow projects. It starts the
   other products and leaves Flow out. `rstack dev start` runs `flow check` on
