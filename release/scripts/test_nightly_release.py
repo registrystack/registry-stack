@@ -1319,6 +1319,55 @@ class NightlyTest(unittest.TestCase):
                 nightly.publish(output, self.root / "layouts")
             advance.assert_not_called()
 
+    def test_held_nightly_skips_before_destination_checks(self):
+        def provisioned(path):
+            if path.endswith("/branches/main"):
+                return {"commit": {"sha": SHA}}
+            name = path.rsplit("/", 1)[-1]
+            visibility = "private" if name.endswith("-candidate") else "public"
+            return {"name": name, "visibility": visibility}
+
+        for version in ("0.63.0", "0.64.0"):
+            for event in ("schedule", "workflow_dispatch"):
+                output = self.root / f"{version}-{event}"
+                with (
+                    self.subTest(version=version, event=event),
+                    patch.dict(os.environ, {
+                        "GITHUB_SHA": SHA, "GITHUB_REF": "refs/heads/main",
+                        "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": nightly.REPOSITORY,
+                        "GITHUB_OUTPUT": str(output),
+                    }),
+                    patch.object(nightly, "workspace_version", return_value=version),
+                    patch.object(nightly, "run", return_value=SHA),
+                    patch.object(nightly, "api", side_effect=provisioned) as api,
+                    patch.object(nightly, "channel_metadata", return_value=(None, None)),
+                    patch.object(nightly, "optional_api", return_value=None) as lookup,
+                ):
+                    nightly.plan(self.plan)
+                    self.assertIn("skip=true", output.read_text().splitlines())
+                    self.assertTrue(json.loads(self.plan.read_text())["skip"])
+                    lookup.assert_not_called()
+                    self.assertEqual(api.call_count, 1)
+
+    def test_held_nightly_cannot_be_promoted_directly(self):
+        renamed = "booking, notifications, registry-document-generation"
+        for version, held in (
+            ("0.63.0", renamed),
+            ("0.64.0", renamed + ", registry-service-runtime, registry-service-tools"),
+        ):
+            tag = f"v{version}-nightly.20261229.{SHA}"
+            record = self.manifest_for_roster(nightly.current_roster(version, tag), tag)
+            (self.root / "nightly.json").write_text(json.dumps(record))
+            with (
+                self.subTest(version=version),
+                patch.dict(os.environ, {"GITHUB_SHA": SHA, "GITHUB_REF": "refs/heads/main"}),
+                patch.object(nightly, "run", return_value=SHA),
+                patch.object(nightly, "require_file_closure", return_value={}),
+                patch.object(nightly, "optional_api", side_effect=AssertionError("destination lookup")),
+                self.assertRaisesRegex(nightly.NightlyError, f"publication held for {held}$"),
+            ):
+                nightly.publish(self.root, self.root / "layouts")
+
     def test_plan_skips_a_successful_source_without_build_destinations(self):
         (self.root / "Cargo.toml").write_text(
             f'[workspace.package]\nversion = "{BASE}"\n'

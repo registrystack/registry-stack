@@ -31,6 +31,12 @@ SCHEMA_V1 = "registry-stack.nightly.v1"
 SCHEMA_V2 = "registry-stack.nightly.v2"
 SCHEMA = SCHEMA_V2
 CHANNEL = "nightly-channel"
+# A nightly is one immutable roster. Hold the whole build until package
+# onboarding and digest-bound reviews are approved. Lift each hold in source.
+HELD_NIGHTLY_IMAGES = frozenset({
+    "booking", "notifications", "registry-document-generation",
+    release_roster.SERVICE_RUNTIME, release_roster.SERVICE_TOOLS,
+})
 ADVISORY_REMINDER_DAYS = 30
 TAG = re.compile(
     r"^v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-nightly\.([0-9]{8})\.([0-9a-f]{40})$"
@@ -530,7 +536,11 @@ def plan(output: Path) -> None:
     tag = f"v{version}-nightly.{today}.{sha}"
     identity(tag)
     previous, channel_head = channel_metadata()
-    skip = previous is not None and previous["source_sha"] == sha
+    roster = current_roster(version, tag)
+    held = HELD_NIGHTLY_IMAGES.intersection(roster["images"])
+    if held:
+        print(f"::notice::Nightly publication held for {', '.join(sorted(held))}")
+    skip = bool(held) or (previous is not None and previous["source_sha"] == sha)
     plan_record = {
         "schema_version": SCHEMA,
         "tag": tag,
@@ -540,8 +550,8 @@ def plan(output: Path) -> None:
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "channel_head": channel_head,
         "skip": skip,
+        "roster": roster,
     }
-    plan_record["roster"] = current_roster(version, tag)
     # Preserve the original metadata when reconciling an interrupted build.
     # Uploading nightly.json first makes that recovery identity discoverable.
     existing_release = (
@@ -918,6 +928,9 @@ def require_file_closure(directory: Path, manifest: dict) -> dict[str, str]:
 
 def publish(directory: Path, layouts: Path) -> None:
     manifest = read_manifest(directory / "nightly.json")
+    held = HELD_NIGHTLY_IMAGES.intersection(manifest["images"])
+    if held:
+        raise NightlyError(f"nightly publication held for {', '.join(sorted(held))}")
     expected = require_file_closure(directory, manifest)
     tag, sha = manifest["tag"], manifest["source_sha"]
     if (
