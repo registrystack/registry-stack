@@ -936,8 +936,8 @@ fn acting_for_source_label_schema_uses_display_text() {
         serde_json::from_str(&documents[registry_breg::schema::REGISTRY_PROJECT_SCHEMA_FILE])
             .unwrap();
     assert_eq!(
-        schema["$defs"]["ActingForSource"]["properties"]["sourceLabel"],
-        json!({"$ref": "#/$defs/DisplayText"})
+        schema["$defs"]["ActingForSource"]["properties"]["sourceLabel"]["$ref"],
+        "#/$defs/DisplayText"
     );
 }
 

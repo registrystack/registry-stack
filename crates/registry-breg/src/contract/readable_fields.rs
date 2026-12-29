@@ -10,6 +10,8 @@ use super::{Classification, ReadPathPermissionSource, UniqueSet};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReadableFieldsCeiling {
+    /// The most sensitive classification the caller may read. A stored field added later
+    /// at or below this level becomes readable without a change here.
     pub up_to_classification: Classification,
 }
 

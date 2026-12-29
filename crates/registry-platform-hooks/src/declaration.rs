@@ -74,8 +74,8 @@ pub struct HookDeclaration {
 /// Where a hook's handler runs.
 ///
 /// A `rhai` handler requires `script` and `abi`. A `url` handler requires only
-/// `destinationId`. Each kind refuses extra fields. [`crate::validate_hooks`]
-/// checks the required ABI at compile time.
+/// `destinationId`. Each kind refuses extra fields.
+// `crate::validate_hooks` checks the required ABI at compile time.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(
@@ -94,9 +94,8 @@ pub enum HookHandlerSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         abi: Option<String>,
     },
-    /// A logical destination bound to a URL and a secret at runtime. The
-    /// runtime names the binding it looks the key up in; the project carries
-    /// no URL or secret.
+    /// A call to an outside address. The deployment binds `destinationId` to
+    /// the address and its secret. The project holds neither.
     Url {
         /// Key in the runtime destination binding.
         destination_id: String,

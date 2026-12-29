@@ -6549,7 +6549,7 @@
       },
       "artifact": {
         "path": "products/booking/generated/project/project.schema.json",
-        "sha256": "4fbb4b0e55243559bab0a7b9ab6576bafd0dcc139031749ab083f19cb4e1a70f",
+        "sha256": "f4a5fb7b456aa4e91372f952602b36cc46e9c4b74f521c5f07a7685987dd537f",
         "mediaType": "application/schema+json"
       }
     },
@@ -6765,7 +6765,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
-        "sha256": "2558b4e570b95f18d79f2f0fe45830b05a49ceba0ccd2fc18d5722b83fd1f4fb",
+        "sha256": "95bb74c4bf35b6d90870736cbaa2b736df824dad4c68e3089779f1b30e63f31a",
         "mediaType": "application/schema+json"
       }
     },
@@ -6869,11 +6869,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
+        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "0b536d415067a263842dce7575c10f01dc6445336c9de36dc1ba15298e21582e",
+        "sha256": "35264f0883bdea1660c4b81f9c3b010d20933d8ca71fac1bf69cfc1b559c8bf3",
         "mediaType": "application/schema+json"
       }
     },
@@ -6887,11 +6887,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
+        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "1b24bbb9e1dba21077e837b5b12e757f908cc7e79e094b233f89443432f40a91",
+        "sha256": "b6ddf96435b3b1bf0e8445fb34a196c6937b8a0d525b1838354551171ab669b1",
         "mediaType": "application/schema+json"
       }
     },
@@ -6977,7 +6977,7 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
+        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
@@ -7053,7 +7053,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",
-        "sha256": "4060d2b0d3d233212d27327475e0b3b99cb3ea01568d226223fa2161d4f613f4",
+        "sha256": "706c701a4f7233881e014144445b97d39d9aab5956094c4d6abd392fa2b36617",
         "mediaType": "application/schema+json"
       }
     },
@@ -7071,7 +7071,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "ae54c14414f63897f850a6d02a636cd36cbad353bf7905c4121489c3754b79d7",
+        "sha256": "36fa4558615ea3ae1d6e65ceb255abb96a21f077be9c179eda3345b1c2f101c3",
         "mediaType": "application/schema+json"
       }
     },
@@ -7197,7 +7197,7 @@
       },
       "artifact": {
         "path": "products/document-generation/schemas/project.schema.json",
-        "sha256": "08619a51e4b8b819d385aebda60735eb7dfac77713f107c057ca2ea184a2cdaa",
+        "sha256": "1f12e52056fda146ef9279d3ab094499a6dd3b11a0cbcd3219c2e36d5267430e",
         "mediaType": "application/schema+json"
       }
     },
@@ -7287,7 +7287,7 @@
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
-        "sha256": "b5936604a8f915301d994754c386a8c21fb9e075b59dbf50ed6d1a6618542647",
+        "sha256": "963492d0105544386c9978f3ee885534a1a94817875366fabc3e529a93d93e9b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7521,7 +7521,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "62ee97af08a421a7122939df7d70e57a353b489bec96d6d1063ec6de64e25db1",
+        "sha256": "51ad4d898c4181a6b3069c06f4e3007f4732121456e2edf1ce078d7a992a7f96",
         "mediaType": "application/schema+json"
       }
     },
@@ -7786,7 +7786,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.schema.json",
-        "sha256": "00d5e0722f90a9aef7fabfec7d7dc83c54dc653b1aa94049a2a3317fd44e57a6",
+        "sha256": "ab502ed9657f5434858a728e92cdb8c67bcba058d115cedfbf14ebf625708663",
         "mediaType": "application/schema+json"
       }
     },
@@ -7804,7 +7804,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.v1alpha2.schema.json",
-        "sha256": "5c049a2afcefc403c3ab8d8f7681fddef2afa6032468a58cbc070b050504c120",
+        "sha256": "5cec8b168e1d3cf537bc6a7ec2928c9e4a41c3c4b9fb31f67128f6603b60d977",
         "mediaType": "application/schema+json"
       }
     },
@@ -7858,7 +7858,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.schema.json",
-        "sha256": "8fb2c3a207bd18935050d6d325886d2f8cddc37ac1eaf0e8dad03b98eb254dd4",
+        "sha256": "19a483508bccda79329500a35878b3df6e87d253a8714e831ea7dd5fb8def51e",
         "mediaType": "application/schema+json"
       }
     },
@@ -7876,7 +7876,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "8d33cf60fdf6043dd6133e99b7326eb6c4fe27e73d684e35a2eea22eaba3f901",
+        "sha256": "0ae09500e839f4112f24b966bae3b8f0105a481ca618994ea0a1da17ed30a25b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7984,7 +7984,7 @@
       },
       "artifact": {
         "path": "products/notifications/generated/authoring/project.schema.json",
-        "sha256": "0aecb113b0c170fcb36483f46c00bdf85f21fae5c83be2d7a9f891cd6df673bc",
+        "sha256": "ea751b2c2c808af2e5c66aaee67bc1ac0c7bd2dc0313d4c0c0f428f7dc28dc1f",
         "mediaType": "application/schema+json"
       }
     },

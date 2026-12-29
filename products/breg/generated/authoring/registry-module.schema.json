@@ -5,7 +5,7 @@
       "description": "Delayed subject disclosure for reads under one access profile.",
       "properties": {
         "delayDays": {
-          "description": "Days after the read when the entry becomes visible to the subject.",
+          "description": "How many days after the read the person can see it. It must be less than\n`retentionDays`.",
           "format": "uint16",
           "maximum": 3649,
           "minimum": 1,
@@ -22,7 +22,7 @@
               "type": "string"
             }
           ],
-          "description": "Bounded policy reason retained and audited with each delayed entry."
+          "description": "Why the read is shown later. It is kept and audited with each delayed read. At\nmost 256 bytes."
         },
         "sourceRecordType": {
           "description": "Record type whose access profile authorizes the read. Omitted for direct reads of the logged record type.",
@@ -40,7 +40,7 @@
     },
     "AccessLogSource": {
       "additionalProperties": false,
-      "description": "Governed subject-facing access-log policy for an entity.",
+      "description": "What the person a Record is about may later see of who read it, and for how long.",
       "properties": {
         "exemptions": {
           "additionalProperties": {
@@ -55,7 +55,7 @@
         },
         "retentionDays": {
           "default": 90,
-          "description": "Days each entry remains available before bounded background erasure.",
+          "description": "How many days each read is kept before it is erased. Defaults to 90.",
           "format": "uint16",
           "maximum": 3650,
           "minimum": 1,
@@ -85,7 +85,7 @@
     },
     "AccessRequirementsSource": {
       "additionalProperties": false,
-      "description": "Compile-time requirements, not grants. Profiles must explicitly satisfy them.",
+      "description": "What every access profile must demand of its callers. A profile that does not is\nrefused. These requirements grant nothing.",
       "properties": {
         "allowedPurposes": {
           "description": "Every profile must restrict purpose to a subset of these values. Omit to demand no purpose.",
@@ -146,6 +146,7 @@
         },
         "clear": {
           "default": [],
+          "description": "The optional fields to empty, by field id. Only for `patch`.",
           "items": {
             "type": "string"
           },
@@ -156,20 +157,23 @@
           "$ref": "#/$defs/LocalId"
         },
         "operation": {
-          "$ref": "#/$defs/Operation"
+          "$ref": "#/$defs/Operation",
+          "description": "`create` or `patch`. An immediate Action is refused for an operation the Record\ntype allows only through a Proposal."
         },
         "set": {
           "additionalProperties": {
             "$ref": "#/$defs/ActionValueSource"
           },
           "default": {},
+          "description": "The stored fields to write, by field id, and where each value comes from. A create\nmust set every required field, except one that BReg generates. A field whose\noptional input is missing keeps its value unless `onMissing` says otherwise.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },
         "target": {
-          "$ref": "#/$defs/ActionTargetSource"
+          "$ref": "#/$defs/ActionTargetSource",
+          "description": "The Record this effect creates or patches."
         }
       },
       "required": [
@@ -185,27 +189,32 @@
           "$ref": "#/$defs/LocalId"
         },
         "maximumObservationAgeSeconds": {
+          "description": "How old the provider's observation may be, from 1 to 300 seconds. An older one is\nrefused.",
           "format": "uint64",
           "maximum": 300,
           "minimum": 1,
           "type": "integer"
         },
         "outputs": {
+          "description": "The answers the script receives, by their names in the contract. Name at least\none. The script cannot see the others.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "provider": {
+          "description": "The Evidence provider to ask, declared under `evidenceProviders`.",
           "type": "string"
         },
         "requirement": {
+          "description": "The requirement the provider must answer, by its id in the reviewed contract.",
           "type": "string"
         },
         "subjects": {
           "additionalProperties": {
             "$ref": "#/$defs/EvidenceSubjectSource"
           },
+          "description": "Whom or what the question is about, by the subject names of the reviewed contract.",
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
           },
@@ -226,6 +235,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "The Action writes in the same request that invokes it, with no review.",
           "properties": {
             "concurrency": {
               "$ref": "#/$defs/ActionConcurrency"
@@ -242,13 +252,15 @@
         },
         {
           "additionalProperties": false,
+          "description": "The request becomes a draft that is submitted, reviewed if required, and applied\nlater. Nothing is written to the target Records before it is applied.",
           "properties": {
             "mode": {
               "const": "proposal",
               "type": "string"
             },
             "proposal": {
-              "$ref": "#/$defs/ProposalPolicySource"
+              "$ref": "#/$defs/ProposalPolicySource",
+              "description": "How the Proposal is reviewed, applied and kept, and what it may carry besides\nthe Action's inputs."
             }
           },
           "required": [
@@ -270,10 +282,12 @@
       "additionalProperties": false,
       "properties": {
         "code": {
+          "description": "The code the script returns, and the caller receives as `refusalCode`. At most 64\nletters, digits, hyphens, underscores or dots.",
           "type": "string"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The reason shown to the caller. It is fixed text of at most 256 bytes."
         }
       },
       "required": [
@@ -286,6 +300,7 @@
       "additionalProperties": false,
       "properties": {
         "fields": {
+          "description": "The stored fields the script may set or clear, by field id. For `create` include\nevery required field, except one that BReg generates. A field may not be less\nsensitive than any input the script receives.",
           "items": {
             "type": "string"
           },
@@ -295,10 +310,12 @@
           "$ref": "#/$defs/LocalId"
         },
         "operation": {
-          "$ref": "#/$defs/Operation"
+          "$ref": "#/$defs/Operation",
+          "description": "`create` or `patch`. A script can do nothing else."
         },
         "target": {
-          "$ref": "#/$defs/ActionTargetSource"
+          "$ref": "#/$defs/ActionTargetSource",
+          "description": "The Record this write creates or patches."
         }
       },
       "required": [
@@ -314,6 +331,7 @@
         {
           "oneOf": [
             {
+              "description": "True or false.",
               "properties": {
                 "type": {
                   "const": "boolean",
@@ -326,8 +344,10 @@
               "type": "object"
             },
             {
+              "description": "Text of a limited length, such as a name or a code.",
               "properties": {
                 "maximumLength": {
+                  "description": "The most characters accepted, up to 1,000,000. A longer value is refused, not\ncut short.",
                   "format": "uint32",
                   "maximum": 1000000,
                   "minimum": 1,
@@ -335,6 +355,7 @@
                 },
                 "minimumLength": {
                   "default": 0,
+                  "description": "The fewest characters accepted. Defaults to 0, so an empty text is accepted.",
                   "format": "uint32",
                   "maximum": 1000000,
                   "minimum": 0,
@@ -352,8 +373,10 @@
               "type": "object"
             },
             {
+              "description": "Longer text, such as a note. It has no minimum length.",
               "properties": {
                 "maximumLength": {
+                  "description": "The most characters accepted, up to 10,000,000. A longer value is refused, not\ncut short.",
                   "format": "uint32",
                   "maximum": 10000000,
                   "minimum": 1,
@@ -371,6 +394,7 @@
               "type": "object"
             },
             {
+              "description": "A whole number.",
               "properties": {
                 "type": {
                   "const": "int64",
@@ -383,20 +407,25 @@
               "type": "object"
             },
             {
+              "description": "An exact decimal number, such as an amount of money. Callers send it as text, not\nas a JSON number.",
               "properties": {
                 "maximum": {
+                  "description": "The largest value accepted, written as quoted text with exactly `scale`\ndecimals.",
                   "type": "string"
                 },
                 "minimum": {
+                  "description": "The smallest value accepted, written as quoted text with exactly `scale`\ndecimals.",
                   "type": "string"
                 },
                 "precision": {
+                  "description": "The most digits in total, before and after the decimal point, from 1 to 38.",
                   "format": "uint32",
                   "maximum": 38,
                   "minimum": 1,
                   "type": "integer"
                 },
                 "scale": {
+                  "description": "The number of digits after the decimal point. It cannot exceed `precision`.",
                   "format": "uint32",
                   "maximum": 38,
                   "minimum": 0,
@@ -415,6 +444,7 @@
               "type": "object"
             },
             {
+              "description": "A calendar date, written `YYYY-MM-DD`.",
               "properties": {
                 "type": {
                   "const": "date",
@@ -427,6 +457,7 @@
               "type": "object"
             },
             {
+              "description": "A date and time with its offset from UTC, such as `2026-01-31T09:30:00Z`.",
               "properties": {
                 "type": {
                   "const": "timestamp",
@@ -439,6 +470,7 @@
               "type": "object"
             },
             {
+              "description": "A UUID in lowercase with hyphens. Other spellings are refused.",
               "properties": {
                 "type": {
                   "const": "uuid",
@@ -451,6 +483,7 @@
               "type": "object"
             },
             {
+              "description": "One code from a fixed set: the codes in `values`, or all codes of the vocabulary\nwhen `values` is left out. Any other value is refused.",
               "properties": {
                 "type": {
                   "const": "vocabulary-code",
@@ -458,12 +491,14 @@
                 },
                 "values": {
                   "default": [],
+                  "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "vocabulary": {
+                  "description": "The vocabulary, declared under `vocabularies`, that supplies the codes.",
                   "type": "string"
                 }
               },
@@ -474,12 +509,15 @@
               "type": "object"
             },
             {
+              "description": "The id of a Record of another type, or of the same type.",
               "properties": {
                 "onDelete": {
                   "$ref": "#/$defs/ReferenceDelete",
-                  "default": "restrict"
+                  "default": "restrict",
+                  "description": "`restrict`, the only choice and the default, keeps the referenced Record from\nbeing removed from the database while it is referred to."
                 },
                 "target": {
+                  "description": "The Record type referred to.",
                   "type": "string"
                 },
                 "type": {
@@ -494,11 +532,14 @@
               "type": "object"
             },
             {
+              "description": "One place on the map, as longitude and latitude.",
               "properties": {
                 "bbox": {
-                  "$ref": "#/$defs/Crs84BboxSource"
+                  "$ref": "#/$defs/Crs84BboxSource",
+                  "description": "Refuse places outside this rectangle. Omit to accept any place on earth."
                 },
                 "precision": {
+                  "description": "The most decimal places a coordinate may have, from 0 to 9. A more exact\ncoordinate is refused, not rounded.",
                   "format": "uint32",
                   "maximum": 9,
                   "minimum": 0,
@@ -516,17 +557,21 @@
               "type": "object"
             },
             {
+              "description": "An area on the map, as a polygon of longitudes and latitudes.",
               "properties": {
                 "bbox": {
-                  "$ref": "#/$defs/Crs84BboxSource"
+                  "$ref": "#/$defs/Crs84BboxSource",
+                  "description": "Refuse areas that reach outside this rectangle. Omit to accept any area on\nearth."
                 },
                 "maximumPositions": {
+                  "description": "The most points an area may have, from 4 to 10,000, counted over all its rings\nwith the point that closes each ring.",
                   "format": "uint32",
                   "maximum": 10000,
                   "minimum": 4,
                   "type": "integer"
                 },
                 "precision": {
+                  "description": "The most decimal places a coordinate may have, from 0 to 9. A more exact\ncoordinate is refused, not rounded.",
                   "format": "uint32",
                   "maximum": 9,
                   "minimum": 0,
@@ -545,14 +590,17 @@
               "type": "object"
             },
             {
+              "description": "A JSON value checked against its own JSON Schema.",
               "properties": {
                 "maximumBytes": {
+                  "description": "The largest value accepted, in bytes of compact JSON, up to 1,048,576.",
                   "format": "uint32",
                   "maximum": 1048576,
                   "minimum": 1,
                   "type": "integer"
                 },
                 "schema": {
+                  "description": "The JSON Schema (draft 2020-12) every value must meet. Each object must state\n`additionalProperties: false`, and `$ref` can point only inside this schema.",
                   "x-registry-foreign": "json-schema-2020-12"
                 },
                 "type": {
@@ -574,19 +622,23 @@
               "description": "Predicate that restricts when this action input may carry a non-null value."
             },
             "apiName": {
+              "description": "The input's name in requests. Defaults to the id in camelCase.",
               "type": "string"
             },
             "classification": {
-              "$ref": "#/$defs/Classification"
+              "$ref": "#/$defs/Classification",
+              "description": "How sensitive the value is. This label does not hide it from anyone. A script that\nreceives the input cannot write to a less sensitive field."
             },
             "description": {
-              "$ref": "#/$defs/DisplayText"
+              "$ref": "#/$defs/DisplayText",
+              "description": "Help text for whoever fills in this input."
             },
             "id": {
               "$ref": "#/$defs/LocalId"
             },
             "label": {
-              "$ref": "#/$defs/DisplayText"
+              "$ref": "#/$defs/DisplayText",
+              "description": "The name people see for this input. It changes no rule."
             },
             "pattern": {
               "description": "Native PostgreSQL ARE expression the submitted string must match, in the\ndialect and with the bounds of a Record field `pattern`.",
@@ -594,6 +646,7 @@
             },
             "required": {
               "default": false,
+              "description": "Refuse a request without this input. A Proposal draft may still be saved without\nit. Cannot be combined with `requiredWhen` or `allowedWhen`. Defaults to false.",
               "type": "boolean"
             },
             "requiredWhen": {
@@ -615,32 +668,39 @@
           "additionalProperties": false,
           "properties": {
             "apiName": {
+              "description": "The input's name in requests. Defaults to the id in camelCase.",
               "type": "string"
             },
             "classification": {
-              "$ref": "#/$defs/Classification"
+              "$ref": "#/$defs/Classification",
+              "description": "How sensitive the value is. This label does not hide it from anyone. A script that\nreceives the input cannot write to a less sensitive field."
             },
             "description": {
-              "$ref": "#/$defs/DisplayText"
+              "$ref": "#/$defs/DisplayText",
+              "description": "Help text for whoever fills in this input."
             },
             "id": {
               "$ref": "#/$defs/LocalId"
             },
             "label": {
-              "$ref": "#/$defs/DisplayText"
+              "$ref": "#/$defs/DisplayText",
+              "description": "The name people see for this input. It changes no rule."
             },
             "pattern": {
+              "description": "Native PostgreSQL ARE expression the submitted string must match, in the\ndialect and with the bounds of a Record field `pattern`.",
               "type": "string"
             },
             "required": {
               "default": false,
+              "description": "Refuse a request without this input. A Proposal draft may still be saved without\nit. Cannot be combined with `requiredWhen` or `allowedWhen`. Defaults to false.",
               "type": "boolean"
             },
             "titleField": {
               "type": "string"
             },
             "typeRef": {
-              "$ref": "#/$defs/LocalId"
+              "$ref": "#/$defs/LocalId",
+              "description": "Use the type declared under this name in `valueTypes`, instead of writing `type` and its options here."
             }
           },
           "required": [
@@ -663,6 +723,7 @@
       "properties": {
         "maximumOperations": {
           "default": 10000,
+          "description": "The most steps one run of the script may take, up to 100,000. Defaults to 10,000.",
           "format": "uint64",
           "maximum": 100000,
           "minimum": 1,
@@ -670,6 +731,7 @@
         },
         "maximumOutputBytes": {
           "default": 8192,
+          "description": "The largest result the script may return, in bytes. Defaults to 8,192.",
           "format": "uint32",
           "maximum": 2097152,
           "minimum": 1,
@@ -682,8 +744,10 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "The Action always writes the effects declared here.",
           "properties": {
             "effects": {
+              "description": "The creates and patches the Action makes, applied in the order written. All of\nthem are saved together or none is.",
               "items": {
                 "$ref": "#/$defs/ActionEffectSource"
               },
@@ -702,11 +766,14 @@
         },
         {
           "additionalProperties": false,
+          "description": "A Rhai script decides what to write, within the `writes` declared here.",
           "properties": {
             "actionPlan": {
+              "description": "The Action Plan under `actionPlans` that holds the script.",
               "type": "string"
             },
             "inputs": {
+              "description": "The Action inputs the script receives, by id. The script cannot see any other\ninput. Only single values can be passed, and text of at most 4,096 characters.",
               "items": {
                 "type": "string"
               },
@@ -714,6 +781,7 @@
             },
             "refusals": {
               "default": [],
+              "description": "The reasons the script may give for refusing a request. Any other code it\nreturns is an error, not a refusal.",
               "items": {
                 "$ref": "#/$defs/ActionHandlerRefusalSource"
               },
@@ -724,6 +792,7 @@
               "type": "string"
             },
             "writes": {
+              "description": "The most the script may write. An effect it returns outside these limits is\nrefused, and nothing is written.",
               "items": {
                 "$ref": "#/$defs/ActionHandlerWriteSource"
               },
@@ -744,6 +813,7 @@
       "additionalProperties": false,
       "properties": {
         "input": {
+          "description": "The required reference input that names the Record to test. The Action must use\nthat input.",
           "type": "string"
         },
         "label": {
@@ -752,7 +822,7 @@
         },
         "reason": {
           "$ref": "#/$defs/LocalId",
-          "description": "Stable application copy key; disclosure still requires readable guard facts."
+          "description": "A stable code an application can use to choose its own wording. The caller\nreceives it only when its profile may read every fact the guard tests."
         },
         "revision": {
           "$ref": "#/$defs/GuardRevisionSource",
@@ -772,9 +842,11 @@
       "additionalProperties": false,
       "properties": {
         "fromInput": {
+          "description": "The required reference input that names the Record to patch.",
           "type": "string"
         },
         "recordType": {
+          "description": "The Record type to create a Record of. Write this for `create` and `fromInput` for\n`patch`, never both.",
           "type": "string"
         }
       },
@@ -784,9 +856,11 @@
       "additionalProperties": false,
       "properties": {
         "fromEffect": {
+          "description": "Refer to the Record created by this effect, which must come earlier in the plan.\nOnly for a reference field to that Record type.",
           "type": "string"
         },
         "fromInput": {
+          "description": "Copy the value of this input. Its type must match the field.",
           "type": "string"
         },
         "fromSystem": {
@@ -797,7 +871,9 @@
           "$ref": "#/$defs/MissingInputSource",
           "description": "Clear an optional patch field when its named input is absent. Omitting this keeps its prior value."
         },
-        "value": true
+        "value": {
+          "description": "A fixed value, the same for every request. It must have the field's type, and a\nreference field cannot take one."
+        }
       },
       "type": "object"
     },
@@ -814,9 +890,11 @@
       "description": "Supporting files added to the current submission while its review is open.",
       "properties": {
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the files are. This label does not decide who may download them:\ngrant that with `readableAttachments`."
         },
         "contentTypes": {
+          "description": "The media types the slot accepts, such as `application/pdf`. Write 1 to 16 exact\nlowercase types without wildcards or parameters. Any other upload is refused.",
           "items": {
             "type": "string"
           },
@@ -826,12 +904,14 @@
           "$ref": "#/$defs/LocalId"
         },
         "maximumBytes": {
+          "description": "The largest file this slot accepts, in bytes, up to 16,777,216. A larger upload is\nrefused.",
           "format": "uint32",
           "maximum": 16777216,
           "minimum": 1,
           "type": "integer"
         },
         "maximumCount": {
+          "description": "The most files one submission may gain through this slot, from 1 to 32.",
           "format": "uint32",
           "maximum": 32,
           "minimum": 1,
@@ -851,6 +931,7 @@
       "additionalProperties": false,
       "properties": {
         "inputs": {
+          "description": "The questions of the form. They are declared like Action inputs, but references,\nplaces, structured values, vocabulary codes and `pattern` are refused.",
           "items": {
             "allOf": [
               {
@@ -889,6 +970,7 @@
         },
         "maximumCount": {
           "default": 8,
+          "description": "The most entries of this form one Proposal may carry. Defaults to 8.",
           "format": "uint8",
           "maximum": 32,
           "minimum": 1,
@@ -937,9 +1019,11 @@
           "type": "object"
         },
         "authority": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The review authority, declared under `reviewAuthorities`, that must confirm the\napproval."
         },
         "contextFields": {
+          "description": "Those of `subjectFields` that are also shown to the reviewer.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -947,7 +1031,7 @@
           "uniqueItems": true
         },
         "contextFiles": {
-          "description": "Restricted string inputs containing canonical file facts from retained\nanswers. The submitted display must carry the typed object or ordered list.",
+          "description": "Restricted string inputs that carry the facts of files from earlier answers. They\nare shown to the reviewer as files.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -955,6 +1039,7 @@
           "uniqueItems": true
         },
         "contextInputs": {
+          "description": "The required inputs shown to the reviewer. The project is refused when callers can\nsend an input the approval does not cover, because nobody would have reviewed it.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -962,16 +1047,20 @@
           "uniqueItems": true
         },
         "firstSubmittedAt": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The timestamp field of the target Record that keeps when it was first submitted\nfor review."
         },
         "initiator": {
-          "$ref": "#/$defs/ApprovalInitiatorSource"
+          "$ref": "#/$defs/ApprovalInitiatorSource",
+          "description": "The fields of the target Record that keep who first submitted it for review."
         },
         "policy": {
-          "$ref": "#/$defs/PolicySelectionSource"
+          "$ref": "#/$defs/PolicySelectionSource",
+          "description": "The exact review policy the approval must come from. State `id`, `version` and\n`digest`: an approval under any other version is refused."
         },
         "request": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The required uuid input that carries the id of the review request."
         },
         "requiredAnswers": {
           "description": "Require the authority to bind the displayed fields to every named\nanswer. Each role has one answer unless it names an answer group.",
@@ -983,7 +1072,8 @@
           "uniqueItems": true
         },
         "result": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The required uuid input that carries the id of the review result. It must differ\nfrom `request`."
         },
         "resultFields": {
           "description": "Required Action inputs that must equal values of the same public name\nin the authenticated approval result. Omit for an ordinary approval.",
@@ -1002,6 +1092,7 @@
           "uniqueItems": true
         },
         "subjectFields": {
+          "description": "The fields of the target Record the approval covers. The approval is refused when\none of them no longer matches what was reviewed. Encrypted fields cannot be used.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -1009,10 +1100,12 @@
           "uniqueItems": true
         },
         "submission": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The required restricted string input that carries the exact submission the\nauthority reviewed."
         },
         "target": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The required reference input that names the Record under review. The Action must\npatch that Record."
         }
       },
       "required": [
@@ -1034,13 +1127,16 @@
       "additionalProperties": false,
       "properties": {
         "issuer": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The restricted string field that holds the issuer of the submitter's token. Only\nthe Action may write it, from the verified token."
         },
         "principalClaim": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The restricted string field that holds the name of the token claim that identified\nthe submitter."
         },
         "subject": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The restricted string field that holds the submitter's value of that claim."
         }
       },
       "required": [
@@ -1058,6 +1154,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "label": {
+          "description": "The name of the document an applicant chooses from.",
           "minLength": 1,
           "type": "string"
         }
@@ -1076,9 +1173,11 @@
           "description": "Predicate over the Action's inputs and the Proposal's other slots that\nrestricts when Submit accepts a file in this slot."
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the file is. This label does not decide who may download it: grant\nthat with `readableAttachments`. A Record slot that keeps the file must be at\nleast as sensitive."
         },
         "contentTypes": {
+          "description": "The media types the slot accepts, such as `application/pdf`. Write 1 to 16 exact\nlowercase types without wildcards or parameters. Any other upload is refused.",
           "items": {
             "type": "string"
           },
@@ -1107,6 +1206,7 @@
           "type": "string"
         },
         "maximumBytes": {
+          "description": "The largest file this slot accepts, in bytes, up to 16,777,216. A larger upload is\nrefused.",
           "format": "uint32",
           "maximum": 16777216,
           "minimum": 1,
@@ -1134,12 +1234,14 @@
       "additionalProperties": false,
       "properties": {
         "maximumBytes": {
+          "description": "The largest request, in bytes, up to 2,097,152.",
           "format": "uint32",
           "maximum": 2097152,
           "minimum": 1,
           "type": "integer"
         },
         "maximumItems": {
+          "description": "The most changes in one request, from 1 to 100.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 1,
@@ -1154,31 +1256,39 @@
     },
     "BooleanFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "True or false.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -1190,7 +1300,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -1219,8 +1330,10 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Send the value of an Action input. The caller chooses it.",
           "properties": {
             "input": {
+              "description": "The required Action input to send.",
               "type": "string"
             },
             "type": {
@@ -1236,11 +1349,14 @@
         },
         {
           "additionalProperties": false,
+          "description": "Send a value the registry holds, read from a Record the Action works on. The\ncaller picks the Record but not the value.",
           "properties": {
             "field": {
+              "description": "The field of that Record to send. It must be required and not encrypted.",
               "type": "string"
             },
             "input": {
+              "description": "The required reference input that names the Record.",
               "type": "string"
             },
             "type": {
@@ -1264,28 +1380,33 @@
           "$ref": "#/$defs/LocalId"
         },
         "maximumObservationAgeSeconds": {
+          "description": "How old the provider's observation may be when the Action writes, from 1 to 300\nseconds. An older one is refused.",
           "format": "uint64",
           "maximum": 300,
           "minimum": 1,
           "type": "integer"
         },
         "provider": {
+          "description": "The Evidence provider to ask, declared under `evidenceProviders`.",
           "type": "string"
         },
         "requirement": {
+          "description": "The requirement the provider must answer, by its id in the reviewed contract.",
           "type": "string"
         },
         "subjects": {
           "additionalProperties": {
             "$ref": "#/$defs/CommitEvidenceSubjectSource"
           },
+          "description": "Whom or what the question is about, by the subject names of the reviewed contract.",
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         },
         "when": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "The test the answer must pass, using `output` to name what the provider returned.\nRequired: a check that tests nothing is refused."
         }
       },
       "required": [
@@ -1301,13 +1422,14 @@
       "additionalProperties": false,
       "properties": {
         "profile": {
+          "description": "How the contract identifies this subject. It decides which `selectors` are needed.",
           "type": "string"
         },
         "selectors": {
           "additionalProperties": {
             "$ref": "#/$defs/CommitEvidenceSelectorSource"
           },
-          "description": "Exact governed selector-profile field map. Every profile field must be\npresent exactly once and no undeclared field is admitted.",
+          "description": "Where each value that identifies the subject comes from. Every field of `profile`\nneeds one, and no other is accepted.",
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
           },
@@ -1329,6 +1451,7 @@
         },
         "evidence": {
           "default": [],
+          "description": "Evidence assertions that must be obtained and pass before the Action writes. If\nthe provider fails or a test does not hold, nothing is written.",
           "items": {
             "$ref": "#/$defs/CommitEvidenceSource"
           },
@@ -1336,6 +1459,7 @@
         },
         "targets": {
           "default": [],
+          "description": "Tests on the Records the Action works on, made against their current values while\nthey are locked.",
           "items": {
             "$ref": "#/$defs/ActionRequirementSource"
           },
@@ -1357,9 +1481,11 @@
       "additionalProperties": false,
       "properties": {
         "collection": {
+          "description": "Refused together with `taskGrant` here.",
           "type": "string"
         },
         "operations": {
+          "description": "Refused together with `taskGrant` here.",
           "items": {
             "$ref": "#/$defs/Operation"
           },
@@ -1375,15 +1501,18 @@
     },
     "CompiledTaskGrantSource": {
       "additionalProperties": false,
+      "description": "Always refused in an access profile of a Record type. Write `taskGrant` on a profile\nunder the top-level `accessProfiles` of registry.yaml instead.",
       "properties": {
         "permissions": {
+          "description": "Refused together with `taskGrant` here.",
           "items": {
             "$ref": "#/$defs/CompiledTaskGrantPermissionSource"
           },
           "type": "array"
         },
         "sourceIssuer": {
-          "$ref": "#/$defs/Url"
+          "$ref": "#/$defs/Url",
+          "description": "Refused together with `taskGrant` here."
         }
       },
       "required": [
@@ -1397,6 +1526,7 @@
       "description": "Maps the adopter's decision codes onto the engine's decision sets.",
       "properties": {
         "field": {
+          "description": "The vocabulary-code field that holds the decision.",
           "type": "string"
         },
         "gives": {
@@ -1433,7 +1563,7 @@
       "oneOf": [
         {
           "const": "self",
-          "description": "The subject, bound through a principal link entity.",
+          "description": "The person concerned decides, recognised through a Record that links them to their\nsign-in.",
           "type": "string"
         },
         {
@@ -1445,7 +1575,7 @@
     },
     "ConsentRecordSource": {
       "additionalProperties": false,
-      "description": "The fields of a consent-record entity the engine reads. Other fields are\nignored by consent enforcement.",
+      "description": "Which fields of the consent Record type hold the parts of a decision. Consent checks\nread these fields and no other.",
       "properties": {
         "decision": {
           "$ref": "#/$defs/ConsentDecisionSource"
@@ -1482,14 +1612,14 @@
     },
     "ConsentRequirementSource": {
       "additionalProperties": false,
-      "description": "A consent check ANDed into one read permission.",
+      "description": "A consent that must currently hold before the caller may read a Record.",
       "properties": {
         "on": {
-          "description": "The permission entity's field the consent subject references; `id` is\nthe row's own identity.",
+          "description": "The field of the granted Record type that names whose consent is needed, or `id`\nwhen the Record is that person.",
           "type": "string"
         },
         "record": {
-          "description": "The consent-record entity checked.",
+          "description": "The consent Record type to check.",
           "type": "string"
         }
       },
@@ -1504,7 +1634,7 @@
       "description": "Validity of a consent decision. Every give expires within\n`maximumDurationDays`.",
       "properties": {
         "from": {
-          "description": "A required timestamp field; a give is active only from this time.",
+          "description": "The field that holds when a consent starts to count. It must be a required\ntimestamp field.",
           "type": "string"
         },
         "maximumDurationDays": {
@@ -1529,11 +1659,14 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "No two Records may hold the same values in these fields.",
           "properties": {
             "activeOnly": {
+              "description": "Compare only active Records, so that the values of a tombstoned one can be\nused again. Defaults to false.",
               "type": "boolean"
             },
             "fields": {
+              "description": "The fields whose values together must be unique. A Record that lacks one of\nthem is not compared, so make each of them required.",
               "items": {
                 "type": "string"
               },
@@ -1547,7 +1680,8 @@
               "type": "string"
             },
             "when": {
-              "$ref": "#/$defs/Predicate"
+              "$ref": "#/$defs/Predicate",
+              "description": "Compare only the Records for which this test holds. Omit to compare all of\nthem."
             }
           },
           "required": [
@@ -1558,17 +1692,21 @@
         },
         {
           "additionalProperties": false,
+          "description": "Two fields of one Record must stand in a given order, such as a start and an end.",
           "properties": {
             "id": {
               "$ref": "#/$defs/LocalId"
             },
             "left": {
+              "description": "The first field. Both must be of the same type: int64, date or timestamp.",
               "type": "string"
             },
             "operator": {
-              "$ref": "#/$defs/ComparisonOperator"
+              "$ref": "#/$defs/ComparisonOperator",
+              "description": "How the first field must compare with the second."
             },
             "right": {
+              "description": "The second field.",
               "type": "string"
             },
             "type": {
@@ -1586,20 +1724,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "A whole number must stay within limits.",
           "properties": {
             "field": {
+              "description": "The int64 field to limit.",
               "type": "string"
             },
             "id": {
               "$ref": "#/$defs/LocalId"
             },
             "maximum": {
+              "description": "The largest value accepted.",
               "format": "int64",
               "maximum": 9223372036854775807,
               "minimum": -9223372036854775808,
               "type": "integer"
             },
             "minimum": {
+              "description": "The smallest value accepted. Write `minimum`, `maximum` or both.",
               "format": "int64",
               "maximum": 9223372036854775807,
               "minimum": -9223372036854775808,
@@ -1618,8 +1760,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "A field may hold only some of its vocabulary's codes.",
           "properties": {
             "field": {
+              "description": "The `vocabulary-code` field to limit.",
               "type": "string"
             },
             "id": {
@@ -1630,6 +1774,7 @@
               "type": "string"
             },
             "values": {
+              "description": "The codes accepted. Each must be one the field already accepts.",
               "items": {
                 "type": "string"
               },
@@ -1645,8 +1790,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Records with the same scope may not cover the same time, such as two addresses of\none person.",
           "properties": {
             "endField": {
+              "description": "The field with `validTimeRole: valid-to`. It can be left out, because the role\nalready names it.",
               "type": "string"
             },
             "id": {
@@ -1657,12 +1804,14 @@
               "type": "string"
             },
             "scopeFields": {
+              "description": "The fields that decide which Records are compared. Each must be required.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "startField": {
+              "description": "The field with `validTimeRole: valid-from`. It can be left out, because the\nrole already names it.",
               "type": "string"
             },
             "type": {
@@ -1697,15 +1846,19 @@
       "additionalProperties": false,
       "properties": {
         "east": {
+          "description": "The eastern edge in quoted decimal degrees of longitude.",
           "type": "string"
         },
         "north": {
+          "description": "The northern edge in quoted decimal degrees of latitude.",
           "type": "string"
         },
         "south": {
+          "description": "The southern edge in quoted decimal degrees of latitude.",
           "type": "string"
         },
         "west": {
+          "description": "The western edge in quoted decimal degrees of longitude. It cannot be greater than\n`east`, so a rectangle cannot cross the 180th meridian.",
           "type": "string"
         }
       },
@@ -1719,29 +1872,37 @@
     },
     "Crs84PointFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "One place on the map, as longitude and latitude.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "bbox": {
-          "$ref": "#/$defs/Crs84BboxSource"
+          "$ref": "#/$defs/Crs84BboxSource",
+          "description": "Refuse places outside this rectangle. Omit to accept any place on earth."
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "precision": {
+          "description": "The most decimal places a coordinate may have, from 0 to 9. A more exact\ncoordinate is refused, not rounded.",
           "format": "uint32",
           "maximum": 9,
           "minimum": 0,
@@ -1749,10 +1910,12 @@
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -1764,7 +1927,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -1777,35 +1941,44 @@
     },
     "Crs84PolygonFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "An area on the map, as a polygon of longitudes and latitudes.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "bbox": {
-          "$ref": "#/$defs/Crs84BboxSource"
+          "$ref": "#/$defs/Crs84BboxSource",
+          "description": "Refuse areas that reach outside this rectangle. Omit to accept any area on\nearth."
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "maximumPositions": {
+          "description": "The most points an area may have, from 4 to 10,000, counted over all its rings\nwith the point that closes each ring.",
           "format": "uint32",
           "maximum": 10000,
           "minimum": 4,
           "type": "integer"
         },
         "precision": {
+          "description": "The most decimal places a coordinate may have, from 0 to 9. A more exact\ncoordinate is refused, not rounded.",
           "format": "uint32",
           "maximum": 9,
           "minimum": 0,
@@ -1813,10 +1986,12 @@
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -1828,7 +2003,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -1842,38 +2018,48 @@
     },
     "DateFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "A calendar date, written `YYYY-MM-DD`.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "encrypted": {
           "default": false,
+          "description": "Store the value encrypted, so it cannot be read, filtered or sorted in the\ndatabase. Needs `classification: restricted`. Defaults to false.",
           "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "lookup": {
-          "$ref": "#/$defs/FieldLookupSource"
+          "$ref": "#/$defs/FieldLookupSource",
+          "description": "Let an encrypted field be matched exactly without decrypting it."
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -1885,7 +2071,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -1897,39 +2084,50 @@
     },
     "DecimalFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "An exact decimal number, such as an amount of money. Callers send it as text, not\nas a JSON number.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "encrypted": {
           "default": false,
+          "description": "Store the value encrypted, so it cannot be read, filtered or sorted in the\ndatabase. Needs `classification: restricted`. Defaults to false.",
           "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "lookup": {
-          "$ref": "#/$defs/FieldLookupSource"
+          "$ref": "#/$defs/FieldLookupSource",
+          "description": "Let an encrypted field be matched exactly without decrypting it."
         },
         "maximum": {
+          "description": "The largest value accepted, written as quoted text with exactly `scale`\ndecimals.",
           "type": "string"
         },
         "minimum": {
+          "description": "The smallest value accepted, written as quoted text with exactly `scale`\ndecimals.",
           "type": "string"
         },
         "precision": {
+          "description": "The most digits in total, before and after the decimal point, from 1 to 38.",
           "format": "uint32",
           "maximum": 38,
           "minimum": 1,
@@ -1937,12 +2135,15 @@
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "scale": {
+          "description": "The number of digits after the decimal point. It cannot exceed `precision`.",
           "format": "uint32",
           "maximum": 38,
           "minimum": 0,
@@ -1958,7 +2159,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -1973,6 +2175,7 @@
     "DerivedFieldSource": {
       "oneOf": [
         {
+          "description": "True or false.",
           "properties": {
             "type": {
               "const": "boolean",
@@ -1985,8 +2188,10 @@
           "type": "object"
         },
         {
+          "description": "Text of a limited length, such as a name or a code.",
           "properties": {
             "maximumLength": {
+              "description": "The most characters accepted, up to 1,000,000. A longer value is refused, not\ncut short.",
               "format": "uint32",
               "maximum": 1000000,
               "minimum": 1,
@@ -1994,6 +2199,7 @@
             },
             "minimumLength": {
               "default": 0,
+              "description": "The fewest characters accepted. Defaults to 0, so an empty text is accepted.",
               "format": "uint32",
               "maximum": 1000000,
               "minimum": 0,
@@ -2011,8 +2217,10 @@
           "type": "object"
         },
         {
+          "description": "Longer text, such as a note. It has no minimum length.",
           "properties": {
             "maximumLength": {
+              "description": "The most characters accepted, up to 10,000,000. A longer value is refused, not\ncut short.",
               "format": "uint32",
               "maximum": 10000000,
               "minimum": 1,
@@ -2030,6 +2238,7 @@
           "type": "object"
         },
         {
+          "description": "A whole number.",
           "properties": {
             "type": {
               "const": "int64",
@@ -2042,20 +2251,25 @@
           "type": "object"
         },
         {
+          "description": "An exact decimal number, such as an amount of money. Callers send it as text, not\nas a JSON number.",
           "properties": {
             "maximum": {
+              "description": "The largest value accepted, written as quoted text with exactly `scale`\ndecimals.",
               "type": "string"
             },
             "minimum": {
+              "description": "The smallest value accepted, written as quoted text with exactly `scale`\ndecimals.",
               "type": "string"
             },
             "precision": {
+              "description": "The most digits in total, before and after the decimal point, from 1 to 38.",
               "format": "uint32",
               "maximum": 38,
               "minimum": 1,
               "type": "integer"
             },
             "scale": {
+              "description": "The number of digits after the decimal point. It cannot exceed `precision`.",
               "format": "uint32",
               "maximum": 38,
               "minimum": 0,
@@ -2074,6 +2288,7 @@
           "type": "object"
         },
         {
+          "description": "A calendar date, written `YYYY-MM-DD`.",
           "properties": {
             "type": {
               "const": "date",
@@ -2086,6 +2301,7 @@
           "type": "object"
         },
         {
+          "description": "A date and time with its offset from UTC, such as `2026-01-31T09:30:00Z`.",
           "properties": {
             "type": {
               "const": "timestamp",
@@ -2098,6 +2314,7 @@
           "type": "object"
         },
         {
+          "description": "A UUID in lowercase with hyphens. Other spellings are refused.",
           "properties": {
             "type": {
               "const": "uuid",
@@ -2110,6 +2327,7 @@
           "type": "object"
         },
         {
+          "description": "One code from a fixed set: the codes in `values`, or all codes of the vocabulary\nwhen `values` is left out. Any other value is refused.",
           "properties": {
             "type": {
               "const": "vocabulary-code",
@@ -2117,12 +2335,14 @@
             },
             "values": {
               "default": [],
+              "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "vocabulary": {
+              "description": "The vocabulary, declared under `vocabularies`, that supplies the codes.",
               "type": "string"
             }
           },
@@ -2133,12 +2353,15 @@
           "type": "object"
         },
         {
+          "description": "The id of a Record of another type, or of the same type.",
           "properties": {
             "onDelete": {
               "$ref": "#/$defs/ReferenceDelete",
-              "default": "restrict"
+              "default": "restrict",
+              "description": "`restrict`, the only choice and the default, keeps the referenced Record from\nbeing removed from the database while it is referred to."
             },
             "target": {
+              "description": "The Record type referred to.",
               "type": "string"
             },
             "type": {
@@ -2153,11 +2376,14 @@
           "type": "object"
         },
         {
+          "description": "One place on the map, as longitude and latitude.",
           "properties": {
             "bbox": {
-              "$ref": "#/$defs/Crs84BboxSource"
+              "$ref": "#/$defs/Crs84BboxSource",
+              "description": "Refuse places outside this rectangle. Omit to accept any place on earth."
             },
             "precision": {
+              "description": "The most decimal places a coordinate may have, from 0 to 9. A more exact\ncoordinate is refused, not rounded.",
               "format": "uint32",
               "maximum": 9,
               "minimum": 0,
@@ -2175,17 +2401,21 @@
           "type": "object"
         },
         {
+          "description": "An area on the map, as a polygon of longitudes and latitudes.",
           "properties": {
             "bbox": {
-              "$ref": "#/$defs/Crs84BboxSource"
+              "$ref": "#/$defs/Crs84BboxSource",
+              "description": "Refuse areas that reach outside this rectangle. Omit to accept any area on\nearth."
             },
             "maximumPositions": {
+              "description": "The most points an area may have, from 4 to 10,000, counted over all its rings\nwith the point that closes each ring.",
               "format": "uint32",
               "maximum": 10000,
               "minimum": 4,
               "type": "integer"
             },
             "precision": {
+              "description": "The most decimal places a coordinate may have, from 0 to 9. A more exact\ncoordinate is refused, not rounded.",
               "format": "uint32",
               "maximum": 9,
               "minimum": 0,
@@ -2204,14 +2434,17 @@
           "type": "object"
         },
         {
+          "description": "A JSON value checked against its own JSON Schema.",
           "properties": {
             "maximumBytes": {
+              "description": "The largest value accepted, in bytes of compact JSON, up to 1,048,576.",
               "format": "uint32",
               "maximum": 1048576,
               "minimum": 1,
               "type": "integer"
             },
             "schema": {
+              "description": "The JSON Schema (draft 2020-12) every value must meet. Each object must state\n`additionalProperties: false`, and `$ref` can point only inside this schema.",
               "x-registry-foreign": "json-schema-2020-12"
             },
             "type": {
@@ -2229,10 +2462,12 @@
       ],
       "properties": {
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone. A profile\nthat chooses fields with `upToClassification` never gets a derived field, so it\nmust name the field."
         },
         "description": {
           "$ref": "#/$defs/DisplayText"
@@ -2259,6 +2494,7 @@
       "properties": {
         "fields": {
           "default": [],
+          "description": "The columns the query returns besides `id`, at least one. In the SQL, write a\nhyphen in a field id as an underscore.",
           "items": {
             "$ref": "#/$defs/DerivedFieldSource"
           },
@@ -2268,9 +2504,11 @@
           "$ref": "#/$defs/LocalId"
         },
         "key": {
+          "description": "The column that says which Record a row belongs to. It must be `id`.",
           "type": "string"
         },
         "sql": {
+          "description": "The file with the SQL query, as a `.sql` path inside the project or module without\n`..`.",
           "type": "string"
         }
       },
@@ -2349,12 +2587,15 @@
       "description": "A point or a span of effect. An open end means the effect has no end.",
       "properties": {
         "at": {
+          "description": "The date or timestamp field that holds when the event takes effect. Write either\nthis or `start`.",
           "type": "string"
         },
         "end": {
+          "description": "The field that holds when the effect ends, of the same type as `start`. Omit when\nit has no end.",
           "type": "string"
         },
         "start": {
+          "description": "The date or timestamp field that holds when the effect starts.",
           "type": "string"
         }
       },
@@ -2362,7 +2603,7 @@
     },
     "EventConditionSource": {
       "additionalProperties": false,
-      "description": "Closed Version 1 event selection language.\n\nA tagged shape leaves room for a later, separately governed rule ABI\nwithout turning fields into an ad hoc expression language. The shared\nreader's union helper decodes it, so an error inside a variant keeps its\nposition (CFG-SCHEMA-8). An unset value is stated with `isNull` in\n`before` or `after`; `null` is never a comparison literal (CFG-EMPTY-1).",
+      "description": "Which changes run the hook. Every test written here must hold. To test for a\nmissing value write `isNull`, never `null`.",
       "properties": {
         "after": {
           "$ref": "#/$defs/Predicate",
@@ -2417,12 +2658,14 @@
           "description": "Marks the field as an opaque identifier owned by another system."
         },
         "field": {
+          "description": "The stored field that holds the value. A field can have only one role.",
           "type": "string"
         },
         "label": {
           "$ref": "#/$defs/DisplayText"
         },
         "role": {
+          "description": "What the value is to the event, such as `applicant`. A role can be used only once\namong `subjects` and `sources` together.",
           "type": "string"
         },
         "target": {
@@ -2441,7 +2684,8 @@
       "description": "The record-level mapping of stored fields onto event record roles.",
       "properties": {
         "correction": {
-          "$ref": "#/$defs/EventRecordCorrectionSource"
+          "$ref": "#/$defs/EventRecordCorrectionSource",
+          "description": "The earlier event record this one corrects or replaces. That Record itself stays\nas it was."
         },
         "effective": {
           "$ref": "#/$defs/EffectiveTimeSource"
@@ -2463,7 +2707,7 @@
           "type": "array"
         },
         "subjects": {
-          "description": "What the event record is about. At least one, at most 16. The serde\ndefault only lets compilation report the stable emptiness diagnostic.",
+          "description": "What the event record is about. At least one, at most 16.",
           "items": {
             "$ref": "#/$defs/EventRecordRoleSource"
           },
@@ -2481,18 +2725,21 @@
     },
     "EventRecordTimeSource": {
       "additionalProperties": false,
-      "description": "A point (`at`) or an interval (`start`, `end`, `meaning`). Flat optional\nmembers let the compiler address each shape error at its authored path.",
+      "description": "When it happened: a moment (`at`), or an interval (`start` and `meaning`, with an\noptional `end`).",
       "properties": {
         "at": {
+          "description": "The date or timestamp field that holds the moment. Write either this or an\ninterval with `start` and `meaning`.",
           "type": "string"
         },
         "end": {
+          "description": "The field that holds when the interval ends, of the same type as `start`. Required\nwhen `meaning` is `within`.",
           "type": "string"
         },
         "meaning": {
           "$ref": "#/$defs/IntervalMeaning"
         },
         "start": {
+          "description": "The date or timestamp field that holds when the interval starts.",
           "type": "string"
         }
       },
@@ -2519,6 +2766,7 @@
       "additionalProperties": false,
       "properties": {
         "profile": {
+          "description": "How the contract identifies this subject. It decides which values the script must\nsend.",
           "type": "string"
         }
       },
@@ -2552,8 +2800,10 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Issue the next number of a count.",
           "properties": {
             "minimumDigits": {
+              "description": "Fill the number up with leading zeros to this many digits. It grows longer\nwhen the count needs more.",
               "format": "uint32",
               "maximum": 128,
               "minimum": 1,
@@ -2561,12 +2811,14 @@
             },
             "prefix": {
               "default": "",
+              "description": "Text put before the number. Defaults to none.",
               "maxLength": 128,
               "pattern": "^[!-~]*$",
               "type": "string"
             },
             "scope": {
               "default": [],
+              "description": "Count separately for each combination of these fields, such as one count for\neach district. Each must be a required field, and cannot be changed later.\nOmit for one count.",
               "items": {
                 "type": "string"
               },
@@ -2587,11 +2839,14 @@
         },
         {
           "additionalProperties": false,
+          "description": "Issue a random code, which does not show how many Records exist.",
           "properties": {
             "alphabet": {
-              "$ref": "#/$defs/RandomIdentifierAlphabet"
+              "$ref": "#/$defs/RandomIdentifierAlphabet",
+              "description": "The characters used. `base32` uses A to Z and 2 to 7. Omit to use digits and\ncapitals without 0, 1, I and O, which are easy to confuse."
             },
             "length": {
+              "description": "The number of random characters.",
               "format": "uint32",
               "maximum": 128,
               "minimum": 1,
@@ -2599,6 +2854,7 @@
             },
             "prefix": {
               "default": "",
+              "description": "Text put before the code. Defaults to none.",
               "maxLength": 128,
               "pattern": "^[!-~]*$",
               "type": "string"
@@ -2618,10 +2874,11 @@
     },
     "FieldLookupSource": {
       "additionalProperties": false,
-      "description": "The authored blind-index declaration for an encrypted field. Normalization\ncomposes in declared order over the canonical string form of the value;\n`unique` requests a unique index over the derived blind-index column.",
+      "description": "Find a Record by the exact value of an encrypted field, without decrypting it.",
       "properties": {
         "normalization": {
           "default": [],
+          "description": "Changes made to a value before it is matched, in the order written, so that small\ndifferences in spelling still match. Omit to match only the exact value.",
           "items": {
             "$ref": "#/$defs/NormalizationStep"
           },
@@ -2630,6 +2887,7 @@
         },
         "unique": {
           "default": false,
+          "description": "Refuse a second Record whose value matches after `normalization`. Defaults to\nfalse.",
           "type": "boolean"
         }
       },
@@ -2680,34 +2938,43 @@
           "additionalProperties": false,
           "properties": {
             "apiName": {
+              "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
               "type": "string"
             },
             "classification": {
-              "$ref": "#/$defs/Classification"
+              "$ref": "#/$defs/Classification",
+              "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
             },
             "description": {
-              "$ref": "#/$defs/DisplayText"
+              "$ref": "#/$defs/DisplayText",
+              "description": "What the field holds, for people who read or fill it in."
             },
             "encrypted": {
               "default": false,
+              "description": "Store the value encrypted, so it cannot be read, filtered or sorted in the\ndatabase. Needs `classification: restricted`. Defaults to false.",
               "type": "boolean"
             },
             "id": {
               "$ref": "#/$defs/LocalId"
             },
             "label": {
-              "$ref": "#/$defs/DisplayText"
+              "$ref": "#/$defs/DisplayText",
+              "description": "The name people see for this field. It changes no rule."
             },
             "lookup": {
-              "$ref": "#/$defs/FieldLookupSource"
+              "$ref": "#/$defs/FieldLookupSource",
+              "description": "Let an encrypted field be matched exactly without decrypting it."
             },
             "pattern": {
+              "description": "A regular expression the value must match, in PostgreSQL's dialect. It matches any\npart of the value unless you anchor it with `^` and `$`.",
               "type": "string"
             },
             "relationship": {
               "additionalProperties": false,
+              "description": "How the reference reads from the other Record.",
               "properties": {
                 "inverseName": {
+                  "description": "What the referenced Record calls this relationship in the published metadata.",
                   "pattern": "^[a-z][A-Za-z0-9]*$",
                   "type": "string"
                 }
@@ -2716,16 +2983,19 @@
             },
             "required": {
               "default": false,
+              "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
               "type": "boolean"
             },
             "titleField": {
               "type": "string"
             },
             "typeRef": {
-              "$ref": "#/$defs/LocalId"
+              "$ref": "#/$defs/LocalId",
+              "description": "Use the type declared under this name in `valueTypes`, instead of writing `type` and its options here."
             },
             "validTimeRole": {
-              "$ref": "#/$defs/ValidTimeRole"
+              "$ref": "#/$defs/ValidTimeRole",
+              "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
             }
           },
           "required": [
@@ -2741,6 +3011,7 @@
       "additionalProperties": false,
       "properties": {
         "geometryField": {
+          "description": "The stored `crs84-point` or `crs84-polygon` field that is drawn on the map.",
           "type": "string"
         }
       },
@@ -2782,7 +3053,7 @@
       "type": "object"
     },
     "HookHandlerSource": {
-      "description": "Where a hook's handler runs.\n\nA `rhai` handler requires `script` and `abi`. A `url` handler requires only\n`destinationId`. Each kind refuses extra fields. [`crate::validate_hooks`]\nchecks the required ABI at compile time.",
+      "description": "Where a hook's handler runs.\n\nA `rhai` handler requires `script` and `abi`. A `url` handler requires only\n`destinationId`. Each kind refuses extra fields.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -2809,7 +3080,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A logical destination bound to a URL and a secret at runtime. The\nruntime names the binding it looks the key up in; the project carries\nno URL or secret.",
+          "description": "A call to an outside address. The deployment binds `destinationId` to\nthe address and its secret. The project holds neither.",
           "properties": {
             "destinationId": {
               "description": "Key in the runtime destination binding.",
@@ -2845,14 +3116,14 @@
     },
     "HookSource": {
       "additionalProperties": false,
-      "description": "One declared hook on an entity.\n\nThe shape is [`registry_platform_hooks::HookDeclaration`] with `trigger`\nand `when` closed to the vocabulary this compiler validates, and with\n`handler` optional. A hook that declares no handler is still recorded in\nthe outbox and delivered nowhere; production compilation refuses that.\n\nEntity hooks run after the triggering transaction commits, so `phase` is\nwritten and the compiler refuses any value it cannot run.",
+      "description": "Something to run after a Record of this type changes or is read. A hook without\na `handler` is recorded but sent nowhere, and production refuses it.",
       "properties": {
         "description": {
           "$ref": "#/$defs/DisplayText"
         },
         "handler": {
           "$ref": "#/$defs/HookHandlerSource",
-          "description": "Governed, destination-neutral delivery. `destinationId` is a key in\nruntime `destinations.hooks`; the project carries no URL or secret, and\ndeployment configuration may tighten the bounds it binds but cannot\nsupply or widen this authority. Production compilation requires it."
+          "description": "What runs: a script in the project, or a call to an address the deployment binds\nto `destinationId`. The project holds no address and no secret."
         },
         "id": {
           "$ref": "#/$defs/LocalId",
@@ -2860,7 +3131,7 @@
         },
         "label": {
           "$ref": "#/$defs/DisplayText",
-          "description": "Authored presentation only; labels never establish identity or authority."
+          "description": "The name people see. It changes no rule and grants nothing."
         },
         "phase": {
           "$ref": "#/$defs/HookPhase",
@@ -2912,13 +3183,14 @@
     },
     "IdentitySubmitGuardSource": {
       "additionalProperties": false,
-      "description": "One authored identity condition on a Proposal Action.",
+      "description": "One condition on who may submit the Proposal.",
       "properties": {
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What was checked, in words staff and auditors understand. At most 256 bytes."
         }
       },
       "required": [
@@ -2931,6 +3203,7 @@
       "additionalProperties": false,
       "properties": {
         "fields": {
+          "description": "The stored fields of the index, at most 31. It helps a filter or a sort on its\nfirst field. An encrypted field is refused: give that field a `lookup` instead.",
           "items": {
             "type": "string"
           },
@@ -2949,31 +3222,39 @@
     },
     "Int64FieldSourceSchema": {
       "additionalProperties": false,
+      "description": "A whole number.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -2985,7 +3266,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -3023,16 +3305,19 @@
             "type": "string"
           },
           "default": {},
+          "description": "The token claim that supplies each field of the lookup, written as field to claim.\nWith `verified-claim` every field needs one. Refused with `request`.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },
         "selector": {
+          "description": "Names one of the Record type's lookups.",
           "type": "string"
         },
         "valueOrigin": {
-          "$ref": "#/$defs/LookupValueOrigin"
+          "$ref": "#/$defs/LookupValueOrigin",
+          "description": "Who supplies the values to match. With `request` the caller sends any value, so it\ncan test whether a Record exists. With `verified-claim` they come from the\ncaller's token and cannot be chosen."
         }
       },
       "required": [
@@ -3084,7 +3369,7 @@
     },
     "MembershipValiditySource": {
       "additionalProperties": false,
-      "description": "Validity window fields on a membership source. At least one of `from` or\n`until` must be declared. Both name plaintext `timestamp` fields and may be\nnullable.",
+      "description": "When a membership holds. Declare at least one of `from` and `until`. Each names a\ntimestamp field that is not encrypted.",
       "minProperties": 1,
       "properties": {
         "from": {
@@ -3120,13 +3405,16 @@
       "additionalProperties": false,
       "properties": {
         "create": {
-          "$ref": "#/$defs/MutationPolicyMode"
+          "$ref": "#/$defs/MutationPolicyMode",
+          "description": "`proposal-required` refuses direct creates, and immediate Actions that create a\nRecord. An `import` grant can still create Records. Defaults to `direct`."
         },
         "patch": {
-          "$ref": "#/$defs/MutationPolicyMode"
+          "$ref": "#/$defs/MutationPolicyMode",
+          "description": "`proposal-required` refuses direct patches, and immediate Actions that patch a\nRecord. Defaults to `direct`."
         },
         "tombstone": {
-          "$ref": "#/$defs/MutationPolicyMode"
+          "$ref": "#/$defs/MutationPolicyMode",
+          "description": "`proposal-required` refuses direct tombstones. A Proposal cannot tombstone a\nRecord, so then nobody can. Defaults to `direct`."
         }
       },
       "type": "object"
@@ -3180,7 +3468,7 @@
         },
         {
           "const": "import",
-          "description": "Create records through a durable ingestion run, and nothing else. The\ngrant is enabled only while an operator-opened import authority is open\nfor the entity and profile. It declares no item route and no raw batch\nroute, and change control does not count it as a direct write.",
+          "description": "Create Records through a durable ingestion run, and nothing else. It works\nonly while an operator has opened an import for the Record type and profile.",
           "type": "string"
         },
         {
@@ -3202,7 +3490,8 @@
       },
       "properties": {
         "digest": {
-          "$ref": "#/$defs/Digest"
+          "$ref": "#/$defs/Digest",
+          "description": "The digest of the pinned policy version. Write it only together with `version`."
         },
         "id": {
           "$comment": "The review protocol also bounds UTF-8 bytes, which the reader checks without restricting externally issued identifiers to ASCII.",
@@ -3211,9 +3500,11 @@
               "$ref": "#/$defs/ExternalId"
             }
           ],
+          "description": "The review policy, by the exact id its authority uses. On its own it selects the\npolicy version that is current when the authority accepts the submission.",
           "maxLength": 128
         },
         "version": {
+          "description": "Pin one version of the policy, together with `digest`. Omit both to follow the\nauthority's policy changes without approving them here. An approval guard needs\nboth.",
           "type": "string"
         }
       },
@@ -3223,12 +3514,13 @@
       "type": "object"
     },
     "Predicate": {
-      "description": "Unified predicate expression tree.",
+      "description": "A test that holds or does not. Use at most 16 single tests, nested at most 3 deep.",
       "oneOf": [
         {
           "additionalProperties": false,
           "properties": {
             "allOf": {
+              "description": "Holds when every one of these tests holds.",
               "items": {
                 "$ref": "#/$defs/Predicate"
               },
@@ -3246,6 +3538,7 @@
           "additionalProperties": false,
           "properties": {
             "anyOf": {
+              "description": "Holds when at least one of these tests holds.",
               "items": {
                 "$ref": "#/$defs/Predicate"
               },
@@ -3263,7 +3556,8 @@
           "additionalProperties": false,
           "properties": {
             "not": {
-              "$ref": "#/$defs/Predicate"
+              "$ref": "#/$defs/Predicate",
+              "description": "Holds when this test does not. A test on a missing value fails, so `not` around it holds."
             }
           },
           "required": [
@@ -3340,6 +3634,7 @@
           ],
           "properties": {
             "atLeast": {
+              "description": "Holds when the value is this or more. For a date, this day or later.",
               "oneOf": [
                 {
                   "oneOf": [
@@ -3360,6 +3655,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "input": {
+                      "description": "Compare with this input, which must be required and of the same type.",
                       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
                       "type": "string"
                     }
@@ -3374,6 +3670,7 @@
                   "properties": {
                     "today": {
                       "additionalProperties": false,
+                      "description": "Compare with today's date in the project's time zone. Only for a date.",
                       "not": {
                         "required": [
                           "offsetDays",
@@ -3382,11 +3679,13 @@
                       },
                       "properties": {
                         "offsetDays": {
+                          "description": "Move the date by this many days. A negative number goes back.",
                           "maximum": 365000,
                           "minimum": -365000,
                           "type": "integer"
                         },
                         "offsetMonths": {
+                          "description": "Move the date by this many months. A negative number goes back. A day the month does not have becomes its last day.",
                           "maximum": 12000,
                           "minimum": -12000,
                           "type": "integer"
@@ -3403,6 +3702,7 @@
               ]
             },
             "atMost": {
+              "description": "Holds when the value is this or less. For a date, this day or earlier.",
               "oneOf": [
                 {
                   "oneOf": [
@@ -3423,6 +3723,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "input": {
+                      "description": "Compare with this input, which must be required and of the same type.",
                       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
                       "type": "string"
                     }
@@ -3437,6 +3738,7 @@
                   "properties": {
                     "today": {
                       "additionalProperties": false,
+                      "description": "Compare with today's date in the project's time zone. Only for a date.",
                       "not": {
                         "required": [
                           "offsetDays",
@@ -3445,11 +3747,13 @@
                       },
                       "properties": {
                         "offsetDays": {
+                          "description": "Move the date by this many days. A negative number goes back.",
                           "maximum": 365000,
                           "minimum": -365000,
                           "type": "integer"
                         },
                         "offsetMonths": {
+                          "description": "Move the date by this many months. A negative number goes back. A day the month does not have becomes its last day.",
                           "maximum": 12000,
                           "minimum": -12000,
                           "type": "integer"
@@ -3466,6 +3770,7 @@
               ]
             },
             "equals": {
+              "description": "Holds when the value is the same. Upper and lower case differ.",
               "oneOf": [
                 {
                   "oneOf": [
@@ -3486,6 +3791,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "input": {
+                      "description": "Compare with this input, which must be required and of the same type.",
                       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
                       "type": "string"
                     }
@@ -3500,6 +3806,7 @@
                   "properties": {
                     "today": {
                       "additionalProperties": false,
+                      "description": "Compare with today's date in the project's time zone. Only for a date.",
                       "not": {
                         "required": [
                           "offsetDays",
@@ -3508,11 +3815,13 @@
                       },
                       "properties": {
                         "offsetDays": {
+                          "description": "Move the date by this many days. A negative number goes back.",
                           "maximum": 365000,
                           "minimum": -365000,
                           "type": "integer"
                         },
                         "offsetMonths": {
+                          "description": "Move the date by this many months. A negative number goes back. A day the month does not have becomes its last day.",
                           "maximum": 12000,
                           "minimum": -12000,
                           "type": "integer"
@@ -3529,10 +3838,12 @@
               ]
             },
             "field": {
+              "description": "The value to test, by the id of a field or input. When it is missing, every test except `isNull` fails.",
               "pattern": "^[a-z][a-z0-9_-]{0,63}$",
               "type": "string"
             },
             "greaterThan": {
+              "description": "Holds when the value is more than this. For a date, after this day.",
               "oneOf": [
                 {
                   "oneOf": [
@@ -3553,6 +3864,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "input": {
+                      "description": "Compare with this input, which must be required and of the same type.",
                       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
                       "type": "string"
                     }
@@ -3567,6 +3879,7 @@
                   "properties": {
                     "today": {
                       "additionalProperties": false,
+                      "description": "Compare with today's date in the project's time zone. Only for a date.",
                       "not": {
                         "required": [
                           "offsetDays",
@@ -3575,11 +3888,13 @@
                       },
                       "properties": {
                         "offsetDays": {
+                          "description": "Move the date by this many days. A negative number goes back.",
                           "maximum": 365000,
                           "minimum": -365000,
                           "type": "integer"
                         },
                         "offsetMonths": {
+                          "description": "Move the date by this many months. A negative number goes back. A day the month does not have becomes its last day.",
                           "maximum": 12000,
                           "minimum": -12000,
                           "type": "integer"
@@ -3596,6 +3911,7 @@
               ]
             },
             "in": {
+              "description": "Holds when the value is one of these, from 1 to 32.",
               "items": {
                 "oneOf": [
                   {
@@ -3617,9 +3933,11 @@
               "uniqueItems": true
             },
             "isNull": {
+              "description": "`true` holds when there is no value, `false` when there is one.",
               "type": "boolean"
             },
             "lessThan": {
+              "description": "Holds when the value is less than this. For a date, before this day.",
               "oneOf": [
                 {
                   "oneOf": [
@@ -3640,6 +3958,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "input": {
+                      "description": "Compare with this input, which must be required and of the same type.",
                       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
                       "type": "string"
                     }
@@ -3654,6 +3973,7 @@
                   "properties": {
                     "today": {
                       "additionalProperties": false,
+                      "description": "Compare with today's date in the project's time zone. Only for a date.",
                       "not": {
                         "required": [
                           "offsetDays",
@@ -3662,11 +3982,13 @@
                       },
                       "properties": {
                         "offsetDays": {
+                          "description": "Move the date by this many days. A negative number goes back.",
                           "maximum": 365000,
                           "minimum": -365000,
                           "type": "integer"
                         },
                         "offsetMonths": {
+                          "description": "Move the date by this many months. A negative number goes back. A day the month does not have becomes its last day.",
                           "maximum": 12000,
                           "minimum": -12000,
                           "type": "integer"
@@ -3683,6 +4005,7 @@
               ]
             },
             "output": {
+              "description": "The value to test, by the name of an answer from an Evidence provider. Use it only in a check of that Evidence.",
               "pattern": "^[a-z][a-z0-9_-]{0,63}$",
               "type": "string"
             }
@@ -3696,6 +4019,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "An authorised caller must apply the Proposal, using a permission that grants\n`apply`. BReg never retries by itself.",
           "properties": {
             "mode": {
               "const": "manual",
@@ -3709,9 +4033,11 @@
         },
         {
           "additionalProperties": false,
+          "description": "BReg applies the Proposal by itself, with nobody pressing a button.",
           "properties": {
             "maximumAttempts": {
               "default": 3,
+              "description": "How often BReg tries to apply the Proposal while a service it depends on is\nfailing. After that the Proposal stays blocked until someone retries it.\nDefaults to 3.",
               "format": "uint32",
               "maximum": 32,
               "minimum": 1,
@@ -3733,6 +4059,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Show the entries filed on one of the Proposal's additional forms. Only a person\nreading for themselves may see it, never an agent, a service or a task grant.",
           "properties": {
             "form": {
               "$ref": "#/$defs/LocalId"
@@ -3750,6 +4077,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Show the files added to the Proposal after it was submitted.",
           "properties": {
             "slot": {
               "$ref": "#/$defs/LocalId"
@@ -3767,6 +4095,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Show the file in one attachment slot. BReg cannot tell whom an uploaded file is\nabout, so add a `record` or `changes` field when consent decides who may review.",
           "properties": {
             "slot": {
               "$ref": "#/$defs/LocalId"
@@ -3784,6 +4113,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Show an Action input as it was submitted.",
           "properties": {
             "input": {
               "$ref": "#/$defs/LocalId"
@@ -3801,6 +4131,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Show the current value of a field on a Record the Proposal refers to. It can\nchange while the review is open.",
           "properties": {
             "field": {
               "$ref": "#/$defs/LocalId"
@@ -3822,8 +4153,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Show what the Proposal would write to the Records of one type, as fixed when it\nwas submitted.",
           "properties": {
             "fields": {
+              "description": "The fields whose changes are shown, from 1 to 64. Encrypted fields are\nrefused. A change to a field not named here is not shown to the reviewer.",
               "items": {
                 "type": "string"
               },
@@ -3881,7 +4214,7 @@
         },
         "label": {
           "$ref": "#/$defs/DisplayText",
-          "description": "Authored presentation only; labels never establish identity or authority."
+          "description": "The name people see. It changes no rule and grants nothing."
         },
         "transitions": {
           "description": "Omit to observe every committed lifecycle transition.",
@@ -3920,7 +4253,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/AdditionalFormSource"
           },
-          "description": "Typed information a reviewed Proposal can declare separately from its Action inputs.",
+          "description": "More information a Proposal can carry for its reviewers, besides the Action inputs.",
           "maxProperties": 8,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
@@ -3940,10 +4273,12 @@
           "default": {
             "maximumAttempts": 3,
             "mode": "automatic"
-          }
+          },
+          "description": "Who applies the Proposal. When left out, BReg applies it by itself once it is\napproved, or right after it is submitted if no review is required."
         },
         "attachments": {
           "default": [],
+          "description": "The files a Proposal can carry, each with its own rules. At most 8.",
           "items": {
             "$ref": "#/$defs/AttachmentSlotSource"
           },
@@ -3961,13 +4296,16 @@
           "description": "One message thread between the party and the office. Presence opens it."
         },
         "retention": {
-          "$ref": "#/$defs/ProposalRetentionSource"
+          "$ref": "#/$defs/ProposalRetentionSource",
+          "description": "Whether an operator may later erase what a finished Proposal contained."
         },
         "review": {
-          "$ref": "#/$defs/ProposalReviewSource"
+          "$ref": "#/$defs/ProposalReviewSource",
+          "description": "Whether an outside authority must approve a submitted Proposal before it can be\napplied."
         },
         "reviewContext": {
-          "$ref": "#/$defs/ProposalReviewContextSource"
+          "$ref": "#/$defs/ProposalReviewContextSource",
+          "description": "The information `get-review-context` gives to reviewers. Nothing from the Proposal\nappears there unless it is named here."
         },
         "subject": {
           "$ref": "#/$defs/ProposalSubjectSource",
@@ -3995,7 +4333,8 @@
       "additionalProperties": false,
       "properties": {
         "mode": {
-          "$ref": "#/$defs/ProposalRetentionMode"
+          "$ref": "#/$defs/ProposalRetentionMode",
+          "description": "`retain` refuses to erase a Proposal's detail. `operator-erase` lets an operator\nerase the detail of a finished one for good, including its forms, messages and\nreceipts."
         }
       },
       "required": [
@@ -4010,6 +4349,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ProposalContextValueSource"
           },
+          "description": "Each name is a field the reviewer sees, and its value says where the content comes\nfrom. A reviewer sees only the fields its profile names in\n`readableContextFields`. At most 64.",
           "maxProperties": 64,
           "propertyNames": {
             "maxLength": 64,
@@ -4045,6 +4385,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "No review. With automatic application BReg writes the change soon after it is\nsubmitted, so the access rules and commit guards are the only checks.",
           "properties": {
             "type": {
               "const": "none",
@@ -4058,14 +4399,18 @@
         },
         {
           "additionalProperties": false,
+          "description": "The named authority must approve the submitted Proposal before it can be applied.",
           "properties": {
             "authority": {
+              "description": "The review authority that decides, declared under `reviewAuthorities`.",
               "type": "string"
             },
             "policy": {
-              "$ref": "#/$defs/PolicySelectionSource"
+              "$ref": "#/$defs/PolicySelectionSource",
+              "description": "The review policy the authority decides under."
             },
             "source": {
+              "description": "The name the review authority knows this registry by. It must match the source\nconfigured there. At most 256 bytes.",
               "type": "string"
             },
             "type": {
@@ -4088,9 +4433,11 @@
       "description": "Where a Proposal's subject comes from: an Action input, or a field of the\nRecord a reference input names.",
       "properties": {
         "field": {
+          "description": "Read the person from this string or text field of the Record `input` refers to.\nOmit when the input holds the person's identifier itself.",
           "type": "string"
         },
         "input": {
+          "description": "The required input that says whom the Proposal is about. That person may then\nfollow it under a `party: subject` permission. It must name the submitter, unless\nthe permission sets `submitsFor: anyone`.",
           "type": "string"
         }
       },
@@ -4100,7 +4447,7 @@
       "type": "object"
     },
     "ProvenanceFieldSource": {
-      "description": "A member of a revision's `changeContext` a profile may read. Each value\nis spelled as the member it names is (CFG-NAME-2).",
+      "description": "One part of a revision's `changeContext`, which says how the change came about.",
       "enum": [
         "kind",
         "reasonCode",
@@ -4123,10 +4470,12 @@
       "properties": {
         "allowCount": {
           "default": false,
+          "description": "Return the total number of related Records when the caller asks for it. Defaults\nto false.",
           "type": "boolean"
         },
         "filterableFields": {
           "default": [],
+          "description": "The related fields the caller may filter by. Each must also be readable through\nthis path.",
           "items": {
             "type": "string"
           },
@@ -4134,14 +4483,17 @@
           "uniqueItems": true
         },
         "path": {
+          "description": "Names one of the Record type's `readPaths`. The permissions and row boundaries of\nthe related Record type are not applied: the caller sees every related Record the\npath returns.",
           "type": "string"
         },
         "readableFields": {
           "$ref": "#/$defs/ReadableFields",
-          "default": []
+          "default": [],
+          "description": "The fields of the related Record type the caller receives, by field id. A field\nleft out is never returned."
         },
         "sortableFields": {
           "default": [],
+          "description": "The related fields the caller may sort by. Each must also be readable through this\npath.",
           "items": {
             "type": "string"
           },
@@ -4161,12 +4513,15 @@
           "$ref": "#/$defs/LocalId"
         },
         "route": {
+          "description": "The last part of the web address: the address of the Record, a slash and this\nvalue. Changing it breaks every client that uses the old address.",
           "type": "string"
         },
         "through": {
+          "description": "The Record type that links the two. It must have exactly one reference field to\nthis Record type and exactly one to the type in `to`.",
           "type": "string"
         },
         "to": {
+          "description": "The Record type the caller reaches. It cannot be this Record type, and read paths\nmay not lead back to where they started.",
           "type": "string"
         }
       },
@@ -4198,7 +4553,8 @@
       "description": "Include stored fields classified at or below this level.",
       "properties": {
         "upToClassification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "The most sensitive classification the caller may read. A stored field added later\nat or below this level becomes readable without a change here."
         }
       },
       "required": [
@@ -4211,9 +4567,11 @@
       "description": "One file slot on a record type. A file enters it through an immediate\nAction create effect in the same request, or when an applied Proposal\npromotes one of its files. Once written it never changes.",
       "properties": {
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the file is. This label does not decide who may download it: grant\nthat with `readableAttachments`."
         },
         "contentTypes": {
+          "description": "The media types the slot accepts, such as `application/pdf`. Write 1 to 16 exact\nlowercase types without wildcards or parameters. Any other file is refused.",
           "items": {
             "type": "string"
           },
@@ -4223,6 +4581,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "maximumBytes": {
+          "description": "The largest file this slot accepts, in bytes, up to 16,777,216. A larger file is\nrefused.",
           "format": "uint32",
           "maximum": 16777216,
           "minimum": 1,
@@ -4250,33 +4609,42 @@
     },
     "ReferenceFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "The id of a Record of another type, or of the same type.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "onDelete": {
           "$ref": "#/$defs/ReferenceDelete",
-          "default": "restrict"
+          "default": "restrict",
+          "description": "`restrict`, the only choice and the default, keeps the referenced Record from\nbeing removed from the database while it is referred to."
         },
         "relationship": {
           "additionalProperties": false,
+          "description": "How the reference reads from the other Record.",
           "properties": {
             "inverseName": {
+              "description": "What the referenced Record calls this relationship in the published metadata.",
               "pattern": "^[a-z][A-Za-z0-9]*$",
               "type": "string"
             }
@@ -4285,12 +4653,15 @@
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "target": {
+          "description": "The Record type referred to.",
           "type": "string"
         },
         "titleField": {
@@ -4303,7 +4674,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -4319,6 +4691,7 @@
       "description": "One alternative set of search criteria a caller must supply to `list`.\nThe `$filter` must carry a top-level `eq` predicate with a non-null\nliteral for every named field.",
       "properties": {
         "fields": {
+          "description": "The fields the caller must match exactly, all of them together. Each must also be\nfilterable.",
           "items": {
             "type": "string"
           },
@@ -4361,6 +4734,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "True or false.",
           "properties": {
             "type": {
               "const": "boolean",
@@ -4374,8 +4748,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Text of a limited length, such as a name or a code.",
           "properties": {
             "maximumLength": {
+              "description": "The most characters accepted, up to 1,000,000. A longer value is refused, not\ncut short.",
               "format": "uint32",
               "maximum": 1000000,
               "minimum": 1,
@@ -4383,6 +4759,7 @@
             },
             "minimumLength": {
               "default": 0,
+              "description": "The fewest characters accepted. Defaults to 0, so an empty text is accepted.",
               "format": "uint32",
               "maximum": 1000000,
               "minimum": 0,
@@ -4401,8 +4778,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Longer text, such as a note. It has no minimum length.",
           "properties": {
             "maximumLength": {
+              "description": "The most characters accepted, up to 10,000,000. A longer value is refused, not\ncut short.",
               "format": "uint32",
               "maximum": 10000000,
               "minimum": 1,
@@ -4421,6 +4800,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "A whole number.",
           "properties": {
             "type": {
               "const": "int64",
@@ -4434,20 +4814,25 @@
         },
         {
           "additionalProperties": false,
+          "description": "An exact decimal number, such as an amount of money. Callers send it as text, not\nas a JSON number.",
           "properties": {
             "maximum": {
+              "description": "The largest value accepted, written as quoted text with exactly `scale`\ndecimals.",
               "type": "string"
             },
             "minimum": {
+              "description": "The smallest value accepted, written as quoted text with exactly `scale`\ndecimals.",
               "type": "string"
             },
             "precision": {
+              "description": "The most digits in total, before and after the decimal point, from 1 to 38.",
               "format": "uint32",
               "maximum": 38,
               "minimum": 1,
               "type": "integer"
             },
             "scale": {
+              "description": "The number of digits after the decimal point. It cannot exceed `precision`.",
               "format": "uint32",
               "maximum": 38,
               "minimum": 0,
@@ -4467,6 +4852,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "A calendar date, written `YYYY-MM-DD`.",
           "properties": {
             "type": {
               "const": "date",
@@ -4480,6 +4866,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "A date and time with its offset from UTC, such as `2026-01-31T09:30:00Z`.",
           "properties": {
             "type": {
               "const": "timestamp",
@@ -4493,6 +4880,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "A UUID in lowercase with hyphens. Other spellings are refused.",
           "properties": {
             "type": {
               "const": "uuid",
@@ -4506,6 +4894,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "One code from a fixed set: the codes in `values`, or all codes of the vocabulary\nwhen `values` is left out. Any other value is refused.",
           "properties": {
             "type": {
               "const": "vocabulary-code",
@@ -4513,12 +4902,14 @@
             },
             "values": {
               "default": [],
+              "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
             "vocabulary": {
+              "description": "The vocabulary, declared under `vocabularies`, that supplies the codes.",
               "type": "string"
             }
           },
@@ -4607,12 +4998,15 @@
       },
       "properties": {
         "claim": {
+          "description": "The claim of the caller's token that `field` must match. A token without it is refused under this profile. Write either `claim` or `value`.",
           "type": "string"
         },
         "field": {
+          "description": "The field of the Record that is compared. With `membership`, the reference field that names the Record the caller must be a member of, or `id` for this Record itself.",
           "type": "string"
         },
         "fields": {
+          "description": "With `within`, the reference fields that place a Record in the hierarchy. To read a Record, one of them must be in reach. To change one, every changed field must be in reach before and after.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -4621,16 +5015,20 @@
           "uniqueItems": true
         },
         "membership": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The membership Record type that says who belongs where. The caller reaches a Record only while it holds a current, active membership of the Record that `field` names."
         },
         "operator": {
-          "$ref": "#/$defs/BoundaryOperator"
+          "$ref": "#/$defs/BoundaryOperator",
+          "description": "`equals` when the claim is one value, `in` when it is a list, even a list of one. A token whose claim has the other shape is refused completely, whatever the profile."
         },
         "value": {
-          "$ref": "#/$defs/RowBoundaryValue"
+          "$ref": "#/$defs/RowBoundaryValue",
+          "description": "A fixed value `field` must equal, the same for every caller. It must have the field's type and goes only with `operator: equals`."
         },
         "within": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "description": "The hierarchy Record type. A member of one unit also reaches the Records of every unit below it. Needs `fields` and `membership`, and takes none of `field`, `claim`, `operator` and `value`."
         }
       },
       "then": {
@@ -4650,7 +5048,7 @@
     },
     "RowBoundarySetReference": {
       "additionalProperties": false,
-      "description": "A reference to a named list of row boundaries the file declares under\n`rowBoundarySets`. The reader expands a reference into the set's boundaries\nbefore the typed model is decoded, so the compiler never holds one.",
+      "description": "A reference to a named list of row boundaries the file declares under\n`rowBoundarySets`. It means the same as writing the set's boundaries here.",
       "properties": {
         "rowBoundarySet": {
           "$ref": "#/$defs/LocalId",
@@ -4676,16 +5074,20 @@
       },
       "properties": {
         "claim": {
+          "description": "The claim of the caller's token that `field` must match. A token without it is refused under this profile. Write either `claim` or `value`.",
           "type": "string"
         },
         "field": {
+          "description": "The field of the Record that is compared. With `membership`, the reference field that names the Record the caller must be a member of, or `id` for this Record itself.",
           "type": "string"
         },
         "operator": {
-          "$ref": "#/$defs/BoundaryOperator"
+          "$ref": "#/$defs/BoundaryOperator",
+          "description": "`equals` when the claim is one value, `in` when it is a list, even a list of one. A token whose claim has the other shape is refused completely, whatever the profile."
         },
         "value": {
-          "$ref": "#/$defs/RowBoundaryValue"
+          "$ref": "#/$defs/RowBoundaryValue",
+          "description": "A fixed value `field` must equal, the same for every caller. It must have the field's type and goes only with `operator: equals`."
         }
       },
       "required": [
@@ -4723,6 +5125,7 @@
       "additionalProperties": false,
       "properties": {
         "fields": {
+          "description": "The fields a caller must give together to find one Record. An encrypted field\nneeds its own `lookup`.",
           "items": {
             "type": "string"
           },
@@ -4743,13 +5146,14 @@
       "description": "The identifier an event record carries from the system it was recorded from.",
       "properties": {
         "constraint": {
-          "description": "The authored unique constraint that enforces `duplicates: reject`.",
+          "description": "The unique constraint of this Record type that enforces `duplicates: reject`.",
           "type": "string"
         },
         "duplicates": {
           "$ref": "#/$defs/DuplicatePolicy"
         },
         "field": {
+          "description": "The string or uuid field that holds the identifier.",
           "type": "string"
         },
         "namespace": {
@@ -4757,6 +5161,7 @@
           "type": "string"
         },
         "namespaceField": {
+          "description": "The string or vocabulary-code field that says which system issued the identifier.\nWrite either this or `namespace`.",
           "type": "string"
         }
       },
@@ -4770,9 +5175,11 @@
       "additionalProperties": false,
       "properties": {
         "maximumLatitudeSpanDegrees": {
+          "description": "The tallest rectangle the caller may ask for, in degrees of latitude. Above 0 and\nat most 180. A taller one is refused.",
           "type": "number"
         },
         "maximumLongitudeSpanDegrees": {
+          "description": "The widest rectangle the caller may ask for, in degrees of longitude. Above 0 and\nat most 360. A wider one is refused.",
           "type": "number"
         }
       },
@@ -4786,43 +5193,54 @@
       "additionalProperties": false,
       "properties": {
         "bbox": {
-          "$ref": "#/$defs/SpatialBboxPermissionSource"
+          "$ref": "#/$defs/SpatialBboxPermissionSource",
+          "description": "Let the caller ask for the Records inside a rectangle on the map, up to the size\nset here. Omit to refuse bounding box queries."
         }
       },
       "type": "object"
     },
     "StringFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "Text of a limited length, such as a name or a code.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "encrypted": {
           "default": false,
+          "description": "Store the value encrypted, so it cannot be read, filtered or sorted in the\ndatabase. Needs `classification: restricted`. Defaults to false.",
           "type": "boolean"
         },
         "generate": {
-          "$ref": "#/$defs/FieldGenerationSource"
+          "$ref": "#/$defs/FieldGenerationSource",
+          "description": "Let BReg issue the value when the Record is created, such as a registration\nnumber. Callers cannot set it."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "lookup": {
-          "$ref": "#/$defs/FieldLookupSource"
+          "$ref": "#/$defs/FieldLookupSource",
+          "description": "Let an encrypted field be matched exactly without decrypting it."
         },
         "maximumLength": {
+          "description": "The most characters accepted, up to 1,000,000. A longer value is refused, not\ncut short.",
           "format": "uint32",
           "maximum": 1000000,
           "minimum": 1,
@@ -4830,20 +5248,24 @@
         },
         "minimumLength": {
           "default": 0,
+          "description": "The fewest characters accepted. Defaults to 0, so an empty text is accepted.",
           "format": "uint32",
           "maximum": 1000000,
           "minimum": 0,
           "type": "integer"
         },
         "pattern": {
+          "description": "A regular expression the value must match, in PostgreSQL's dialect. It matches any\npart of the value unless you anchor it with `^` and `$`.",
           "type": "string"
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -4855,7 +5277,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -4868,33 +5291,42 @@
     },
     "StructuredFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "A JSON value checked against its own JSON Schema.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "encrypted": {
           "default": false,
+          "description": "Store the value encrypted, so it cannot be read, filtered or sorted in the\ndatabase. Needs `classification: restricted`. Defaults to false.",
           "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "lookup": {
-          "$ref": "#/$defs/FieldLookupSource"
+          "$ref": "#/$defs/FieldLookupSource",
+          "description": "Let an encrypted field be matched exactly without decrypting it."
         },
         "maximumBytes": {
+          "description": "The largest value accepted, in bytes of compact JSON, up to 1,048,576.",
           "format": "uint32",
           "maximum": 1048576,
           "minimum": 1,
@@ -4902,12 +5334,15 @@
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "schema": {
+          "description": "The JSON Schema (draft 2020-12) every value must meet. Each object must state\n`additionalProperties: false`, and `$ref` can point only inside this schema.",
           "x-registry-foreign": "json-schema-2020-12"
         },
         "titleField": {
@@ -4920,7 +5355,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -4937,6 +5373,7 @@
       "description": "Submit-time conditions grouped by their kind.",
       "properties": {
         "identity": {
+          "description": "Checks of a person's identity that must have been made before Submit. A profile\nthat may submit must vouch for each of them with `attests`. At most 16.",
           "items": {
             "$ref": "#/$defs/IdentitySubmitGuardSource"
           },
@@ -4962,6 +5399,7 @@
     },
     "TemporalSource": {
       "additionalProperties": false,
+      "description": "The period in which a Record holds true. Besides `startField`, write exactly one of\n`endField` and `lastDayField`.",
       "properties": {
         "endField": {
           "description": "The exclusive end: the interval stops just before this value.",
@@ -4972,6 +5410,7 @@
           "type": "string"
         },
         "startField": {
+          "description": "The date or timestamp field that holds when the period starts. It must be a\nrequired field.",
           "type": "string"
         }
       },
@@ -4982,47 +5421,59 @@
     },
     "TextFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "Longer text, such as a note. It has no minimum length.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "encrypted": {
           "default": false,
+          "description": "Store the value encrypted, so it cannot be read, filtered or sorted in the\ndatabase. Needs `classification: restricted`. Defaults to false.",
           "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "lookup": {
-          "$ref": "#/$defs/FieldLookupSource"
+          "$ref": "#/$defs/FieldLookupSource",
+          "description": "Let an encrypted field be matched exactly without decrypting it."
         },
         "maximumLength": {
+          "description": "The most characters accepted, up to 10,000,000. A longer value is refused, not\ncut short.",
           "format": "uint32",
           "maximum": 10000000,
           "minimum": 1,
           "type": "integer"
         },
         "pattern": {
+          "description": "A regular expression the value must match, in PostgreSQL's dialect. It matches any\npart of the value unless you anchor it with `^` and `$`.",
           "type": "string"
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -5034,7 +5485,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -5047,9 +5499,10 @@
     },
     "TimerInputSource": {
       "additionalProperties": false,
-      "description": "One complete mapping into one ordinary Action input. Exactly one member is\nselected by compilation; the flat shape preserves authored source positions.",
+      "description": "Where the value of one Action input comes from. Write exactly one of the members.",
       "properties": {
         "fromField": {
+          "description": "Copy this stored field of the Record. If it is empty when the timer runs and the\nAction requires the input, the run is refused.",
           "type": "string"
         },
         "fromRecordId": {
@@ -5068,6 +5521,7 @@
       "description": "One timer attached to a governed Record type.",
       "properties": {
         "at": {
+          "description": "The timestamp field that holds when to run. A Record without a value here is not\nscheduled. Neither are Records that existed before the timer was added, until this\nvalue, `notAfter` or `rearmOn` changes.",
           "type": "string"
         },
         "id": {
@@ -5077,18 +5531,22 @@
           "additionalProperties": {
             "$ref": "#/$defs/TimerInputSource"
           },
+          "description": "A value for every input of the Action, by input id. None may be left out, not even\nan optional one.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },
         "invoke": {
+          "description": "The immediate Action to run. It may patch only this Record, and no access profile\nmay grant it to a caller.",
           "type": "string"
         },
         "notAfter": {
+          "description": "The timestamp field that holds when it is too late to run. It must be later than\n`at`. Omit to run however late it has become.",
           "type": "string"
         },
         "rearmOn": {
+          "description": "A uuid or int64 field. When its value changes, the timer is scheduled again, even\nfor the same time.",
           "type": "string"
         },
         "when": {
@@ -5113,31 +5571,39 @@
     },
     "TimestampFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "A date and time with its offset from UTC, such as `2026-01-31T09:30:00Z`.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -5149,7 +5615,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -5168,31 +5635,39 @@
     },
     "UuidFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "A UUID in lowercase with hyphens. Other spellings are refused.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -5204,7 +5679,8 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         }
       },
       "required": [
@@ -5223,31 +5699,39 @@
     },
     "VocabularyCodeFieldSourceSchema": {
       "additionalProperties": false,
+      "description": "One code from a fixed set: the codes in `values`, or all codes of the vocabulary\nwhen `values` is left out. Any other value is refused.",
       "properties": {
         "allowedWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Refuse a value unless this test holds."
         },
         "apiName": {
+          "description": "The field's name in the HTTP API. Defaults to the id in camelCase. Changing it\nbreaks clients that use the old name.",
           "type": "string"
         },
         "classification": {
-          "$ref": "#/$defs/Classification"
+          "$ref": "#/$defs/Classification",
+          "description": "How sensitive the value is. This label does not hide it from anyone: access\nprofiles decide who reads it, though one may choose fields by classification."
         },
         "description": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the field holds, for people who read or fill it in."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "label": {
-          "$ref": "#/$defs/DisplayText"
+          "$ref": "#/$defs/DisplayText",
+          "description": "The name people see for this field. It changes no rule."
         },
         "required": {
           "default": false,
+          "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
           "type": "boolean"
         },
         "requiredWhen": {
-          "$ref": "#/$defs/Predicate"
+          "$ref": "#/$defs/Predicate",
+          "description": "Require a value only while this test holds."
         },
         "titleField": {
           "type": "string"
@@ -5259,16 +5743,19 @@
           "type": "string"
         },
         "validTimeRole": {
-          "$ref": "#/$defs/ValidTimeRole"
+          "$ref": "#/$defs/ValidTimeRole",
+          "description": "Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the\ntime the Record holds true. The start field must be required."
         },
         "values": {
           "default": [],
+          "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "vocabulary": {
+          "description": "The vocabulary, declared under `vocabularies`, that supplies the codes.",
           "type": "string"
         }
       },
@@ -5291,10 +5778,12 @@
         "properties": {
           "abi": {
             "const": "registry.action-plan/v1",
+            "description": "The contract between BReg and the script. Only the value shown is accepted.",
             "type": "string"
           },
           "capabilities": {
             "default": [],
+            "description": "What the script may use beyond its inputs. `evidence` lets it ask for the Evidence\nits Action declares. Omit to give it nothing more.",
             "items": {
               "$ref": "#/$defs/ActionPlanCapabilitySource"
             },
@@ -5302,6 +5791,7 @@
             "uniqueItems": true
           },
           "entrypoint": {
+            "description": "The function in the script that BReg calls.",
             "type": "string"
           },
           "limits": {
@@ -5309,12 +5799,14 @@
             "default": {
               "maximumOperations": 10000,
               "maximumOutputBytes": 8192
-            }
+            },
+            "description": "How much work and output the script is allowed. A script that goes over fails, and\nnothing is written."
           },
           "runtime": {
             "$ref": "#/$defs/ActionHandlerKindSource"
           },
           "source": {
+            "description": "The script file, as a `.rhai` path inside the project without `..`.",
             "type": "string"
           }
         },
@@ -5327,7 +5819,7 @@
         "type": "object"
       },
       "default": {},
-      "description": "Written as a mapping from each Action Plan id to the rest of the plan\n(CFG-ID-5) and held sorted by id.",
+      "description": "The scripts that decide what an Action writes, each by its id.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
@@ -5338,6 +5830,7 @@
         "additionalProperties": false,
         "properties": {
           "apiName": {
+            "description": "The Action's name in the HTTP API and the generated clients. Defaults to the id in\ncamelCase. Changing it changes what callers must send.",
             "type": "string"
           },
           "commitGuards": {
@@ -5345,7 +5838,8 @@
             "default": {
               "evidence": [],
               "targets": []
-            }
+            },
+            "description": "What must still be true at the moment the Action writes. When a guard fails,\nnothing is written. Omit to add no condition beyond the access rules."
           },
           "consentIssuer": {
             "$ref": "#/$defs/ConsentIssuerSource"
@@ -5354,16 +5848,19 @@
             "$ref": "#/$defs/DisplayText"
           },
           "evidence": {
+            "description": "Evidence assertions a scripted plan may ask for while it runs. Only an immediate\nAction may use this, and its Action Plan must declare the `evidence` capability.\nCheck a Proposal with `commitGuards.evidence` instead.",
             "items": {
               "$ref": "#/$defs/ActionEvidenceSource"
             },
             "type": "array"
           },
           "execution": {
-            "$ref": "#/$defs/ActionExecutionSource"
+            "$ref": "#/$defs/ActionExecutionSource",
+            "description": "Whether the Action writes at once or first becomes a Proposal that can be\nreviewed. Callers cannot choose this themselves."
           },
           "inputs": {
             "default": [],
+            "description": "What the caller sends. An Action needs at least one input.",
             "items": {
               "$ref": "#/$defs/ActionInputSource"
             },
@@ -5373,7 +5870,8 @@
             "$ref": "#/$defs/DisplayText"
           },
           "plan": {
-            "$ref": "#/$defs/ActionPlanSource"
+            "$ref": "#/$defs/ActionPlanSource",
+            "description": "What the Action writes, as fixed effects or decided by a script."
           },
           "presentation": {
             "$ref": "#/$defs/GroupingSource"
@@ -5388,7 +5886,7 @@
         ],
         "type": "object"
       },
-      "description": "Named Actions introduced by this module.\nWritten as a mapping from each Action id to the rest of the Action\n(CFG-ID-5) and held sorted by id.",
+      "description": "Named operations this module adds, each by its id. Nobody can invoke one until an\naccess profile of the project grants it.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
@@ -5396,6 +5894,7 @@
     },
     "apiVersion": {
       "const": "id.registrystack.org/formats/breg/module/v1",
+      "description": "Names the format of this file. Only the value shown is accepted.",
       "type": "string"
     },
     "dependencies": {
@@ -5415,17 +5914,21 @@
               "additionalProperties": false,
               "properties": {
                 "actorKind": {
-                  "$ref": "#/$defs/ActorKindSource"
+                  "$ref": "#/$defs/ActorKindSource",
+                  "description": "The kind of caller this profile serves. A token of another kind is refused. Omit\nto serve callers of any kind that act for themselves. A delegated token needs\n`actorKind: agent`, and a token with a task grant needs a profile with\n`taskGrant`."
                 },
                 "allowCount": {
+                  "description": "Return the total number of matching Records when the caller asks for it. Defaults\nto false.",
                   "type": "boolean"
                 },
                 "allowDataExport": {
                   "default": false,
+                  "description": "Let the caller export every Record in its row reach in bulk. Defaults to false.",
                   "type": "boolean"
                 },
                 "default": {
                   "default": false,
+                  "description": "Use this profile when a caller names none and more than one profile fits the\nrequest. Defaults to false.",
                   "type": "boolean"
                 },
                 "description": {
@@ -5433,6 +5936,7 @@
                 },
                 "filterableFields": {
                   "default": [],
+                  "description": "The fields the caller may filter by. Each must also be readable, and an encrypted\nfield is refused.",
                   "items": {
                     "type": "string"
                   },
@@ -5443,12 +5947,14 @@
                   "$ref": "#/$defs/DisplayText"
                 },
                 "lookups": {
+                  "description": "The lookups the caller may use to find one Record by exact values. Refused in\nregistry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/LookupPermissionSource"
                   },
                   "type": "array"
                 },
                 "operations": {
+                  "description": "What the caller may do with the Records in its row reach. Anything not named is\nrefused.",
                   "items": {
                     "$ref": "#/$defs/Operation"
                   },
@@ -5460,6 +5966,7 @@
                   "type": "string"
                 },
                 "provenanceFields": {
+                  "description": "What the caller sees about how each revision came about, such as its reason and\nsources. Needs `revisionAccess`. Nothing is shown when left out.",
                   "items": {
                     "$ref": "#/$defs/ProvenanceFieldSource"
                   },
@@ -5467,6 +5974,7 @@
                   "uniqueItems": true
                 },
                 "readPaths": {
+                  "description": "The related Records the caller may read starting from one of these. Refused in\nregistry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/ReadPathPermissionSource"
                   },
@@ -5498,13 +6006,14 @@
                   "type": "boolean"
                 },
                 "requireConsent": {
+                  "description": "Consents that must all hold before the caller may read a Record. Refused in\nregistry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/ConsentRequirementSource"
                   },
                   "type": "array"
                 },
                 "requiredFilters": {
-                  "description": "Alternative search criteria; a `list` must satisfy at least one. Omit to put no criteria on lists.",
+                  "description": "What a caller must search by to get a `list`. One alternative must be met. Omit to\nlet it list everything in its row reach. Refused in registry.yaml, where it\nbelongs in a permission under `accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/RequiredFilterSource"
                   },
@@ -5527,14 +6036,16 @@
                 },
                 "revisionAccess": {
                   "default": false,
+                  "description": "Let the caller read earlier revisions, including values that were changed since.\nDefaults to false.",
                   "type": "boolean"
                 },
                 "rowBoundaries": {
                   "$ref": "#/$defs/RowBoundaries",
-                  "description": "Row reach: `unrestricted`, or a list of at least one row boundary."
+                  "description": "Which Records the profile reaches: `unrestricted`, or conditions that every Record\nmust meet. Refused in registry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`."
                 },
                 "sortableFields": {
                   "default": [],
+                  "description": "The fields the caller may sort by. Each must also be readable, and an encrypted\nfield is refused.",
                   "items": {
                     "type": "string"
                   },
@@ -5542,13 +6053,16 @@
                   "uniqueItems": true
                 },
                 "spatialQueries": {
-                  "$ref": "#/$defs/SpatialQueryPermissionSource"
+                  "$ref": "#/$defs/SpatialQueryPermissionSource",
+                  "description": "Let the caller search the Records on a map. Omit to refuse such queries."
                 },
                 "taskGrant": {
-                  "$ref": "#/$defs/CompiledTaskGrantSource"
+                  "$ref": "#/$defs/CompiledTaskGrantSource",
+                  "description": "Always refused here. Write `taskGrant` on a profile under the top-level\n`accessProfiles` of registry.yaml instead."
                 },
                 "writableFields": {
                   "default": [],
+                  "description": "The stored fields the caller may set or change, by field id. A write that names\nany other field is refused.",
                   "items": {
                     "type": "string"
                   },
@@ -5565,7 +6079,7 @@
               "type": "object"
             },
             "default": {},
-            "description": "Module profile contributions, read through the sentinels a project profile uses.",
+            "description": "What callers may do with the Records of this type, by profile id. A profile\nwritten here takes effect in every project that uses the module, so review it like\nthe project's own.",
             "propertyNames": {
               "$ref": "#/$defs/LocalId"
             },
@@ -5573,16 +6087,18 @@
           },
           "accessRequirements": {
             "$ref": "#/$defs/AccessRequirementsSource",
-            "description": "Add mandatory requirements only when the entity has none; replacing them is refused."
+            "description": "Requirements every permission on the Record type must meet. Refused when the Record\ntype already has some, because a module cannot replace them."
           },
           "constraints": {
             "default": [],
+            "description": "Rules this module adds, which the database checks on every write, whoever makes\nit.",
             "items": {
               "$ref": "#/$defs/ConstraintSource"
             },
             "type": "array"
           },
           "derived": {
+            "description": "Read-only fields this module adds, which SQL calculates from Records. The SQL sees\nonly the rows the reader may read, so two readers can get different totals.",
             "items": {
               "$ref": "#/$defs/DerivedSource"
             },
@@ -5590,16 +6106,19 @@
           },
           "fields": {
             "default": [],
+            "description": "Fields this module adds to the Record type.",
             "items": {
               "$ref": "#/$defs/FieldSource"
             },
             "type": "array"
           },
           "geojson": {
-            "$ref": "#/$defs/GeoJsonSource"
+            "$ref": "#/$defs/GeoJsonSource",
+            "description": "Serve the Records as points or areas on a map. Refused when the Record type\nalready names another field for this."
           },
           "hooks": {
             "default": [],
+            "description": "What to run after a Record of this type changes or is read. A hook runs after the\nwrite is saved, so it cannot stop it.",
             "items": {
               "$ref": "#/$defs/HookSource"
             },
@@ -5607,28 +6126,32 @@
           },
           "indexes": {
             "default": [],
+            "description": "Database indexes this module adds to keep filtered and sorted reads fast. They\nchange no result and no rule.",
             "items": {
               "$ref": "#/$defs/IndexSource"
             },
             "type": "array"
           },
           "lookups": {
+            "description": "Ways this module adds to find one Record by exact values. Nobody can use one until\nan access profile grants it.",
             "items": {
               "$ref": "#/$defs/SelectorProfileSource"
             },
             "type": "array"
           },
           "mutationPolicy": {
-            "$ref": "#/$defs/MutationPolicySource"
+            "$ref": "#/$defs/MutationPolicySource",
+            "description": "Which changes need a Proposal. Refused when the Record type already has a policy."
           },
           "readPaths": {
+            "description": "Ways this module adds from a Record of this type to related Records of another\ntype. Nobody can follow one until an access profile grants it.",
             "items": {
               "$ref": "#/$defs/ReadPathSource"
             },
             "type": "array"
           },
           "timers": {
-            "description": "Additive timer definitions. Only a root-project `timerGrants` entry can\nenable a contributed timer.",
+            "description": "Timers this module adds. None of them runs until the project enables it under\n`timerGrants`.",
             "items": {
               "$ref": "#/$defs/TimerSource"
             },
@@ -5639,7 +6162,7 @@
         "type": "object"
       },
       "default": {},
-      "description": "Additive contributions to Record types already declared by the project\nor another module, written as a mapping from the Record type each\nextends to the rest of the extension and held sorted by that Record\ntype.",
+      "description": "What this module adds to Record types that the project or another module declares,\neach by the id of that Record type. It can add to them but not change what is\nthere.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
@@ -5651,6 +6174,7 @@
     },
     "kind": {
       "const": "BRegModule",
+      "description": "Marks this file as a module. Only the value shown is accepted.",
       "type": "string"
     },
     "recordTypes": {
@@ -5659,24 +6183,28 @@
         "properties": {
           "accessLog": {
             "$ref": "#/$defs/AccessLogSource",
-            "description": "Subject-facing record access history, separate from the operational audit."
+            "description": "Keep a history of who read a Record, for the person it is about. It is separate\nfrom the operational audit."
           },
           "accessProfiles": {
             "additionalProperties": {
               "additionalProperties": false,
               "properties": {
                 "actorKind": {
-                  "$ref": "#/$defs/ActorKindSource"
+                  "$ref": "#/$defs/ActorKindSource",
+                  "description": "The kind of caller this profile serves. A token of another kind is refused. Omit\nto serve callers of any kind that act for themselves. A delegated token needs\n`actorKind: agent`, and a token with a task grant needs a profile with\n`taskGrant`."
                 },
                 "allowCount": {
+                  "description": "Return the total number of matching Records when the caller asks for it. Defaults\nto false.",
                   "type": "boolean"
                 },
                 "allowDataExport": {
                   "default": false,
+                  "description": "Let the caller export every Record in its row reach in bulk. Defaults to false.",
                   "type": "boolean"
                 },
                 "default": {
                   "default": false,
+                  "description": "Use this profile when a caller names none and more than one profile fits the\nrequest. Defaults to false.",
                   "type": "boolean"
                 },
                 "description": {
@@ -5684,6 +6212,7 @@
                 },
                 "filterableFields": {
                   "default": [],
+                  "description": "The fields the caller may filter by. Each must also be readable, and an encrypted\nfield is refused.",
                   "items": {
                     "type": "string"
                   },
@@ -5694,12 +6223,14 @@
                   "$ref": "#/$defs/DisplayText"
                 },
                 "lookups": {
+                  "description": "The lookups the caller may use to find one Record by exact values. Refused in\nregistry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/LookupPermissionSource"
                   },
                   "type": "array"
                 },
                 "operations": {
+                  "description": "What the caller may do with the Records in its row reach. Anything not named is\nrefused.",
                   "items": {
                     "$ref": "#/$defs/Operation"
                   },
@@ -5711,6 +6242,7 @@
                   "type": "string"
                 },
                 "provenanceFields": {
+                  "description": "What the caller sees about how each revision came about, such as its reason and\nsources. Needs `revisionAccess`. Nothing is shown when left out.",
                   "items": {
                     "$ref": "#/$defs/ProvenanceFieldSource"
                   },
@@ -5718,6 +6250,7 @@
                   "uniqueItems": true
                 },
                 "readPaths": {
+                  "description": "The related Records the caller may read starting from one of these. Refused in\nregistry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/ReadPathPermissionSource"
                   },
@@ -5749,13 +6282,14 @@
                   "type": "boolean"
                 },
                 "requireConsent": {
+                  "description": "Consents that must all hold before the caller may read a Record. Refused in\nregistry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/ConsentRequirementSource"
                   },
                   "type": "array"
                 },
                 "requiredFilters": {
-                  "description": "Alternative search criteria; a `list` must satisfy at least one. Omit to put no criteria on lists.",
+                  "description": "What a caller must search by to get a `list`. One alternative must be met. Omit to\nlet it list everything in its row reach. Refused in registry.yaml, where it\nbelongs in a permission under `accessProfiles.*.permissions.records`.",
                   "items": {
                     "$ref": "#/$defs/RequiredFilterSource"
                   },
@@ -5778,14 +6312,16 @@
                 },
                 "revisionAccess": {
                   "default": false,
+                  "description": "Let the caller read earlier revisions, including values that were changed since.\nDefaults to false.",
                   "type": "boolean"
                 },
                 "rowBoundaries": {
                   "$ref": "#/$defs/RowBoundaries",
-                  "description": "Row reach: `unrestricted`, or a list of at least one row boundary."
+                  "description": "Which Records the profile reaches: `unrestricted`, or conditions that every Record\nmust meet. Refused in registry.yaml, where it belongs in a permission under\n`accessProfiles.*.permissions.records`."
                 },
                 "sortableFields": {
                   "default": [],
+                  "description": "The fields the caller may sort by. Each must also be readable, and an encrypted\nfield is refused.",
                   "items": {
                     "type": "string"
                   },
@@ -5793,13 +6329,16 @@
                   "uniqueItems": true
                 },
                 "spatialQueries": {
-                  "$ref": "#/$defs/SpatialQueryPermissionSource"
+                  "$ref": "#/$defs/SpatialQueryPermissionSource",
+                  "description": "Let the caller search the Records on a map. Omit to refuse such queries."
                 },
                 "taskGrant": {
-                  "$ref": "#/$defs/CompiledTaskGrantSource"
+                  "$ref": "#/$defs/CompiledTaskGrantSource",
+                  "description": "Always refused here. Write `taskGrant` on a profile under the top-level\n`accessProfiles` of registry.yaml instead."
                 },
                 "writableFields": {
                   "default": [],
+                  "description": "The stored fields the caller may set or change, by field id. A write that names\nany other field is refused.",
                   "items": {
                     "type": "string"
                   },
@@ -5816,7 +6355,7 @@
               "type": "object"
             },
             "default": {},
-            "description": "Module profile contributions, read through the sentinels a project profile uses.",
+            "description": "What callers may do with the Records of this type, by profile id. Only a module\nmay write this. In registry.yaml it is always refused: write the top-level\n`accessProfiles` there instead.",
             "propertyNames": {
               "$ref": "#/$defs/LocalId"
             },
@@ -5824,37 +6363,42 @@
           },
           "accessRequirements": {
             "$ref": "#/$defs/AccessRequirementsSource",
-            "description": "Mandatory request-access requirements checked against every profile, including module contributions."
+            "description": "Requirements every access profile must meet to grant anything on these Records,\nincluding profiles that modules add."
           },
           "apiName": {
+            "description": "The name of this Record type in generated client code, starting with a capital\nletter. Defaults to the id in CamelCase.",
             "type": "string"
           },
           "attachments": {
-            "description": "Write-once file slots filled by immediate Action create effects.",
+            "description": "Slots that each keep one file with a Record. An immediate Action or an applied\nProposal puts the file there, and it never changes afterwards.",
             "items": {
               "$ref": "#/$defs/RecordAttachmentSlotSource"
             },
             "type": "array"
           },
           "batch": {
-            "$ref": "#/$defs/BatchSource"
+            "$ref": "#/$defs/BatchSource",
+            "description": "How much one batch request, or one part of an import, may carry. Needed when an\naccess profile grants `batch` or `import`."
           },
           "classification": {
             "$ref": "#/$defs/Classification",
-            "default": "internal"
+            "default": "internal",
+            "description": "How sensitive the Records are. This label does not hide them from anyone: access\nprofiles decide who reads them. It limits what a published catalogue may describe,\nand the project check warns about broad access unless it is `public`. Defaults to\n`internal`."
           },
           "consentRecord": {
             "$ref": "#/$defs/ConsentRecordSource",
-            "description": "Declares this entity's rows as subject-issued consent decisions that\n`requireConsent` permissions check before returning a subject's row."
+            "description": "Makes the Records of this type consent decisions by the person concerned, which\n`requireConsent` permissions check before returning a subject's row."
           },
           "constraints": {
             "default": [],
+            "description": "Rules the database checks on every write, whoever makes it.",
             "items": {
               "$ref": "#/$defs/ConstraintSource"
             },
             "type": "array"
           },
           "derived": {
+            "description": "Read-only fields that SQL calculates from Records. The SQL sees only the rows the\nreader may read, so two readers can get different totals.",
             "items": {
               "$ref": "#/$defs/DerivedSource"
             },
@@ -5899,7 +6443,7 @@
               ],
               "type": "object"
             },
-            "description": "Rules that withhold the record, its history or named fields from profiles they do not exempt.\nWritten as a mapping from each condition id to the rest of the\ncondition (CFG-ID-5) and held sorted by id.",
+            "description": "Rules that withhold the record, its history or named fields from profiles they do not exempt.",
             "maxProperties": 8,
             "propertyNames": {
               "$ref": "#/$defs/LocalId"
@@ -5912,19 +6456,22 @@
           },
           "fields": {
             "default": [],
+            "description": "The values each Record holds.",
             "items": {
               "$ref": "#/$defs/FieldSource"
             },
             "type": "array"
           },
           "geojson": {
-            "$ref": "#/$defs/GeoJsonSource"
+            "$ref": "#/$defs/GeoJsonSource",
+            "description": "Serve the Records as points or areas on a map, besides the ordinary form."
           },
           "hierarchy": {
             "$ref": "#/$defs/HierarchyDeclarationSource"
           },
           "hooks": {
             "default": [],
+            "description": "What to run after a Record of this type changes or is read. A hook runs after the\nwrite is saved, so it cannot stop it.",
             "items": {
               "$ref": "#/$defs/HookSource"
             },
@@ -5932,6 +6479,7 @@
           },
           "indexes": {
             "default": [],
+            "description": "Database indexes that keep filtered and sorted reads fast when there are many\nRecords. They change no result and no rule.",
             "items": {
               "$ref": "#/$defs/IndexSource"
             },
@@ -5941,6 +6489,7 @@
             "$ref": "#/$defs/DisplayText"
           },
           "lookups": {
+            "description": "Ways to find one Record by exact values instead of its id. Nobody can use one\nuntil an access profile grants it.",
             "items": {
               "$ref": "#/$defs/SelectorProfileSource"
             },
@@ -5950,40 +6499,49 @@
             "$ref": "#/$defs/MembershipDeclarationSource"
           },
           "mutationMode": {
-            "$ref": "#/$defs/MutationMode"
+            "$ref": "#/$defs/MutationMode",
+            "description": "Whether a Record can change after it is created. `create-only` refuses every patch\nand tombstone, by direct writes, Actions and Proposals alike."
           },
           "mutationPolicy": {
-            "$ref": "#/$defs/MutationPolicySource"
+            "$ref": "#/$defs/MutationPolicySource",
+            "description": "Which changes need a Proposal. An operation left out can be written directly by a\nprofile that grants it."
           },
           "presentation": {
             "$ref": "#/$defs/GroupingSource"
           },
           "primaryDataset": {
+            "description": "The dataset under `datasets` these Records belong to. If the project has a\n`manifestProjection`, the dataset must be described there too.",
             "type": "string"
           },
           "readPaths": {
+            "description": "Ways from a Record of this type to related Records of another type. Nobody can\nfollow one until an access profile grants it.",
             "items": {
               "$ref": "#/$defs/ReadPathSource"
             },
             "type": "array"
           },
           "route": {
+            "description": "The name in the web address of these Records: `/v1/records/` followed by this\nvalue. Changing it breaks every client that uses the old address.",
             "type": "string"
           },
           "temporal": {
-            "$ref": "#/$defs/TemporalSource"
+            "$ref": "#/$defs/TemporalSource",
+            "description": "The period in which a Record holds true, so that callers can ask what was in force\non a date."
           },
           "timers": {
+            "description": "Immediate Actions that run by themselves when a time stored in the Record arrives.\nNone runs until the project enables it under `timerGrants`.",
             "items": {
               "$ref": "#/$defs/TimerSource"
             },
             "type": "array"
           },
           "titleField": {
+            "description": "The string or text field that names a Record for people, such as its name. When\nleft out, BReg looks for a suitable field itself. A reader who may not read this\nfield gets no title.",
             "type": "string"
           },
           "tombstone": {
             "default": false,
+            "description": "Let an access profile grant `tombstone`, which withdraws a Record. The Record\nleaves every list but its history is kept, so this erases nothing. Refused with\n`create-only`. Defaults to false.",
             "type": "boolean"
           }
         },
@@ -5995,7 +6553,7 @@
         "type": "object"
       },
       "default": {},
-      "description": "Record types introduced by this module, written as a mapping from each\nRecord type id to the rest of the Record type (CFG-ID-5) and held sorted\nby id.",
+      "description": "The Record types this module adds, each by its id.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
@@ -6021,6 +6579,7 @@
         "$ref": "#/$defs/ReusableValueTypeSource"
       },
       "default": {},
+      "description": "Value types declared once and used by several fields and inputs through `typeRef`,\nsuch as a postal code. A change here changes every use.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
