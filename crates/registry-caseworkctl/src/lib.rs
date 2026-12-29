@@ -375,7 +375,7 @@ struct CheckArgs {
     environment: bool,
     /// Internal local review preflight, before BReg activation supplies the export.
     #[arg(long, hide = true, conflicts_with_all = ["runtime_config", "against_breg_package", "production", "require_package_closure", "deny_warnings"])]
-    review_package_provider: Option<String>,
+    review_package_provider: Vec<String>,
 }
 fn parse_operator_reference(value: &str) -> Result<String, String> {
     registry_casework::validate_operator_reference(value)?;
@@ -1018,8 +1018,8 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
             ..
         } => project::init_with_deadline(&project, &template, deadline.deadline().as_ref()),
         Command::Check(args) => {
-            if let Some(provider) = args.review_package_provider.as_deref() {
-                return project::check_review_package(&args.project, provider);
+            if !args.review_package_provider.is_empty() {
+                return project::check_review_package(&args.project, &args.review_package_provider);
             }
             let require_package_closure = args.require_package_closure || args.production;
             let (mut report, sessions) = if let Some(runtime) = args.runtime_config {

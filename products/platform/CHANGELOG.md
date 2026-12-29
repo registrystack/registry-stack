@@ -71,6 +71,15 @@
   options need a `routePrefix` for each. `rstack dev` still starts one Casework
   project and names the projects when a service has several. An earlier
   `rstack` cannot read a file that uses this form.
+- `rstack service plan` reports every pair of a reviewed BReg Action and a
+  Casework policy. Before, a second pair was refused with
+  `rstack.service.review-ambiguous`. A service with one pair keeps
+  `reviewWiring` in the JSON plan. A service with several has the list
+  `reviewWirings` in its place. Actions can share a review authority when all
+  their policies are in one Casework project. An authority that is also used by
+  an Action with a policy elsewhere is still refused with
+  `rstack.service.review-authority-shared`, because one runtime binding would
+  send both reviews to the same project.
 - BREAKING: `rstack service check` and `rstack service plan` run the offline
   check of every project that the service names, with the tool that owns it.
   Before, they accepted a service whose project its own tool refuses. They now
