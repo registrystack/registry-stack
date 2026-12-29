@@ -12586,5 +12586,223 @@ async fn proposal_request_refusals_locate_fixed_members_and_preserve_controls() 
     fixture.finish().await;
 }
 
+/// A clerk who works in `zone-a` proposes that a Record moves to another zone.
+/// The effect sets the field the row boundary compares.
+fn move_between_zones(proposal_boundary: Value) -> Value {
+    let mut source = registry_source(false);
+    source["actions"]["correct-name"]["plan"]["effects"][0]["set"] =
+        json!({"jurisdiction":{"fromInput":"value"}});
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"][0]
+        ["rowBoundaries"] = proposal_boundary;
+    source
+}
+
+/// Create a Record in `zone-b`, which the `zone-a` clerk may not reach.
+async fn create_foreign_record(fixture: &client_http::ClientFixture) -> String {
+    let colleague = client_http::ClientHttp::start(
+        registry_breg::api::router(fixture.service()),
+        claims("colleague", "zone-b"),
+    )
+    .await;
+    let metadata = colleague
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let BRegDirectWrite::Create(create) = metadata
+        .value
+        .select_direct_write("records.target.create", "clerk")
+        .unwrap()
+    else {
+        panic!("create");
+    };
+    colleague
+        .client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(map(json!({"name":"Foreign","jurisdiction":"zone-b"})))
+                .unwrap(),
+            &key("foreign-record"),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id
+        .to_string()
+}
+
+async fn send_command(
+    fixture: &client_http::ClientFixture,
+    proposal: &registry_breg_client::BRegProposal,
+    command: &str,
+    body: Value,
+    key_name: &str,
+) -> Result<registry_breg_client::BRegProposal, Option<BRegProblemCode>> {
+    let client = &fixture.http.client;
+    let prepared = client
+        .prepare_proposal(proposal, command, body, &key(key_name))
+        .unwrap();
+    client
+        .execute_proposal(&prepared)
+        .await
+        .map(|receipt| receipt.value)
+        .map_err(|error| error.problem_code())
+}
+
+#[tokio::test]
+async fn submit_checks_the_record_as_the_proposal_would_leave_it() {
+    let own_zone = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+
+    // The narrow boundary refuses the move at Submit, and Edit cannot name a
+    // Record outside it.
+    let fixture = client_http::ClientFixture::start(
+        compile(move_between_zones(own_zone)),
+        claims("author", "zone-a"),
+    )
+    .await;
+    let foreign = create_foreign_record(&fixture).await;
+    let draft = start(&fixture, "zone-b", "narrow-start").await;
+    assert_eq!(
+        send_command(&fixture, &draft, "submit", json!({}), "narrow-submit")
+            .await
+            .unwrap_err(),
+        Some(BRegProblemCode::PreconditionFailed)
+    );
+    assert_eq!(
+        send_command(
+            &fixture,
+            &draft,
+            "edit",
+            json!({"input":{"target":foreign,"value":"zone-a"}}),
+            "narrow-edit",
+        )
+        .await
+        .unwrap_err(),
+        Some(BRegProblemCode::PreconditionFailed)
+    );
+    fixture.finish().await;
+
+    // The wider boundary admits the move. It also lets Edit and Revise name a
+    // Record the clerk may not start from, because one entry serves them all.
+    // The required review keeps the submission open, so Revise is offered.
+    let mut wide = move_between_zones(json!("unrestricted"));
+    proposal_status::require_review(&mut wide);
+    let fixture = proposal_status::pending_review_fixture(compile(wide)).await;
+    let foreign = create_foreign_record(&fixture).await;
+    let swapped = json!({"input":{"target":foreign,"value":"zone-a"}});
+    let draft = start(&fixture, "zone-b", "wide-start").await;
+    let submitted = send_command(&fixture, &draft, "submit", json!({}), "wide-submit")
+        .await
+        .unwrap();
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    let revised = send_command(
+        &fixture,
+        &submitted,
+        "revise",
+        swapped.clone(),
+        "wide-revise",
+    )
+    .await
+    .unwrap();
+    assert_eq!(revised.state(), BRegProposalState::Draft);
+    let draft = start(&fixture, "zone-b", "wide-second-start").await;
+    let edited = send_command(&fixture, &draft, "edit", swapped, "wide-edit")
+        .await
+        .unwrap();
+    let taken = send_command(&fixture, &edited, "submit", json!({}), "wide-swap-submit")
+        .await
+        .unwrap();
+    assert_eq!(taken.state(), BRegProposalState::Submitted);
+    let metadata = fixture
+        .http
+        .client
+        .registry_contract(Some("clerk"))
+        .await
+        .unwrap();
+    let action = metadata
+        .value
+        .select_action("correct-name", "clerk")
+        .unwrap();
+    let input = BRegActionInvocationRequest::new(
+        &action,
+        map(json!({"target":foreign,"value":"zone-a"})),
+        None,
+    )
+    .unwrap();
+    assert!(
+        fixture
+            .http
+            .client
+            .start_proposal(&action, &input, &key("foreign-start"))
+            .await
+            .is_err(),
+        "Start keeps its own narrow boundary"
+    );
+
+    // Rebase checks the Records it names under the Start permission. So it
+    // cannot name the foreign Record, and it completes a draft without Edit.
+    let own = start(&fixture, "zone-b", "wide-own").await;
+    let own = fixture.http.client.read_proposal(&own).await.unwrap().value;
+    let own_input = own.input().unwrap().clone();
+    let incomplete =
+        BRegActionInvocationRequest::new(&action, map(json!({"target":own_input["target"]})), None)
+            .unwrap();
+    let draft = fixture
+        .http
+        .client
+        .start_proposal(&action, &incomplete, &key("wide-incomplete"))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        send_command(
+            &fixture,
+            &draft,
+            "rebase",
+            json!({"input":{"target":foreign,"value":"zone-a"}}),
+            "wide-foreign-rebase",
+        )
+        .await
+        .unwrap_err(),
+        Some(BRegProblemCode::PreconditionFailed)
+    );
+    let completed = send_command(
+        &fixture,
+        &draft,
+        "rebase",
+        json!({"input":own_input}),
+        "wide-rebase",
+    )
+    .await
+    .unwrap();
+
+    // The clerk's own rows no longer hold the Record at Submit, which only
+    // checks the wider boundary.
+    let moved = client_http::ClientHttp::start(
+        registry_breg::api::router(fixture.service()),
+        claims("author", "zone-c"),
+    )
+    .await;
+    let metadata = moved.client.registry_contract(Some("clerk")).await.unwrap();
+    let completed = moved
+        .client
+        .get_proposal(
+            &metadata.value.select_proposal_get("clerk").unwrap(),
+            completed.id(),
+        )
+        .await
+        .unwrap()
+        .value;
+    let submit = moved
+        .client
+        .prepare_proposal(&completed, "submit", json!({}), &key("wide-moved-submit"))
+        .unwrap();
+    let submitted = moved.client.execute_proposal(&submit).await.unwrap().value;
+    assert_eq!(submitted.state(), BRegProposalState::Submitted);
+    fixture.finish().await;
+}
+
 #[path = "support/proposal_settlement.rs"]
 mod proposal_settlement;

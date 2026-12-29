@@ -6873,7 +6873,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "35264f0883bdea1660c4b81f9c3b010d20933d8ca71fac1bf69cfc1b559c8bf3",
+        "sha256": "d9b0c305c7b15273d4e5f152104a1f5675493e8bcba9bc2cc083e948ba718559",
         "mediaType": "application/schema+json"
       }
     },
@@ -6891,7 +6891,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "b6ddf96435b3b1bf0e8445fb34a196c6937b8a0d525b1838354551171ab669b1",
+        "sha256": "56bb15dd2de838435b098d8b8939b46c8e1970b7c94fd9a8d05c7149735f20d1",
         "mediaType": "application/schema+json"
       }
     },

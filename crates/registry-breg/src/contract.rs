@@ -1106,6 +1106,8 @@ pub enum ProposalReviewSource {
     /// submitted, so the access rules and commit guards are the only checks.
     None {},
     /// The named authority must approve the submitted Proposal before it can be applied.
+    /// If its policy excludes the requester, the requester's sign-in must state that a
+    /// person is calling. Otherwise the authority refuses the request and no review starts.
     Required {
         /// The review authority that decides, declared under `reviewAuthorities`.
         authority: String,
@@ -1488,7 +1490,13 @@ pub struct ProposalPermissionSource {
     )]
     pub attests: Vec<ProposalAttestationSource>,
     /// The rows a Proposal may reach under this profile, one permission for each Record
-    /// type the Action creates, patches or references. A missing one is refused.
+    /// type the Action creates, patches or references. A missing one is refused. `submit`
+    /// and `apply` check a Record both as it is and as the Proposal would leave it, so a
+    /// Proposal that moves a Record out of the caller's own rows needs wider
+    /// `rowBoundaries` here, while `start` under `actions` keeps the narrow ones. Then
+    /// grant neither `edit` nor `revise` beside them: they could put any Record in the
+    /// wider rows into the Proposal. `rebase` is safe, because it checks the Records it
+    /// names under the `start` permission.
     #[serde(default)]
     pub targets: Vec<ProposalTargetPermissionSource>,
     /// The fields of the Action's `reviewContext` the caller may see. Fields that show

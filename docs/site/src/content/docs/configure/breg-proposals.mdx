@@ -40,6 +40,7 @@ execution:
 ```
 
 - Set `review.type: none` for durable work without external review.
+- With `review.type: required` and a review policy that excludes the requester, the requester's sign-in must [state that a person is calling](#state-that-a-person-is-calling). `bregctl check` does not test this, and without it no review starts.
 - Set `review.source` to the provider's configured source namespace.
 - An ID-only `policy` lets the provider pick its current policy at first acceptance and lock it for that submission. Add both `version` and `digest` (partial pins are refused) when the registry owner must approve every policy change.
 - Application defaults to automatic execution under a compiled system grant for the exact frozen submission. Add `application: { mode: manual }` to require an explicitly authorised caller to invoke Apply.
@@ -50,6 +51,7 @@ See [Actions in metadata](../../reference/breg-api/#actions-in-metadata).
 
 {/* Evidence: crates/registry-breg/src/artifacts.rs public_action_metadata_entry, action_contracts;
     crates/registry-breg/src/contract.rs ProposalPolicySource;
+    crates/registry-breg/src/auth.rs human_identity;
     crates/registry-breg/src/proposal_workflow.rs ProposalState. */}
 
 ## Govern targets and plans
@@ -119,11 +121,19 @@ A Proposal has an owner (the authenticated filer) and an optional subject (the p
 - A Proposal grant with `party: owner` admits the filer, `party: subject` admits the verified person acting for themselves whose principal matches the bound subject (no agents, services, or delegated actors), and omitting `party` admits staff or reviewers.
 - A `party: subject` entry allows only `get`, `list`, `get-review-status`, `answer`, `add`, `message`, and `cancel`. It never lets the subject edit what someone else filed.
 - Target row boundaries still apply to both parties. When a target leaves a caller's row boundary, Get returns concealed `404`, List omits the Proposal, and transitions return `412`.
+- Submit and Apply check a target as it is and as the Proposal would leave it. If the plan sets the field the boundary compares, for example to move a Record to another region, Submit under the submitter's own region returns `412`, and `bregctl check` does not warn you.
+- To allow such a move, set wider `rowBoundaries` on that target in the `party: owner` Proposal grant and keep the narrow ones on the `start` grant under `permissions.actions`. Then:
+  - Grant neither Edit nor Revise there, because either could swap in any Record inside the wider boundary. Without Edit, the grant cannot use `writableAttachments` for the Proposal's own attachment slots.
+  - Rebase may stay, because it checks the Records it names under the Start permission. It takes a complete new input, so the requester can finish or correct a Proposal with it. Without Rebase, the requester cancels the Proposal and starts a new one.
+  - If the Record leaves the requester's rows between Start and Submit, Submit still passes.
+  - With manual application, the rows of the applying profile must cover the Record before and after the move.
 - Erasing Proposal detail erases the bound subject, so the subject can no longer follow it while the owner still reads its state.
 
 {/* Evidence: crates/registry-breg/src/api/proposals.rs select_proposal_grant;
     crates/registry-breg/src/mutation/proposal.rs bind_proposal_subject;
     crates/registry-breg/src/proposal_subject.rs validate_field_writes;
+    crates/registry-breg/src/proposal_prepare.rs authorize_candidates_before_allocation;
+    crates/registry-breg/tests/postgres_proposal.rs submit_checks_the_record_as_the_proposal_would_leave_it;
     crates/registry-breg/tests/postgres_proposal_subject.rs. */}
 
 ### Require a filing channel to attest identity
@@ -279,10 +289,35 @@ An attempt that BReg will repeat by itself is not blocked and has no `blockedRea
 When the provider permanently refuses a submission, Proposal Get, List (while `submitted`), and per-version submission reads include `handoffRefusal.code` from a closed four-value allowlist: `review.initiator-required`, `review.initiator-excluded`, `review.policy-mismatch`, or `review.refused`.
 BReg never copies raw provider error text.
 `review.initiator-required` and `review.initiator-excluded` normally mean a service submitted work that a person must file.
+`review.initiator-required` has a second cause: a person submitted, but [the sign-in did not say so](#state-that-a-person-is-calling).
 `handoffRefusal` is absent for local BReg failures, withdrawn submissions, and non-refusal handoff failures.
 A handoff that ends as `remote-refused`, `producer-identity-mismatch`, `review-acceptance-changed` or `review-policy-changed` advances the Proposal's revision and emits one `proposal.review-request-refused` lifecycle event with authority kind `system`.
 The event carries no reason: the receiver reads `handoffRefusal` on the Proposal.
 The requester refetches the Proposal and then Revises or Cancels it; `bregctl review-recovery resubmit` refuses such a submission and sends nothing.
+
+#### State that a person is calling
+
+BReg names the requester to the review authority only when it knows that the caller at Submit is a person.
+Without that, Casework refuses every request whose policy has `excludeInitiator: true` at any stage.
+Set it in one of two places:
+
+- In the BReg runtime file, [declare the kind](../../operate/advanced/connect-an-oidc-issuer/). Name each client in `clientActorKinds`. Use `actorKind: human` on an issuer entry only when that entry serves people alone, because every token of the entry that states no kind then counts as a person.
+- In the token, have the issuer write [`registry_actor_kind: human`](../../operate/breg/#what-a-token-must-carry).
+
+A token that contradicts the declaration is refused with `403`.
+A delegated token always counts as an agent, so the person Submits with their own sign-in.
+After the correction, the requester signs in again, then Revises and Submits.
+
+To notice the fault at the first call instead of at the review, also set `actorKind: human` on the access profile.
+BReg then refuses any other sign-in with `403`. This only checks the kind and never sets it.
+
+{/* Evidence: crates/registry-breg/src/auth.rs human_identity;
+    crates/registry-breg/tests/http_auth.rs a_human_only_profile_refuses_an_unspecified_kind,
+    a_declared_client_kind_admits_a_token_without_a_kind,
+    a_token_kind_that_contradicts_the_declared_kind_is_refused;
+    crates/registry-platform-oidc/src/caller_kind.rs caller_kind;
+    crates/registry-casework/src/review.rs requires_initiator;
+    crates/registry-casework/tests/review_postgres.rs an_initiator_is_refused_by_name_and_is_only_recorded_from_a_trusted_issuer. */}
 
 ### Package activation blocks and apply authority
 
