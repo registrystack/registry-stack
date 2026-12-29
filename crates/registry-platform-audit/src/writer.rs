@@ -92,7 +92,7 @@ const MAX_FILE_NAME_BYTES: usize = 255;
 const MAX_STREAM_FILE_NAME_BYTES: usize =
     MAX_FILE_NAME_BYTES - TORN_STAGING_SUFFIX.len() - UUID_NAME_BYTES;
 /// Leave room in the configured basename for the longest current operator
-/// companion role, including the dot inserted before the role.
+/// companion file suffix, including the dot inserted before the role.
 const MAX_CONFIGURED_FILE_NAME_BYTES: usize = MAX_STREAM_FILE_NAME_BYTES - ".schedulingctl".len();
 const _: () = assert!(SEQUENCE_TEMPORARY_SUFFIX.len() < TORN_STAGING_SUFFIX.len());
 const DETACHED_LOCK_ATTEMPTS: usize = 1024;
@@ -703,7 +703,8 @@ impl AuditDestination {
     /// (`audit.jsonl` becomes `audit.<role>.jsonl`) and the same rotation and
     /// retention, so it takes its own single-writer lock. A `stdout`
     /// destination becomes `stderr`, so a companion command's own report
-    /// keeps stdout.
+    /// keeps stdout. Booking and Notifications retain their predecessor file
+    /// suffixes so a renamed command reopens the same history and writer lock.
     pub fn for_process(&self, role: &str) -> Result<Self, AuditDestinationError> {
         let valid = (1..=32).contains(&role.len())
             && !role.starts_with('-')
@@ -719,9 +720,14 @@ impl AuditDestination {
                     .path
                     .file_stem()
                     .ok_or(AuditDestinationError::MissingPath)?;
+                let suffix = match role {
+                    "bookingctl" => "schedulingctl",
+                    "notificationsctl" => "messagingctl",
+                    _ => role,
+                };
                 let mut name = stem.to_os_string();
                 name.push(".");
-                name.push(role);
+                name.push(suffix);
                 if let Some(extension) = file.path.extension() {
                     name.push(".");
                     name.push(extension);
@@ -732,7 +738,7 @@ impl AuditDestination {
                         .map_err(|error| match error {
                             AuditDestinationError::FileNameTooLong { maximum } => {
                                 AuditDestinationError::FileNameTooLong {
-                                    maximum: maximum - 1 - role.len(),
+                                    maximum: maximum - 1 - suffix.len(),
                                 }
                             }
                             AuditDestinationError::PathNamesReservedCompanion { .. }
@@ -3972,7 +3978,7 @@ mod tests {
         let configured = directory.path().join("a".repeat(193));
         let destination = FileDestination::new(&configured).expect("configured name");
         let AuditDestination::File(destination) = AuditDestination::File(destination)
-            .for_process("schedulingctl")
+            .for_process("bookingctl")
             .expect("the longest built-in role fits")
         else {
             panic!("file companion");
@@ -5233,8 +5239,7 @@ mod tests {
         );
 
         // The longest built-in companion still rotates at the filesystem limit.
-        let AuditDestination::File(file) = service.for_process("schedulingctl").expect("fits")
-        else {
+        let AuditDestination::File(file) = service.for_process("bookingctl").expect("fits") else {
             panic!("file companion");
         };
         let path = file.path().to_path_buf();
@@ -5259,6 +5264,28 @@ mod tests {
     }
 
     #[test]
+    fn renamed_commands_keep_their_existing_audit_streams() {
+        let directory = directory();
+        let service = AuditDestination::File(
+            FileDestination::new(directory.path().join("audit.jsonl")).expect("audit file"),
+        );
+        for (command, previous) in [
+            ("bookingctl", "schedulingctl"),
+            ("notificationsctl", "messagingctl"),
+        ] {
+            let AuditDestination::File(current) = service.for_process(command).expect("file")
+            else {
+                panic!("a file destination derives a file companion");
+            };
+            assert_eq!(
+                current.path(),
+                directory.path().join(format!("audit.{previous}.jsonl"))
+            );
+            assert_eq!(current.role.as_deref(), Some(command));
+        }
+    }
+
+    #[test]
     fn the_configured_basename_reserves_room_for_every_builtin_companion() {
         let directory = directory();
         let basename = format!("{}.jsonl", "a".repeat(187));
@@ -5272,8 +5299,8 @@ mod tests {
             "bregctl",
             "caseworkctl",
             "documentsctl",
-            "messagingctl",
-            "schedulingctl",
+            "notificationsctl",
+            "bookingctl",
         ] {
             let companion = service.for_process(role).expect("the built-in role fits");
             let AuditDestination::File(companion) = companion else {
@@ -5433,13 +5460,13 @@ mod tests {
         // A companion command's own report owns stdout, so its audit moves to
         // stderr and keeps the configured stdout kind.
         let companion = AuditDestination::Stdout
-            .for_process("schedulingctl")
+            .for_process("bookingctl")
             .expect("role");
         assert_eq!(companion, AuditDestination::Stderr);
         assert_eq!(companion.kind(), AuditDestinationKind::Stdout);
         assert!(companion.check_writable().is_ok());
         assert_eq!(
-            companion.for_process("schedulingctl"),
+            companion.for_process("bookingctl"),
             Ok(AuditDestination::Stderr)
         );
         let companion_writer = AuditWriter::open_without_posture(companion)

@@ -121,6 +121,11 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Migrate an audit journal basename
 
+The `bookingctl` and `notificationsctl` commands still use the
+`.schedulingctl` and `.messagingctl` companion file suffixes respectively.
+Keep those files in place across the command rename. Both versions use the
+same lock, rotation history and sequence numbers.
+
 Carry the stream history forward if the configured name is refused.
 
 1. Choose an unused, compliant basename. Check that the new namespace is
@@ -201,7 +206,7 @@ of the change:
   `a_runtime_without_a_timer_refuses_the_append_before_queueing_its_line`.
   Through a product,
   `a_stalled_destination_is_not_ready_until_it_drains` in
-  `registry-scheduling` holds readiness to the writer over the real deadline.
+  `registry-booking` holds readiness to the writer over the real deadline.
 - **Remaining uncertainty.** The line the destination is holding when its
   caller's deadline passes cannot be withdrawn: the caller is refused and the
   line is still written when the destination takes it, which is logged. That
@@ -231,11 +236,11 @@ of the change:
   - Every report this writer makes, the stall and loss reports included, is
     logged under the target `registry_platform_audit::writer`, and an
     operator sees it only where the product's log filter admits that target.
-    Evidence (`EVIDENCE_LOG`) and Registry Scheduling (`RUST_LOG`) admit
-    every target at `info` by default and show the reports. Registry Render
-    defaults to `registry_render=info` and shows them only when `RUST_LOG`
+    Evidence (`EVIDENCE_LOG`) and Registry Booking (`RUST_LOG`) admit
+    every target at `info` by default and show the reports. Registry Document Generation
+    defaults to `registry_document_generation=info` and shows them only when `RUST_LOG`
     admits the target. The Base Registry Engine, Registry Casework, Registry
-    Messaging, `breg-mcp`, and `breg-review` admit only their own targets and
+    Notifications, `breg-mcp`, and `breg-review` admit only their own targets and
     have no setting that admits another, so their operators see the refusals
     and the failed readiness, never these reports.
   - The Base Registry Engine, Registry Casework, `breg-mcp`, and
@@ -248,8 +253,8 @@ of the change:
     audit entry before they answer, so in those three a request the writer
     refused can hang instead of being answered. Registry Casework logs no
     record on that path and blocks wherever it does log, such as a
-    background pass that fails. Evidence, Registry Scheduling, Registry
-    Messaging, and Registry Render log to standard error. The executed proof
+    background pass that fails. Evidence, Registry Booking, Registry
+    Notifications, and Registry Document Generation log to standard error. The executed proof
     above holds its sink through `from_line_sink`; no test blocks a real
     standard output.
 
