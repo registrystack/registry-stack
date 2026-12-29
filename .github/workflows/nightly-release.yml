@@ -252,7 +252,12 @@ jobs:
         run: |
           mkdir -p dist/image-bin
           operator_tools="$(python3 release/scripts/release_candidate.py image-operator-tools --version "${BASE_VERSION}")"
+          # Preserve the opt-in, unpublished native arm64 experiment (#506).
+          # The service selector and pair are Linux amd64 only.
+          arm64_names=()
           for name in ${IMAGE_NAMES}; do
+            case "$name" in registry-service-runtime|registry-service-tools) continue ;; esac
+            arm64_names+=("$name")
             install -m 0755 "arm64/${name}-${NIGHTLY_TAG}-linux-arm64" "dist/image-bin/${name}"
             for pair in ${operator_tools}; do
               if [[ "${pair%%=*}" == "${name}" ]]; then
@@ -261,6 +266,7 @@ jobs:
               fi
             done
           done
+          printf 'ARM64_IMAGE_NAMES=%s\n' "${arm64_names[*]}" >> "$GITHUB_ENV"
       - name: Set up pinned Docker Buildx
         id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
@@ -276,7 +282,7 @@ jobs:
           RELEASE_IMAGE_PLATFORM: linux/arm64
         run: |
           mkdir -p dist/images-arm64
-          for name in ${IMAGE_NAMES}; do
+          for name in ${ARM64_IMAGE_NAMES}; do
             reference="ghcr.io/registrystack/${name}-candidate:candidate-arm64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             RELEASE_IMAGE_OCI_LAYOUT="${GITHUB_WORKSPACE}/dist/images-arm64/${name}.oci" \
               release/scripts/build-release-image.sh "${name}" "${reference}" \
@@ -340,6 +346,13 @@ jobs:
             RELEASE_IMAGE_OCI_LAYOUT="${GITHUB_WORKSPACE}/dist/images/${name}.oci" \
               release/scripts/build-release-image.sh "${name}" "${reference}" \
                 "https://github.com/${GITHUB_REPOSITORY}" "${SOURCE_SHA}" "${NIGHTLY_VERSION}" "dist/images/${name}.metadata.json"
+            if [[ "$name" == registry-service-runtime || "$name" == registry-service-tools ]]; then
+              binary_sha256="$(awk -v name="$name" '$2 == name {print $1}' dist/image-bin/SHA256SUMS)"
+              python3 release/scripts/verify-service-runtime-image.py --name "$name" \
+                --layout "dist/images/$name.oci" --metadata "dist/images/$name.metadata.json" \
+                --revision "$SOURCE_SHA" --version "$NIGHTLY_VERSION" \
+                --checksums dist/image-bin/SHA256SUMS --binary-sha256 "$binary_sha256" --smoke
+            fi
             digest="$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "dist/images/${name}.metadata.json")"
             printf 'ghcr.io/registrystack/%s-candidate@%s\n' "${name}" "${digest}" > "dist/images/${name}.digest"
           done

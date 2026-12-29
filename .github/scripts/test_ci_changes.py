@@ -1446,7 +1446,7 @@ class CiChangesTest(unittest.TestCase):
             self.workflow_jobs["casework-tutorial"]["if"],
         )
 
-    def test_ci_booking_graph_retains_every_job_and_aggregate_dependency(
+    def test_ci_scheduling_graph_retains_every_job_and_aggregate_dependency(
         self,
     ) -> None:
         expected_jobs = {
@@ -3288,7 +3288,7 @@ class CiChangesTest(unittest.TestCase):
 
         self.assertEqual(["tutorial-runner"], jobs_that_run(r"npm run test:tutorial:runner$"))
         selectors = [
-            output for name in jobs_that_run(r"npm run check:tutorial:\w+:dry-run")
+            output for name in jobs_that_run(r"npm run check:tutorial:[\w-]+:dry-run")
             for output in re.findall(r"needs\.changes\.outputs\.(\w+)", self.workflow_jobs[name]["if"])
         ]
         self.assertCountEqual(TUTORIAL_RUNNER_CONSUMERS, selectors)
