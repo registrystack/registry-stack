@@ -29,7 +29,7 @@ impl DocumentGenerationClient {
             .transpose()?
             .unwrap_or(false);
         let config: DocumentGenerationClientConfig =
-            serde_json::from_value(config).map_err(|_| invalid())?;
+            serde_json::from_value(config).map_err(|_may_quote_config| invalid())?;
         let peer_policy = if refuse_development_peer {
             registry_document_generation_client::PeerPolicy::RefuseDevelopmentPeer
         } else {
@@ -46,7 +46,7 @@ impl DocumentGenerationClient {
         document_type: String,
         request: Value,
     ) -> Result<Value> {
-        let token = BearerToken::new(token).map_err(|_| {
+        let token = BearerToken::new(token).map_err(|_invalid_bearer| {
             mapped(
                 registry_document_generation_client::DocumentGenerationClientError::invalid_request(
                 ),
@@ -57,8 +57,9 @@ impl DocumentGenerationClient {
             .render(&token, &document_type, &request)
             .await
             .map_err(mapped)?;
-        serde_json::to_value(result)
-            .map_err(|_| Error::from_reason("Document Generation response conversion failed"))
+        serde_json::to_value(result).map_err(|_may_quote_document| {
+            Error::from_reason("Document Generation response conversion failed")
+        })
     }
     #[napi(ts_return_type = "Promise<import('./client').SealedDocument>")]
     pub async fn seal(
@@ -67,7 +68,7 @@ impl DocumentGenerationClient {
         document_type: String,
         request: Value,
     ) -> Result<Value> {
-        let token = BearerToken::new(token).map_err(|_| {
+        let token = BearerToken::new(token).map_err(|_invalid_bearer| {
             mapped(
                 registry_document_generation_client::DocumentGenerationClientError::invalid_request(
                 ),
@@ -78,8 +79,9 @@ impl DocumentGenerationClient {
             .seal(&token, &document_type, &request)
             .await
             .map_err(mapped)?;
-        serde_json::to_value(result)
-            .map_err(|_| Error::from_reason("Document Generation response conversion failed"))
+        serde_json::to_value(result).map_err(|_may_quote_document| {
+            Error::from_reason("Document Generation response conversion failed")
+        })
     }
 }
 #[napi]
