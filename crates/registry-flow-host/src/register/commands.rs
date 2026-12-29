@@ -45,6 +45,15 @@ pub(crate) struct Config {
     maximum_bytes: BoundedU32<1, 8388608>,
 }
 
+impl Config {
+    /// The installed action is the one the exported contract was written for.
+    pub(crate) fn matches_pin(&self, pin: &registry_flow_core::export::Native) -> bool {
+        pin.project == self.source
+            && pin.revision == self.registry_revision
+            && pin.action_revision.as_ref() == Some(&self.definition_revision)
+    }
+}
+
 pub(crate) fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result<()> {
     proposal::validate(op, provider).map_err(|_invalid_proposal_contract| Error::Incompatible)?;
     require(

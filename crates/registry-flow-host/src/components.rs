@@ -132,6 +132,9 @@ impl Variant {
                         .all(|key| action.effects.contains_key(key));
             }
         }
+        if let Some(commands) = &self.commands {
+            return commands.matches_pin(pin);
+        }
         if let Some(human) = &self.human {
             return pin.revision == human.policy.digest
                 && pin.record_type.is_none()
@@ -413,4 +416,32 @@ fn test_collection_identity() {
     assert!(matches(variant.clone()));
     variant["register"]["collection"]["recordType"] = "licence".into();
     assert!(!matches(variant));
+}
+
+#[test]
+fn an_exported_proposal_step_runs_only_against_the_action_it_was_written_for() {
+    let source = registry_flow_core::load("../registry-flowctl/tests/fixtures/proposal").unwrap();
+    let mut op = source.plan.contracts["register"].operations["apply"][0].clone();
+    let digest = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+    let installed = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut variant = serde_json::json!({"settings":op.settings.clone(),"commands":{
+            "source":"registry","registryRevision":digest('d'),"action":"change-address",
+            "definitionRevision":digest('a'),"version":"R2","operation":"apply",
+            "maximumBytes":65536}});
+        change(&mut variant["commands"]);
+        serde_json::from_value::<Variant>(variant).unwrap()
+    };
+    let same = installed(&|_| {});
+    let others = [
+        installed(&|c| c["source"] = "other".into()),
+        installed(&|c| c["registryRevision"] = digest('e').into()),
+        installed(&|c| c["definitionRevision"] = digest('b').into()),
+    ];
+    // A contract written by hand carries no pin to compare.
+    assert!(same.accepts(&op));
+    let native = serde_json::json!({"project":"registry","revision":digest('d'),
+        "actionRevision":digest('a'),"inputs":{},"outputs":{},"effects":[]});
+    op.native = Some(serde_json::from_value(native).unwrap());
+    assert!(same.accepts(&op));
+    assert!(others.iter().all(|variant| !variant.accepts(&op)));
 }
