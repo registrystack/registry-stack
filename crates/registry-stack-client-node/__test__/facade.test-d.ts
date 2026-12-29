@@ -1,6 +1,10 @@
 import './casework-review-policy.test-d'
-import { breg, casework, discovery, documents, evidence, messaging, scheduling } from '..'
+import { booking, breg, casework, discovery, documentGeneration, documents, evidence, notifications } from '..'
 
+const generator = new documentGeneration.DocumentGenerationClient({ baseUrl: 'https://generation.example.invalid/' })
+void generator.render('fixture-token', 'receipt', { issuedAt: '2026-02-01T00:00:00Z', data: {} })
+// @ts-expect-error custody belongs to Document Store
+void generator.listDocuments
 const bregClient = new breg.BaseRegistryClient({ baseUrl: 'https://registry.example.invalid/' })
 const discoveryClient = new discovery.DiscoveryClient({
   baseUrl: 'https://discovery.example.invalid/',
@@ -48,28 +52,28 @@ void progressiveCredentialStatus
 const caseworkClient = new casework.CaseworkClient({
   baseUrl: 'https://casework.example.invalid/', maximumResponseBytes: 1500,
 })
-const messagingClient = new messaging.MessagingClient({
-  baseUrl: 'https://messaging.example.invalid/',
+const notificationsClient = new notifications.NotificationsClient({
+  baseUrl: 'https://notifications.example.invalid/',
   attemptTimeoutMilliseconds: 5_000,
   maximumResponseBytes: 1500,
   maximumMutationRetries: 1,
   trustedRootCertificates: '-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----',
 })
-const schedulingClient = new scheduling.SchedulingClient({
-  baseUrl: 'https://scheduling.example.invalid/',
+const bookingClient = new booking.BookingClient({
+  baseUrl: 'https://booking.example.invalid/',
   attemptTimeoutMilliseconds: 5_000,
   maximumResponseBytes: 1500,
   maximumMutationRetries: 1,
   trustedRootCertificates: '-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----',
 })
 // @ts-expect-error the public response-bound name is maximumResponseBytes
-new messaging.MessagingClient({ baseUrl: 'https://messaging.example.invalid/', maxResponseBytes: 1500 })
+new notifications.NotificationsClient({ baseUrl: 'https://notifications.example.invalid/', maxResponseBytes: 1500 })
 // @ts-expect-error the public attempt-timeout name is attemptTimeoutMilliseconds
-new messaging.MessagingClient({ baseUrl: 'https://messaging.example.invalid/', requestTimeoutMilliseconds: 5_000 })
+new notifications.NotificationsClient({ baseUrl: 'https://notifications.example.invalid/', requestTimeoutMilliseconds: 5_000 })
 // @ts-expect-error the public retry name is maximumMutationRetries
-new scheduling.SchedulingClient({ baseUrl: 'https://scheduling.example.invalid/', maxMutationRetries: 1 })
+new booking.BookingClient({ baseUrl: 'https://booking.example.invalid/', maxMutationRetries: 1 })
 // @ts-expect-error null is not an omission in JavaScript configuration
-new scheduling.SchedulingClient({ baseUrl: 'https://scheduling.example.invalid/', userAgent: null })
+new booking.BookingClient({ baseUrl: 'https://booking.example.invalid/', userAgent: null })
 
 bregClient.listRecords('people', { limit: 25 })
 void bregClient.registryContract('reader').then((metadata) => {
@@ -143,16 +147,20 @@ void caseworkClient.deleteReviewTaskDraft(
 void caseworkClient.attachReviewTaskFile(
   'header.payload.signature', 'staff', 'task-1', 'application/pdf', Buffer.from('report'),
 )
-void messagingClient.submit('header.payload.signature', 'reminder-1', {
+void notificationsClient.submit('header.payload.signature', 'reminder-1', {
   senderProfile: 'reminders-sms',
   to: { phone: '+15550100' },
   content: { text: 'Appointment tomorrow' },
 })
-void schedulingClient.availability('header.payload.signature', 'clinic-visit', {
+void bookingClient.getBooking('fixture-token').then(({ value }) => {
+  const projectId: string = value.projectId
+  void projectId
+})
+void bookingClient.availability('header.payload.signature', 'clinic-visit', {
   start: '2026-10-06T08:00:00Z',
   limit: 10,
 })
-void schedulingClient.createAppointment('header.payload.signature', 'book-1', { hold: 'hold-1' })
+void bookingClient.createAppointment('header.payload.signature', 'book-1', { hold: 'hold-1' })
 
 // The progressive request surface refines the generated declaration: it names
 // the request shape and discriminates the result on its response format.
@@ -276,13 +284,14 @@ type DiscoveryHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof discovery>>
 type EvidenceHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof evidence>>
 type BregHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof breg>>
 type CaseworkHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof casework>>
-type MessagingHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof messaging>>
-type SchedulingHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof scheduling>>
+type NotificationsHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof notifications>>
+type BookingHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof booking>>
+type DocumentGenerationHasNoLoaderTarget = Assert<HasNoLoaderTarget<typeof documentGeneration>>
 
 // @ts-expect-error Product query vocabularies remain distinct.
 bregClient.listRecords('people', { pageSize: 25 })
-// @ts-expect-error A Scheduling appointment confirms a hold or books directly, never both.
-void schedulingClient.createAppointment('header.payload.signature', 'book-2', {
+// @ts-expect-error A Booking appointment confirms a hold or books directly, never both.
+void bookingClient.createAppointment('header.payload.signature', 'book-2', {
   hold: 'hold-1',
   admission: {
     offering: 'clinic-visit',
@@ -294,12 +303,12 @@ void schedulingClient.createAppointment('header.payload.signature', 'book-2', {
   },
 })
 
-void messagingClient.messageReceipt('header.payload.signature', 'original-notice', {
+void notificationsClient.messageReceipt('header.payload.signature', 'original-notice', {
   senderProfile: 'reminders-sms', to: { phone: '+15550100' }, content: { text: 'Appointment tomorrow' },
 })
-void schedulingClient.appointmentReceipt('header.payload.signature', 'original-booking', { hold: 'hold-1' })
-const unresolvedMessage: messaging.MessagingProblemCode = 'receipt.unresolved'
-const unresolvedAppointment: scheduling.SchedulingProblemCode = 'receipt.unresolved'
+void bookingClient.appointmentReceipt('header.payload.signature', 'original-booking', { hold: 'hold-1' })
+const unresolvedMessage: notifications.NotificationsProblemCode = 'receipt.unresolved'
+const unresolvedAppointment: booking.BookingProblemCode = 'receipt.unresolved'
 void unresolvedMessage
 void unresolvedAppointment
 

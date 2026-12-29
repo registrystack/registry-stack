@@ -1,7 +1,7 @@
 'use strict';
 
 const PACKAGE_VERSION = '0.63.0';
-const PRODUCTS = new Set(['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling', 'render', 'documents']);
+const PRODUCTS = new Set(['discovery', 'evidence', 'breg', 'casework', 'notifications', 'booking', 'document-generation', 'documents']);
 
 function target() {
   if (process.platform === 'darwin' && process.arch === 'arm64') return 'darwin-arm64';
@@ -25,10 +25,11 @@ function load(product) {
   if (installedVersion !== PACKAGE_VERSION) {
     throw new Error(`Native client package version mismatch: expected ${PACKAGE_VERSION}, got ${installedVersion}`);
   }
-  if (!Object.hasOwn(bindings, product)) {
+  const namespace = product === 'document-generation' ? 'documentGeneration' : product;
+  if (!Object.hasOwn(bindings, namespace)) {
     throw new Error(`${packageName} does not contain the ${product} binding`);
   }
-  return bindings[product];
+  return bindings[namespace];
 }
 
 module.exports = { load };
