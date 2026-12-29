@@ -1459,7 +1459,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 ReportFormat::Human => {
                     print_service_warnings(&warnings)?;
                     reportln!("Resolved service declaration {}", file.display());
-                    if let Some(review) = &plan.review_wiring {
+                    for review in plan.reviews() {
                         reportln!(
                             "BReg Action {} in {} uses Casework policy {} and context provider {}.",
                             review.action.as_str(),

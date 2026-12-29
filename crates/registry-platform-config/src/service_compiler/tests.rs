@@ -417,7 +417,7 @@ bindings:
     .service(SERVICE_REVIEW_INVENTORY);
     let inspect = |_: &Document, _: &[Product]| {
         let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
-        Ok(Some(ReviewWiring {
+        Ok(vec![ReviewWiring {
             breg_project: LocalId::new("breg").unwrap(),
             casework_project: LocalId::new("casework").unwrap(),
             authority: LocalId::new("review").unwrap(),
@@ -436,7 +436,7 @@ bindings:
                 Url::new("https://issuer.example.test").unwrap(),
             )]),
             strict_policy_producers: BTreeSet::new(),
-        }))
+        }])
     };
     let projected =
         development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))

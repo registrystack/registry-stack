@@ -900,7 +900,7 @@ pub struct ReviewContextContract {
 }
 
 pub type ReviewInspector<'a> =
-    dyn Fn(&Document, &[Product]) -> Result<Option<ReviewWiring>, Report> + 'a;
+    dyn Fn(&Document, &[Product]) -> Result<Vec<ReviewWiring>, Report> + 'a;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -910,8 +910,12 @@ pub struct ServicePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     service: Option<ManifestReference>,
     pub products: Vec<Product>,
+    /// The review pair of a service that has exactly one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_wiring: Option<ReviewWiring>,
+    /// Every review pair of a service that has several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_wirings: Vec<ReviewWiring>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiReference>,
     pub functions: BTreeMap<LocalId, PathBuf>,
@@ -951,6 +955,11 @@ pub struct ServicePlan {
 }
 
 impl ServicePlan {
+    /// Every review pair of the service.
+    pub fn reviews(&self) -> impl Iterator<Item = &ReviewWiring> {
+        self.review_wiring.iter().chain(&self.review_wirings)
+    }
+
     /// The service file as read, for diagnostics located in it.
     pub fn document(&self) -> &Document {
         &self.document
@@ -1233,7 +1242,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             options.route_selections,
         )?)
     };
-    let (review_wiring, dev_root, dev_plan) = match options.dev_config {
+    let (mut reviews, dev_root, dev_plan) = match options.dev_config {
         Some(path) => {
             let path = path.canonicalize().map_err(|_| unreadable(path))?;
             let root = path.parent().ok_or_else(|| unreadable(&path))?;
@@ -1242,13 +1251,13 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
                 .read(&read(&path)?, &Expect::one(&DEV_FORMAT))?;
             let (review, projection) = if settings.span_of("/products").is_none() {
                 let review = inspect_dev_review(&settings, doc, &products, options.inspect_review)?;
-                let projection = project_dev(root, &settings, &products, doc, review.as_ref())?;
+                let projection = project_dev(root, &settings, &products, doc, &review)?;
                 (review, projection)
             } else if products.is_empty() {
                 let entries = dev_inventory(root, &settings)?;
                 (
-                    None,
-                    project_dev(root, &settings, &entries, &settings, None)?,
+                    Vec::new(),
+                    project_dev(root, &settings, &entries, &settings, &[])?,
                 )
             } else {
                 return Err(two_inventories(&settings, doc));
@@ -1260,10 +1269,15 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
                 .inspect_review
                 .map(|inspect| inspect(doc, &products))
                 .transpose()?
-                .flatten(),
+                .unwrap_or_default(),
             None,
             None,
         ),
+    };
+    let review_wiring = if reviews.len() == 1 {
+        reviews.pop()
+    } else {
+        None
     };
     Ok(ServicePlan {
         file,
@@ -1271,6 +1285,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         service,
         products,
         review_wiring,
+        review_wirings: reviews,
         ui,
         functions,
         connections,
@@ -2562,7 +2577,7 @@ pub fn development_plan_with_review(
 ) -> Result<DevelopmentPlan, Report> {
     let (inventory, entries) = development_inventory(root, settings)?;
     let review = inspect_dev_review(settings, &inventory, &entries, inspect_review)?;
-    project_dev(root, settings, &entries, &inventory, review.as_ref())
+    project_dev(root, settings, &entries, &inventory, &review)
 }
 
 fn inspect_dev_review(
@@ -2570,14 +2585,14 @@ fn inspect_dev_review(
     inventory: &Document,
     entries: &[Product],
     inspect_review: Option<&ReviewInspector<'_>>,
-) -> Result<Option<ReviewWiring>, Report> {
+) -> Result<Vec<ReviewWiring>, Report> {
     match inspect_review {
         Some(inspect)
             if settings.span_of("/products").is_none() && needs_review_wiring(settings) =>
         {
             inspect(inventory, entries)
         }
-        _ => Ok(None),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -2899,7 +2914,7 @@ fn project_dev(
     doc: &Document,
     products: &[Product],
     inventory: &Document,
-    review: Option<&ReviewWiring>,
+    reviews: &[ReviewWiring],
 ) -> Result<DevelopmentPlan, Report> {
     if products.is_empty() {
         return Err(problem(
@@ -3014,7 +3029,7 @@ fn project_dev(
         ));
     }
     let mut dev = doc.to_json_value();
-    let automatic_review = connect_review(doc, &mut dev, review)?;
+    let automatic_review = connect_review(doc, &mut dev, reviews)?;
     let dev_mapping = dev
         .as_object_mut()
         .expect("the reader checked the envelope");
@@ -3034,7 +3049,7 @@ fn project_dev(
 fn connect_review(
     settings: &Document,
     dev: &mut Value,
-    review: Option<&ReviewWiring>,
+    reviews: &[ReviewWiring],
 ) -> Result<bool, Report> {
     const DEPLOYMENT_REF: &str = "/bindings/caseworkContextProvider/deploymentRef";
     if settings.span_of(DEPLOYMENT_REF).is_some() {
@@ -3058,13 +3073,28 @@ fn connect_review(
             next,
         )
     };
-    let review = review.ok_or_else(|| {
-        refusal(
-        "/bindings",
-        "The abbreviated review bindings require one exact authored review pair in service.yaml.",
-        "Resolve the service review wiring or supply the complete explicit bindings.",
-    )
-    })?;
+    let review = match reviews {
+        [review] => review,
+        [] => {
+            return Err(refusal(
+                "/bindings",
+                "The abbreviated review bindings require one exact authored review pair in service.yaml.",
+                "Resolve the service review wiring or supply the complete explicit bindings.",
+            ))
+        }
+        several => {
+            let actions = several
+                .iter()
+                .map(|review| review.action.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(refusal(
+                "/bindings",
+                &format!("The development runner connects one review pair. The service has a pair for each of the BReg Actions {actions}."),
+                "Name the pair to run with complete explicit bindings.",
+            ));
+        }
+    };
     const EXTERNAL_JWKS: &str = "/externalJwksUri";
     if settings.span_of(EXTERNAL_JWKS).is_some() {
         return Err(refusal(
