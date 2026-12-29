@@ -16,7 +16,7 @@ It produces, into `--output-dir`:
 Prerequisites this script does not perform:
 
   * the Node bindings selected for this version, built for this platform from
-    `crates/registry-{discovery,evidence,breg,casework,messaging,scheduling,render,documents}-client-node`:
+    `crates/registry-{discovery,evidence,breg,casework,notifications,booking,document-generation,documents}-client-node`:
     `npm ci && npm run build:debug` (or `npm run build` for a release build)
     For a release at version 0.33.0 or later on macOS, set the package's
     compatibility floor before every native build:
@@ -32,7 +32,8 @@ readable form of the recipe.
 
 Python wheels use the release profile by default. `--python-profile ci` opts
 into the workspace's cheaper CI profile for installed-package tutorial checks;
-it uses the same platform and package layout. Held Render requires --include-render for local candidates.
+it uses the same platform and package layout. Use --include-document-generation
+to add Document Generation to a local candidate.
 Use --include-documents to add Document Store to a local Node candidate only.
 
 The checked-in `crates/registry-stack-client-node/package.json` is never
@@ -42,12 +43,8 @@ the version they name only exists at pack time.
 Casework joins the automatic public client roster at 0.30.0. The explicit
 `--include-casework` option permits integration checks against a local 0.29
 candidate; it does not change the roster used to validate published 0.29 bytes.
-Messaging joins the unified clients at its first release in release_roster.py.
-`--include-messaging` similarly permits source integration before that release;
-published historical bytes remain validated against their version-selected roster.
-Scheduling joins the unified clients at its client first release in
-release_roster.py, and `--include-scheduling` permits the same local integration
-before that release.
+Booking and Notifications use their current names from v0.63.0. Earlier
+versions retain their historical binding names and release thresholds.
 """
 
 from __future__ import annotations
@@ -72,8 +69,7 @@ import client_registry
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render")
-NODE_PRODUCTS = PRODUCTS + ("documents",)
+PRODUCTS = client_registry.COMMON_BINDINGS + client_registry.CURRENT_BINDINGS
 MACOS_SHARED_FIPS_MINIMUM_VERSION = (0, 33, 0)
 # BReg and Casework publish no standalone wheel, so their internal wheels use
 # explicit native stems. The other product wheels retain their historical stems.
@@ -85,6 +81,9 @@ WHEEL_STEMS = {
     "messaging": "registry_messaging_client_native",
     "scheduling": "registry_scheduling_client_native",
     "render": "registry_render_client_native",
+    "notifications": "registry_notifications_client_native",
+    "booking": "registry_booking_client_native",
+    "document-generation": "registry_document_generation_client_native",
 }
 # The platform, wheel tag, and maturin flags each release matrix entry uses.
 PLATFORMS = {
@@ -127,6 +126,17 @@ def host_platform() -> str:
             f"no Registry Stack client platform package is built for {key[0]} {key[1]}"
         )
     return HOST_PLATFORMS[key]
+
+
+def selected_bindings(version: str, namespaces: tuple[str, ...]) -> tuple[str, ...]:
+    """Use disk IDs and keep a stable copy order across both package formats."""
+    selected = {client_registry.binding_id(name) for name in namespaces}
+    order = (
+        *client_registry.COMMON_BINDINGS,
+        *(client_registry.binding_name(version, old) for old in client_registry.RENAMED_CLIENTS),
+        "documents",
+    )
+    return tuple(name for name in order if name in selected)
 
 
 def resolve_executable(command: str) -> str:
@@ -191,7 +201,8 @@ def node_steps(
                 version,
                 "--client",
                 "stack",
-                *(f"--include-{product}" for product in ("casework", "messaging", "scheduling", "render", "documents") if product in products),
+                *(f"--include-{product}" for product in products
+                  if product not in ("discovery", "evidence", "breg")),
             ),
             root,
         ),
@@ -278,7 +289,7 @@ def python_steps(
     if python_profile not in ("release", "ci"):
         raise ValueError(f"unsupported Python build profile: {python_profile}")
     profile_flags = ("--release",) if python_profile == "release" else ("--profile", "ci")
-    products = tuple(product for product in PRODUCTS if product in client_registry.stack_python_namespaces(
+    products = selected_bindings(version, client_registry.stack_python_namespaces(
         version, include_casework=include_casework, include_messaging=include_messaging,
         include_scheduling=include_scheduling, include_render=include_render))
     built = work_dir / "product-wheels"
@@ -338,11 +349,11 @@ def python_steps(
     if include_casework:
         assemble.append("--include-casework")
     if include_messaging:
-        assemble.append("--include-messaging")
+        assemble.append("--include-" + client_registry.binding_name(version, "messaging"))
     if include_scheduling:
-        assemble.append("--include-scheduling")
+        assemble.append("--include-" + client_registry.binding_name(version, "scheduling"))
     if include_render:
-        assemble.append("--include-render")
+        assemble.append("--include-" + client_registry.binding_name(version, "render"))
     for product in products:
         assemble += [
             f"--{product}-wheel",
@@ -411,7 +422,7 @@ def plan(
             include_render=include_render,
             include_documents=include_documents,
         )
-        products = tuple(product for product in NODE_PRODUCTS if product in selected)
+        products = selected_bindings(version, selected)
         steps += node_steps(
             root,
             version,
@@ -482,18 +493,8 @@ def main() -> int:
         default=[],
         help="root searched for shared AWS-LC-FIPS dylibs in a macOS build",
     )
-    parser.add_argument(
-        "--include-messaging",
-        action="store_true",
-        help="include Messaging in an explicit local integration before its first release",
-    )
-    parser.add_argument(
-        "--include-scheduling",
-        action="store_true",
-        help="include Scheduling in an explicit local integration before its first release",
-    )
+    client_registry.add_binding_options(parser)
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--include-render", action="store_true")
     parser.add_argument(
         "--include-documents", action="store_true",
         help="include Document Store in an explicit local Node candidate",
@@ -523,6 +524,7 @@ def main() -> int:
         macos_library_roots = (configured_target.resolve(),)
 
     try:
+        client_registry.check_binding_options(args, version)
         steps = plan(
             ROOT,
             version,

@@ -32,6 +32,21 @@ def main() -> None:
         ("evidence", registry_client.evidence.EvidenceClient),
         ("evidence", registry_client.evidence.EvidenceClientError),
     )
+    if hasattr(registry_client, "notifications"):
+        public_types += (
+            ("notifications", registry_client.notifications.NotificationsClient),
+            ("notifications", registry_client.notifications.NotificationsClientError),
+        )
+    if hasattr(registry_client, "booking"):
+        public_types += (
+            ("booking", registry_client.booking.BookingClient),
+            ("booking", registry_client.booking.BookingClientError),
+        )
+    if hasattr(registry_client, "document_generation"):
+        public_types += (
+            ("document_generation", registry_client.document_generation.DocumentGenerationClient),
+            ("document_generation", registry_client.document_generation.DocumentGenerationClientError),
+        )
     # Messaging joins published wheels in v0.38.0; historical wheels retain
     # their original namespaces. Assembly separately validates the roster.
     if hasattr(registry_client, "messaging"):
@@ -82,6 +97,18 @@ def main() -> None:
     )
     if casework_client is None:
         raise SystemExit("Casework client construction returned no client")
+    if hasattr(registry_client, "notifications"):
+        if registry_client.notifications.NotificationsClient(base_url="https://notifications.invalid") is None:
+            raise SystemExit("Notifications client construction returned no client")
+    if hasattr(registry_client, "booking"):
+        if registry_client.booking.BookingClient(base_url="https://booking.invalid") is None:
+            raise SystemExit("Booking client construction returned no client")
+    if hasattr(registry_client, "document_generation"):
+        client = registry_client.document_generation.DocumentGenerationClient(
+            {"baseUrl": "https://document-generation.invalid"}
+        )
+        if client is None:
+            raise SystemExit("Document Generation client construction returned no client")
     if hasattr(registry_client, "messaging"):
         messaging_client = registry_client.messaging.MessagingClient(
             base_url="https://messaging.invalid",

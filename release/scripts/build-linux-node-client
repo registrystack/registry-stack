@@ -28,9 +28,9 @@ while (( "$#" )); do
 done
 
 case "${client}" in
-  discovery | evidence | breg | casework | messaging | scheduling | render | documents) ;;
+  discovery | evidence | breg | casework | notifications | booking | document-generation | documents) ;;
   *)
-    printf 'client must be discovery, evidence, breg, casework, messaging, scheduling, render, or documents\n' >&2
+    printf 'client must be discovery, evidence, breg, casework, notifications, booking, document-generation, or documents\n' >&2
     exit 2
     ;;
 esac

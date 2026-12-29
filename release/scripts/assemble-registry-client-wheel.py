@@ -28,7 +28,7 @@ from macos_fips_packaging import bundle_macos_fips
 ROOT = Path(__file__).resolve().parents[2]
 FACADE = ROOT / "crates" / "registry-stack-client-py"
 COMPATIBILITY = ROOT / "crates" / "registry-stack-client" / "compatibility.json"
-PRODUCTS = ("discovery", "evidence", "breg", "casework", "messaging", "scheduling", "render")
+PRODUCTS = client_registry.COMMON_BINDINGS + client_registry.RENAMED_CLIENTS + client_registry.CURRENT_BINDINGS
 WHEEL_PATTERN = re.compile(r"^[^-]+-(?P<version>[^-]+)-(?P<tag>.+)\.whl$")
 MACOS_SHARED_FIPS_MINIMUM_VERSION = (0, 33, 0)
 
@@ -130,22 +130,16 @@ def main() -> int:
         action="store_true",
         help="include Casework in an explicit local candidate before version 0.30.0",
     )
-    parser.add_argument(
-        "--include-messaging",
-        action="store_true",
-        help="include Messaging in an explicit local integration before its first release",
-    )
-    parser.add_argument(
-        "--include-scheduling",
-        action="store_true",
-        help="include Scheduling in an explicit local integration before its first release",
-    )
-    parser.add_argument("--include-render", action="store_true")
+    client_registry.add_binding_options(parser)
     for product in PRODUCTS:
-        parser.add_argument(f"--{product}-wheel", type=Path, required=product != "render")
+        parser.add_argument(
+            f"--{product}-wheel", type=Path,
+            help=argparse.SUPPRESS if product in client_registry.RENAMED_CLIENTS else "component wheel",
+        )
     args = parser.parse_args()
 
     try:
+        client_registry.check_binding_options(args, args.version)
         if not client_registry.includes_casework(
             args.version, include_casework=args.include_casework
         ):
@@ -159,15 +153,13 @@ def main() -> int:
         args.version, include_messaging=args.include_messaging
     ):
         parser.error(
-            "this checkout contains the Messaging Python facade; versions before "
-            "its first release require --include-messaging for local integration; use the release tag for published bytes"
+            f"local integration requires --include-{client_registry.binding_name(args.version, 'messaging')}"
         )
     if not client_registry.includes_scheduling(
         args.version, include_scheduling=args.include_scheduling
     ):
         parser.error(
-            "this checkout contains the Scheduling Python facade; versions before "
-            "its first release require --include-scheduling for local integration; use the release tag for published bytes"
+            f"local integration requires --include-{client_registry.binding_name(args.version, 'scheduling')}"
         )
 
     if client_registry.includes_coordinator(args.version):
@@ -189,9 +181,16 @@ def main() -> int:
     products = client_registry.stack_python_namespaces(args.version,
         include_casework=args.include_casework, include_messaging=args.include_messaging,
         include_scheduling=args.include_scheduling, include_render=args.include_render)
-    inputs = {product: getattr(args, f"{product}_wheel") for product in products}
-    if any(wheel is None for wheel in inputs.values()):
-        parser.error("every selected product requires its component wheel; --include-render requires --render-wheel")
+    inputs = {}
+    for binding in PRODUCTS:
+        namespace = binding.replace("-", "_")
+        wheel = getattr(args, f"{namespace}_wheel")
+        if namespace in products:
+            if wheel is None:
+                parser.error(f"selected product requires --{binding}-wheel")
+            inputs[namespace] = wheel
+        elif wheel is not None:
+            parser.error(f"--{binding}-wheel is outside the selected roster")
     tags = set()
     files: dict[str, bytes] = {}
     for product, wheel in inputs.items():
@@ -202,11 +201,13 @@ def main() -> int:
             )
         tags.add(match.group("tag"))
         with zipfile.ZipFile(wheel) as archive:
+            package_prefix = f"registry_{product}_client/"
+            if not any(name.startswith(package_prefix) and not name.endswith("/") for name in archive.namelist()):
+                parser.error(f"{wheel.name} has no {package_prefix} package")
             for name in archive.namelist():
                 if ".dist-info/" in name or name.endswith("/"):
                     continue
                 data = archive.read(name)
-                package_prefix = f"registry_{product}_client/"
                 if name.startswith(package_prefix):
                     destination = (
                         f"registry_client/{product}/{name[len(package_prefix) :]}"
@@ -239,10 +240,12 @@ def main() -> int:
     for path in sorted(facade_root.iterdir()):
         if path.is_file():
             data = path.read_bytes()
-            if "render" not in products and path.name in ("__init__.py", "__init__.pyi"):
-                data = data.replace(b"import registry_client.render as render\n", b"")
-                data = data.replace(b"from . import render as render\n", b"")
-                data = data.replace(b', "render"', b"")
+            if path.name in ("__init__.py", "__init__.pyi"):
+                for optional in ("render", "document_generation"):
+                    if optional not in products:
+                        data = data.replace(f"import registry_client.{optional} as {optional}\n".encode(), b"")
+                        data = data.replace(f"from . import {optional} as {optional}\n".encode(), b"")
+                        data = data.replace(f', "{optional}"'.encode(), b"")
             files[f"registry_client/{path.name}"] = data
     try:
         files["registry_client/compatibility.json"] = compatibility_metadata(

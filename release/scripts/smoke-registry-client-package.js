@@ -17,6 +17,19 @@ assert.ok(new breg.BaseRegistryClient({
 }));
 assert.ok(new casework.CaseworkClient({ baseUrl: 'https://casework.invalid' }));
 
+// Current client namespaces and the optional Document Generation subpath.
+if (Object.hasOwn(client, 'notifications')) {
+  assert.ok(new client.notifications.NotificationsClient({ baseUrl: 'https://notifications.invalid' }));
+}
+if (Object.hasOwn(client, 'booking')) {
+  assert.ok(new client.booking.BookingClient({ baseUrl: 'https://booking.invalid' }));
+}
+if (Object.hasOwn(client, 'documentGeneration')) {
+  const documents = require('@registrystack/client-node/document-generation');
+  assert.strictEqual(documents.DocumentGenerationClient, client.documentGeneration.DocumentGenerationClient);
+  assert.ok(new documents.DocumentGenerationClient({ baseUrl: 'https://document-generation.invalid' }));
+}
+
 // Messaging joins published packages in v0.38.0. Older release smokes retain
 // their original namespaces; source CI also exercises it before admission.
 if (Object.hasOwn(client, 'messaging')) {

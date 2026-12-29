@@ -132,6 +132,48 @@ def release_version(version: str) -> tuple[int, int, int]:
     return major, minor, patch
 
 
+# Keep release IDs distinct from language-specific import names. The Node
+# loader uses the hyphenated ID on disk and the JS property in the addon map.
+COMMON_BINDINGS = ("discovery", "evidence", "breg", "casework")
+RENAMED_CLIENTS = ("messaging", "scheduling", "render")
+CURRENT_BINDINGS = tuple(release_roster.PRODUCT_NAMES[old] for old in RENAMED_CLIENTS)
+
+
+def binding_name(version: str, historical: str) -> str:
+    return release_roster.release_name(release_version(version), historical)
+
+
+def node_namespace(product: str) -> str:
+    return "documentGeneration" if product == "document-generation" else product
+
+
+def binding_id(namespace: str) -> str:
+    if namespace in ("documentGeneration", "document_generation"):
+        return "document-generation"
+    return namespace
+
+
+def add_binding_options(parser: argparse.ArgumentParser) -> None:
+    for old in RENAMED_CLIENTS:
+        group = parser.add_mutually_exclusive_group()
+        current = release_roster.PRODUCT_NAMES[old]
+        for name in (current, old):
+            group.add_argument(
+                f"--include-{name}", dest=f"include_{old}", action="store_const", const=name,
+                help="include in a local candidate" if name == current else argparse.SUPPRESS,
+            )
+
+
+def check_binding_options(args: argparse.Namespace, version: str) -> None:
+    for old in RENAMED_CLIENTS:
+        flag = f"include_{old}"
+        selected = getattr(args, flag)
+        expected = binding_name(version, old)
+        if selected and selected != expected:
+            raise ClientRegistryError(f"version {version} uses --include-{expected}")
+        setattr(args, flag, bool(selected))
+
+
 def includes_casework(version: str, *, include_casework: bool = False) -> bool:
     """Select Casework automatically only after it joins the public roster.
 
@@ -209,13 +251,13 @@ def native_binary_stems(
     if client == "stack" and includes_messaging(
         version, include_messaging=include_messaging
     ):
-        stems += ("messaging-client",)
+        stems += (binding_name(version, "messaging") + "-client",)
     if client == "stack" and includes_scheduling(
         version, include_scheduling=include_scheduling
     ):
-        stems += ("scheduling-client",)
+        stems += (binding_name(version, "scheduling") + "-client",)
     if client == "stack" and includes_render(version, include_render=include_render):
-        stems += ("render-client",)
+        stems += (binding_name(version, "render") + "-client",)
     if client == "stack" and includes_coordinator(version, include_coordinator=include_coordinator):
         stems += ("coordinator-client",)
     if client == "stack" and includes_documents(version, include_documents=include_documents):
@@ -226,7 +268,7 @@ def native_binary_stems(
 def stack_node_namespaces(version: str, **options: bool) -> tuple[str, ...]:
     """Stage the same namespaces as the native addons in the platform packages."""
     stems = native_binary_stems("stack", version, **options)
-    return tuple(sorted(stem.removesuffix("-client") for stem in stems))
+    return tuple(sorted(node_namespace(stem.removesuffix("-client")) for stem in stems))
 
 
 def stack_python_namespaces(
@@ -244,11 +286,11 @@ def stack_python_namespaces(
     if includes_casework(version, include_casework=include_casework):
         namespaces += ("casework",)
     if includes_messaging(version, include_messaging=include_messaging):
-        namespaces += ("messaging",)
+        namespaces += (binding_name(version, "messaging"),)
     if includes_scheduling(version, include_scheduling=include_scheduling):
-        namespaces += ("scheduling",)
+        namespaces += (binding_name(version, "scheduling"),)
     if includes_render(version, include_render=include_render):
-        namespaces += ("render",)
+        namespaces += (binding_name(version, "render").replace("-", "_"),)
     if includes_coordinator(version, include_coordinator=include_coordinator):
         namespaces += ("coordinator",)
     return tuple(sorted(namespaces))
@@ -306,10 +348,11 @@ def stage_node_product_roster(root: Path, metadata: dict, products: tuple[str, .
             + ", ".join(sorted(missing))
         )
     omitted = source_products - set(products)
-    metadata["files"] = [name for name in metadata["files"] if name not in omitted]
+    omitted_ids = {binding_id(name) for name in omitted}
+    metadata["files"] = [name for name in metadata["files"] if name not in omitted_ids]
     metadata["exports"] = {
         name: target for name, target in metadata.get("exports", {}).items()
-        if name.removeprefix("./").split("/", 1)[0] not in omitted
+        if name.removeprefix("./").split("/", 1)[0] not in omitted_ids
     }
     for product in omitted:
         index = re.sub(rf"^exports\.{re.escape(product)} = require[^\n]*\n", "", index, flags=re.MULTILINE)
@@ -323,19 +366,26 @@ def stage_node_product_roster(root: Path, metadata: dict, products: tuple[str, .
         return "export { " + ", ".join(names) + " }"
     declaration = re.sub(r"export \{ ([^}]+) \}", exports, declaration)
     declaration_path.write_text(declaration, encoding="utf-8")
+    binding_ids = [binding_id(product) for product in products]
     native_path = root / "native.js"
     native = native_path.read_text(encoding="utf-8")
-    native, count = re.subn(r"const PRODUCTS = new Set\(\[[^\n]*\]\);", "const PRODUCTS = new Set(" + json.dumps(list(products)) + ");", native)
+    native, count = re.subn(r"const PRODUCTS = new Set\(\[[^\n]*\]\);", "const PRODUCTS = new Set(" + json.dumps(binding_ids) + ");", native)
     if count != 1:
         raise ClientRegistryError(f"cannot locate the source product loader in {native_path}")
     native_path.write_text(native, encoding="utf-8")
     for platform in NPM_PLATFORM_NAMES:
         directory = root / "npm" / platform
-        (directory / "index.js").write_text("'use strict';\nmodule.exports = {\n" + "".join(f"  {product}: require('./{product}-client.{platform}.node'),\n" for product in products) + "};\n", encoding="utf-8")
+        loaders = "".join(
+            f"  {node_namespace(product)}: require('./{product}-client.{platform}.node'),\n"
+            for product in binding_ids
+        )
+        (directory / "index.js").write_text(
+            "'use strict';\nmodule.exports = {\n" + loaders + "};\n", encoding="utf-8"
+        )
         manifest_path = directory / "package.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["files"] = [name for name in manifest["files"] if name != "*.node" and not name.endswith(".node")]
-        manifest["files"] += [f"{product}-client.{platform}.node" for product in products]
+        manifest["files"] += [f"{product}-client.{platform}.node" for product in binding_ids]
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -662,61 +712,25 @@ def validate_npm_packages(
                     raise ClientRegistryError(
                         f"root npm package {path.name} unexpectedly exposes the casework facade"
                     )
-                messaging_members = {
-                    "package/messaging/client.js",
-                    "package/messaging/client.d.ts",
-                    "package/messaging/index.js",
-                    "package/messaging/index.d.ts",
+                selected = {
+                    binding_id(namespace) for namespace in stack_node_namespaces(
+                        version, include_casework=include_casework, include_messaging=include_messaging,
+                        include_scheduling=include_scheduling, include_render=include_render,
+                        include_coordinator=include_coordinator, include_documents=include_documents,
+                    )
                 }
-                exposed_messaging = any(
-                    name.startswith("package/messaging/") for name in names
-                )
-                messaging_expected = includes_messaging(
-                    version, include_messaging=include_messaging
-                )
-                missing_messaging = messaging_members - names
-                if messaging_expected and missing_messaging:
-                    raise ClientRegistryError(
-                        f"root npm package {path.name} has an incomplete messaging facade: "
-                        f"{sorted(missing_messaging)!r}"
+                for product in (*RENAMED_CLIENTS, *CURRENT_BINDINGS, "coordinator", "documents"):
+                    members = {f"package/{product}/{name}" for name in
+                               ("client.js", "client.d.ts", "index.js", "index.d.ts")}
+                    exposed = (
+                        any(name.startswith(f"package/{product}/") for name in names)
+                        or product in metadata.get("files", [])
+                        or f"./{product}" in metadata.get("exports", {})
                     )
-                if not messaging_expected and exposed_messaging:
-                    raise ClientRegistryError(
-                        f"root npm package {path.name} unexpectedly exposes the messaging facade"
-                    )
-                scheduling_members = {
-                    "package/scheduling/client.js",
-                    "package/scheduling/client.d.ts",
-                    "package/scheduling/index.js",
-                    "package/scheduling/index.d.ts",
-                }
-                exposed_scheduling = any(
-                    name.startswith("package/scheduling/") for name in names
-                )
-                scheduling_expected = includes_scheduling(
-                    version, include_scheduling=include_scheduling
-                )
-                missing_scheduling = scheduling_members - names
-                if scheduling_expected and missing_scheduling:
-                    raise ClientRegistryError(
-                        f"root npm package {path.name} has an incomplete scheduling facade: "
-                        f"{sorted(missing_scheduling)!r}"
-                    )
-                if not scheduling_expected and exposed_scheduling:
-                    raise ClientRegistryError(
-                        f"root npm package {path.name} unexpectedly exposes the scheduling facade"
-                    )
-                for product, expected in (
-                    ("render", includes_render(version, include_render=include_render)),
-                    ("coordinator", includes_coordinator(version, include_coordinator=include_coordinator)),
-                    ("documents", includes_documents(version, include_documents=include_documents)),
-                ):
-                    members = {f"package/{product}/{name}" for name in ("client.js", "client.d.ts", "index.js", "index.d.ts")}
-                    exposed = any(name.startswith(f"package/{product}/") for name in names)
-                    if expected and members - names:
+                    if product in selected and members - names:
                         raise ClientRegistryError(f"root npm package has an incomplete {product} facade")
-                    if not expected and exposed:
-                        raise ClientRegistryError(f"root npm package unexpectedly exposes {product}")
+                    if product not in selected and exposed:
+                        raise ClientRegistryError(f"root npm package unexpectedly exposes the {product} facade")
             if metadata.get("optionalDependencies") != expected_optional:
                 raise ClientRegistryError(
                     "root npm package does not bind the exact platform versions"
@@ -783,7 +797,8 @@ def validate_wheels(
                     raise ClientRegistryError(
                         f"Python wheel {path.name} has no {namespace} namespace"
                     )
-            for namespace in ("casework", "messaging", "scheduling", "render", "coordinator", "documents"):
+            for binding in ("casework", *RENAMED_CLIENTS, *CURRENT_BINDINGS, "coordinator", "documents"):
+                namespace = binding.replace("-", "_")
                 if namespace not in expected_namespaces and any(
                     name.startswith(f"registry_client/{namespace}/") for name in names
                 ):
@@ -976,16 +991,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     validate.add_argument("--version", required=True)
     validate.add_argument("--client", choices=sorted(CLIENTS), required=True)
     validate.add_argument("--include-casework", action="store_true")
-    validate.add_argument("--include-messaging", action="store_true")
-    validate.add_argument("--include-scheduling", action="store_true")
-    validate.add_argument("--include-render", action="store_true")
+    add_binding_options(validate)
     validate.add_argument("--include-coordinator", action="store_true")
     validate.add_argument("--include-documents", action="store_true")
     bind = subparsers.add_parser("bind-optional-deps")
     bind.add_argument("--package-json", type=Path, required=True)
     bind.add_argument("--version", required=True)
     bind.add_argument("--client", choices=sorted(CLIENTS), required=True)
-    for product in ("casework", "messaging", "scheduling", "render", "coordinator", "documents"):
+    add_binding_options(bind)
+    for product in ("casework", "coordinator", "documents"):
         bind.add_argument(f"--include-{product}", action="store_true")
     npm = subparsers.add_parser("npm-state")
     npm.add_argument("--tarball", type=Path, required=True)
@@ -994,9 +1008,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     pypi.add_argument("--version", required=True)
     pypi.add_argument("--client", choices=sorted(CLIENTS), required=True)
     pypi.add_argument("--include-casework", action="store_true")
-    pypi.add_argument("--include-messaging", action="store_true")
-    pypi.add_argument("--include-scheduling", action="store_true")
-    pypi.add_argument("--include-render", action="store_true")
+    add_binding_options(pypi)
     pypi.add_argument("--include-coordinator", action="store_true")
     return parser.parse_args(argv)
 
@@ -1004,6 +1016,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
+        if hasattr(args, "include_messaging"):
+            check_binding_options(args, args.version)
         if args.command == "web-npm-name":
             print(web_npm_tarball(args.version) or "")
         elif args.command == "validate-web-npm":
