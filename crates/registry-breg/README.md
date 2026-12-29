@@ -25,17 +25,26 @@ CARGO_INCREMENTAL=0 cargo test --locked --release -p registry-breg \
 
 `benchmark_record_transaction` measures pool checkout and guarded transaction
 begin/rollback while alternating authority on one reused connection.
-`benchmark_audited_record_get` measures a projected GET through the real router,
-PostgreSQL RLS, and durable attempt/terminal audit, checking every response.
+`benchmark_audited_record_get` measures a projected GET through the real router
+and PostgreSQL row-level security. The read benchmarks use a keyed audit
+profile that writes attempt and terminal events to an in-memory capture.
 `benchmark_audited_record_list_count_continuation` measures a filtered, ordered
-list's final three-row page while counting all 103 authorized records; initial
+list's final three-row page while counting all 103 authorized records. Initial
 cursor creation is outside timing. `benchmark_audited_record_lookup` measures
 an exact decimal selector through the same router and audit gates. Each read
 measurement checks exact response bytes. All measurements exclude setup and
 warmup and print five samples of mean, p50, p95, and p99 latency. Run them
 serially on an otherwise quiet host to compare changes.
 
-These measure local sequential latency. They exclude JWT verification, network
-transport, concurrent saturation, and large dataset access. Use the
+These measure local sequential latency. They exclude durable audit I/O, JWT
+verification, network transport, concurrent saturation, and large dataset
+access. Use the
 [product load-test environment](../../products/breg/loadtest/README.md) for
 workload and capacity investigation.
+
+The counted list sorts by a required ordinal. To measure native nullable
+continuations, use an equality filter and a two-field index on the filter
+field and the optional sort field. Order ascending with nulls last, breaking
+ties by record ID. Check exact authorized IDs, order, and counts on early
+and deep pages, across duplicate values, and at the transition into nulls
+before comparing timings on identical data.
