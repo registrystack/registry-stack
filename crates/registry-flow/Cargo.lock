@@ -2954,6 +2954,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-document-generation-client"
+version = "0.63.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "hex",
+ "registry-platform-canonical-json",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+ "url",
+]
+
+[[package]]
 name = "registry-documents-client"
 version = "0.63.0"
 dependencies = [
@@ -3101,14 +3119,14 @@ version = "0.63.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "registry-document-generation-client",
  "registry-documents-client",
- "registry-messaging-client",
+ "registry-notifications-client",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-dispatch",
  "registry-platform-httputil",
  "registry-platform-yaml",
- "registry-render-client",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -3128,12 +3146,13 @@ dependencies = [
  "clap",
  "registry-breg-client",
  "registry-casework-client",
+ "registry-document-generation-client",
  "registry-documents-client",
  "registry-evidence-client",
  "registry-flow",
  "registry-flow-core",
  "registry-flow-delivery",
- "registry-messaging-client",
+ "registry-notifications-client",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-dispatch",
@@ -3141,7 +3160,6 @@ dependencies = [
  "registry-platform-httputil",
  "registry-platform-posture",
  "registry-platform-yaml",
- "registry-render-client",
  "registry-review-protocol",
  "reqwest 0.12.28",
  "schemars",
@@ -3157,10 +3175,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messaging-client"
+name = "registry-notifications-client"
 version = "0.63.0"
 dependencies = [
- "registry-messaging-core",
+ "registry-notifications-core",
  "registry-platform-httpsec",
  "registry-platform-httputil",
  "reqwest 0.12.28",
@@ -3171,7 +3189,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messaging-core"
+name = "registry-notifications-core"
 version = "0.63.0"
 dependencies = [
  "base64 0.23.1",
@@ -3509,24 +3527,6 @@ version = "0.63.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror",
- "url",
-]
-
-[[package]]
-name = "registry-render-client"
-version = "0.63.0"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "hex",
- "registry-platform-canonical-json",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.11.3",
  "thiserror",
  "url",
 ]
