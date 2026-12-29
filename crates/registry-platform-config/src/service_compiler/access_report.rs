@@ -199,10 +199,43 @@ pub struct DeclaredFunction {
     pub webhook: bool,
 }
 
+/// The names visible on a Function's typed context. Only the trusted host
+/// generating that context needs these bindings. Navigation omits them.
+pub struct FunctionTypeBindings {
+    pub secrets: Vec<LocalId>,
+    pub connections: Vec<ManifestConnection>,
+    pub store: Vec<LocalId>,
+}
+
 impl Declaration {
     pub fn read(source: &str, bytes: &[u8]) -> Result<Self, Report> {
+        Ok(Self::navigation(ResolvedDeclaration::read(source, bytes)?))
+    }
+
+    /// Resolve the same declaration once for the host's declaration generator.
+    /// Session-only webhook names and outbound or migration details stay private.
+    pub fn read_for_generation(
+        source: &str,
+        bytes: &[u8],
+    ) -> Result<(Self, BTreeMap<LocalId, FunctionTypeBindings>), Report> {
         let resolved = ResolvedDeclaration::read(source, bytes)?;
-        Ok(Self {
+        let bindings = resolved
+            .functions
+            .iter()
+            .map(|function| {
+                let context = FunctionTypeBindings {
+                    secrets: function.secrets.clone(),
+                    connections: manifest_connections(&resolved.connections, function),
+                    store: function.store.clone(),
+                };
+                (function.id.clone(), context)
+            })
+            .collect();
+        Ok((Self::navigation(resolved), bindings))
+    }
+
+    fn navigation(resolved: ResolvedDeclaration) -> Self {
+        Self {
             projects: resolved
                 .products
                 .into_iter()
@@ -234,7 +267,7 @@ impl Declaration {
                     webhook: f.callers.webhook.is_some(),
                 })
                 .collect(),
-        })
+        }
     }
 }
 

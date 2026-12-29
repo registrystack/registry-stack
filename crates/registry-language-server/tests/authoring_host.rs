@@ -200,6 +200,48 @@ fn prepare(snapshot: &Snapshot) -> Value {
 }
 
 #[test]
+fn prepare_scopes_type_bindings_to_each_function_and_omits_host_details() {
+    let source = SERVICE.replace(
+        "functions:\n  renew:\n",
+        "connections:
+  ledger: {kind: postgres, migrations: migrations/ledger}
+  relay: {kind: tcp}
+store: {collections: [letters, receipts]}
+functions:
+  notify:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: session-only, delivery: inline}
+    connections: [relay]
+    store: [letters]
+  renew:
+    secrets: [dispatch-key]
+    connections: [ledger]
+    store: [receipts]
+    outbound: [example.invalid]
+",
+    );
+    let result = prepare(&renewal(&source));
+    assert_eq!(
+        result["functions"],
+        json!({
+            "notify": {
+                "page":false, "public":false, "products":{}, "serviceProducts":{},
+                "secrets":[], "connections":[{"name":"relay", "kind":"tcp"}], "store":["letters"]
+            },
+            "renew": {
+                "page":true, "public":false, "products":{"licences":"breg"}, "serviceProducts":{},
+                "secrets":["dispatch-key"], "connections":[{"name":"ledger", "kind":"postgres"}],
+                "store":["receipts"]
+            }
+        })
+    );
+    let serialized = result.to_string();
+    for omitted in ["session-only", "migrations/ledger", "example.invalid"] {
+        assert!(!serialized.contains(omitted));
+    }
+}
+
+#[test]
 fn prepare_lists_only_consumed_sources_but_revises_the_entire_capture() {
     let mut snapshot = renewal(SERVICE);
     snapshot
