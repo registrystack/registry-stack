@@ -15,6 +15,11 @@
   operations that already answer it: the three work lists, the next task and
   the caseload preview. It also says that the `path` of an answer document's
   `download` is a path on the source's own origin.
+- `caseworkctl provider add` names each field that the Action changes and that
+  the reviewer's row boundaries compare, in the output and as `movedRecords` in
+  the JSON report. A request that moves a Record out of or into a reviewer's
+  rows never reaches that reviewer's queue, and nothing said so. The proposed
+  rows stay as they are: a person decides whether reviewers may see more.
 - Fixed: the Node.js client refuses a revision that is not a whole number, as
   `invalid-request` before any request. Before, it truncated the fraction, so
   `2.5` was sent as revision 2 and `NaN` as revision 0.
