@@ -140,7 +140,7 @@ Call `GET /v1/locations` with a client-credentials token. Expect HTTP 200.
 
 {/* Evidence: products/platform/journeys/own-provider.sh, write_keycloak_recipe,
     keycloak_default_scope, step_token, call_request;
-    products/platform/journeys/keycloak/realm.json, booking-booking-agent;
+    products/platform/journeys/keycloak/realm.json, booking-agent;
     crates/registry-booking/src/auth.rs; crates/registry-booking/src/http.rs,
     create_hold; crates/registry-booking/src/service.rs, require_permission();
     crates/registry-booking/tests/postgres_commitments.rs, admission_class_refusals_answer_403_without_bearer_challenge;
