@@ -162,6 +162,20 @@ fn an_exported_action_cannot_promise_a_result_it_never_reports() {
     })
     .expect_err("the second result has no route");
     assert_eq!(errors[0].code, "flow.route.invalid");
+    // A refusal is a result when settlement by key can confirm it, and the
+    // process must then route it.
+    let errors = load(&|op| {
+        op["outputs"]["status"]["codes"] = json!(["committed", "refused"]);
+    })
+    .expect_err("the refusal has no route");
+    assert_eq!(errors[0].code, "flow.route.invalid");
+    // A refused action saved nothing, so it cannot also promise a record.
+    let errors = load(&|op| {
+        op["outputs"]["status"]["codes"] = json!(["committed", "refused"]);
+        op["outputs"]["entry"] = json!({"type":"reference","basis":"confirmed"});
+    })
+    .expect_err("a refusal has no record");
+    assert_eq!(errors[0].code, "flow.operation.result");
 }
 
 #[test]

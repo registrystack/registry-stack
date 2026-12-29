@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! BReg owns authorization, review and application. The installed binding
 //! consumes a checked call and one protected producer selected by Flow.
-use super::{breg_error, check_id, digest, read, require, validate, Context, MAX_REVISION};
+use super::{
+    breg_error, check_id, digest, read,
+    refusal::{Refusal, SendError},
+    require, validate, Context, MAX_REVISION,
+};
 use registry_breg_client::{
     BRegActionApplication, BRegActionMode, BRegMetadata, BRegProposal, BRegProposalGetBinding,
     BaseRegistryClient, BaseRegistryClientConfig,

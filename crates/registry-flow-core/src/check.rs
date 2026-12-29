@@ -194,17 +194,20 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                     | Activity::CheckEvidence
                     | Activity::CheckCredentialStatus
             ) || external && r.method == Method::Read;
-            if op
+            if let Some(issue) = op
                 .native
                 .as_ref()
-                .is_some_and(|n| n.action_revision.is_some())
-                && !op.reports_immediate_results()
+                .filter(|n| {
+                    op.activity == Activity::RunRegistryAction && n.action_revision.is_some()
+                })
+                .and_then(|_| op.immediate_result_issue())
             {
+                let member = issue.at.split('/').nth(2).unwrap_or_default();
                 return Err(problem(
                     "operation.result",
-                    &format!("{name}.status"),
-                    "The step has a result that this register action never reports.",
-                    "Use committed as the only status code, remove the routes for the others and export the contract again.",
+                    &format!("{name}.{member}"),
+                    issue.message,
+                    &format!("{} Then export the contract again.", issue.fix),
                 ));
             }
             if op.per_item
