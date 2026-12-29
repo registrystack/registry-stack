@@ -425,7 +425,7 @@ mod tests {
 
     /// The crate serves every product's calendar, so a gap or fold refusal
     /// names the instant it could not convert and no caller's authoring
-    /// vocabulary: a Casework deadline and a Scheduling opening pattern read
+    /// vocabulary: a Casework deadline and a Booking opening pattern read
     /// the same sentence.
     #[test]
     fn a_gap_or_fold_refusal_names_no_caller_s_vocabulary() {

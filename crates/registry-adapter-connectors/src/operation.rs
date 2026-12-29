@@ -88,7 +88,7 @@ pub struct CredentialRequirements {
     /// stay host-owned; a prepared form never carries a bearer token.
     pub credential_kinds: Vec<String>,
     /// Whether the operation additionally needs a host-supplied task
-    /// grant (Scheduling capacity commands). A grant comes from a
+    /// grant (Booking capacity commands). A grant comes from a
     /// human-approved template through the host; the connector never
     /// mints one.
     pub requires_task_grant: bool,
@@ -112,10 +112,10 @@ pub enum IdempotencyRule {
     },
     /// The operation is unkeyed and replay-safe by the destination's
     /// own protocol (BReg ingestion chunk resubmission, Document Store
-    /// grant issue and erasure, Scheduling hold release).
+    /// grant issue and erasure, Booking hold release).
     DestinationReplay,
     /// The operation is unkeyed and recoverable only by reading state
-    /// back (Scheduling busy reconciliation by compare-and-swap
+    /// back (Booking busy reconciliation by compare-and-swap
     /// revision).
     ReadBeforeRetry,
 }
@@ -138,7 +138,7 @@ pub enum RecoveryRule {
     /// answers with the state as it stands now.
     IdempotentResend,
     /// Recover by starting a fresh attempt under a new key after the
-    /// destination's own expiry semantics (Scheduling hold release:
+    /// destination's own expiry semantics (Booking hold release:
     /// the hold expires; start a new request).
     FreshAttempt,
     /// The operation has no replay surface; its uncertainty is
@@ -169,7 +169,7 @@ pub enum BodyKind {
 #[serde(rename_all = "lowercase")]
 pub enum Product {
     Breg,
-    Scheduling,
+    Booking,
     Documents,
 }
 
@@ -178,7 +178,7 @@ impl Product {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Breg => "breg",
-            Self::Scheduling => "scheduling",
+            Self::Booking => "booking",
             Self::Documents => "documents",
         }
     }
@@ -193,7 +193,7 @@ impl Product {
 pub enum InputSchema {
     /// The destination's own published contract for the operation, as
     /// the client models it (a BReg metadata-selected binding, a
-    /// Scheduling request document).
+    /// Booking request document).
     DestinationContract {
         /// The destination's name for the contract the client selects.
         contract: String,
@@ -410,7 +410,7 @@ pub trait Operation {
 }
 
 /// A family that carries a native lifecycle the runner can observe
-/// separately from delivery (BReg Proposals; Scheduling appointments).
+/// separately from delivery (BReg Proposals; Booking appointments).
 pub trait Observable {
     /// Observe the native state of one correlation identity.
     ///
@@ -438,7 +438,10 @@ mod tests {
     #[test]
     fn product_names_are_stable() {
         assert_eq!(Product::Breg.name(), "breg");
-        assert_eq!(Product::Scheduling.name(), "scheduling");
+        let product = Product::Booking;
+        assert_eq!(product.name(), "booking");
+        assert_eq!(serde_json::to_value(product).unwrap(), "booking");
+        assert!(serde_json::from_str::<Product>(r#""scheduling""#).is_err());
         assert_eq!(Product::Documents.name(), "documents");
     }
 
