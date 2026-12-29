@@ -19,15 +19,15 @@ pub(super) fn document(text: &str, kind: &str) -> Option<YamlValue> {
 }
 
 fn channel(snapshot: &Snapshot, project: &str, key: &str, version: &str) -> Option<String> {
-    let root = project.strip_suffix("messaging.yaml")?;
+    let root = project.strip_suffix("notifications.yaml")?;
     let path = format!("{root}templates/{key}/{version}/template.yaml");
     let file = snapshot
         .files
         .iter()
         .find(|f| f.role == Role::Source && f.path == path)?;
-    let meta = document(&file.text().ok()?, "MessagingTemplate")?;
+    let meta = document(&file.text().ok()?, "NotificationsTemplate")?;
     if meta.get_scalar("apiVersion")?.value
-        != "id.registrystack.org/formats/messaging/template/v1alpha1"
+        != "id.registrystack.org/formats/notifications/template/v1alpha1"
     {
         return None;
     }
@@ -45,10 +45,10 @@ fn label(value: &str) -> bool {
 
 fn version(product: &str, value: &str) -> bool {
     match product {
-        "render" => value
+        "document-generation" => value
             .parse::<u32>()
             .is_ok_and(|v| v > 0 && value == v.to_string()),
-        "messaging" => {
+        "notifications" => {
             value.len() <= 32
                 && value
                     .bytes()
@@ -92,7 +92,7 @@ fn row_matches(
         return true;
     }
     let fields: &[&str] = match product {
-        "render" => &["entryFile", "schemaFile"],
+        "document-generation" => &["entryFile", "schemaFile"],
         "evidence" => &["source"],
         _ => return false,
     };
@@ -100,7 +100,7 @@ fn row_matches(
         value
             .get_scalar(field)
             .is_some_and(|s| selected(response, file, s.range))
-    }) || (product == "render"
+    }) || (product == "document-generation"
         && value
             .get("labels")
             .and_then(YamlValue::as_sequence)
@@ -152,8 +152,13 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
     }
     let product = target.product.as_str();
     let (format, kind, field, member) = match product {
-        "messaging" => ("v1alpha1", "MessagingProject", "templates", "version"),
-        "render" => ("v1alpha1", "RenderProject", "documentTypes", "version"),
+        "notifications" => ("v1alpha1", "NotificationsProject", "templates", "version"),
+        "document-generation" => (
+            "v1alpha1",
+            "DocumentGenerationProject",
+            "documentTypes",
+            "version",
+        ),
         "casework" => ("v1", "CaseworkProject", "reviewPolicies", "version"),
         "evidence" => ("v1alpha1", "EvidenceProject", "derivations", "interface"),
         _ => return Ok(()),
@@ -177,7 +182,7 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
         return Ok(());
     };
     let rows: Vec<_> = match product {
-        "messaging" | "render" => items
+        "notifications" | "document-generation" => items
             .as_sequence()
             .unwrap_or_default()
             .iter()
@@ -192,7 +197,7 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
     };
     // Access profiles and unversioned identities select a family. A first
     // definition returned by the native index is not a version selection.
-    let family = product == "messaging"
+    let family = product == "notifications"
         && target.container.is_none()
         && rows
             .iter()
@@ -201,7 +206,7 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
             .is_some()
         && (matches!(
             target.kind.as_str(),
-            "template" | "Messaging template" | "messaging-template"
+            "template" | "Notifications template" | "notifications-template"
         ) || rows
             .iter()
             .any(|(id, _)| id.value == target.key && selected(response, &file.path, id.range)));
@@ -217,7 +222,7 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
         refuse(
             response,
             Status::Ambiguous,
-            "Choose a declared Registry Messaging template version.",
+            "Choose a declared Registry Notifications template version.",
         );
         return Ok(());
     }
@@ -239,11 +244,11 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
             "kind":"native-declaration","product":product,"project":file.path,
             "key":id.value,"version":v.value,"range":v.range,"member":member
         });
-        if product == "messaging" {
+        if product == "notifications" {
             if let Some(channel) = channel(snapshot, &file.path, &id.value, &v.value) {
                 fact["channel"] = json!(channel);
             }
-        } else if product == "render" {
+        } else if product == "document-generation" {
             fact["mediaType"] = json!("application/pdf");
         }
         facts.push(fact);

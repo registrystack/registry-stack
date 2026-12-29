@@ -95,11 +95,11 @@ fn two_standalone_projects_use_the_selected_project_and_exact_token() {
 fn name_only_assets_and_declared_absences_survive_a_disk_change() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let entry = Path::new("render.yaml");
+    let entry = Path::new("document-generation.yaml");
     fs::create_dir(root.join("templates")).unwrap();
     fs::write(
         root.join(entry),
-        "kind: RenderProject\ndocumentTypes:\n  - id: note\n    entryFile: templates/note.typ\n",
+        "kind: DocumentGenerationProject\ndocumentTypes:\n  - id: note\n    entryFile: templates/note.typ\n",
     )
     .unwrap();
     fs::write(root.join("templates/other.typ"), [0xff]).unwrap();
