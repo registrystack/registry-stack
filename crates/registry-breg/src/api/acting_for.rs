@@ -833,7 +833,8 @@ mod tests {
     fn stated_request(run: &[(&'static str, &str)]) -> Builder {
         let mut request = party_request().header(ACTING_FOR_ACTOR_HEADER, "person-2");
         for &(name, value) in run {
-            request = request.header(name, value);
+            // Include opaque wire values so the gate itself sees the non-ASCII case.
+            request = request.header(name, value.as_bytes());
         }
         request
     }

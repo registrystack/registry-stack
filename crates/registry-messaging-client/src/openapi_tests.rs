@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every answer the published Messaging contract allows, read by this client.
 
-use registry_messaging_core::{MessageReceipt, MessageView, TemplatePreview, TemplateReference};
+use registry_messaging_core::{
+    MessageReceipt, MessageSettlement, MessageView, TemplatePreview, TemplateReference,
+};
 use registry_platform_testing::{assert_client_decodes_openapi, ClientReads};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
+fn read<T: DeserializeOwned + Serialize>(body: &[u8]) -> Option<Value> {
+    serde_json::to_value(serde_json::from_slice::<T>(body).ok()?).ok()
+}
+
 const fn open<T: DeserializeOwned + Serialize>() -> ClientReads {
-    ClientReads::Open(|body| serde_json::to_value(serde_json::from_slice::<T>(body).ok()?).ok())
+    ClientReads::Open(read::<T>)
 }
 
 #[test]
@@ -20,6 +26,10 @@ fn the_client_reads_every_published_answer() {
         &document,
         &[
             ("MessageReceipt", open::<MessageReceipt>()),
+            (
+                "MessageSettlement",
+                ClientReads::Closed(read::<MessageSettlement>),
+            ),
             ("MessageView", open::<MessageView>()),
             ("TemplatePreview", open::<TemplatePreview>()),
             // Only the status of the readiness probe is read.

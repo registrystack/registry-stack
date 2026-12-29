@@ -597,23 +597,7 @@ async fn app_with_project_options(
     .await
 }
 
-async fn app_with_posture(
-    idp: &MockIdp,
-    project: CaseworkProject,
-    delegated_barrier: Option<Arc<DelegatedSourceBarrier>>,
-    strict_delegation_client: bool,
-    runtime_audit: Option<CaseworkAudit>,
-    posture: PostureReport,
-    other_issuer: Option<&MockIdp>,
-) -> (
-    axum::Router,
-    CaseworkService,
-    Arc<AtomicBool>,
-    Arc<AtomicBool>,
-    Arc<AtomicU8>,
-    Arc<Mutex<SourceReviewability>>,
-    tokio_postgres::Client,
-) {
+async fn review_http_database(idp: &MockIdp) -> (SplitDatabase, tokio_postgres::Client) {
     let base = env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
         .expect("CASEWORK_REVIEW_TEST_DATABASE_URL is required for review HTTP tests");
     let split = SplitDatabase::create(&base, "review_http").await;
@@ -638,6 +622,27 @@ async fn app_with_posture(
         )
         .await
         .expect("bind reviewer membership to test issuer");
+    (split, database)
+}
+
+async fn app_with_posture(
+    idp: &MockIdp,
+    project: CaseworkProject,
+    delegated_barrier: Option<Arc<DelegatedSourceBarrier>>,
+    strict_delegation_client: bool,
+    runtime_audit: Option<CaseworkAudit>,
+    posture: PostureReport,
+    other_issuer: Option<&MockIdp>,
+) -> (
+    axum::Router,
+    CaseworkService,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    Arc<AtomicU8>,
+    Arc<Mutex<SourceReviewability>>,
+    tokio_postgres::Client,
+) {
+    let (split, database) = review_http_database(idp).await;
     let store = split
         .runtime_store()
         .with_audit(runtime_audit.unwrap_or_else(|| CaseworkAudit::capture().0));
