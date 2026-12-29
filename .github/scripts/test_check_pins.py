@@ -120,6 +120,13 @@ class CheckPinsTest(unittest.TestCase):
             f"{node}/index.js": loader("0.50.0", "0.49.0"),
         }))
 
+        self.assertEqual([f"{node}/index.js:1: {write('0.49.0')}"], gate.package_problems({
+            "Cargo.toml": cargo,
+            f"{node}/index.js": loader("0.49.0", "0.50.0").replace(
+                "bindingPackageVersion", "__napiStripBuildMetadata(bindingPackageVersion)"
+            ),
+        }))
+
     def test_the_repository_is_read(self) -> None:
         files = gate.tracked_files(gate.ROOT)
         kinds = {pin.kind for path, text in files.items() for pin, _ in gate.pins(path, text)}

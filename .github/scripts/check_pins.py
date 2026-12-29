@@ -40,7 +40,10 @@ PACKAGE_VERSION_RE = {
         r'^  "version": "([^"]+)"|^    "": \{\n(?:      .*\n)*?      "version": "([^"]+)"', re.MULTILINE
     ),
     # The loader that napi writes for a Node.js binding.
-    "index.js": re.compile(r"bindingPackageVersion !== '([^']+)'|binding package version mismatch, expected (\S+) but"),
+    "index.js": re.compile(
+        r"(?:bindingPackageVersion|__napiStripBuildMetadata\(bindingPackageVersion\)) !== '([^']+)'"
+        r"|binding package version mismatch, expected (\S+) but"
+    ),
 }
 WORKSPACE_VERSION_RE = re.compile(r'^\[workspace\.package\]\n(?:[^\[].*\n)*?version = "([^"]+)"', re.MULTILINE)
 
