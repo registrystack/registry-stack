@@ -317,6 +317,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::SchemaFingerprintMismatchAfterMaintenance { .. }
             | MigrationError::StatementFailed(_)
             | MigrationError::PackageDdlRefused(_)
+            | MigrationError::StoredRecordCountStopped(_)
             | MigrationError::ActivePackageMismatch
             | MigrationError::AlreadyActive
             | MigrationError::ActivePackageNotServable(_)
@@ -333,6 +334,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::DatabaseUnavailable
             | MigrationError::FieldPatternSyntax { .. }
             | MigrationError::FieldRuleViolations(_)
+            | MigrationError::ConstraintViolations(_)
             | MigrationError::FieldPatternExistingRows { .. }
             | MigrationError::MembershipDuplicateLiveRows { .. }
             | MigrationError::MembershipInvalidValidityWindow { .. }

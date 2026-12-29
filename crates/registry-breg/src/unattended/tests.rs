@@ -239,6 +239,7 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         statistical_release_impacts: Vec::new(),
         notice: Default::default(),
         field_rule_impacts: Vec::new(),
+        constraint_impacts: Vec::new(),
         open_proposals: Vec::new(),
         prepared_indexes: Vec::new(),
         hierarchy_fills: Vec::new(),

@@ -144,6 +144,23 @@
   or loopback http, and two review authorities with one
   `completion.recipientBinding`. Before, only `breg` refused them, and it did
   not name the first two. It now names the member too.
+- Fixed: `bregctl plan` counts the stored Records that break a new constraint
+  (`unique`, `compare`, `int-range`, `vocabulary`, `temporal-non-overlap`) or a
+  new field `pattern`, and `apply` refuses with
+  `breg.activation.constraint-violations` before maintenance starts. Before,
+  `plan` was silent, `apply` failed after maintenance had begun, and BReg
+  answered `503` until `bregctl migration reconcile --apply`. The report names
+  each constraint and its count, never a stored value. A new pattern that
+  PostgreSQL cannot read is now refused before maintenance too. If another
+  session holds the table and the count stops, `apply` answers
+  `breg.activation.record-count-stopped` and changes nothing. A package whose
+  reviewed migration has steps is counted by `plan` and not refused, because
+  its steps may correct the Records.
+- When a statement of `bregctl apply` runs past its time limit, the message now
+  names `operationalTimeouts.migrationStatementMilliseconds`, says that BReg
+  answers `503` until you finish, and gives both ways on: the same `apply` with
+  a higher limit, or `bregctl migration reconcile`. A new
+  `temporal-non-overlap` constraint on a very large Record type can need this.
 - Fixed: the language server finds the slot that `additions` of a Proposal
   Action declares. Before, it reported `readableAttachments` and
   `writableAttachments` that name it as unknown.

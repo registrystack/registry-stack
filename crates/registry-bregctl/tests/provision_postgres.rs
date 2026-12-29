@@ -2754,6 +2754,193 @@ async fn junit_reports_the_passing_journey_and_the_failing_list_step() {
     assert!(!receipt.try_exists().unwrap());
 }
 
+/// Adding a `temporal-non-overlap` constraint can run past
+/// `migrationStatementMilliseconds` on a large table, after maintenance began.
+/// The refusal names the setting. From there `migration reconcile --apply`
+/// goes back to the active package, and the same `apply` with a higher limit
+/// finishes the activation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_apply_stopped_by_its_time_limit_goes_back_or_finishes_with_a_higher_limit() {
+    let mut deployment = Deployment::new().await;
+    let project_root = deployment.path("project");
+    project(&project_root, false);
+    let database = format!("breg_limit_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let mut source: Value = serde_norway::from_str(
+        &std::fs::read_to_string(project_root.join("registry.yaml")).unwrap(),
+    )
+    .unwrap();
+    let note = &mut source["recordTypes"]["note"];
+    for (id, required) in [("valid-from", true), ("valid-to", false)] {
+        note["fields"].as_array_mut().unwrap().push(json!({
+            "id": id, "type": "date", "required": required, "classification": "internal"
+        }));
+    }
+    note["temporal"] = json!({"startField": "valid-from", "endField": "valid-to"});
+    source["project"]["timezone"] = json!("UTC");
+    source["accessProfiles"]["writer"]["permissions"]["records"][0]["readableFields"] =
+        json!(["owner", "valid-from", "valid-to"]);
+    std::fs::write(
+        project_root.join("registry.yaml"),
+        serde_norway::to_string(&source).unwrap(),
+    )
+    .unwrap();
+    let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    session
+        .batch_execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
+        .await
+        .unwrap();
+    let publish = |name: &str, source: &Value, from, migration_plan| {
+        let package = deployment.path(name);
+        let root = deployment.path(&format!("{name}-project"));
+        project(&root, false);
+        let bytes = serde_norway::to_string(source).unwrap().into_bytes();
+        std::fs::write(root.join("registry.yaml"), &bytes).unwrap();
+        let measured = ctl_ok(&[
+            "test".as_ref(),
+            root.as_os_str(),
+            "--runtime-config".as_ref(),
+            rehearsal.as_ref(),
+            "--fingerprint-only".as_ref(),
+        ]);
+        prepare_package(PackageBuildRequest {
+            from_package_digest: from,
+            compiler_source_revision: "provision-proof".into(),
+            schema_fingerprint: measured["schemaFingerprint"].as_str().unwrap().into(),
+            project: PackageSourceFile {
+                path: "source/registry.yaml".into(),
+                bytes,
+            },
+            modules: vec![],
+            fixture_journeys: PackageSourceFile {
+                path: "tests/journeys.yaml".into(),
+                bytes: std::fs::read(root.join("tests/journeys.yaml")).unwrap(),
+            },
+            migration_plan,
+        })
+        .unwrap()
+        .publish_to_directory(&package)
+        .unwrap();
+        package
+    };
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let first = publish(
+        "first",
+        &source,
+        None,
+        PackageMigrationPlanInput::InitialCompiledDdl,
+    );
+    let active = load_predecessor_package(&first, &context).unwrap();
+    source["recordTypes"]["note"]["constraints"] = json!([{
+        "id": "one-period", "type": "temporal-non-overlap", "scopeFields": ["owner"]
+    }]);
+    let successor = publish(
+        "successor",
+        &source,
+        Some(active.package_digest().into()),
+        PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    );
+    let runtime = deployment.write_runtime("activation", &database, &first, "127.0.0.1:0");
+    let run = |command: &[&'static str], package: &Path, options: &[&'static str]| {
+        let mut args: Vec<&std::ffi::OsStr> = command.iter().map(|part| part.as_ref()).collect();
+        args.extend::<[&std::ffi::OsStr; 4]>([
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            package.as_os_str(),
+        ]);
+        args.extend(
+            options
+                .iter()
+                .map(|option| AsRef::<std::ffi::OsStr>::as_ref(*option)),
+        );
+        ctl(&args)
+    };
+    let set_limit = |milliseconds: u64| {
+        let mut config: Value =
+            serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+        config["operationalTimeouts"] = json!({"migrationStatementMilliseconds": milliseconds});
+        std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+    };
+    let serves = || async {
+        let config = registry_breg::runtime_config::load_runtime_config(
+            Path::new(&runtime),
+            registry_platform_config::DeclaredPosture {
+                posture: Posture::Production,
+                source: registry_platform_config::PostureSource::Default,
+            },
+        )
+        .unwrap();
+        registry_breg::startup::prepare_loaded(config).await.is_ok()
+    };
+    let (code, initial) = run(&["apply"], &first, &["--initial"]);
+    assert_eq!(code, 0, "{initial:#}");
+    assert!(serves().await, "the first package serves");
+
+    // PostgreSQL takes minutes over a constraint of a large table. This one
+    // has no rows, so the build waits instead.
+    session
+        .batch_execute(
+            "CREATE FUNCTION public.slow_exclusion() RETURNS event_trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               IF pg_catalog.strpos(pg_catalog.current_query(), 'EXCLUDE USING gist') > 0 THEN
+                 PERFORM pg_catalog.pg_sleep(5);
+               END IF;
+             END $$;
+             CREATE EVENT TRIGGER slow_exclusion ON ddl_command_start
+               WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION public.slow_exclusion()",
+        )
+        .await
+        .unwrap();
+    set_limit(2_000);
+    let operator: [&str; 2] = ["--operator-reference", "change-2026-015"];
+    for go_back in [true, false] {
+        let (code, stopped) = run(&["apply"], &successor, &[]);
+        assert_eq!(code, 1, "{stopped:#}");
+        let diagnostic = &stopped["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "apply.migration.statement-failed");
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(
+            message.contains("operationalTimeouts.migrationStatementMilliseconds"),
+            "{message}"
+        );
+        assert!(!serves().await, "a pinned activation does not serve");
+        if !go_back {
+            break;
+        }
+        let (code, assessed) = run(&["migration", "reconcile"], &successor, &operator);
+        assert_eq!(code, 0, "{assessed:#}");
+        assert_eq!(assessed["outcome"], "revertible", "{assessed:#}");
+        let (code, reverted) = run(
+            &["migration", "reconcile"],
+            &successor,
+            &[operator[0], operator[1], "--apply"],
+        );
+        assert_eq!(code, 0, "{reverted:#}");
+        assert_eq!(reverted["applied"], true, "{reverted:#}");
+        assert!(serves().await, "the previous package serves again");
+    }
+
+    set_limit(60_000);
+    let (code, applied) = run(&["apply"], &successor, &[]);
+    assert_eq!(code, 0, "{applied:#}");
+    assert_eq!(applied["change"], "activate", "{applied:#}");
+    let mut config: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    config["package"]["root"] = json!(successor);
+    std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+    assert!(serves().await, "the new package serves");
+}
+
 /// `provision` over the rehearsal and the serving database, `test` and
 /// `package` over the first, `apply` over the second, and the runtime
 /// started over the runtime credential answers its readiness route.

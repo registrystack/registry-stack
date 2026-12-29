@@ -629,7 +629,7 @@ async fn invalid_index_refused_by_active_and_successor_catalog_checks() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_concurrent_unique_index_build_is_dropped_and_recovers_on_next_apply() {
-    let database = TestDatabase::create(2).await;
+    let database = Arc::new(TestDatabase::create(2).await);
     let base = compile_variant(Variant::Base);
     let base_fp = measure_fingerprint(&base).await;
     let base_pkg = build_package(Variant::Base, None, &base_fp);
@@ -637,8 +637,7 @@ async fn failed_concurrent_unique_index_build_is_dropped_and_recovers_on_next_ap
         .await
         .expect("initial activation succeeds");
 
-    let _dup1 = insert_item(&database, &base, &active.activation_id, "DUP").await;
-    let dup2 = insert_item(&database, &base, &active.activation_id, "DUP").await;
+    insert_item(&database, &base, &active.activation_id, "DUP").await;
 
     let next = compile_variant(Variant::CodeUnique);
     let next_fp = measure_fingerprint(&next).await;
@@ -649,13 +648,29 @@ async fn failed_concurrent_unique_index_build_is_dropped_and_recovers_on_next_ap
     );
     let unique_idx = next.physical_names().entities["item"].constraints["unique-code"].clone();
 
+    // Apply counts the repeated codes before it builds, so this one arrives
+    // between the count and the build.
     let failed_events = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&failed_events);
+    let writer = Arc::clone(&database);
+    let (registry, activation_id) = (base.clone(), active.activation_id.clone());
     let err = apply_pkg_with_observer(
         &database,
         &next_pkg,
         ApplyPrecondition::Successor { current: &active },
-        Arc::new(move |ev| captured.lock().unwrap().push(ev)),
+        Arc::new(move |ev| {
+            if matches!(ev, IndexPreparationEvent::Building { .. }) {
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(insert_item(
+                        &writer,
+                        &registry,
+                        &activation_id,
+                        "DUP",
+                    ))
+                });
+            }
+            captured.lock().unwrap().push(ev);
+        }),
     )
     .await
     .expect_err("duplicate unique index build must fail before activation");
@@ -702,15 +717,21 @@ async fn failed_concurrent_unique_index_build_is_dropped_and_recovers_on_next_ap
     assert_eq!(index_validity(&mig, &unique_idx).await, None);
     assert_eq!(recorded_indexes(&mig).await, Vec::<String>::new());
     // The active package allows repeated codes, so it takes another one.
-    let dup3 = insert_item(&database, &base, &active.activation_id, "DUP").await;
+    let kept = insert_item(&database, &base, &active.activation_id, "DUP").await;
+    let refused = refused_before_any_build(&database, &next_pkg, &active, &unique_idx).await;
+    assert!(
+        matches!(&refused, MigrationError::ConstraintViolations(violations)
+            if violations[0].violating_rows == Some(3)),
+        "{refused:?}"
+    );
 
     // Remove the duplicates and retry apply; it builds the index again.
     let table = &base.entities()["item"].physical_table;
     database
         .admin
         .execute(
-            &format!("DELETE FROM registry_data.\"{table}\" WHERE record_id = ANY($1)"),
-            &[&vec![dup2, dup3]],
+            &format!("DELETE FROM registry_data.\"{table}\" WHERE record_id <> $1"),
+            &[&kept],
         )
         .await
         .expect("duplicate deletes");
@@ -746,7 +767,10 @@ async fn failed_concurrent_unique_index_build_is_dropped_and_recovers_on_next_ap
     .expect("catalog verifies after rebuild");
 
     task.abort();
-    database.cleanup().await;
+    Arc::into_inner(database)
+        .expect("no observer still holds the database")
+        .cleanup()
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
