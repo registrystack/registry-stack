@@ -37,7 +37,10 @@ pub struct EvidenceProviderSource {
     #[serde(deserialize_with = "crate::contract::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The reviewed contracts of the provider, as a `.json` path inside the project.
     pub contracts: String,
+    /// How the subject of a question is found. `trusted-provider-exact-selector` is the
+    /// only choice: BReg sends exact identifying values and the provider matches them.
     pub subject_resolution: EvidenceSubjectResolution,
 }
 impl registry_platform_yaml::Identified for EvidenceProviderSource {
@@ -53,15 +56,22 @@ pub struct ActionEvidenceSource {
     #[serde(deserialize_with = "crate::contract::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The Evidence provider to ask, declared under `evidenceProviders`.
     pub provider: String,
+    /// The requirement the provider must answer, by its id in the reviewed contract.
     pub requirement: String,
+    /// Whom or what the question is about, by the subject names of the reviewed contract.
     #[serde(deserialize_with = "crate::contract::external_id_map")]
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "crate::contract::external_id_map_schema::<EvidenceSubjectSource>")
     )]
     pub subjects: BTreeMap<String, EvidenceSubjectSource>,
+    /// The answers the script receives, by their names in the contract. Name at least
+    /// one. The script cannot see the others.
     pub outputs: Vec<String>,
+    /// How old the provider's observation may be, from 1 to 300 seconds. An older one is
+    /// refused.
     #[serde(deserialize_with = "crate::contract::bounded_u64::<_, 1, MAX_EVIDENCE_AGE_SECONDS>")]
     #[cfg_attr(
         feature = "schema",
@@ -73,6 +83,8 @@ pub struct ActionEvidenceSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EvidenceSubjectSource {
+    /// How the contract identifies this subject. It decides which values the script must
+    /// send.
     pub profile: String,
 }
 

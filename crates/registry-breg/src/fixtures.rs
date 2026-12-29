@@ -367,6 +367,8 @@ pub fn journeys_schema() -> schemars::Schema {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct JourneyDocument {
+    /// What callers must be able to do and what must be refused. `check` only compares
+    /// the steps with the project. Requests are sent only by a schema test.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     journeys: Vec<JourneySource>,
 }
@@ -378,6 +380,8 @@ struct JourneySource {
     #[serde(deserialize_with = "members::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     id: String,
+    /// The requests of this journey, sent in the order written. A step can use what an
+    /// earlier step captured.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     steps: Vec<StepSource>,
 }
@@ -393,27 +397,34 @@ struct StepSource {
     #[serde(default, deserialize_with = "members::optional_local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
     actor: Option<String>,
+    /// The Action this step calls, for request types `invoke`, `target-conditions` and
+    /// `proposal`. Write either `action` or `recordType`.
     #[serde(default)]
     action: Option<String>,
+    /// The Record type whose Records this step works on. Write either `recordType` or
+    /// `action`.
     #[serde(default, rename = "recordType")]
     entity: String,
+    /// The access profile the request is sent under.
     access_profile: String,
+    /// What the caller's token says. It must fit the access profile, and the token used
+    /// in a schema test must say exactly the same.
     #[serde(default)]
     claims: ClaimsSource,
     request: ActionSource,
+    /// What the answer must be. The step fails when the answer differs.
     expect: ExpectationSource,
-    /// Local capture alias for this step's result. Capture aliases must be unique
-    /// throughout the journey, including aliases in captureResults; the reader
+    /// A name for this step's result, so that later steps can use it. Capture aliases must
+    /// be unique throughout the journey, including aliases in captureResults, and the reader
     /// checks this semantic rule.
     #[serde(default, deserialize_with = "members::optional_local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
     capture: Option<String>,
-    /// Maps disclosed Action result aliases to distinct local capture aliases.
-    /// On a Proposal get or apply step, maps an effect ID to a record capture
-    /// taken from the application's result links; the effect must be the
-    /// Action's only effect on its Record type. Capture aliases must be unique
-    /// throughout the journey, including earlier captures; the reader checks
-    /// this semantic rule.
+    /// Maps disclosed Action result aliases to distinct local capture aliases, so that later
+    /// steps can use the Records an `invoke` made. On a Proposal `get` or `apply` step, write
+    /// the id of an effect that is the Action's only one on its Record type. Capture aliases
+    /// must be unique throughout the journey, including earlier captures, and the reader
+    /// checks this semantic rule.
     #[serde(default, deserialize_with = "members::local_id_map")]
     #[cfg_attr(
         feature = "schema",
@@ -435,15 +446,24 @@ struct StepSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 enum ActionSource {
+    /// Start a Proposal or work on one.
     Proposal {
+        /// What to do, such as `start`, `submit` or `apply`. The access profile must
+        /// grant it.
         #[serde(rename = "transition")]
         operation: ProposalJourneyOperation,
+        /// The Proposal to work on, by the name an earlier step captured it under. Needed
+        /// for every transition except `start`.
         #[serde(default, deserialize_with = "members::optional_local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
         proposal_capture: Option<String>,
+        /// Send the revision from this capture instead of the one in `proposalCapture`.
+        /// Use an older capture to test that an outdated change is refused.
         #[serde(default, deserialize_with = "members::optional_local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
         etag_capture: Option<String>,
+        /// For `apply` only: take the submission to apply from this capture instead of
+        /// `proposalCapture`.
         #[serde(default, deserialize_with = "members::optional_local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
         submission_capture: Option<String>,
@@ -453,6 +473,9 @@ enum ActionSource {
             schemars(schema_with = "members::http_object_schema")
         )]
         input: Map<String, Value>,
+        /// The key that lets BReg recognise a repeated request. Omit it and the test
+        /// makes one for the step. Refused on transitions that take no key, such as
+        /// `get`.
         #[serde(default)]
         idempotency_key: Option<String>,
         /// The text a `message` step writes to the Proposal's thread.
@@ -465,7 +488,9 @@ enum ActionSource {
         #[cfg_attr(feature = "schema", schemars(with = "Option<BoundedU32<1, 60>>"))]
         wait_seconds: Option<u8>,
     },
+    /// Load Records through an ingestion run.
     Import {
+        /// The Records to load, at least one.
         #[serde(deserialize_with = "members::http_objects")]
         #[cfg_attr(
             feature = "schema",
@@ -473,6 +498,7 @@ enum ActionSource {
         )]
         items: Vec<Map<String, Value>>,
     },
+    /// Create one Record.
     Create {
         #[serde(deserialize_with = "members::http_object")]
         #[cfg_attr(
@@ -481,22 +507,34 @@ enum ActionSource {
         )]
         data: Map<String, Value>,
     },
+    /// Read one Record by its id.
     Get {
+        /// The Record to read, by the name an earlier step captured it under.
         record_capture: String,
     },
+    /// List the Records in the caller's row reach.
     List {},
+    /// List Records with chosen fields, a page size, a count or a map rectangle.
     Query {
+        /// The fields to return. The access profile must be able to read each of them.
         #[serde(default)]
         select: UniqueList<String>,
+        /// The most Records to return, from 1 to 100.
         #[serde(default, deserialize_with = "members::top")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<BoundedU32<1, 100>>"))]
         top: Option<u16>,
+        /// Also ask for the total number of matching Records. The access profile needs
+        /// `allowCount: true`. Defaults to false.
         #[serde(default)]
         count: bool,
+        /// Return only Records inside this rectangle on the map. The access profile needs
+        /// `spatialQueries.bbox`.
         #[serde(default)]
         bbox: Option<BboxSource>,
     },
+    /// Find one Record by exact values.
     Lookup {
+        /// Names one of the Record type's lookups that the access profile grants.
         selector: String,
         #[serde(default, deserialize_with = "members::http_object")]
         #[cfg_attr(
@@ -505,25 +543,43 @@ enum ActionSource {
         )]
         values: Map<String, Value>,
     },
+    /// Read the Records related to one Record.
     ReadPath {
+        /// Names one of the Record type's `readPaths` that the access profile grants.
         path: String,
+        /// The Record to start from, by the name an earlier step captured it under.
         record_capture: String,
+        /// The fields to return. The access profile must be able to read each of them
+        /// through this path.
         #[serde(default)]
         select: UniqueList<String>,
+        /// The most Records to return, from 1 to 100.
         #[serde(default, deserialize_with = "members::top")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<BoundedU32<1, 100>>"))]
         top: Option<u16>,
+        /// Also ask for the total number of related Records. The access profile needs
+        /// `allowCount: true` on this path. Defaults to false.
         #[serde(default)]
         count: bool,
     },
+    /// Change fields of one Record.
     Patch {
+        /// The Record to change, by the name an earlier step captured it under.
         record_capture: String,
+        /// The capture whose revision the change is based on. Use an older capture to
+        /// test that an outdated change is refused.
         etag_capture: String,
+        /// The fields to change. At least one, and each field only once.
         changes: Vec<FieldChangeSource>,
     },
+    /// Write several Records in one request.
     Batch {
+        /// The Records to write. At most as many as the Record type's
+        /// `batch.maximumItems`.
         items: Vec<BatchItemSource>,
     },
+    /// Ask which revision of each Record an `invoke` would change. Give this step a
+    /// `capture` and name it in the `preconditions` of the `invoke`.
     TargetConditions {
         #[serde(default, deserialize_with = "members::http_object")]
         #[cfg_attr(
@@ -532,6 +588,7 @@ enum ActionSource {
         )]
         input: Map<String, Value>,
     },
+    /// Invoke an immediate Action.
     Invoke {
         #[serde(default, deserialize_with = "members::http_object")]
         #[cfg_attr(
@@ -539,6 +596,8 @@ enum ActionSource {
             schemars(schema_with = "members::http_object_schema")
         )]
         input: Map<String, Value>,
+        /// The revision the caller saw of each Record the Action changes, by input name.
+        /// An Action that requires them is refused when one is missing.
         #[serde(default, deserialize_with = "members::external_id_map")]
         #[cfg_attr(
             feature = "schema",
@@ -547,6 +606,8 @@ enum ActionSource {
             )
         )]
         preconditions: BTreeMap<String, ImmediateActionPreconditionSource>,
+        /// The key that lets BReg recognise a repeated request. Omit it and the test
+        /// makes one for the step.
         #[serde(default)]
         idempotency_key: Option<String>,
     },
@@ -623,8 +684,12 @@ impl ActionSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ImmediateActionPreconditionSource {
+    /// Send this exact BReg ETag, with its quotation marks. Write either `ifMatch` or
+    /// `conditionCapture`.
     #[serde(default)]
     if_match: Option<String>,
+    /// Take the revision from an earlier `target-conditions` step, by the name it was
+    /// captured under. Write either `conditionCapture` or `ifMatch`.
     #[serde(default)]
     condition_capture: Option<String>,
 }
@@ -633,6 +698,7 @@ struct ImmediateActionPreconditionSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct FieldChangeSource {
+    /// The field to change. The access profile must be able to write it.
     field: String,
     #[serde(deserialize_with = "members::http_value")]
     #[cfg_attr(
@@ -646,9 +712,15 @@ struct FieldChangeSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct BboxSource {
+    /// The western edge in quoted decimal degrees, from -180 to 180. It cannot be greater
+    /// than `east`.
     west: String,
+    /// The southern edge in quoted decimal degrees, from -90 to 90. It cannot be greater
+    /// than `north`.
     south: String,
+    /// The eastern edge in quoted decimal degrees, from -180 to 180.
     east: String,
+    /// The northern edge in quoted decimal degrees, from -90 to 90.
     north: String,
 }
 
@@ -668,6 +740,7 @@ impl BboxSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 enum BatchItemSource {
+    /// Create one Record.
     Create {
         #[serde(deserialize_with = "members::http_object")]
         #[cfg_attr(
@@ -683,22 +756,37 @@ tagged_union!(BatchItemSource);
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ClaimsSource {
+    /// The caller's value of the token claim the access profile names in
+    /// `principalClaim`. Every step needs it.
     #[serde(default)]
     principal: Option<String>,
+    /// The scopes in the token. Only scopes the access profile requires and the standard
+    /// OpenID Connect ones are accepted. A step that expects success needs all required
+    /// ones.
     #[serde(default)]
     scopes: UniqueList<String>,
+    /// The purpose in the token. It must be one of the access profile's
+    /// `requiredPurposes`, and is left out when the profile has none.
     #[serde(default)]
     purpose: Option<String>,
+    /// The token claims that the access profile's row boundaries read, each with its
+    /// value. Any other claim is refused. A step that expects success needs all of them.
     #[serde(default, deserialize_with = "members::external_id_map")]
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "members::external_id_map_schema::<DirectClaimSource>")
     )]
     direct_claims: BTreeMap<String, DirectClaimSource>,
+    /// The kind of caller. It must equal the access profile's `actorKind`, and is left
+    /// out when the profile has none.
     #[serde(default)]
     actor_kind: Option<crate::contract::ActorKindSource>,
+    /// The OAuth client that asked for the token. It must be one of the access profile's
+    /// `requesterClients`. An agent always needs one.
     #[serde(default)]
     requester_client: Option<String>,
+    /// The agent that acts for `principal`. Needed under a profile with `actorKind:
+    /// agent` and refused under any other.
     #[serde(default)]
     actor_subject: Option<String>,
 }
@@ -751,7 +839,10 @@ enum ExpectedOutcome {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ExpectationSource {
+    /// `success` or `refusal`. A step that expects a refusal fails when the request is
+    /// allowed.
     outcome: ExpectedOutcome,
+    /// The exact HTTP status of the answer.
     #[serde(deserialize_with = "members::status")]
     #[cfg_attr(feature = "schema", schemars(with = "BoundedU32<100, 599>"))]
     status: u16,
@@ -761,12 +852,14 @@ struct ExpectationSource {
         schemars(schema_with = "members::http_object_schema")
     )]
     fields: Map<String, Value>,
+    /// How many Records a `list` returns, or how many results a `batch` gives, from 0 to
+    /// 100. Needed for a `batch`. A `list` needs `count` or `members`.
     #[serde(default, deserialize_with = "members::count")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<BoundedU32<0, 100>>"))]
     count: Option<usize>,
-    /// Exact unordered collection membership, keyed by a prior Record capture.
-    /// Omission keeps the historical shape-only collection check; an empty
-    /// mapping explicitly expects no rows.
+    /// The Records a `list` returns, no more and no fewer and in any order, each by the
+    /// name an earlier step captured it under. An empty mapping expects none. Omit to
+    /// check only how many there are.
     #[serde(default, deserialize_with = "members::optional_local_id_keyed_map")]
     #[cfg_attr(
         feature = "schema",
@@ -775,13 +868,21 @@ struct ExpectationSource {
         )
     )]
     members: Option<BTreeMap<String, CollectionMemberExpectationSource>>,
+    /// The problem code of the refusal, such as `resource.not-found`. Every refusal needs
+    /// one that BReg gives with this `status`.
     #[serde(default)]
     problem_code: Option<String>,
+    /// The code the Action's script gave for refusing. Write it only with `problemCode:
+    /// action.refused`, which needs it.
     #[serde(default)]
     refusal_code: Option<String>,
+    /// With `fieldId`, the field whose `pattern` refused the write. Write both or
+    /// neither, and only with `problemCode: field.rule-failed`.
     #[serde(default)]
     #[serde(rename = "recordType")]
     entity_id: Option<String>,
+    /// The field whose `pattern` refused the write, by field id. Write it together with
+    /// `recordType`.
     #[serde(default)]
     field_id: Option<String>,
 }

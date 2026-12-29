@@ -2656,6 +2656,43 @@ async fn malformed_purpose_and_row_boundary_shapes_are_refused_before_record_io(
     }
 }
 
+/// The shape of a row-boundary claim is checked for the token, not for the
+/// profile. So one value under `in`, or a list under `equals`, refuses the
+/// token also under a profile that never reads the claim. A list of one is fine
+/// under `in`, and a profile that does not read the claim admits a token
+/// without it.
+#[tokio::test]
+async fn a_row_boundary_claim_of_the_other_shape_refuses_the_token_under_every_profile() {
+    let harness = Harness::new().await;
+    let uri = "/v1/records/cases/00000000-0000-4000-8000-000000000001?accessProfile=public";
+    let mut without = valid_claims();
+    without.as_object_mut().unwrap().remove("jurisdictions");
+    for (label, claims, status) in [
+        ("list of one", valid_claims(), StatusCode::OK),
+        ("no claim", without, StatusCode::OK),
+        (
+            "one value under in",
+            with_claim("jurisdictions", json!(JURISDICTION)),
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "list under equals",
+            with_claim("tenant", json!([TENANT])),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let token = harness.signed_token(claims, "JWT");
+        let response = harness.send(uri, &[bearer(&token)], None).await;
+        assert_eq!(response.status(), status, "{label}");
+    }
+}
+
+fn with_claim(name: &str, value: Value) -> Value {
+    let mut claims = valid_claims();
+    claims[name] = value;
+    claims
+}
+
 /// A multi-valued row-boundary claim that is an empty array is refused as an
 /// unauthenticated token on the list, `:current` and `:as-of` reads; a token
 /// that omits the claim passes authentication and is concealed at profile

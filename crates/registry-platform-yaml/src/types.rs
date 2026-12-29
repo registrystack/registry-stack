@@ -497,15 +497,14 @@ impl Url {
 
 text_newtype!(Url);
 
-/// The members that name a project (CFG-ENV-6): a project's `project` block
-/// holds these, and may add project-wide members of the product's own.
-/// `id` and `version` are required. `label` and `description` are optional
-/// display text for people. Neither changes a product's behavior or stable
-/// identity. A product whose digest covers the whole authored document, such
-/// as Booking, still sees them, so a relabel changes that digest. An absent
-/// member is omitted when the block is serialized, so a project that sets
-/// neither compiles to the same bytes.
-/// Schema name `ProjectIdentity`.
+/// What names a project. `id` and `version` are required. `label` and
+/// `description` are optional text for people, and neither changes what the
+/// product does. Where a digest covers the whole file, as in Booking,
+/// changing either one still changes the digest.
+// The identity members of CFG-ENV-6: a project's `project` block holds these,
+// and may add project-wide members of the product's own. An absent member is
+// omitted when the block is serialized, so a project that sets neither
+// compiles to the same bytes. Schema name `ProjectIdentity`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

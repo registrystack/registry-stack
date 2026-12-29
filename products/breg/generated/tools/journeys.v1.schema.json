@@ -5,11 +5,14 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "description": "Start a Proposal or work on one.",
           "properties": {
             "etagCapture": {
-              "$ref": "#/$defs/LocalId"
+              "$ref": "#/$defs/LocalId",
+              "description": "Send the revision from this capture instead of the one in `proposalCapture`.\nUse an older capture to test that an outdated change is refused."
             },
             "idempotencyKey": {
+              "description": "The key that lets BReg recognise a repeated request. Omit it and the test\nmakes one for the step. Refused on transitions that take no key, such as\n`get`.",
               "type": "string"
             },
             "input": {
@@ -19,17 +22,20 @@
               "x-registry-foreign": "breg-http-api"
             },
             "proposalCapture": {
-              "$ref": "#/$defs/LocalId"
+              "$ref": "#/$defs/LocalId",
+              "description": "The Proposal to work on, by the name an earlier step captured it under. Needed\nfor every transition except `start`."
             },
             "submissionCapture": {
-              "$ref": "#/$defs/LocalId"
+              "$ref": "#/$defs/LocalId",
+              "description": "For `apply` only: take the submission to apply from this capture instead of\n`proposalCapture`."
             },
             "text": {
               "description": "The text a `message` step writes to the Proposal's thread.",
               "type": "string"
             },
             "transition": {
-              "$ref": "#/$defs/ProposalJourneyOperation"
+              "$ref": "#/$defs/ProposalJourneyOperation",
+              "description": "What to do, such as `start`, `submit` or `apply`. The access profile must\ngrant it."
             },
             "type": {
               "const": "proposal",
@@ -51,8 +57,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Load Records through an ingestion run.",
           "properties": {
             "items": {
+              "description": "The Records to load, at least one.",
               "items": {
                 "description": "A body of the registry's own HTTP API, carried as written: the registry reads its members, and null clears a field.",
                 "type": "object",
@@ -73,6 +81,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Create one Record.",
           "properties": {
             "data": {
               "description": "A body of the registry's own HTTP API, carried as written: the registry reads its members, and null clears a field.",
@@ -92,8 +101,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Read one Record by its id.",
           "properties": {
             "recordCapture": {
+              "description": "The Record to read, by the name an earlier step captured it under.",
               "type": "string"
             },
             "type": {
@@ -109,6 +120,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "List the Records in the caller's row reach.",
           "properties": {
             "type": {
               "const": "list",
@@ -122,16 +134,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "List Records with chosen fields, a page size, a count or a map rectangle.",
           "properties": {
             "bbox": {
-              "$ref": "#/$defs/BboxSource"
+              "$ref": "#/$defs/BboxSource",
+              "description": "Return only Records inside this rectangle on the map. The access profile needs\n`spatialQueries.bbox`."
             },
             "count": {
               "default": false,
+              "description": "Also ask for the total number of matching Records. The access profile needs\n`allowCount: true`. Defaults to false.",
               "type": "boolean"
             },
             "select": {
               "default": [],
+              "description": "The fields to return. The access profile must be able to read each of them.",
               "items": {
                 "type": "string"
               },
@@ -139,6 +155,7 @@
               "uniqueItems": true
             },
             "top": {
+              "description": "The most Records to return, from 1 to 100.",
               "format": "uint32",
               "maximum": 100,
               "minimum": 1,
@@ -156,8 +173,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Find one Record by exact values.",
           "properties": {
             "selector": {
+              "description": "Names one of the Record type's lookups that the access profile grants.",
               "type": "string"
             },
             "type": {
@@ -179,19 +198,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "Read the Records related to one Record.",
           "properties": {
             "count": {
               "default": false,
+              "description": "Also ask for the total number of related Records. The access profile needs\n`allowCount: true` on this path. Defaults to false.",
               "type": "boolean"
             },
             "path": {
+              "description": "Names one of the Record type's `readPaths` that the access profile grants.",
               "type": "string"
             },
             "recordCapture": {
+              "description": "The Record to start from, by the name an earlier step captured it under.",
               "type": "string"
             },
             "select": {
               "default": [],
+              "description": "The fields to return. The access profile must be able to read each of them\nthrough this path.",
               "items": {
                 "type": "string"
               },
@@ -199,6 +223,7 @@
               "uniqueItems": true
             },
             "top": {
+              "description": "The most Records to return, from 1 to 100.",
               "format": "uint32",
               "maximum": 100,
               "minimum": 1,
@@ -218,17 +243,21 @@
         },
         {
           "additionalProperties": false,
+          "description": "Change fields of one Record.",
           "properties": {
             "changes": {
+              "description": "The fields to change. At least one, and each field only once.",
               "items": {
                 "$ref": "#/$defs/FieldChangeSource"
               },
               "type": "array"
             },
             "etagCapture": {
+              "description": "The capture whose revision the change is based on. Use an older capture to\ntest that an outdated change is refused.",
               "type": "string"
             },
             "recordCapture": {
+              "description": "The Record to change, by the name an earlier step captured it under.",
               "type": "string"
             },
             "type": {
@@ -246,8 +275,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Write several Records in one request.",
           "properties": {
             "items": {
+              "description": "The Records to write. At most as many as the Record type's\n`batch.maximumItems`.",
               "items": {
                 "$ref": "#/$defs/BatchItemSource"
               },
@@ -266,6 +297,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Ask which revision of each Record an `invoke` would change. Give this step a\n`capture` and name it in the `preconditions` of the `invoke`.",
           "properties": {
             "input": {
               "default": {},
@@ -285,8 +317,10 @@
         },
         {
           "additionalProperties": false,
+          "description": "Invoke an immediate Action.",
           "properties": {
             "idempotencyKey": {
+              "description": "The key that lets BReg recognise a repeated request. Omit it and the test\nmakes one for the step.",
               "type": "string"
             },
             "input": {
@@ -299,6 +333,7 @@
               "additionalProperties": {
                 "$ref": "#/$defs/ImmediateActionPreconditionSource"
               },
+              "description": "The revision the caller saw of each Record the Action changes, by input name.\nAn Action that requires them is refused when one is missing.",
               "propertyNames": {
                 "$ref": "#/$defs/ExternalId"
               },
@@ -326,6 +361,7 @@
     },
     "BatchItemSource": {
       "additionalProperties": false,
+      "description": "Create one Record.",
       "properties": {
         "data": {
           "description": "A body of the registry's own HTTP API, carried as written: the registry reads its members, and null clears a field.",
@@ -347,15 +383,19 @@
       "additionalProperties": false,
       "properties": {
         "east": {
+          "description": "The eastern edge in quoted decimal degrees, from -180 to 180.",
           "type": "string"
         },
         "north": {
+          "description": "The northern edge in quoted decimal degrees, from -90 to 90.",
           "type": "string"
         },
         "south": {
+          "description": "The southern edge in quoted decimal degrees, from -90 to 90. It cannot be greater\nthan `north`.",
           "type": "string"
         },
         "west": {
+          "description": "The western edge in quoted decimal degrees, from -180 to 180. It cannot be greater\nthan `east`.",
           "type": "string"
         }
       },
@@ -371,31 +411,38 @@
       "additionalProperties": false,
       "properties": {
         "actorKind": {
-          "$ref": "#/$defs/ActorKindSource"
+          "$ref": "#/$defs/ActorKindSource",
+          "description": "The kind of caller. It must equal the access profile's `actorKind`, and is left\nout when the profile has none."
         },
         "actorSubject": {
+          "description": "The agent that acts for `principal`. Needed under a profile with `actorKind:\nagent` and refused under any other.",
           "type": "string"
         },
         "directClaims": {
           "additionalProperties": {
             "$ref": "#/$defs/DirectClaimSource"
           },
+          "description": "The token claims that the access profile's row boundaries read, each with its\nvalue. Any other claim is refused. A step that expects success needs all of them.",
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
           },
           "type": "object"
         },
         "principal": {
+          "description": "The caller's value of the token claim the access profile names in\n`principalClaim`. Every step needs it.",
           "type": "string"
         },
         "purpose": {
+          "description": "The purpose in the token. It must be one of the access profile's\n`requiredPurposes`, and is left out when the profile has none.",
           "type": "string"
         },
         "requesterClient": {
+          "description": "The OAuth client that asked for the token. It must be one of the access profile's\n`requesterClients`. An agent always needs one.",
           "type": "string"
         },
         "scopes": {
           "default": [],
+          "description": "The scopes in the token. Only scopes the access profile requires and the standard\nOpenID Connect ones are accepted. A step that expects success needs all required\nones.",
           "items": {
             "type": "string"
           },
@@ -434,12 +481,14 @@
       "additionalProperties": false,
       "properties": {
         "count": {
+          "description": "How many Records a `list` returns, or how many results a `batch` gives, from 0 to\n100. Needed for a `batch`. A `list` needs `count` or `members`.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 0,
           "type": "integer"
         },
         "fieldId": {
+          "description": "The field whose `pattern` refused the write, by field id. Write it together with\n`recordType`.",
           "type": "string"
         },
         "fields": {
@@ -452,7 +501,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/CollectionMemberExpectationSource"
           },
-          "description": "Exact unordered collection membership, keyed by a prior Record capture.\nOmission keeps the historical shape-only collection check; an empty\nmapping explicitly expects no rows.",
+          "description": "The Records a `list` returns, no more and no fewer and in any order, each by the\nname an earlier step captured it under. An empty mapping expects none. Omit to\ncheck only how many there are.",
           "maxProperties": 100,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
@@ -460,18 +509,23 @@
           "type": "object"
         },
         "outcome": {
-          "$ref": "#/$defs/ExpectedOutcome"
+          "$ref": "#/$defs/ExpectedOutcome",
+          "description": "`success` or `refusal`. A step that expects a refusal fails when the request is\nallowed."
         },
         "problemCode": {
+          "description": "The problem code of the refusal, such as `resource.not-found`. Every refusal needs\none that BReg gives with this `status`.",
           "type": "string"
         },
         "recordType": {
+          "description": "With `fieldId`, the field whose `pattern` refused the write. Write both or\nneither, and only with `problemCode: field.rule-failed`.",
           "type": "string"
         },
         "refusalCode": {
+          "description": "The code the Action's script gave for refusing. Write it only with `problemCode:\naction.refused`, which needs it.",
           "type": "string"
         },
         "status": {
+          "description": "The exact HTTP status of the answer.",
           "format": "uint32",
           "maximum": 599,
           "minimum": 100,
@@ -502,6 +556,7 @@
       "additionalProperties": false,
       "properties": {
         "field": {
+          "description": "The field to change. The access profile must be able to write it.",
           "type": "string"
         },
         "value": {
@@ -519,9 +574,11 @@
       "additionalProperties": false,
       "properties": {
         "conditionCapture": {
+          "description": "Take the revision from an earlier `target-conditions` step, by the name it was\ncaptured under. Write either `conditionCapture` or `ifMatch`.",
           "type": "string"
         },
         "ifMatch": {
+          "description": "Send this exact BReg ETag, with its quotation marks. Write either `ifMatch` or\n`conditionCapture`.",
           "type": "string"
         }
       },
@@ -534,6 +591,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "steps": {
+          "description": "The requests of this journey, sent in the order written. A step can use what an\nearlier step captured.",
           "items": {
             "$ref": "#/$defs/StepSource"
           },
@@ -587,9 +645,11 @@
       "additionalProperties": false,
       "properties": {
         "accessProfile": {
+          "description": "The access profile the request is sent under.",
           "type": "string"
         },
         "action": {
+          "description": "The Action this step calls, for request types `invoke`, `target-conditions` and\n`proposal`. Write either `action` or `recordType`.",
           "type": "string"
         },
         "actor": {
@@ -598,30 +658,33 @@
         },
         "capture": {
           "$ref": "#/$defs/LocalId",
-          "description": "Local capture alias for this step's result. Capture aliases must be unique\nthroughout the journey, including aliases in captureResults; the reader\nchecks this semantic rule."
+          "description": "A name for this step's result, so that later steps can use it. Capture aliases must\nbe unique throughout the journey, including aliases in captureResults, and the reader\nchecks this semantic rule."
         },
         "captureResults": {
           "additionalProperties": {
             "$ref": "#/$defs/LocalId"
           },
           "default": {},
-          "description": "Maps disclosed Action result aliases to distinct local capture aliases.\nOn a Proposal get or apply step, maps an effect ID to a record capture\ntaken from the application's result links; the effect must be the\nAction's only effect on its Record type. Capture aliases must be unique\nthroughout the journey, including earlier captures; the reader checks\nthis semantic rule.",
+          "description": "Maps disclosed Action result aliases to distinct local capture aliases, so that later\nsteps can use the Records an `invoke` made. On a Proposal `get` or `apply` step, write\nthe id of an effect that is the Action's only one on its Record type. Capture aliases\nmust be unique throughout the journey, including earlier captures, and the reader\nchecks this semantic rule.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },
         "claims": {
-          "$ref": "#/$defs/ClaimsSource"
+          "$ref": "#/$defs/ClaimsSource",
+          "description": "What the caller's token says. It must fit the access profile, and the token used\nin a schema test must say exactly the same."
         },
         "expect": {
-          "$ref": "#/$defs/ExpectationSource"
+          "$ref": "#/$defs/ExpectationSource",
+          "description": "What the answer must be. The step fails when the answer differs."
         },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
         "recordType": {
           "default": "",
+          "description": "The Record type whose Records this step works on. Write either `recordType` or\n`action`.",
           "type": "string"
         },
         "request": {
@@ -647,6 +710,7 @@
       "type": "string"
     },
     "journeys": {
+      "description": "What callers must be able to do and what must be refused. `check` only compares\nthe steps with the project. Requests are sent only by a schema test.",
       "items": {
         "$ref": "#/$defs/JourneySource"
       },

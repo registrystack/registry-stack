@@ -94,10 +94,19 @@ fn local_value_type_use_schemas(schema: &mut Value) {
                 .get_mut("properties")
                 .and_then(Value::as_object_mut)
             {
-                for member in ["label", "description"] {
+                for (member, text) in [
+                    (
+                        "label",
+                        "The name people see for this field. It changes no rule.",
+                    ),
+                    (
+                        "description",
+                        "What the field holds, for people who read or fill it in.",
+                    ),
+                ] {
                     properties.insert(
                         member.to_owned(),
-                        serde_json::json!({"$ref":"#/$defs/DisplayText"}),
+                        serde_json::json!({"description":text,"$ref":"#/$defs/DisplayText"}),
                     );
                 }
                 properties.insert(
@@ -105,10 +114,7 @@ fn local_value_type_use_schemas(schema: &mut Value) {
                     serde_json::json!({"type":"string"}),
                 );
                 if name == "ReferenceFieldSourceSchema" {
-                    properties.insert("relationship".to_owned(), serde_json::json!({
-                        "type":"object","additionalProperties":false,
-                        "properties":{"inverseName":{"type":"string","pattern":"^[a-z][A-Za-z0-9]*$"}}
-                    }));
+                    properties.insert("relationship".to_owned(), relationship_schema());
                 }
             }
         }
@@ -119,7 +125,10 @@ fn local_value_type_use_schemas(schema: &mut Value) {
         "properties":{
             "id":{"$ref":"#/$defs/LocalId"},
             "apiName":{"type":"string"},
-            "typeRef":{"$ref":"#/$defs/LocalId"},
+            "typeRef":{
+                "description":"Use the type declared under this name in `valueTypes`, instead of writing `type` and its options here.",
+                "$ref":"#/$defs/LocalId"
+            },
             "required":{"type":"boolean","default":false},
             "classification":{"$ref":"#/$defs/Classification"},
             "label":{"$ref":"#/$defs/DisplayText"},
@@ -149,13 +158,7 @@ fn local_value_type_use_schemas(schema: &mut Value) {
             "validTimeRole".to_owned(),
             serde_json::json!({"$ref":"#/$defs/ValidTimeRole"}),
         );
-        properties.insert(
-            "relationship".to_owned(),
-            serde_json::json!({
-                "type":"object","additionalProperties":false,
-                "properties":{"inverseName":{"type":"string","pattern":"^[a-z][A-Za-z0-9]*$"}}
-            }),
-        );
+        properties.insert("relationship".to_owned(), relationship_schema());
         branches.push(persisted);
     }
     if let Some(input) = definitions.get_mut("ActionInputSource") {
@@ -167,6 +170,58 @@ fn local_value_type_use_schemas(schema: &mut Value) {
             .insert("pattern".to_owned(), serde_json::json!({"type":"string"}));
         *input = serde_json::json!({"anyOf":[inline,named_input]});
     }
+    share_member_texts(definitions);
+}
+
+fn relationship_schema() -> Value {
+    serde_json::json!({
+        "description":"How the reference reads from the other Record.",
+        "type":"object","additionalProperties":false,
+        "properties":{"inverseName":{
+            "description":"What the referenced Record calls this relationship in the published metadata.",
+            "type":"string","pattern":"^[a-z][A-Za-z0-9]*$"
+        }}
+    })
+}
+
+/// Give each field form, and each form that uses `typeRef`, the texts of the
+/// members it repeats. An option of a value type is explained on
+/// `FieldTypeSource`, a member every field has on `StringFieldSourceSchema`,
+/// and a member every input has on `ActionInputSource`.
+fn share_member_texts(definitions: &mut Map<String, Value>) {
+    fn fill(form: &mut Value, texts: &Value) {
+        let Some(members) = form.get_mut("properties").and_then(Value::as_object_mut) else {
+            return;
+        };
+        for (name, member) in members {
+            let text = &texts["properties"][name.as_str()]["description"];
+            if text.is_string() && member.get("description").is_none() {
+                member["description"] = text.clone();
+            }
+        }
+    }
+
+    let field = definitions["StringFieldSourceSchema"].clone();
+    let input = definitions["ActionInputSource"]["anyOf"][0].clone();
+    let value_types = input["oneOf"].as_array().cloned().unwrap_or_default();
+    for (name, form) in definitions.iter_mut() {
+        if !name.ends_with("FieldSourceSchema") {
+            continue;
+        }
+        if let Some(value_type) = value_types.iter().find(|value_type| {
+            value_type["properties"]["type"]["const"] == form["properties"]["type"]["enum"][0]
+        }) {
+            form["description"] = value_type["description"].clone();
+            fill(form, value_type);
+        }
+        fill(form, &field);
+    }
+    if let Some(Value::Array(forms)) = definitions["FieldSource"].get_mut("anyOf") {
+        for form in forms.iter_mut().filter(|form| form.get("$ref").is_none()) {
+            fill(form, &field);
+        }
+    }
+    fill(&mut definitions["ActionInputSource"]["anyOf"][1], &input);
 }
 
 /// The module schema with the header every `module.yaml` opens with. The
@@ -178,11 +233,22 @@ fn module_schema() -> Result<Value, serde_json::Error> {
     let Some(object) = derived.as_object_mut() else {
         return Ok(derived);
     };
-    for (property, expected) in [("apiVersion", MODULE_API_VERSION), ("kind", MODULE_KIND)] {
+    for (property, expected, text) in [
+        (
+            "apiVersion",
+            MODULE_API_VERSION,
+            "Names the format of this file. Only the value shown is accepted.",
+        ),
+        (
+            "kind",
+            MODULE_KIND,
+            "Marks this file as a module. Only the value shown is accepted.",
+        ),
+    ] {
         if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
             properties.insert(
                 property.to_owned(),
-                serde_json::json!({"type": "string", "const": expected}),
+                serde_json::json!({"description": text, "type": "string", "const": expected}),
             );
         }
         if let Some(required) = object.get_mut("required").and_then(Value::as_array_mut) {
@@ -1125,6 +1191,25 @@ mod tests {
         }]);
 
         assert!(!schema.is_valid(&instance));
+    }
+
+    #[test]
+    fn every_field_form_repeats_the_shared_member_texts() {
+        let schema: Value = serde_json::from_str(&schema_document()).expect("the schema is JSON");
+        let definitions = schema["$defs"].as_object().expect("definitions");
+        for (name, form) in definitions {
+            if !name.ends_with("FieldSourceSchema") {
+                continue;
+            }
+            assert!(form["description"].is_string(), "{name} has no text");
+            for (member, value) in form["properties"].as_object().expect("members") {
+                // `id` is explained by its type, `type` by the form, and nothing
+                // reads a field's `titleField`.
+                if !["id", "type", "titleField"].contains(&member.as_str()) {
+                    assert!(value["description"].is_string(), "{name}.{member}");
+                }
+            }
+        }
     }
 
     #[test]
