@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The document tree the reader builds: every node keeps its source span.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use serde_json::{Map, Number, Value};
@@ -234,9 +235,11 @@ impl Node {
                         })
                     })
                     .collect();
+                let written: HashSet<&str> =
+                    entries.iter().map(|entry| entry.key.as_str()).collect();
                 let added = members
                     .iter()
-                    .filter(|(key, _)| self.get(key).is_none())
+                    .filter(|(key, _)| !written.contains(key.as_str()))
                     .map(|(key, value)| Entry::placed(key, value, self.span));
                 kept.extend(added);
                 Node {
@@ -353,4 +356,73 @@ fn parse_index(segment: &str) -> Option<usize> {
         return None;
     }
     segment.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn span(line: usize) -> Span {
+        let start = Position { line, column: 1 };
+        Span { start, end: start }
+    }
+
+    #[test]
+    fn a_rewritten_mapping_keeps_its_source_order_and_adds_new_members_last() {
+        let entry = |key: &str, value: i128, line: usize| Entry {
+            key: key.to_owned(),
+            key_span: span(line),
+            value: Node {
+                value: NodeValue::Integer(value),
+                span: span(line),
+            },
+        };
+        let mapping = Node {
+            value: NodeValue::Mapping(vec![
+                entry("zone", 1, 2),
+                entry("dropped", 2, 3),
+                entry("area", 3, 4),
+                entry("name", 4, 5),
+            ]),
+            span: span(1),
+        };
+        let rewritten =
+            mapping.rewritten(&json!({"area": 30, "added": 5, "name": 4, "zone": 1, "zoned": 6}));
+        let NodeValue::Mapping(entries) = &rewritten.value else {
+            panic!("a mapping stays a mapping");
+        };
+        let members: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.key.as_str(),
+                    entry.value.to_json_value(),
+                    entry.key_span.start.line,
+                )
+            })
+            .collect();
+        assert_eq!(
+            members,
+            [
+                ("zone", json!(1), 2),
+                ("area", json!(30), 4),
+                ("name", json!(4), 5),
+                ("added", json!(5), 1),
+                ("zoned", json!(6), 1),
+            ]
+        );
+    }
+
+    /// Looking up each member among all the others would take hours here.
+    #[test]
+    fn a_mapping_of_many_members_is_rewritten() {
+        let members: Map<String, Value> = (0..1_000_000)
+            .map(|index| (format!("member-{index}"), Value::Null))
+            .collect();
+        let value = Value::Object(members);
+        let mapping = Node::placed(&value, span(1));
+        assert!(mapping.rewritten(&value) == mapping);
+    }
 }
