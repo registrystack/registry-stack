@@ -589,6 +589,13 @@ server separate `registry.documents` (Document Store) and
 `registry.booking` and `registry.notifications`. Use the product ID
 `document-generation` in the import path. All four modules export `Client`.
 
+If the service has several Casework projects, pass `--casework-project <member>`
+once for each and leave `casework` out of `--products`. Each member has its own
+Casework client, for example `registry.northOffice`. Set
+`caseworkProjects.<member>.routePrefix` when you create the server or page
+client. Every project needs its own path, so a call for one office cannot reach
+another.
+
 Register members cannot use a product ID or the corresponding JavaScript field.
 If a register uses `booking`, `notifications`, `document-generation` or
 `documentGeneration`, the generator stops before writing any files. Give the

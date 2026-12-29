@@ -1472,11 +1472,20 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     reportln!("Use --format json to read the development and client inputs.");
                 }
                 ReportFormat::Json => {
-                    let mut report = serde_json::to_value(&plan)
-                        .map_err(|error| CliFailure::operational(error.to_string()))?;
-                    if !warnings.is_empty() {
-                        report["diagnostics"] = warnings.to_json_value();
+                    // Serialized from the plan itself, which keeps the order
+                    // of its members.
+                    #[derive(serde::Serialize)]
+                    struct PlanReport<'a> {
+                        #[serde(flatten)]
+                        plan: &'a service_plan::ServicePlan,
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        diagnostics: Option<serde_json::Value>,
                     }
+                    let report = serde_json::to_string(&PlanReport {
+                        plan: &plan,
+                        diagnostics: (!warnings.is_empty()).then(|| warnings.to_json_value()),
+                    })
+                    .map_err(|error| CliFailure::operational(error.to_string()))?;
                     reportln!("{report}")
                 }
             }
