@@ -40,6 +40,17 @@ class FunctionProblemCatalogTest(unittest.TestCase):
 
 
 class ProductCatalogTest(unittest.TestCase):
+    def test_historical_notifications_prefix_is_limited_to_the_release_note(self) -> None:
+        root = generate.REPO_ROOT
+        changelog = root / "products/notifications/CHANGELOG.md"
+        previous = f"{generate.BASE_URL}/problems/registry-messaging/"
+        exclusions = generate.load_source_config(generate.SOURCE_CONFIG)["referenceExclusions"]
+        self.assertTrue(generate.reference_is_excluded(root, changelog, previous, exclusions))
+        self.assertFalse(generate.reference_is_excluded(root, changelog, previous + "new", exclusions))
+        self.assertFalse(
+            generate.reference_is_excluded(root, changelog.with_name("README.md"), previous, exclusions)
+        )
+
     def test_renamed_products_publish_under_their_own_identifiers(self) -> None:
         entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
         current = {e["uri"]: e for e in entries if e["status"] == "active"}
