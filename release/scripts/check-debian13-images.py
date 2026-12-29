@@ -146,18 +146,18 @@ RUNTIME_ROOT_NORMALIZATION = (
 )
 DEBIAN_PREPARATION = (
     "docker.io/library/debian:trixie-slim@sha256:"
-    "a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2"
+    "faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
 )
 # The runtime package overlay above pins the reviewed Debian security releases
 # independently of the Distroless index. Remove a package from the overlay only
 # after the replacement index itself passes the release advisory policy.
 DISTROLESS_RUNTIME = (
     "gcr.io/distroless/cc-debian13:nonroot@sha256:"
-    "cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2"
+    "147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd"
 )
 DISTROLESS_BASE_NOSSL = (
     "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:"
-    "4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5"
+    "a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b"
 )
 BASE_NOSSL_DOCKERFILES = {
     Path("release/docker/Dockerfile.evidence-oid4vp"),
