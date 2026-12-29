@@ -87,3 +87,17 @@ test('the page starts with the list of its parts and keeps its text', () => {
   assert.ok(text.endsWith(page.body));
   for (const { id, title } of parts) assert.ok(text.includes(`- [${title}](./${id.split('/').pop()}.md): `));
 });
+
+test('files that share a name or have a placeholder in it are named by their path', () => {
+  const files = ['bundle/evidence.yaml', 'runtime.yaml', 'evidence.yaml', 'access/clients/<id>.yaml', 'source import resolution file'];
+  const body = [...files.map((file) => section(file, row('kind'))), '## Next'].join('\n\n');
+  const named = referenceParts({ id: 'reference/keys', title: 'Key reference', body });
+  assert.deepEqual(named.map(({ id, title }) => [id, title]), [
+    ['reference/keys/bundle-evidence-yaml', 'bundle/evidence.yaml: all keys'],
+    ['reference/keys/runtime-yaml', 'runtime.yaml: all keys'],
+    ['reference/keys/evidence-yaml', 'evidence.yaml: all keys'],
+    ['reference/keys/access-clients-id-yaml', 'access/clients/<id>.yaml: all keys'],
+    ['reference/keys/source-import-resolution-file', 'source import resolution file: all keys'],
+    ['reference/keys/notes', 'Key reference: Notes'],
+  ]);
+});
