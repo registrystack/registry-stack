@@ -195,7 +195,20 @@ pub(crate) fn resolve(
             .collect();
         let project = load_nested(sources, depth + 1, budget)?
             .match_digest(&supplier.project_digest)
-            .map_err(|_| fail())?;
+            .map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|cause| {
+                        problem(
+                            "import.package",
+                            "imports",
+                            &cause.message,
+                            "Restore the reviewed file or run flow procedure export on the approved supplier project and review the new digest.",
+                        )
+                        .at(&file)
+                    })
+                    .collect::<Errors>()
+            })?;
         let from = &project.plan;
         let selected = import.process.as_str();
         let c = from.composition.as_ref().ok_or_else(fail)?;
