@@ -1588,27 +1588,103 @@ impl schemars::JsonSchema for RowBoundarySetSource {
 /// structured field schema, is ordinary data and stays as written. A reference
 /// to a set the file does not declare, or one that carries another member, is
 /// refused: an empty list means every row, so no reference may fall through
-/// to one. Sets are read before this runs, so each holds at least one
-/// boundary.
-fn resolve_row_boundary_sets(value: &mut Value) -> Result<bool, (String, &'static str)> {
+/// to one. Each refused reference is reported in `errors` and stands as
+/// a [`refused_row_boundary`], so the rest of its grant is still read. A
+/// reference to a set `refused_sets` names stands the same way without a
+/// report of its own, since the declaration has one.
+fn resolve_row_boundary_sets(
+    value: &mut Value,
+    refused_sets: &RefusedDeclarations,
+    errors: &mut Vec<(String, &'static str)>,
+) {
     let sets = value
         .get("rowBoundarySets")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let mut replaced = false;
+    let mut resolve = |owner: Option<&mut Value>, pointer: &str| {
+        if let Some(rows) = owner.and_then(|owner| owner.get_mut("rowBoundaries")) {
+            let site = format!("{pointer}/rowBoundaries/rowBoundarySet");
+            resolve_reference(rows, site, &sets, refused_sets, errors);
+        }
+    };
     for (pointer, profile) in entries_mut(value, "accessProfiles", "") {
-        replaced |= resolve_in_project_profile(profile, &pointer, &sets)?;
-    }
-    for collection in ["recordTypes", "extendRecordTypes"] {
-        for (pointer, record_type) in entries_mut(value, collection, "") {
-            replaced |= resolve_at(record_type, "accessRequirements", &pointer, &sets)?;
-            for (pointer, profile) in entries_mut(record_type, "accessProfiles", &pointer) {
-                replaced |= resolve_at(profile, "rowBoundaries", &pointer, &sets)?;
+        let Some(permissions) = profile.get_mut("permissions") else {
+            continue;
+        };
+        let pointer = format!("{pointer}/permissions");
+        for (pointer, permission) in entries_mut(permissions, "records", &pointer) {
+            resolve(Some(permission), &pointer);
+        }
+        for kind in ["actions", "proposals"] {
+            for (pointer, permission) in entries_mut(permissions, kind, &pointer) {
+                for (pointer, target) in entries_mut(permission, "targets", &pointer) {
+                    resolve(Some(target), &pointer);
+                }
             }
         }
     }
-    Ok(replaced)
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (pointer, record_type) in entries_mut(value, collection, "") {
+            resolve(
+                record_type.get_mut("accessRequirements"),
+                &format!("{pointer}/accessRequirements"),
+            );
+            for (pointer, profile) in entries_mut(record_type, "accessProfiles", &pointer) {
+                resolve(Some(profile), &pointer);
+            }
+        }
+    }
+}
+
+/// The row boundary read in place of a refused one. Every place that takes a
+/// boundary accepts it, and the diagnostic for the refused one keeps it from
+/// leaving the read.
+fn refused_row_boundary() -> Value {
+    serde_json::json!({"field":"id","claim":"sub","operator":"equals"})
+}
+
+/// Which entries of a mapping of declarations were refused, so that a
+/// reference to one is not reported a second time.
+#[derive(Default)]
+struct RefusedDeclarations {
+    all: bool,
+    names: BTreeSet<String>,
+}
+
+impl RefusedDeclarations {
+    /// The entries of `document`'s `member` that do not read as `T`.
+    fn of<T: DeserializeOwned>(document: &Document, member: &str) -> Self {
+        let base = format!("/{member}");
+        let mut refused = Self::default();
+        if document.span_of(&base).is_none() {
+            return refused;
+        }
+        let Err(report) = document.decode_at::<BTreeMap<LocalId, T>>(&base) else {
+            return refused;
+        };
+        for diagnostic in report.diagnostics() {
+            match diagnostic.path.strip_prefix(&format!("{base}/")) {
+                Some(rest) => {
+                    let name = rest.split('/').next().unwrap_or_default();
+                    refused
+                        .names
+                        .insert(name.replace("~1", "/").replace("~0", "~"));
+                }
+                // The mapping itself, or a report that left entries out.
+                None => refused.all = true,
+            }
+        }
+        refused
+    }
+
+    fn holds(&self, name: &str) -> bool {
+        self.all || self.names.contains(name)
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.all && self.names.is_empty()
+    }
 }
 
 /// The members of `parent[member]`, a mapping keyed by id or a list, with the
@@ -1638,138 +1714,101 @@ fn entries_mut<'a>(
     }
 }
 
-fn resolve_in_project_profile(
-    profile: &mut Value,
-    pointer: &str,
+/// Resolves `rows` when it is a reference to a row boundary set. `site` is
+/// where the reference names its set.
+fn resolve_reference(
+    rows: &mut Value,
+    site: String,
     sets: &serde_json::Map<String, Value>,
-) -> Result<bool, (String, &'static str)> {
-    let Some(permissions) = profile.get_mut("permissions") else {
-        return Ok(false);
+    refused_sets: &RefusedDeclarations,
+    errors: &mut Vec<(String, &'static str)>,
+) {
+    let Some(object) = rows.as_object() else {
+        return;
     };
-    let permissions_pointer = format!("{pointer}/permissions");
-    let mut replaced = false;
-    for (pointer, permission) in entries_mut(permissions, "records", &permissions_pointer) {
-        replaced |= resolve_at(permission, "rowBoundaries", &pointer, sets)?;
-    }
-    for kind in ["actions", "proposals"] {
-        for (pointer, permission) in entries_mut(permissions, kind, &permissions_pointer) {
-            for (pointer, target) in entries_mut(permission, "targets", &pointer) {
-                replaced |= resolve_at(target, "rowBoundaries", &pointer, sets)?;
+    let Some(name) = object.get("rowBoundarySet") else {
+        return;
+    };
+    let refusal = if object.len() != 1 {
+        Some("a row boundary set reference is a mapping with only a rowBoundarySet member")
+    } else if let Some(name) = name.as_str() {
+        match sets.get(name) {
+            _ if refused_sets.holds(name) => None,
+            Some(boundaries) => {
+                *rows = boundaries.clone();
+                return;
             }
-        }
-    }
-    Ok(replaced)
-}
-
-/// Resolves a reference at `owner[member]`, where `member` is `rowBoundaries`,
-/// or inside `owner[accessRequirements]`.
-fn resolve_at(
-    owner: &mut Value,
-    member: &str,
-    pointer: &str,
-    sets: &serde_json::Map<String, Value>,
-) -> Result<bool, (String, &'static str)> {
-    let (owner, member, pointer) = if member == "accessRequirements" {
-        match owner.get_mut(member) {
-            Some(requirements) => (
-                requirements,
-                "rowBoundaries",
-                format!("{pointer}/accessRequirements"),
-            ),
-            None => return Ok(false),
+            None => Some("rowBoundarySet must name a row boundary set declared in this file"),
         }
     } else {
-        (owner, member, pointer.to_owned())
+        Some("rowBoundarySet must be a local row boundary set identifier")
     };
-    let Some(child) = owner.get_mut(member) else {
-        return Ok(false);
-    };
-    let is_reference = child
-        .as_object()
-        .is_some_and(|object| object.contains_key("rowBoundarySet"));
-    if !is_reference {
-        return Ok(false);
-    }
-    let site = format!("{pointer}/{member}/rowBoundarySet");
-    let Some(object) = child.as_object().filter(|object| object.len() == 1) else {
-        return Err((
-            site,
-            "a row boundary set reference is a mapping with only a rowBoundarySet member",
-        ));
-    };
-    let Some(name) = object.get("rowBoundarySet").and_then(Value::as_str) else {
-        return Err((
-            site,
-            "rowBoundarySet must be a local row boundary set identifier",
-        ));
-    };
-    let Some(boundaries) = sets
-        .get(name)
-        .and_then(Value::as_array)
-        .filter(|boundaries| !boundaries.is_empty())
-    else {
-        return Err((
-            site,
-            "rowBoundarySet must name a row boundary set declared in this file",
-        ));
-    };
-    *child = Value::Array(boundaries.clone());
-    Ok(true)
+    errors.extend(refusal.map(|message| (site, message)));
+    *rows = Value::Array(vec![refused_row_boundary()]);
 }
 
-fn resolve_local_value_types(value: &mut Value) -> Result<(), (String, &'static str)> {
+/// Replaces every `typeRef` with the options of the value type it names. Each
+/// refused reference is reported in `errors`, and its field reads as a plain
+/// string, so the rest of the field is still read. A reference to a type
+/// `refused_types` names reads the same way without a report of its own.
+fn resolve_local_value_types(
+    value: &mut Value,
+    refused_types: &RefusedDeclarations,
+    errors: &mut Vec<(String, &'static str)>,
+) {
     let types = value
         .get("valueTypes")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for collection in ["recordTypes", "extendRecordTypes", "actions"] {
-        let member = if collection != "actions" {
-            "fields"
-        } else {
-            "inputs"
-        };
-        // Record types, extensions and Actions are mappings keyed by id.
-        // A collection in any other shape is left for the reader to refuse.
-        let items: Vec<(String, &mut Value)> = match value.get_mut(collection) {
-            Some(Value::Object(items)) => items
-                .iter_mut()
-                .map(|(key, item)| (key.replace('~', "~0").replace('/', "~1"), item))
-                .collect(),
-            Some(Value::Array(items)) => items
-                .iter_mut()
-                .enumerate()
-                .map(|(index, item)| (index.to_string(), item))
-                .collect(),
-            _ => continue,
-        };
-        for (item_key, item) in items {
-            let Some(fields) = item.get_mut(member).and_then(Value::as_array_mut) else {
+    for (collection, member) in [
+        ("recordTypes", "fields"),
+        ("extendRecordTypes", "fields"),
+        ("actions", "inputs"),
+    ] {
+        for (item, item_value) in entries_mut(value, collection, "") {
+            let Some(fields) = item_value.get_mut(member).and_then(Value::as_array_mut) else {
                 continue;
             };
-            for (field_index, field) in fields.iter_mut().enumerate() {
+            for (index, field) in fields.iter_mut().enumerate() {
                 let Some(object) = field.as_object_mut() else {
                     continue;
                 };
                 let Some(reference) = object.remove("typeRef") else {
                     continue;
                 };
-                let Some(reference) = reference.as_str() else {
-                    return Err((
-                        format!("/{collection}/{item_key}/{member}/{field_index}/typeRef"),
-                        "typeRef must be a local value type identifier",
-                    ));
+                let site = format!("{item}/{member}/{index}");
+                let reference = reference.as_str();
+                let definition = match reference {
+                    None => {
+                        errors.push((
+                            format!("{site}/typeRef"),
+                            "typeRef must be a local value type identifier",
+                        ));
+                        None
+                    }
+                    Some(name) if refused_types.holds(name) => None,
+                    Some(name) => {
+                        let definition = types.get(name).and_then(Value::as_object);
+                        if definition.is_none() {
+                            errors.push((
+                                format!("{site}/typeRef"),
+                                "typeRef must name a declared local value type",
+                            ));
+                        }
+                        definition
+                    }
                 };
-                let Some(definition) = types.get(reference).and_then(Value::as_object) else {
-                    return Err((
-                        format!("/{collection}/{item_key}/{member}/{field_index}/typeRef"),
-                        "typeRef must name a declared local value type",
-                    ));
+                let Some(definition) = definition else {
+                    object.retain(|key, _| key != "type" && !FIELD_TYPE_OPTIONS.contains(&&**key));
+                    object.insert("type".to_owned(), "string".into());
+                    object.insert("maximumLength".to_owned(), 1.into());
+                    continue;
                 };
                 for (key, value) in definition {
                     if object.contains_key(key) {
-                        return Err((
-                            format!("/{collection}/{item_key}/{member}/{field_index}/{key}"),
+                        errors.push((
+                            format!("{site}/{key}"),
                             "typeRef constraints cannot be overridden at the use site",
                         ));
                     }
@@ -1778,8 +1817,25 @@ fn resolve_local_value_types(value: &mut Value) -> Result<(), (String, &'static 
             }
         }
     }
-    Ok(())
 }
+
+/// Every option a field's type may take.
+const FIELD_TYPE_OPTIONS: [&str; 14] = [
+    "minimumLength",
+    "maximumLength",
+    "precision",
+    "scale",
+    "minimum",
+    "maximum",
+    "vocabulary",
+    "values",
+    "target",
+    "onDelete",
+    "bbox",
+    "maximumPositions",
+    "maximumBytes",
+    "schema",
+];
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -8882,25 +8938,20 @@ fn normalize_predecessor_membership_grant(
 // derivation. The exact captured bytes still carry the previous envelope.
 fn normalize_sealed_authoring_version(
     value: &mut Value,
-    document: &Document,
-    report: Option<Report>,
-) -> (Option<Report>, bool) {
+    removed: &mut Vec<registry_platform_yaml::Diagnostic>,
+) {
     let Some(header) = value.get_mut("apiVersion") else {
-        return (report, false);
+        return;
     };
     let current = match header.as_str() {
         Some(ALPHA_PROJECT_API_VERSION) => crate::compiler::AUTHORING_API_VERSION,
         Some(ALPHA_MODULE_API_VERSION) => MODULE_API_VERSION,
-        _ => return (report, false),
+        _ => return,
     };
     *header = Value::String(current.to_owned());
 
-    let Some(report) = report else {
-        return (None, true);
-    };
     // The previous envelope had one execution mode. Keep other values
     // and other removed keys for the normal positioned refusal.
-    let mut removed = BTreeSet::new();
     for collection in ["recordTypes", "extendRecordTypes"] {
         for (record_path, record) in entries_mut(value, collection, "") {
             for (derived_path, derived) in entries_mut(record, "derived", &record_path) {
@@ -8909,20 +8960,12 @@ fn normalize_sealed_authoring_version(
                 };
                 if members.get("execution").and_then(Value::as_str) == Some("live") {
                     members.remove("execution");
-                    removed.insert(format!("{derived_path}/execution"));
+                    let site = format!("{derived_path}/execution");
+                    removed.retain(|diagnostic| diagnostic.path != site);
                 }
             }
         }
     }
-    let diagnostics = report
-        .into_diagnostics()
-        .into_iter()
-        .filter(|diagnostic| !removed.contains(&diagnostic.path))
-        .collect::<Vec<_>>();
-    (
-        (!diagnostics.is_empty()).then(|| document.report_with(diagnostics)),
-        true,
-    )
 }
 
 fn read_with_value_types<T: DeserializeOwned>(
@@ -8932,80 +8975,25 @@ fn read_with_value_types<T: DeserializeOwned>(
     sealed: bool,
     mut predecessor_memberships: Option<&mut PredecessorMemberships>,
 ) -> Result<(Decoded<T>, bool), Report> {
-    let (
-        Decoded {
-            mut value,
-            document,
-        },
-        removed_error,
-    ) = match read_authored::<Value>(file, bytes, format) {
-        Ok(decoded) => (decoded, None),
-        Err(report)
-            if report
-                .diagnostics()
-                .iter()
-                .all(|diagnostic| diagnostic.code == "config.removed-key") =>
-        {
-            let without_removed = FormatSpec {
-                removed_keys: &[],
-                ..*format
-            };
-            (
-                read_authored::<Value>(file, bytes, &without_removed)?,
-                Some(report),
-            )
-        }
-        Err(report) => return Err(report),
-    };
-    let translated_display = match presentation::read_display_sites(
+    let mut hook = AuthoredExpressions;
+    let (document, mut removed) = Reader::new(file)
+        .with_hook(&mut hook)
+        .read_for_rewrite(bytes, &Expect::one(format))?;
+    let mut value = document.to_json_value();
+    // Everything refused here. What it is about leaves `value` or gets a plain
+    // stand-in, so the decode below reads the rest and reports it too.
+    let mut errors = Vec::new();
+    let translated_display = presentation::read_display_sites(
         &mut value,
         &document,
         predecessor_memberships.is_some(),
-    ) {
-        Ok(translated) => translated,
-        Err(report) => {
-            let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
-            return Err(document.report_with(removed.chain(report.into_diagnostics())));
+        &mut errors,
+    );
+    let mut translated = translated_display;
+    if sealed {
+        if format.kind == PROJECT_FORMAT.kind {
+            normalize_sealed_statistics(&mut value, &document)?;
         }
-    };
-    let normalized_statistics = if sealed {
-        format.kind == PROJECT_FORMAT.kind && normalize_sealed_statistics(&mut value, &document)?
-    } else {
-        let mut statistical_errors = Vec::new();
-        for (pointer, dataset) in entries_mut(&mut value, "statisticalDatasets", "") {
-            let Some(members) = dataset.as_object() else {
-                continue;
-            };
-            for (invalid, member, next) in [
-                (
-                    members.contains_key("unit"),
-                    "unit",
-                    "Rename `unit` to `recordType`, keeping the Record type ID.",
-                ),
-                (
-                    members.get("measures").is_some_and(Value::is_array),
-                    "measures",
-                    "Write a map keyed by each measure ID and remove the inline `id` members.",
-                ),
-            ] {
-                if invalid {
-                    statistical_errors.push(document.diagnostic_at_value(
-                        Severity::Error,
-                        "config.removed-key",
-                        &format!("{pointer}/{member}"),
-                        "This statistical dataset member uses a retired authoring spelling.",
-                        next,
-                    ));
-                }
-            }
-        }
-        if !statistical_errors.is_empty() {
-            let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
-            return Err(document.report_with(removed.chain(statistical_errors)));
-        }
-        false
-    };
-    let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
         #[cfg(feature = "tooling")]
@@ -9017,78 +9005,138 @@ fn read_with_value_types<T: DeserializeOwned>(
         if let Some(memberships) = &mut predecessor_memberships {
             memberships.legacy_populations = populations;
         }
-        action_plans || proposal_parties || predicates
+        translated |= action_plans || proposal_parties || predicates;
+        normalize_sealed_authoring_version(&mut value, &mut removed);
     } else {
-        // The key `type` is still valid. The removed-key table can only
-        // refuse members, so report the retired tag at its value here.
-        let diagnostics: Vec<_> = value
-            .get("actions")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .filter(|(_, action)| {
-                action.pointer("/plan/type").and_then(Value::as_str) == Some("function")
-            })
-            .map(|(id, _)| {
-                let id = id.replace('~', "~0").replace('/', "~1");
-                document.diagnostic_at_value(
-                    Severity::Error,
-                    "config.removed-key",
-                    &format!("/actions/{id}/plan/type"),
-                    "The Action plan type `function` was renamed to `scripted`.",
-                    "Write `plan.type: scripted` and name the Action Plan under `plan.actionPlan`.",
-                )
-            })
-            .collect();
-        if !diagnostics.is_empty() {
-            let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
-            return Err(document.report_with(removed.chain(diagnostics)));
-        }
-        false
-    };
-    translated |= translated_display;
-    let option_errors = field_option_diagnostics(&document, &value);
-    if !option_errors.is_empty() {
-        let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
-        return Err(document.report_with(removed.chain(option_errors)));
+        refuse_retired_statistics(&mut value, &document, &mut errors);
+        refuse_retired_plan_type(&mut value, &document, &mut errors);
     }
-    let has_value_types = value.get("valueTypes").is_some();
-    let has_row_boundary_sets = value.get("rowBoundarySets").is_some();
-    // Validate declarations at their authored sites before copying them into
-    // use sites. A bad named set or type must point to its declaration.
-    if value.get("rowBoundarySets").is_some() {
-        let _: BTreeMap<LocalId, RowBoundarySetSource> = document.decode_at("/rowBoundarySets")?;
-    }
-    let resolved_sets = resolve_row_boundary_sets(&mut value).map_err(|(path, message)| {
-        Report::new(vec![document.diagnostic_at_value(
+    refuse_field_options(&mut value, &document, &mut errors);
+    // Declarations are read at their authored sites before they are copied
+    // into use sites, so a bad named set or type points to its declaration.
+    let refused_sets =
+        RefusedDeclarations::of::<RowBoundarySetSource>(&document, "rowBoundarySets");
+    let mut references = Vec::new();
+    resolve_row_boundary_sets(&mut value, &refused_sets, &mut references);
+    errors.extend(references.drain(..).map(|(path, message)| {
+        document.diagnostic_at_value(
             Severity::Error,
             "breg.row-boundary-set.reference-invalid",
             &path,
             message,
             "Declare the set under rowBoundarySets in this file and reference it by its identifier, with no other member.",
-        )])
-    })?;
-    let (removed_error, normalized_authoring_version) = if sealed {
-        normalize_sealed_authoring_version(&mut value, &document, removed_error)
-    } else {
-        (removed_error, false)
-    };
-    let removed_error = if let Some(memberships) = predecessor_memberships {
+        )
+    }));
+    if let Some(memberships) = predecessor_memberships {
         memberships.legacy_display = translated_display;
         normalize_predecessor_memberships(&mut value, &document, memberships)?;
         translated |= !memberships.historical.is_empty();
-        let diagnostics: Vec<_> = removed_error
-            .into_iter()
-            .flat_map(Report::into_diagnostics)
-            .filter(|diagnostic| !memberships.historical.contains_key(&diagnostic.path))
-            .collect();
-        (!diagnostics.is_empty()).then(|| document.report_with(diagnostics))
-    } else {
-        removed_error
-    };
-    let mut requirement_errors = Vec::new();
+        removed.retain(|diagnostic| !memberships.historical.contains_key(&diagnostic.path));
+    }
+    refuse_membership_requirements(&mut value, &document, &mut errors);
+    // Every reference is expanded, so the read file holds the boundaries
+    // inline and no set: it serializes to source that reads back the same.
+    // Sets with a refused one stay, for the decode to report it.
+    if refused_sets.is_empty() {
+        if let Some(root) = value.as_object_mut() {
+            root.remove("rowBoundarySets");
+        }
+    }
+    let refused_types = RefusedDeclarations::of::<FieldTypeSource>(&document, "valueTypes");
+    resolve_local_value_types(&mut value, &refused_types, &mut references);
+    errors.extend(references.into_iter().map(|(path, message)| {
+        document.diagnostic_at_value(
+            Severity::Error,
+            "breg.value-type.reference-invalid",
+            &path,
+            message,
+            "Name a declared value type and keep its constraints at that declaration.",
+        )
+    }));
+    errors.extend(removed);
+    let value = document.decode_rewritten(&value, errors)?;
+    // Something else stands in for a refused declaration, so nothing read with
+    // one may leave this function.
+    assert!(refused_sets.is_empty() && refused_types.is_empty());
+    Ok((Decoded { value, document }, translated))
+}
+
+/// The retired members of a statistical dataset. Each is reported, and read
+/// as the member that replaced it where the replacement takes the same value.
+fn refuse_retired_statistics(
+    value: &mut Value,
+    document: &Document,
+    errors: &mut Vec<registry_platform_yaml::Diagnostic>,
+) {
+    for (pointer, dataset) in entries_mut(value, "statisticalDatasets", "") {
+        let Some(members) = dataset.as_object_mut() else {
+            continue;
+        };
+        let mut refuse = |member: &str, next: &str| {
+            errors.push(document.diagnostic_at_value(
+                Severity::Error,
+                "config.removed-key",
+                &format!("{pointer}/{member}"),
+                "This statistical dataset member uses a retired authoring spelling.",
+                next,
+            ));
+        };
+        if let Some(record_type) = members.remove("unit") {
+            refuse(
+                "unit",
+                "Rename `unit` to `recordType`, keeping the Record type ID.",
+            );
+            members.entry("recordType").or_insert(record_type);
+        }
+        if members.get("measures").is_some_and(Value::is_array) {
+            refuse(
+                "measures",
+                "Write a map keyed by each measure ID and remove the inline `id` members.",
+            );
+            members.remove("measures");
+        }
+    }
+}
+
+/// The key `type` is still valid. The removed-key table can only refuse
+/// members, so the retired Action plan type is reported at its value here, and
+/// the plan is read as the type that replaced it.
+fn refuse_retired_plan_type(
+    value: &mut Value,
+    document: &Document,
+    errors: &mut Vec<registry_platform_yaml::Diagnostic>,
+) {
+    for (pointer, action) in entries_mut(value, "actions", "") {
+        let Some(plan) = action.get_mut("plan").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if plan.get("type").and_then(Value::as_str) != Some("function") {
+            continue;
+        }
+        errors.push(document.diagnostic_at_value(
+            Severity::Error,
+            "config.removed-key",
+            &format!("{pointer}/plan/type"),
+            "The Action plan type `function` was renamed to `scripted`.",
+            "Write `plan.type: scripted` and name the Action Plan under `plan.actionPlan`.",
+        ));
+        plan.insert("type".to_owned(), "scripted".into());
+        if let Some(reference) = plan.get("function").cloned() {
+            plan.entry("actionPlan").or_insert(reference);
+        }
+    }
+}
+
+/// A Record type's access requirement takes no membership entry. Each one is
+/// reported and stands as a [`refused_row_boundary`], which keeps the index of
+/// the entries after it.
+fn refuse_membership_requirements(
+    value: &mut Value,
+    document: &Document,
+    errors: &mut Vec<registry_platform_yaml::Diagnostic>,
+) {
     for collection in ["recordTypes", "extendRecordTypes"] {
-        for (pointer, entity) in entries_mut(&mut value, collection, "") {
+        for (pointer, entity) in entries_mut(value, collection, "") {
             let Some(rows) = entity
                 .pointer_mut("/accessRequirements/rowBoundaries")
                 .and_then(Value::as_array_mut)
@@ -9099,7 +9147,7 @@ fn read_with_value_types<T: DeserializeOwned>(
                 if serde_json::from_value::<MembershipRowBoundarySource>(row.clone()).is_ok() {
                     let base = format!("{pointer}/accessRequirements/rowBoundaries");
                     let site = format!("{base}/{index}");
-                    requirement_errors.push(document.diagnostic_at_value(
+                    errors.push(document.diagnostic_at_value(
                         Severity::Error,
                         "breg.access.membership-access-requirement-unsupported",
                         if document.span_of(&site).is_some() {
@@ -9110,145 +9158,34 @@ fn read_with_value_types<T: DeserializeOwned>(
                         "Record type accessRequirements.rowBoundaries accepts claim and fixed-value entries.",
                         "Use a membership entry in rowBoundaries on a grant.",
                     ));
-                    // Keep the item index while decoding the rest of the document.
-                    // The requirement diagnostic prevents this placeholder from escaping.
-                    *row = serde_json::json!({"field":"id","claim":"sub","operator":"equals"});
+                    *row = refused_row_boundary();
                 }
             }
         }
     }
-    if requirement_errors.is_empty() {
-        if let Some(report) = removed_error {
-            return Err(report);
-        }
-        if !translated
-            && !normalized_statistics
-            && !normalized_authoring_version
-            && !has_value_types
-            && !resolved_sets
-            && !has_row_boundary_sets
-        {
-            return document
-                .decode()
-                .map(|value| (Decoded { value, document }, false));
-        }
-    }
-    // Every reference is expanded, so the read file holds the boundaries
-    // inline and no set: it serializes to source that reads back the same.
-    if let Some(root) = value.as_object_mut() {
-        root.remove("rowBoundarySets");
-    }
-    if has_value_types {
-        let _: BTreeMap<LocalId, FieldTypeSource> = document.decode_at("/valueTypes")?;
-        resolve_local_value_types(&mut value).map_err(|(path, message)| {
-            Report::new(vec![document.diagnostic_at_value(
-                Severity::Error,
-                "breg.value-type.reference-invalid",
-                &path,
-                message,
-                "Name a declared value type and keep its constraints at that declaration.",
-            )])
-        })?;
-    }
-    let normalized = serde_json::to_vec(&value).expect("normalized authoring value serializes");
-    match read_authored::<T>(file, &normalized, format) {
-        Ok(decoded) if requirement_errors.is_empty() => Ok((
-            Decoded {
-                value: decoded.value,
-                document,
-            },
-            translated,
-        )),
-        Ok(_) => Err(document.report_with(requirement_errors)),
-        Err(report) => {
-            let diagnostics = report
-                .into_diagnostics()
-                .into_iter()
-                .map(|diagnostic| {
-                    let mut site = diagnostic.path.as_str();
-                    while document.span_of(site).is_none() && !site.is_empty() {
-                        site = site.rsplit_once('/').map_or("", |(parent, _)| parent);
-                    }
-                    let place = if diagnostic.code == "config.unknown-key" {
-                        registry_platform_yaml::Document::diagnostic_at_key
-                    } else {
-                        registry_platform_yaml::Document::diagnostic_at_value
-                    };
-                    let mut placed = place(
-                        &document,
-                        diagnostic.severity,
-                        &diagnostic.code,
-                        site,
-                        &diagnostic.message,
-                        &diagnostic.suggested_action,
-                    );
-                    placed.path = diagnostic.path;
-                    placed.related = diagnostic
-                        .related
-                        .into_iter()
-                        .map(|mut related| {
-                            if related.file == file {
-                                let mut site = related.path.as_str();
-                                while document.span_of(site).is_none() && !site.is_empty() {
-                                    site = site.rsplit_once('/').map_or("", |(parent, _)| parent);
-                                }
-                                let first = document.diagnostic_at_value(
-                                    diagnostic.severity,
-                                    &diagnostic.code,
-                                    site,
-                                    &related.message,
-                                    "",
-                                );
-                                if let Some(source) = first.source {
-                                    related.line = source.line;
-                                    related.column = source.column;
-                                }
-                            }
-                            related
-                        })
-                        .collect();
-                    placed
-                })
-                .chain(requirement_errors)
-                .collect();
-            Err(Report::new(diagnostics))
-        }
-    }
 }
 
-/// Type names and option names here come from the closed field grammar.
+/// Reports every option a field's type does not take, and drops it from the
+/// field. Type names and option names here come from the closed field grammar.
 /// Values, including invalid bound values, are never rendered.
-fn field_option_diagnostics(
-    document: &registry_platform_yaml::Document,
-    value: &Value,
-) -> Vec<registry_platform_yaml::Diagnostic> {
-    const OPTIONS: [&str; 13] = [
-        "minimumLength",
-        "maximumLength",
-        "precision",
-        "scale",
-        "minimum",
-        "maximum",
-        "vocabulary",
-        "values",
-        "target",
-        "onDelete",
-        "bbox",
-        "maximumBytes",
-        "schema",
-    ];
-
-    let mut errors = Vec::new();
-    let mut check = |field: &Value, path: String| {
-        let Some(kind) = field.get("type").and_then(Value::as_str) else {
+fn refuse_field_options(
+    value: &mut Value,
+    document: &Document,
+    errors: &mut Vec<registry_platform_yaml::Diagnostic>,
+) {
+    let mut check = |field: &mut Value, path: &str| {
+        let Some(field) = field.as_object_mut() else {
             return;
         };
-        let Some(allowed) = RawFieldKind::from_name(kind).map(RawFieldKind::option_allowances)
+        let Some(kind) = field.get("type").and_then(Value::as_str).map(str::to_owned) else {
+            return;
+        };
+        let Some(allowed) = RawFieldKind::from_name(&kind).map(RawFieldKind::option_allowances)
         else {
             return;
         };
-        for option in OPTIONS {
-            if field.get(option).is_some() && !allowed.allows(option) {
+        for option in FIELD_TYPE_OPTIONS {
+            if !allowed.allows(option) && field.remove(option).is_some() {
                 errors.push(document.diagnostic_at_key(
                     Severity::Error,
                     "config.invalid-value",
@@ -9264,54 +9201,26 @@ fn field_option_diagnostics(
         ("actions", "inputs"),
         ("extendRecordTypes", "fields"),
     ] {
-        // Record types, extensions and Actions are keyed by id.
-        let items: Vec<(String, &Value)> = match value.get(collection) {
-            Some(Value::Object(items)) => items
-                .iter()
-                .map(|(key, item)| (key.replace('~', "~0").replace('/', "~1"), item))
-                .collect(),
-            Some(Value::Array(items)) => items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (index.to_string(), item))
-                .collect(),
-            _ => Vec::new(),
-        };
-        for (item_key, item) in items {
-            if let Some(items) = item.get(fields).and_then(Value::as_array) {
-                for (field_index, field) in items.iter().enumerate() {
-                    check(
-                        field,
-                        format!("/{collection}/{item_key}/{fields}/{field_index}"),
-                    );
-                }
+        for (path, item) in entries_mut(value, collection, "") {
+            for (path, field) in entries_mut(item, fields, &path) {
+                check(field, &path);
             }
             if collection == "actions" {
-                if let Some(forms) = item
-                    .pointer("/execution/proposal/additionalForms")
-                    .and_then(Value::as_object)
-                {
-                    for (id, form) in forms {
-                        if let Some(inputs) = form.get("inputs").and_then(Value::as_array) {
-                            let id = registry_platform_yaml::escape_pointer_segment(id);
-                            for (index, input) in inputs.iter().enumerate() {
-                                check(input, format!("/actions/{item_key}/execution/proposal/additionalForms/{id}/inputs/{index}"));
-                            }
-                        }
+                let Some(proposal) = item.pointer_mut("/execution/proposal") else {
+                    continue;
+                };
+                let path = format!("{path}/execution/proposal");
+                for (path, form) in entries_mut(proposal, "additionalForms", &path) {
+                    for (path, input) in entries_mut(form, "inputs", &path) {
+                        check(input, &path);
                     }
                 }
             }
         }
     }
-    if let Some(types) = value.get("valueTypes").and_then(Value::as_object) {
-        for (name, field) in types {
-            check(
-                field,
-                format!("/valueTypes/{}", name.replace('~', "~0").replace('/', "~1")),
-            );
-        }
+    for (path, field) in entries_mut(value, "valueTypes", "") {
+        check(field, &path);
     }
-    errors
 }
 
 /// Read an authored module through the shared reader, as
@@ -9339,17 +9248,6 @@ fn read_module(
     } else {
         Err(decoded.document.report_with(errors))
     }
-}
-
-fn read_authored<T: DeserializeOwned>(
-    file: &str,
-    bytes: &[u8],
-    format: &FormatSpec<'_>,
-) -> Result<Decoded<T>, Report> {
-    let mut hook = AuthoredExpressions;
-    Reader::new(file)
-        .with_hook(&mut hook)
-        .decode::<T>(bytes, &Expect::one(format))
 }
 
 pub fn parse_project_yaml(bytes: &[u8]) -> Result<RegistryProject, CompileFailure> {

@@ -59,6 +59,14 @@
     networkExposure: container-private
   ```
 
+- Fixed: `bregctl check` reports every format mistake of a project in one run:
+  unknown keys, wrong values, missing members, and refused shorthand. Before, it
+  stopped at the first wrong value. A YAML syntax error or a wrong `apiVersion`
+  or `kind` still stops the run, so correct it and check again. When one mapping
+  misses two members, the second may be reported only after you add the first.
+  After more than 100 mistakes in one file, the check stops and says that there
+  may be more. Mistakes that depend on several files or Record types are still
+  reported once every file has the right format.
 - Fixed: `bregctl check PROJECT --runtime-config` refuses a runtime file that
   does not fit the project, where only `breg` refused it before: a missing or
   unused `destinations.hooks` binding, a delivery or classification ceiling

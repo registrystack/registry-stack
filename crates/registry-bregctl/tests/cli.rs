@@ -14324,3 +14324,82 @@ fn agent_rules_change_neither_the_revision_nor_the_package() {
     assert_eq!(checked(), check_without);
     assert_eq!(packaged("with"), package_without);
 }
+
+/// A facility starter in `scratch`, with each named file edited.
+fn edited_facility_starter(scratch: &TestProject, edits: &[(&str, &str, &str)]) -> PathBuf {
+    let project = scratch.path().join("facility-starter");
+    let initialized = bregctl(&["init", path(&project), "--template", "facility-registry"]);
+    assert!(initialized.status.success(), "{initialized:?}");
+    for (file, from, to) in edits {
+        let source = fs::read_to_string(project.join(file)).unwrap();
+        let edited = source.replacen(from, to, 1);
+        assert_ne!(edited, source, "{file} holds {from:?}");
+        fs::write(project.join(file), edited).unwrap();
+    }
+    project
+}
+
+fn codes_and_paths(report: &Value) -> Vec<(&str, &str)> {
+    codes_and_paths_where(report, |_| true)
+}
+
+fn codes_and_paths_where(report: &Value, kept: impl Fn(&Value) -> bool) -> Vec<(&str, &str)> {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|diagnostic| kept(diagnostic))
+        .map(|diagnostic| {
+            (
+                diagnostic["code"].as_str().unwrap(),
+                diagnostic["path"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn one_check_reports_every_format_mistake_of_a_starter() {
+    let scratch = TestProject::asset_fixture();
+    let project = edited_facility_starter(
+        &scratch,
+        &[
+            ("registry.yaml", "version: 0.1.0", "version: 5"),
+            (
+                "registry.yaml",
+                "    route: operators\n",
+                "    rout: operators\n",
+            ),
+            (
+                "registry.yaml",
+                "      mode: immediate\n",
+                "      mode: at-once\n",
+            ),
+            (
+                "registry.yaml",
+                "operations: [create, get, list, patch]",
+                "operations: create",
+            ),
+        ],
+    );
+    let output = bregctl(&["--format", "json", "check", path(&project)]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = json_stdout(&output);
+    assert_eq!(
+        codes_and_paths(&report),
+        [
+            ("config.expected-string", "/project/version"),
+            ("config.missing-key", "/recordTypes/operator"),
+            ("config.unknown-key", "/recordTypes/operator/rout"),
+            (
+                "config.unknown-variant",
+                "/actions/register-facility/execution/mode"
+            ),
+            (
+                "config.invalid-type",
+                "/accessProfiles/operator-editor/permissions/records/0/operations"
+            ),
+        ],
+        "{report}"
+    );
+}

@@ -1035,13 +1035,10 @@ fn fixture_journey_reader_reports_every_unknown_removed_and_anchored_key_with_it
     let error = validate_fixture_journeys(removed.as_bytes(), &registry).unwrap_err();
     assert_eq!(
         document_diagnostics(&error),
-        [
-            ("config.missing-key", "/journeys/0/steps/1/request"),
-            (
-                "config.removed-key",
-                "/journeys/0/steps/1/request/recordRef"
-            ),
-        ]
+        [(
+            "config.removed-key",
+            "/journeys/0/steps/1/request/recordRef"
+        )]
     );
     assert!(
         error
@@ -1058,13 +1055,10 @@ fn fixture_journey_reader_reports_every_unknown_removed_and_anchored_key_with_it
     let error = validate_fixture_journeys(operation.as_bytes(), &registry).unwrap_err();
     assert_eq!(
         document_diagnostics(&error),
-        [
-            ("config.missing-key", "/journeys/0/steps/0/request"),
-            (
-                "config.removed-key",
-                "/journeys/0/steps/0/request/operation"
-            ),
-        ]
+        [(
+            "config.removed-key",
+            "/journeys/0/steps/0/request/operation"
+        )]
     );
     for replacement in [
         "`type: proposal`",

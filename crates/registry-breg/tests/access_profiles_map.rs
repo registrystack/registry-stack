@@ -294,7 +294,13 @@ fn an_id_member_inside_a_module_profile_is_refused_like_the_project_level() {
         .split(" (line")
         .next()
         .unwrap();
-    for list in ["recordTypes", "extendRecordTypes"] {
+    for (list, members) in [
+        (
+            "recordTypes",
+            "    primaryDataset: test-dataset\n    route: entries\n    mutationMode: mutable\n",
+        ),
+        ("extendRecordTypes", ""),
+    ] {
         let module = format!(
             "apiVersion: id.registrystack.org/formats/breg/module/v1
 kind: BRegModule
@@ -302,11 +308,13 @@ id: extension
 version: 0.1.0
 {list}:
   entry:
-    accessProfiles:
+{members}    accessProfiles:
       reader:
         id: reader
         principalClaim: registry_principal
         requiredScopes: unrestricted
+        operations: [get]
+        rowBoundaries: unrestricted
 "
         );
         let failure =
@@ -359,6 +367,8 @@ fn an_id_member_inside_a_project_record_type_profile_is_refused_like_the_root() 
         id: reader
         principalClaim: registry_principal
         requiredScopes: unrestricted
+        operations: [get]
+        rowBoundaries: unrestricted
 ",
         )
         .as_bytes(),

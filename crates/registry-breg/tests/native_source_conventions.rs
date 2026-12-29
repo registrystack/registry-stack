@@ -72,9 +72,12 @@ fn authoring_readers_tell_authors_to_remove_derived_execution() {
             13,
         ),
     ] {
-        let diagnostic = &report.diagnostics()[0];
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.path == pointer)
+            .unwrap_or_else(|| panic!("{pointer}: {report}"));
         assert_eq!(diagnostic.code, "config.removed-key");
-        assert_eq!(diagnostic.path, pointer);
         assert!(diagnostic.suggested_action.contains("Remove `execution`"));
         let source = diagnostic.source.as_ref().unwrap();
         assert_eq!((source.line, source.column), (Some(line), Some(9)));
@@ -1476,9 +1479,260 @@ fn an_undeclared_value_type_reference_is_reported_at_the_escaped_pointer() {
     let report =
         read_module_yaml("module.yaml", &bytes(&source)).expect_err("typeRef is undeclared");
 
-    let diagnostic = &report.diagnostics()[0];
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.path == "/recordTypes/a~1b/fields/0/typeRef")
+        .unwrap_or_else(|| panic!("{report}"));
     assert_eq!(diagnostic.code, "breg.value-type.reference-invalid");
-    assert_eq!(diagnostic.path, "/recordTypes/a~1b/fields/0/typeRef");
+}
+
+/// Each code and path of a refused read, after checking that they are in file
+/// order and that no path is reported twice. The entry that counts what a
+/// bounded report leaves out comes last and has no line.
+fn mistakes(report: &registry_platform_yaml::Report) -> Vec<(&str, &str)> {
+    let diagnostics = report.diagnostics();
+    let positions: Vec<_> = diagnostics
+        .iter()
+        .filter_map(|diagnostic| {
+            let source = diagnostic.source.as_ref().unwrap();
+            Some((source.line?, source.column?))
+        })
+        .collect();
+    assert!(positions.is_sorted(), "{report}");
+    let paths: std::collections::BTreeSet<_> =
+        diagnostics.iter().map(|found| &found.path).collect();
+    assert_eq!(paths.len(), diagnostics.len(), "{report}");
+    diagnostics
+        .iter()
+        .map(|found| (found.code.as_str(), found.path.as_str()))
+        .collect()
+}
+
+/// The facility starter with each of `edits` made once.
+fn edited_facility(edits: &[(&str, &str)]) -> String {
+    let mut source =
+        include_str!("../../../products/breg/examples/facility/registry.yaml").to_owned();
+    for (authored, planted) in edits {
+        assert!(source.contains(authored), "{authored}");
+        source = source.replacen(authored, planted, 1);
+    }
+    source
+}
+
+/// BReg expands value types and row boundary sets and refuses retired members
+/// before it decodes a project. A mistake in any of them hides no other.
+#[test]
+fn one_read_reports_every_format_mistake_of_a_project() {
+    let source = edited_facility(&[
+        ("defaultLanguage: en", "defaultLanguage: 5"),
+        (
+            "    label: Directory entry\n",
+            "    display: {label: Directory entry}\n    lable: Directory entry\n",
+        ),
+        ("minimumLength: 1", "precision: 2"),
+        ("titleField: operator-code", "titleField: [operator-code]"),
+        ("typeRef: address-line", "typeRef: adress-line"),
+        (
+            "typeRef: postal-code",
+            "typeRef: postal-code\n        maximumLength: 3",
+        ),
+        ("      mode: immediate\n", "      mode: imediate\n"),
+        ("      type: scripted\n", "      type: function\n"),
+        (
+            "requiredPurposes: [facility-administration]",
+            "requiredPurposes: facility-administration",
+        ),
+        (
+            "rowBoundarySet: same-jurisdiction",
+            "rowBoundarySet: same-jurisdicton",
+        ),
+    ]);
+    let report = read_project_yaml("registry.yaml", source.as_bytes()).unwrap_err();
+    assert_eq!(
+        mistakes(&report),
+        [
+            ("config.expected-string", "/project/defaultLanguage"),
+            ("config.removed-key", "/recordTypes/directory-entry/display"),
+            ("config.unknown-key", "/recordTypes/directory-entry/lable"),
+            (
+                "config.invalid-value",
+                "/recordTypes/directory-entry/fields/0/precision"
+            ),
+            ("config.expected-string", "/recordTypes/operator/titleField"),
+            (
+                "breg.value-type.reference-invalid",
+                "/recordTypes/facility/fields/2/typeRef"
+            ),
+            (
+                "breg.value-type.reference-invalid",
+                "/recordTypes/facility/fields/4/maximumLength"
+            ),
+            (
+                "config.unknown-variant",
+                "/actions/register-facility/execution/mode"
+            ),
+            ("config.removed-key", "/actions/correct-address/plan/type"),
+            (
+                "config.invalid-value",
+                "/accessProfiles/operator-editor/requiredPurposes"
+            ),
+            (
+                "breg.row-boundary-set.reference-invalid",
+                "/accessProfiles/operator-editor/permissions/records/0/rowBoundaries/rowBoundarySet"
+            ),
+        ],
+        "{report}"
+    );
+}
+
+/// A refused declaration is reported once, where it is written, however many
+/// places refer to it.
+#[test]
+fn a_refused_declaration_is_not_reported_again_where_it_is_used() {
+    let source = facility();
+    for (declarations, expected) in [
+        (
+            json!({"valueTypes": {"address-line": {"type":"string","maximumLength":"long"},
+                "city": {"type":"string","maximumLength":100,"scale":2},
+                "postal-code": {"type":"string","minimumLength":1,"maximumLength":20}}}),
+            vec![
+                (
+                    "config.expected-integer",
+                    "/valueTypes/address-line/maximumLength",
+                ),
+                ("config.invalid-value", "/valueTypes/city/scale"),
+            ],
+        ),
+        (
+            json!({"valueTypes": "none"}),
+            vec![("config.invalid-type", "/valueTypes")],
+        ),
+        (
+            json!({"rowBoundarySets": {"same-jurisdiction": [{"field": 5, "claim": "jurisdiction", "operator": "equals"}]}}),
+            vec![(
+                "config.expected-string",
+                "/rowBoundarySets/same-jurisdiction/0/field",
+            )],
+        ),
+        (
+            json!({"rowBoundarySets": {"same-jurisdiction": []}, "extra": 1}),
+            vec![
+                ("config.unknown-key", "/extra"),
+                ("config.invalid-value", "/rowBoundarySets/same-jurisdiction"),
+            ],
+        ),
+    ] {
+        let mut source = source.clone();
+        for (member, declared) in declarations.as_object().unwrap() {
+            source[member] = declared.clone();
+        }
+        let report = read_project_yaml("registry.yaml", &bytes(&source)).unwrap_err();
+        let mut found = mistakes(&report);
+        found.sort_by_key(|(_, path)| *path);
+        assert_eq!(found, expected, "{report}");
+    }
+}
+
+/// The bound counts mistakes of both kinds, those found before decoding and
+/// those found by it.
+#[test]
+fn a_project_with_more_than_a_hundred_mistakes_names_the_first_hundred() {
+    let mut source = facility();
+    source["recordTypes"]["directory-entry"]["fields"] = (0..80)
+        .map(|index| json!({"id":format!("field-{index}"),"typeRef":"missing","classification":5}))
+        .collect();
+    let report = read_project_yaml("registry.yaml", &bytes(&source)).unwrap_err();
+    let found = mistakes(&report);
+    assert_eq!(
+        found.len(),
+        registry_platform_yaml::MAXIMUM_DIAGNOSTICS_PER_FILE + 1
+    );
+    let last = report.diagnostics().last().unwrap();
+    assert_eq!(last.code, "config.too-many-problems");
+    assert!(last.message.contains("60"), "{}", last.message);
+}
+
+/// Two mistakes planted in every Base Registry Engine example a checkout
+/// ships give exactly two diagnostics.
+#[test]
+fn two_mistakes_in_any_example_give_two_diagnostics() {
+    fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path
+                .file_name()
+                .is_some_and(|name| name == "registry.yaml" || name == "module.yaml")
+            {
+                found.push(path);
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    sources(
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/breg/examples"
+        )),
+        &mut paths,
+    );
+    paths.sort();
+    let mut planted = 0;
+    for path in paths {
+        let source = std::fs::read(&path).unwrap();
+        let module = path.ends_with("module.yaml");
+        let read = |source: &[u8]| {
+            if module {
+                read_module_yaml("module.yaml", source).map(|decoded| decoded.document)
+            } else {
+                read_project_yaml("registry.yaml", source).map(|decoded| decoded.document)
+            }
+        };
+        let document =
+            read(&source).unwrap_or_else(|report| panic!("{}: {report}", path.display()));
+        let authored = document.to_json_value();
+        let (header, version) = if module {
+            ("", "/version")
+        } else {
+            ("/project", "/project/version")
+        };
+        for collection in ["recordTypes", "extendRecordTypes"] {
+            let Some(record_types) = authored.get(collection).and_then(Value::as_object) else {
+                continue;
+            };
+            for (id, record_type) in record_types {
+                let fields = record_type["fields"].as_array().map_or(0, Vec::len);
+                for index in 0..fields {
+                    let mut value = authored.clone();
+                    value.pointer_mut(header).unwrap()["version"] = json!([]);
+                    let pointer = format!("/{collection}/{id}/fields/{index}");
+                    value.pointer_mut(&pointer).unwrap()["classification"] = json!("nobody");
+                    let report = read(&bytes(&value)).unwrap_err();
+                    let mut found = mistakes(&report);
+                    found.sort_by_key(|(_, path)| *path != version);
+                    assert_eq!(
+                        found,
+                        [
+                            ("config.expected-string", version),
+                            (
+                                "config.unknown-variant",
+                                format!("{pointer}/classification").as_str()
+                            ),
+                        ],
+                        "{}: {report}",
+                        path.display()
+                    );
+                    planted += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        planted > 100,
+        "the examples hold fields to plant in: {planted}"
+    );
 }
 
 fn module_with_profiles(owner: &str, second_id: &str) -> String {
