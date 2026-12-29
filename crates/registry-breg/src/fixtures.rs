@@ -46,6 +46,7 @@ use crate::contract::{AccessProfileSource, ConstraintSource, LookupValueOrigin, 
 use crate::data::{validate_field_value, DataImportOperation, DataImportPlan, FieldValue};
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::event_destination::EventDestinationActivationError;
+use crate::field_encryption::FieldEncryptionService;
 use crate::import_authority::{
     ImportAuthorityCloseRequest, ImportAuthorityOpenRequest, ImportAuthorityOperatorService,
 };
@@ -5247,6 +5248,14 @@ impl SchemaTestRuntime {
         if !readiness.is_ready().await {
             return Err(FixtureError::ExecutionRefused);
         }
+        // The run seals encrypted fields with a key of its own, so it neither
+        // reads nor needs the `fieldEncryption` key of the runtime file.
+        let field_encryption = crate::runtime_config::declares_encrypted_fields(&registry)
+            .then(|| FieldEncryptionService::ephemeral(registry.registry_id().to_owned()))
+            .transpose()
+            // new-code: allow(discarded-cause): the only cause is the random source of the system
+            .map_err(|_| FixtureError::ExecutionRefused)?
+            .map(Arc::new);
         let expected = database.expected().clone();
         let import_authority =
             database.import_authority_service(audit.clone(), Arc::clone(&registry));
@@ -5254,35 +5263,39 @@ impl SchemaTestRuntime {
             package_revision: expected.activation_id.clone(),
             schema_fingerprint: expected.schema_fingerprint.clone(),
         };
-        let records = Arc::new(
-            PostgresRecordReadService::new(
-                pool.clone(),
-                Arc::clone(&registry),
-                expected.clone(),
-                database.lock_key(),
-                config.operational_timeouts().record_lock,
-                audit.clone(),
-                Arc::clone(&cursor_codec),
-            )
-            .with_event_destinations(
-                Some(Arc::clone(&event_destinations)),
-                config.identity().instance_id(),
-            ),
+        let records = PostgresRecordReadService::new(
+            pool.clone(),
+            Arc::clone(&registry),
+            expected.clone(),
+            database.lock_key(),
+            config.operational_timeouts().record_lock,
+            audit.clone(),
+            Arc::clone(&cursor_codec),
+        )
+        .with_event_destinations(
+            Some(Arc::clone(&event_destinations)),
+            config.identity().instance_id(),
         );
-        let revisions = Arc::new(
-            PostgresRevisionReadService::new(
-                pool.clone(),
-                Arc::clone(&registry),
-                expected.clone(),
-                database.lock_key(),
-                config.operational_timeouts().record_lock,
-                audit.clone(),
-            )
-            .with_event_destinations(
-                Some(Arc::clone(&event_destinations)),
-                config.identity().instance_id(),
-            ),
+        let records = Arc::new(match field_encryption.clone() {
+            Some(field_encryption) => records.with_field_encryption(field_encryption),
+            None => records,
+        });
+        let revisions = PostgresRevisionReadService::new(
+            pool.clone(),
+            Arc::clone(&registry),
+            expected.clone(),
+            database.lock_key(),
+            config.operational_timeouts().record_lock,
+            audit.clone(),
+        )
+        .with_event_destinations(
+            Some(Arc::clone(&event_destinations)),
+            config.identity().instance_id(),
         );
+        let revisions = Arc::new(match field_encryption.clone() {
+            Some(field_encryption) => revisions.with_field_encryption(field_encryption),
+            None => revisions,
+        });
         let evidence = config
             .activate_evidence(&registry)
             .map_err(|_| FixtureError::RuntimeSetup(SchemaTestRuntimeSetupError::Evidence))?;
@@ -5297,6 +5310,10 @@ impl SchemaTestRuntime {
             Some(event_destinations),
         )
         .with_http_request_timeout(config.operational_timeouts().http_request);
+        let mutations = match field_encryption.clone() {
+            Some(field_encryption) => mutations.with_field_encryption(field_encryption),
+            None => mutations,
+        };
         let mutations = match review_authorities {
             Some(authorities) => mutations.with_review_result_source(authorities),
             None => mutations,
@@ -5307,17 +5324,19 @@ impl SchemaTestRuntime {
                 .with_evidence_timeout(config.operational_timeouts().http_request),
             None => mutations,
         });
-        let service = Arc::new(
-            HttpService::new(
-                Arc::clone(&registry),
-                read_identity,
-                records,
-                Arc::clone(&readiness) as Arc<dyn ReadinessProbe>,
-                cursor_codec,
-            )
-            .with_postgres_revisions(revisions)
-            .with_postgres_mutations(Arc::clone(&mutations)),
-        );
+        let service = HttpService::new(
+            Arc::clone(&registry),
+            read_identity,
+            records,
+            Arc::clone(&readiness) as Arc<dyn ReadinessProbe>,
+            cursor_codec,
+        )
+        .with_postgres_revisions(revisions)
+        .with_postgres_mutations(Arc::clone(&mutations));
+        let service = Arc::new(match field_encryption {
+            Some(field_encryption) => service.with_field_encryption(field_encryption),
+            None => service,
+        });
         let app = crate::startup::with_request_timeout_for_test(
             crate::api::authenticated_router(service, Arc::clone(&authenticator)),
             config.operational_timeouts().http_request,
