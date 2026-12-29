@@ -271,7 +271,6 @@ fn the_check_names_what_the_package_needs_and_the_file_lacks() {
     let products = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg");
     let mut valid = example_document(&products.join("examples/minimal/runtime.example.yaml"));
     valid["package"]["root"] = json!(directory.path().join("package"));
-    valid["listener"] = json!({"bind": "127.0.0.1:8080"});
     let place = |fields: Value| {
         json!({
             "apiVersion": "id.registrystack.org/formats/breg/project/v1",
