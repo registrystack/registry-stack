@@ -5,7 +5,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let (first, second) = (args.next(), args.next());
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-authoring")) {
+        let (reply, status) = registry_language_server::native_authoring::run(args);
+        println!("{reply}");
+        std::process::exit(status);
+    }
+    let second = args.next();
     if args.next().is_some() {
         return invalid_arguments();
     }
@@ -53,6 +59,8 @@ fn main() -> ExitCode {
                 "Without options, serve the language protocol over standard input and output."
             );
             println!("--workspace-analysis reads one versioned JSON request from standard input.");
+            println!("registry-language-server --native-authoring [--workspace-root ROOT --service FILE | --capture --service FILE]");
+            println!("Read one native authoring JSON request from stdin. See NATIVE-AUTHORING.md.");
         }
         _ => return invalid_arguments(),
     }

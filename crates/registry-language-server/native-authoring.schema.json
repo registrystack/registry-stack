@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Registry Stack native authoring v1alpha1",
+  "oneOf": [{"$ref":"#/$defs/request"},{"$ref":"#/$defs/response"}],
+  "$defs": {
+    "version": {"const":"id.registrystack.org/formats/platform/native-authoring/v1alpha1"},
+    "id": {"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+    "ids": {"type":"array","items":{"$ref":"#/$defs/id"},"maxItems":128},
+    "digest": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+    "revision": {"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
+    "path": {"type":"string","minLength":1,"maxLength":4096},
+    "scope": {"const":"public-service-breg-list"},
+    "basis": {"enum":["saved","editing","review"]},
+    "file": {
+      "type":"object","additionalProperties":false,"required":["path","sha256","bytesBase64"],
+      "properties":{"path":{"$ref":"#/$defs/path"},"sha256":{"$ref":"#/$defs/digest"},"bytesBase64":{"type":"string","contentEncoding":"base64"}}
+    },
+    "request": {
+      "type":"object","additionalProperties":false,"required":["apiVersion","operation"],
+      "properties":{
+        "apiVersion":{"$ref":"#/$defs/version"},"operation":{"enum":["capabilities","functionAccess"]},
+        "functionId":{"$ref":"#/$defs/id"},"expectedRevision":{"$ref":"#/$defs/revision"},
+        "basis":{"$ref":"#/$defs/basis"},"files":{"type":"array","items":{"$ref":"#/$defs/file"},"maxItems":32}
+      },
+      "dependentRequired":{"files":["basis"],"basis":["files"]},
+      "if":{"properties":{"operation":{"const":"capabilities"}}},
+      "then":{"maxProperties":2},"else":{"required":["functionId"]}
+    },
+    "position": {
+      "type":"object","additionalProperties":false,"required":["line","character"],
+      "properties":{"line":{"type":"integer","minimum":0},"character":{"type":"integer","minimum":0}}
+    },
+    "range": {
+      "type":"object","additionalProperties":false,"required":["start","end"],
+      "properties":{"start":{"$ref":"#/$defs/position"},"end":{"$ref":"#/$defs/position"}}
+    },
+    "filterLocation": {
+      "type":"object","additionalProperties":false,"required":["field","range","definition"],
+      "properties":{"field":{"$ref":"#/$defs/id"},"range":{"$ref":"#/$defs/range"},"definition":{"$ref":"#/$defs/range"}}
+    },
+    "registerLocation": {
+      "type":"object","additionalProperties":false,"required":["recordType","profile","pointer","filters"],
+      "properties":{
+        "recordType":{"$ref":"#/$defs/id"},"profile":{"$ref":"#/$defs/id"},"pointer":{"type":"string"},
+        "filters":{"type":"array","items":{"$ref":"#/$defs/filterLocation"}}
+      }
+    },
+    "requiredFilter": {
+      "type":"object","additionalProperties":false,"required":["fields"],
+      "properties":{"fields":{"$ref":"#/$defs/ids","minItems":1,"maxItems":32},"minimumLength":{"type":"integer","minimum":1,"maximum":1024}}
+    },
+    "row": {
+      "type":"object","additionalProperties":false,"required":["field","operator","value"],
+      "properties":{"field":{"$ref":"#/$defs/id"},"operator":{"const":"equals"},"value":{"type":"boolean"}}
+    },
+    "grant": {
+      "type":"object","additionalProperties":false,
+      "required":["recordType","profile","mode","operations","readableFields","filterableFields","requiredFilters","rowBoundaries"],
+      "properties":{
+        "recordType":{"$ref":"#/$defs/id"},"profile":{"$ref":"#/$defs/id"},"mode":{"enum":["search","browse"]},
+        "operations":{"$ref":"#/$defs/ids","contains":{"const":"list"}},
+        "readableFields":{"$ref":"#/$defs/ids"},"filterableFields":{"$ref":"#/$defs/ids"},
+        "requiredFilters":{"type":"array","items":{"$ref":"#/$defs/requiredFilter"},"maxItems":8},
+        "rowBoundaries":{"oneOf":[{"const":"unrestricted"},{"type":"array","items":{"$ref":"#/$defs/row"},"minItems":1,"maxItems":32}]}
+      }
+    },
+    "handler": {
+      "type":"object","additionalProperties":false,"required":["state"],
+      "properties":{"state":{"enum":["empty","missing","unavailable","unexamined"]},"path":{"$ref":"#/$defs/path"},"sha256":{"$ref":"#/$defs/digest"}},
+      "if":{"properties":{"state":{"enum":["empty","unexamined"]}}},"then":{"required":["path","sha256"]},"else":{"maxProperties":1}
+    },
+    "provider": {
+      "type":"object","additionalProperties":false,"required":["name","version","revision"],
+      "properties":{"name":{"const":"bregctl"},"version":{"type":"string"},"revision":{"$ref":"#/$defs/revision"}}
+    },
+    "project": {
+      "type":"object","additionalProperties":false,"required":["id","path","sha256"],
+      "properties":{"id":{"$ref":"#/$defs/id"},"path":{"$ref":"#/$defs/path"},"sha256":{"$ref":"#/$defs/digest"}}
+    },
+    "locations": {
+      "type":"object","additionalProperties":false,"required":["role","register"],
+      "properties":{
+        "role":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/range"}]},
+        "register":{"type":["null","array"],"items":{"$ref":"#/$defs/registerLocation"}}
+      }
+    },
+    "access": {
+      "type":"object","additionalProperties":false,
+      "required":["apiVersion","build","basis","revision","service","serviceId","functionId","caller","role","product","profiles","project","grants","handler","provider","locations","coverage","gaps","scope","runtime"],
+      "properties":{
+        "apiVersion":{"$ref":"#/$defs/version"},"build":{"type":"string"},"basis":{"$ref":"#/$defs/basis"},"revision":{"$ref":"#/$defs/revision"},
+        "service":{"$ref":"#/$defs/path"},"serviceId":{"$ref":"#/$defs/id"},"functionId":{"$ref":"#/$defs/id"},
+        "caller":{"const":"public"},"role":{"$ref":"#/$defs/id"},"product":{"$ref":"#/$defs/id"},"profiles":{"$ref":"#/$defs/ids","minItems":1,"maxItems":32},
+        "project":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/project"}]},
+        "grants":{"type":["null","array"],"minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/grant"}},
+        "handler":{"$ref":"#/$defs/handler"},"provider":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/provider"}]},
+        "locations":{"$ref":"#/$defs/locations"},"coverage":{"enum":["complete","partial"]},
+        "gaps":{"type":"array","items":{"type":"string"}},"scope":{"$ref":"#/$defs/scope"},"runtime":{"const":"not-evaluated"}
+      },
+      "if":{"properties":{"coverage":{"const":"complete"}}},
+      "then":{"properties":{"gaps":{"maxItems":0},"grants":{"type":"array"},"provider":{"type":"object"},"project":{"type":"object"},"handler":{"properties":{"state":{"const":"empty"}}}}},
+      "else":{"properties":{"gaps":{"minItems":1}}}
+    },
+    "capabilities": {
+      "type":"object","additionalProperties":false,
+      "required":["apiVersion","build","operations","inputModes","formats","scope","checkerConfigured","checkerVersions","languageRoles"],
+      "properties":{
+        "apiVersion":{"$ref":"#/$defs/version"},"build":{"type":"string"},"scope":{"$ref":"#/$defs/scope"},
+        "operations":{"const":["capabilities","functionAccess"]},"inputModes":{"const":["disk","capture"]},
+        "formats":{"const":["RStackService","BRegProject"]},"languageRoles":{"const":["service-yaml","register-yaml","function-entry"]},
+        "checkerConfigured":{"type":"boolean"},"checkerVersions":{"type":"array","items":{"type":"string"}}
+      }
+    },
+    "failure": {
+      "type":"object","additionalProperties":false,"required":["apiVersion","build","coverage","error"],
+      "properties":{
+        "apiVersion":{"$ref":"#/$defs/version"},"build":{"type":"string"},"coverage":{"const":"unavailable"},
+        "error":{"type":"object","additionalProperties":false,"required":["code"],"properties":{"code":{"type":"string"}}}
+      }
+    },
+    "response":{"oneOf":[{"$ref":"#/$defs/capabilities"},{"$ref":"#/$defs/access"},{"$ref":"#/$defs/failure"}]}
+  }
+}
