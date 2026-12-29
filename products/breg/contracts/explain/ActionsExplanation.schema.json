@@ -359,10 +359,14 @@
                   "description": "The whole-number range that the register enforces when this input is stored unchanged. Stated to the author only.",
                   "properties": {
                     "minimum": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 9223372036854775807
                     },
                     "maximum": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 9223372036854775807
                     }
                   }
                 }
