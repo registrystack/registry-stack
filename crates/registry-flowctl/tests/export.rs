@@ -28,7 +28,7 @@ fn an_owner_revision_and_input_domain_change_the_reviewed_export() {
             "registrationNumber":{"type":"string","minLength":1,"maxLength":64}}},
         "resultSchema":{"type":"object","required":["inspectedOn","finding"],"properties":{
             "inspectedOn":{"type":"string","format":"date"},"finding":{"type":"string","enum":["clear","blocked"]}}},
-        "outcomes":[{"id":"inspected","settlement":"answered"},{"id":"no-visit","settlement":"answered"}]
+        "outcomes":[{"id":"inspected","settlement":"answered","resultRequired":true},{"id":"no-visit","settlement":"answered"}]
     }]});
     let save = |report_data: &Value| {
         std::fs::write(&report, serde_json::to_vec(report_data).unwrap()).unwrap()
@@ -146,4 +146,207 @@ fn an_issued_only_read_can_require_the_verified_timestamp() {
     assert_eq!(field["type"], "instant");
     assert_eq!(field["basis"], "confirmed");
     assert_ne!(field["optional"], true);
+}
+
+/// Run one export. The result is the provider document or the first finding.
+fn export(mapping: &Value, report: &Value) -> Result<Value, Value> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("mapping.json"), mapping.to_string()).unwrap();
+    std::fs::write(path("report.json"), report.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+        .arg("export")
+        .arg(path("mapping.json"))
+        .arg("--owner-report")
+        .arg(path("report.json"))
+        .arg("--output")
+        .arg(path("provider.json"))
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(result.stderr.is_empty());
+    if result.status.success() {
+        let bytes = std::fs::read(path("provider.json")).unwrap();
+        return Ok(serde_json::from_slice(&bytes).unwrap());
+    }
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!path("provider.json").exists());
+    let body: Value = serde_json::from_slice(&result.stdout).unwrap();
+    Err(body["diagnostics"][0].clone())
+}
+
+fn read_json(path: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// A refusal names the member of the mapping and says why.
+fn refused(result: Result<Value, Value>, path: &str, words: &str) {
+    let finding = result.expect_err("the export must be refused");
+    assert_eq!(finding["code"], "flow.export.incompatible");
+    assert_eq!(finding["path"], path, "{finding}");
+    assert!(
+        finding["message"].as_str().unwrap().contains(words),
+        "{finding}"
+    );
+}
+
+fn digest(c: char) -> String {
+    format!("sha256:{}", c.to_string().repeat(64))
+}
+
+fn decision_report() -> Value {
+    json!({"ok":true,"command":"explain","kind":"CaseworkReport",
+        "apiVersion":"id.registrystack.org/formats/casework/report/v1",
+        "project":{"id":"licensing"},"reviewPolicies":[{
+            "binding":{"id":"licence_renewal","version":"1","digest":digest('1')},
+            "purpose":"approval","resultSchema":null,
+            "displaySchema":{"type":"object",
+                "required":["registrationNumber","currentExpiry","newExpiry"],"properties":{
+                "registrationNumber":{"type":"string","minLength":1,"maxLength":64},
+                "currentExpiry":{"type":"string","format":"date"},
+                "newExpiry":{"type":"string","format":"date"}}},
+            "stages":[{"id":"review","outcomes":["renew","decline"]}],
+            "outcomes":[{"id":"renew","settlement":"approved"},
+                {"id":"decline","settlement":"rejected"}]}]})
+}
+
+#[test]
+fn a_decision_that_the_policy_gained_must_be_reportable() {
+    const CODES: &str = "/operations/review/0/contract/outputs/outcome/codes";
+    const STATUS: &str = "/operations/review/0/contract/outputs/status/codes";
+    let mapping = read_json("../../products/flow/mappings/renewal/casework.v1alpha2.json");
+    let native = decision_report();
+    export(&mapping, &native).unwrap();
+    let gained = |id: &str, settlement: &str, stages: Value| {
+        let mut report = native.clone();
+        let policy = &mut report["reviewPolicies"][0];
+        policy["outcomes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"settlement":settlement}));
+        policy["stages"] = stages;
+        report
+    };
+    let last =
+        |ids: Value| json!([{"id":"first","outcomes":["renew"]},{"id":"last","outcomes":ids}]);
+
+    let defer = gained(
+        "defer",
+        "rejected",
+        last(json!(["renew", "decline", "defer"])),
+    );
+    refused(export(&mapping, &defer), CODES, "decision defer");
+    let mut listed = mapping.clone();
+    *listed.pointer_mut(CODES).unwrap() = json!(["renew", "decline", "defer"]);
+    export(&listed, &defer).unwrap();
+    // Without a code that settles as a refusal, no operator link can work.
+    let mut approvals = listed.clone();
+    *approvals.pointer_mut(STATUS).unwrap() = json!(["approved", "superseded", "cancelled"]);
+    refused(export(&approvals, &defer), STATUS, "decision decline");
+
+    // An approval that the last stage does not offer never settles the review.
+    let ids = json!(["renew", "decline"]);
+    export(&mapping, &gained("endorse", "approved", last(ids))).unwrap();
+    let ids = json!(["renew", "decline", "endorse"]);
+    let endorse = gained("endorse", "approved", last(ids));
+    refused(export(&mapping, &endorse), CODES, "decision endorse");
+
+    // A return for correction has its own fixed code.
+    let ids = json!(["renew", "decline", "correct"]);
+    let returned = gained("correct", "changes-requested", last(ids));
+    let mut listed = mapping.clone();
+    *listed.pointer_mut(CODES).unwrap() = json!(["renew", "decline", "correct"]);
+    refused(export(&listed, &returned), STATUS, "decision correct");
+    let codes = [
+        "approved",
+        "rejected",
+        "changes-requested",
+        "superseded",
+        "cancelled",
+    ];
+    *listed.pointer_mut(STATUS).unwrap() = json!(codes);
+    listed["operations"]["review"][0]["contract"]["outputs"]["outcome"]["on"] =
+        json!(["approved", "rejected", "changes-requested"]);
+    export(&listed, &returned).unwrap();
+    // The policy lost the return again, so its code can never arrive.
+    refused(
+        export(&listed, &native),
+        STATUS,
+        "status code changes-requested",
+    );
+}
+
+#[test]
+fn an_answer_that_carries_no_result_needs_its_own_code() {
+    const STATUS: &str = "/operations/ask/0/contract/outputs/status/codes";
+    let mapping = read_json("../../products/flow/mappings/enquiry/casework.json");
+    let mut native = json!({"ok":true,"command":"explain","kind":"CaseworkReport",
+        "apiVersion":"id.registrystack.org/formats/casework/report/v1",
+        "project":{"id":"licensing"},"reviewPolicies":[{
+            "binding":{"id":"premises_inspection","version":"1","digest":digest('1')},
+            "purpose":"answer",
+            "displaySchema":{"type":"object","required":["registrationNumber"],"properties":{
+                "registrationNumber":{"type":"string","minLength":1,"maxLength":64}}},
+            "resultSchema":{"type":"object","required":["inspectedOn","finding"],"properties":{
+                "inspectedOn":{"type":"string","format":"date"},
+                "finding":{"type":"string","enum":["clear","blocked"]}}},
+            "stages":[{"id":"review","outcomes":["inspected","no-visit"]}],
+            "outcomes":[{"id":"inspected","settlement":"answered","resultRequired":true},
+                {"id":"no-visit","settlement":"answered"}]}]});
+    export(&mapping, &native).unwrap();
+    let mut narrow = mapping.clone();
+    *narrow.pointer_mut(STATUS).unwrap() = json!(["answered", "superseded", "cancelled"]);
+    refused(export(&narrow, &native), STATUS, "decision no-visit");
+    // No decision promises the required result any more.
+    native["reviewPolicies"][0]["outcomes"][0]["resultRequired"] = json!(false);
+    refused(export(&mapping, &native), STATUS, "status code answered");
+}
+
+fn action_mapping() -> Value {
+    let origin = |field: &str| {
+        json!({"group":"request","field":field,"start":true,
+            "trigger":{"provider":"service.intake","request":"submit","version":"1"}})
+    };
+    json!({"apiVersion":"id.registrystack.org/formats/flow/mapping/v1alpha2","kind":"FlowMapping",
+        "provider":"breg.holdings","version":"1","owner":{"product":"breg","project":"holdings"},
+        "operations":{"add":[{"contract":{
+            "activity":"run-registry-action","recipient":"holdings","purpose":"intake",
+            "settings":{"action":"add-item"},"inputs":{},
+            "origins":{"reference":origin("reference"),"quantity":origin("quantity")},
+            "exclusiveKey":"reference",
+            "outputs":{"status":{"type":"code","codes":["committed"],"basis":"confirmed"}},
+            "recovery":{"method":"lookup","settlement":"by-key","protection":"business-key",
+                "maximumAttempts":3,"retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400}},
+            "inputs":{"reference":"reference","quantity":"quantity"},
+            "outputs":{},"effects":["item"]}]}})
+}
+
+fn action_report(quantity: Value) -> Value {
+    json!({"ok":true,"command":"explain","kind":"BRegCtlReport",
+        "apiVersion":"id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+        "explanation":{"kind":"BRegModelExplanation","registryId":"holdings",
+            "revision":digest('d'),"recordTypes":[],
+            "actions":[{"id":"add-item","revision":digest('a'),
+                "execution":{"mode":"immediate"},"plan":{"effects":[{"id":"item"}]},
+                "inputs":[
+                    {"apiName":"reference","required":true,
+                        "schema":{"type":"string","minLength":1,"maxLength":40}},
+                    {"apiName":"quantity","required":true,"schema":quantity}]}]}})
+}
+
+#[test]
+fn an_immediate_action_offers_only_results_the_host_accepts() {
+    const STATUS: &str = "/operations/add/0/contract/outputs/status/codes";
+    let native = action_report(json!({"type":"integer","minimum":1,"maximum":9}));
+    let mapping = action_mapping();
+    let accepted = export(&mapping, &native).unwrap();
+    assert_eq!(
+        accepted["operations"]["add"][0]["outputs"]["status"]["codes"],
+        json!(["committed"])
+    );
+    for codes in [json!(["committed", "declined"]), json!(["declined"])] {
+        let mut changed = mapping.clone();
+        *changed.pointer_mut(STATUS).unwrap() = codes;
+        refused(export(&changed, &native), STATUS, "committed");
+    }
 }
