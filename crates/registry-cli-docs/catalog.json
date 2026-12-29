@@ -25687,6 +25687,15 @@
               "environment": null
             },
             {
+              "display": "--template-contracts <FILE>",
+              "description": "Compare document and message steps with an owner's template export. Repeat for each owner",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Select readable output or a structured report",
               "always_required": false,
@@ -30140,6 +30149,46 @@
           ],
           "constraints": [],
           "subcommands": [
+            {
+              "name": "templates",
+              "invocation": "registry-document-generation generate templates",
+              "about": "Write the version, the locales and the data schema of each document type, so that another tool can compare them with what it sends",
+              "long_about": "Write the version, the locales and the data schema of each document type, so that another tool can compare them with what it sends. Reads an authored bundle or a package. The output file must not exist.",
+              "usage": "registry-document-generation generate templates --output <FILE> <BUNDLE>",
+              "arguments": [
+                {
+                  "display": "<BUNDLE>",
+                  "description": "Authored bundle or package directory",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--output <FILE>",
+                  "description": "New JSON file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help (see a summary with '-h')",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
             {
               "name": "identity-facts",
               "invocation": "registry-document-generation generate identity-facts",
