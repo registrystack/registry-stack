@@ -51,6 +51,18 @@ class ProductCatalogTest(unittest.TestCase):
             generate.reference_is_excluded(root, changelog.with_name("README.md"), previous, exclusions)
         )
 
+    def test_predecessor_records_schema_is_limited_to_the_upgrade_fixture(self) -> None:
+        root = generate.REPO_ROOT
+        fixture = root / "release/scripts/fixtures/scheduling-v0.55.1/records.yaml"
+        previous = f"{generate.BASE_URL}/schemas/scheduling/records/records.v1alpha1.schema.json"
+        exclusions = generate.load_source_config(generate.SOURCE_CONFIG)["referenceExclusions"]
+        self.assertIn(previous, generate.reference_uris(fixture))
+        self.assertTrue(generate.reference_is_excluded(root, fixture, previous, exclusions))
+        self.assertFalse(generate.reference_is_excluded(root, fixture, previous + ".new", exclusions))
+        self.assertFalse(
+            generate.reference_is_excluded(root, fixture.with_name("runtime.yaml"), previous, exclusions)
+        )
+
     def test_renamed_products_publish_under_their_own_identifiers(self) -> None:
         entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
         current = {e["uri"]: e for e in entries if e["status"] == "active"}
