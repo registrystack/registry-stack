@@ -5,7 +5,8 @@
 use crate::{
     decode,
     http::{COMMAND, LOOKUP, START, STATUS, WAKE},
-    Admission, Command, Error, Reference, Result, Status,
+    Admission, Command, Error, LookupOptions, LookupPage, Reference, Result, Status,
+    MAX_JSON_BYTES, MAX_LOOKUP_CURSOR,
 };
 use registry_platform_httpsec::{
     is_valid_idempotency_key, response_trace_id, single_header, ProblemDocument,
@@ -23,7 +24,7 @@ use reqwest::{
     header::{AUTHORIZATION, CONTENT_TYPE},
     StatusCode,
 };
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
@@ -38,6 +39,22 @@ pub struct FlowClient {
 // transport error can also carry the private request URL.
 fn unreadable_response(_unconfirmed: registry_platform_httputil::BoundedReadError) -> Error {
     Error::Unavailable
+}
+
+fn check_lookup(items: &[Status], paged: bool) -> Result<()> {
+    if items.len() > crate::schedule::PAGE
+        || items.iter().any(|s| {
+            s.status_link != STATUS.replace("{run}", &s.run.to_string())
+                || s.occurrences.is_some()
+                || (paged && s.output.is_some())
+        })
+        || items
+            .windows(2)
+            .any(|p| (p[0].admitted_at, p[0].run) >= (p[1].admitted_at, p[1].run))
+    {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
 }
 
 impl FlowClient {
@@ -125,6 +142,9 @@ impl FlowClient {
                 403 => Error::Denied,
                 404 => Error::Missing,
                 409 => Error::Conflict,
+                422 if path == LOOKUP && problem.code == Error::PageRequired.to_string() => {
+                    Error::PageRequired
+                }
                 422 => Error::Invalid,
                 _ => Error::Unavailable,
             };
@@ -140,7 +160,7 @@ impl FlowClient {
         if mime != "application/json" {
             return Err(Error::Unavailable);
         }
-        let bytes = read_bounded(response, 1_048_576)
+        let bytes = read_bounded(response, MAX_JSON_BYTES as u64)
             .await
             .map_err(unreadable_response)?;
         serde_json::from_value(decode(&bytes).map_err(|_malformed_peer_json| Error::Unavailable)?)
@@ -222,14 +242,60 @@ impl FlowClient {
         Ok(page)
     }
     pub async fn lookup(&self, token: &BearerToken, reference: &Reference) -> Result<Vec<Status>> {
-        self.request(
-            token,
-            LOOKUP,
-            Some(&serde_json::to_value(reference)?),
-            None,
-            StatusCode::OK,
-        )
-        .await
+        let items: Vec<Status> = self
+            .request(
+                token,
+                LOOKUP,
+                Some(&serde_json::to_value(reference)?),
+                None,
+                StatusCode::OK,
+            )
+            .await?;
+        check_lookup(&items, false)?;
+        Ok(items)
+    }
+
+    /// Read one live page. Pass the previous page's next_cursor unchanged.
+    pub async fn lookup_page(
+        &self,
+        token: &BearerToken,
+        reference: &Reference,
+        cursor: Option<&str>,
+    ) -> Result<LookupPage> {
+        if cursor.is_some_and(|s| s.is_empty() || s.len() > MAX_LOOKUP_CURSOR) {
+            return Err(Error::Invalid);
+        }
+        let mut request = serde_json::to_value(reference)?;
+        request["page"] = serde_json::to_value(LookupOptions {
+            cursor: cursor.map(str::to_owned),
+        })?;
+        let reply: Value = self
+            .request(token, LOOKUP, Some(&request), None, StatusCode::OK)
+            .await?;
+        let items = reply["items"].as_array().ok_or(Error::Unavailable)?;
+        if items.len() > crate::schedule::PAGE {
+            return Err(Error::Unavailable);
+        }
+        let page = LookupPage::deserialize(&reply).map_err(|_invalid_page| Error::Unavailable)?;
+        check_lookup(&page.items, true)?;
+        // A summary is closed, unlike a single-run Status. Serde would
+        // silently drop unknown members and explicit null output or details.
+        for (raw, summary) in items.iter().zip(&page.items) {
+            let fields = raw.as_object().ok_or(Error::Unavailable)?;
+            let allowed = serde_json::to_value(summary)?;
+            if fields.keys().any(|key| allowed.get(key).is_none()) {
+                return Err(Error::Unavailable);
+            }
+        }
+        if page.next_cursor.as_deref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > MAX_LOOKUP_CURSOR
+                || Some(s) == cursor
+                || page.items.is_empty()
+        }) {
+            return Err(Error::Unavailable);
+        }
+        Ok(page)
     }
     /// Hint that an accepted request may now have an owner result.
     pub async fn wake(&self, token: &BearerToken, id: Uuid, event_id: Uuid) -> Result<()> {

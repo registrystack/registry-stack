@@ -32,6 +32,115 @@ fn report(args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn revisit_needs_the_question_on_every_route_to_the_repeat_outcome() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    let package = temp.path().join("package");
+    let mut files = registry_flow_core::load("../../products/flow/examples/renewal-sites")
+        .unwrap()
+        .sources()
+        .clone();
+    for (name, bytes) in &mut files {
+        let text = std::str::from_utf8(bytes).unwrap();
+        *bytes = match name.as_str() {
+            "flow.yaml" => text.replace(
+                "        name: {type: string",
+                "        category: {type: code, codes: [retail, professional], basis: confirmed}\n        name: {type: string",
+            ),
+            "processes/service.bpmn" => text.replace(
+                r#"<flow:input name="name" from="site.name"/>"#,
+                r#"<flow:input name="name" from="site.name"/>
+        <flow:input name="category" from="read.category"/>"#,
+            ),
+            "processes/inspect_site.bpmn" => text.replace(
+                "<flow:repeat",
+                r#"<flow:input name="category" from="start.category"/>
+        <flow:repeat"#,
+            ),
+            "contracts/providers/casework.licensing.json" => {
+                let mut provider: Value = serde_json::from_str(text).unwrap();
+                provider["operations"]["ask"][1]["enforcesExpiry"] = true.into();
+                provider.to_string()
+            }
+            "processes/visit.bpmn" => text.replace(
+                r#"<sequenceFlow id="entry" sourceRef="begin" targetRef="ask"/>"#,
+                r#"<boundaryEvent id="limit" attachedToRef="ask" cancelActivity="true">
+      <timerEventDefinition><timeDuration>PT1H</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <exclusiveGateway id="required" default="bypass"/>
+    <sequenceFlow id="entry" sourceRef="begin" targetRef="required"/>
+    <sequenceFlow id="inspect" sourceRef="required" targetRef="ask">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">start.category = "retail"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="bypass" sourceRef="required" targetRef="missing"/>
+    <sequenceFlow id="expiry" sourceRef="limit" targetRef="missing"/>"#,
+            ),
+            _ if name.starts_with("examples/") => text.replace(
+                r#""policy": "visit""#,
+                r#""policy": "visit", "deadlineSeconds": 3600"#,
+            ),
+            _ => continue,
+        }.into_bytes();
+    }
+    let mut expired: Value = serde_json::from_slice(&files["examples/unavailable.json"]).unwrap();
+    let events = expired["events"].as_array_mut().unwrap();
+    events.last_mut().unwrap()["response"] = serde_json::json!({"status":"expired"});
+    events.insert(events.len() - 1, serde_json::json!({"advanceSeconds":3600}));
+    files.insert(
+        "examples/expired.json".into(),
+        serde_json::to_vec(&expired).unwrap(),
+    );
+    registry_flow_core::load_sources(files)
+        .unwrap()
+        .save_sources(&project)
+        .unwrap();
+    let path = project.to_str().unwrap();
+    let check = ["check", path];
+    let build = ["build", path, "--output", package.to_str().unwrap()];
+    let file = project.join("processes/visit.bpmn");
+    let valid = std::fs::read_to_string(&file).unwrap();
+    let merged = valid
+        .replace(r#"targetRef="revisit""#, r#"targetRef="retry""#)
+        .replace(
+            "</process>",
+            r#"<exclusiveGateway id="retry" gatewayDirection="Converging"/>
+    <sequenceFlow id="again" sourceRef="retry" targetRef="revisit"/>
+  </process>"#,
+        );
+    for (route, source) in [("expiry", "limit"), ("bypass", "required")] {
+        let edge = format!(r#"id="{route}" sourceRef="{source}" targetRef="missing""#);
+        let broken = merged.replace(&edge, &edge.replace("missing", "retry"));
+        std::fs::write(&file, &broken).unwrap();
+        for command in [&check[..], &build[..]] {
+            let body = report(command, 1);
+            let d = &body["diagnostics"][0];
+            assert_eq!(d["code"], "flow.repeat.answer", "{d}");
+            assert_eq!(d["file"], "processes/visit.bpmn");
+            assert_eq!(d["objectId"], route);
+            let line = d["source"]["line"].as_u64().unwrap() as usize;
+            assert!(broken.lines().nth(line - 1).unwrap().contains(route));
+            let message = d["message"].as_str().unwrap();
+            assert!(message.contains("ask") && message.contains("revisit"));
+            assert!(d["suggestedAction"].as_str().unwrap().contains(route));
+            assert!(!package.exists());
+        }
+    }
+    std::fs::write(file, valid).unwrap();
+    let checked = report(&check, 0);
+    let outputs = checked["plan"]["composition"]["returns"]["visit"]
+        .as_object()
+        .unwrap();
+    assert_eq!(outputs.keys().collect::<Vec<_>>(), ["outcome"]);
+    report(&build, 0);
+    let tested = report(&["test", path], 0);
+    assert_eq!(
+        tested["examples"]["examples/expired.json"]["end"],
+        "incomplete"
+    );
+    assert_eq!(tested["examples"]["examples/revisit.json"]["end"], "done");
+}
+
+#[test]
 fn inspect_previews_each_calendar_from_the_given_instant_without_changing_the_plan() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

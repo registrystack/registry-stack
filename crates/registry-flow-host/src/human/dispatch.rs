@@ -92,18 +92,61 @@ impl Office {
         })
     }
 
-    async fn admission_bearer(&self, body: &Body, protected: &Value) -> Result<BearerToken> {
+    async fn admission_bearer(
+        &self,
+        body: &Body,
+        protected: &Value,
+        mode: Mode,
+    ) -> Result<BearerToken> {
         let policy = self.live().await?;
         self.validate_display(&policy, body, protected)?;
-        self.bearer().await
+        let bearer = self.bearer().await?;
+        // The owner may already have admitted the successor. A lookup or
+        // close must remain possible after the previous result has expired.
+        if mode == Mode::Dispatch && protected.get("returnPredecessor").is_some() {
+            if protected["returnPredecessor"].get("receipt").is_none() {
+                // Legacy inline evidence was verified by validate_display.
+                let until: chrono::DateTime<chrono::Utc> = serde_json::from_value(
+                    protected["returnPredecessor"]["evidence"]["result"]["availableUntil"].clone(),
+                )?;
+                require(chrono::Utc::now() < until)?;
+                return Ok(bearer);
+            }
+            let prior: returns::PredecessorProof =
+                serde_json::from_value(protected["returnPredecessor"].clone())?;
+            let auth = self.auth(&bearer);
+            if let Some(timed) = prior.receipt.timed_binding() {
+                let result = available(
+                    self.client
+                        .timed_review_result(auth, &timed)
+                        .await
+                        .map_err(owner_error)?,
+                )?;
+                prior.release(&self.config, &policy, &result, chrono::Utc::now())?;
+            } else {
+                let result = available(
+                    self.client
+                        .review_result(auth, &prior.receipt.accepted)
+                        .await
+                        .map_err(owner_error)?,
+                )?;
+                prior.release(&self.config, &policy, &result, chrono::Utc::now())?;
+            }
+        }
+        Ok(bearer)
     }
 
     async fn admit(&self, r: &Invocation, body: &Body, mode: Mode) -> Result<Observation> {
         // Only a new dispatch can prove it stopped before submission. A
         // failed lookup cannot establish what happened to the original.
-        let bearer = match self.admission_bearer(body, &r.protected).await {
+        let bearer = match self.admission_bearer(body, &r.protected, mode).await {
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
+            }
+            Err(_no_verified_release)
+                if mode == Mode::Dispatch && r.protected.get("returnPredecessor").is_some() =>
+            {
+                return Ok(Observation::ReturnUnavailable)
             }
             other => other?,
         };
@@ -390,6 +433,16 @@ impl Office {
                 .await
                 .map_err(owner_error)?;
             self.result(r, &body, &receipt, response, &policy)
+        }
+    }
+}
+
+fn available<T>(response: ReviewResultResponse<T>) -> Result<T> {
+    match response {
+        ReviewResultResponse::Available(result) => Ok(result.value),
+        ReviewResultResponse::ConcealedOrUnknown { .. } => Err(Error::Denied),
+        ReviewResultResponse::Expired { .. } | ReviewResultResponse::Pending { .. } => {
+            Err(Error::Invalid)
         }
     }
 }

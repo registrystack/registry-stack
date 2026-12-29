@@ -15,6 +15,74 @@ fn rejects_duplicate_and_lossy_json_before_hashing() {
 }
 
 #[tokio::test]
+async fn lookup_client_requires_bounded_ordered_summaries() {
+    use registry_platform_httputil::{client::BearerToken, PeerPolicy};
+
+    let reference = registry_flow::Reference {
+        source: "desk".into(),
+        object_type: "service".into(),
+        reference: "request-7".into(),
+    };
+    let item = |n| {
+        let run = uuid::Uuid::from_u128(n);
+        json!({"run":run, "statusLink":format!("/v1/runs/{run}"),
+               "revision":1, "version":"1", "state":"completed",
+               "admittedAt":"2026-04-04T01:02:03.123456Z"})
+    };
+    let mut result = item(1);
+    result["output"] = json!({"result":"invoice"});
+    let mut details = item(1);
+    details["occurrences"] = json!({"byState":{}, "byDisposition":{}, "details":{}});
+    let mut wrong_link = item(1);
+    wrong_link["statusLink"] = item(2)["statusLink"].clone();
+    let mut null_output = item(1);
+    null_output["output"] = json!(null);
+    let mut null_occurrences = item(1);
+    null_occurrences["occurrences"] = json!(null);
+    let mut extra = item(1);
+    extra["total"] = json!(2);
+    let token = BearerToken::new("fixture".to_owned()).unwrap();
+    for (reply, accepted) in [
+        (json!({"items":[item(1),item(2)]}), true),
+        (json!({"items":[item(2),item(1)]}), false),
+        (
+            json!({"items":(1..=65).map(item).collect::<Vec<_>>()}),
+            false,
+        ),
+        (json!({"items":[result]}), false),
+        (json!({"items":[details]}), false),
+        (json!({"items":[null_output]}), false),
+        (json!({"items":[null_occurrences]}), false),
+        (json!({"items":[extra]}), false),
+        (json!([[item(1)]]), false),
+        (json!({"items":[wrong_link]}), false),
+        (json!({"items":[], "nextCursor":"more"}), false),
+        (json!({"items":[item(1)], "nextCursor":null}), false),
+        (json!({"items":[item(1)], "count":2}), false),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let client = registry_flow::client::FlowClient::new(
+            base.parse().unwrap(),
+            PeerPolicy::AcceptDevelopmentPeer,
+        )
+        .unwrap();
+        let app = axum::Router::new().route(
+            registry_flow::http::LOOKUP,
+            axum::routing::post(move || async move { axum::Json(reply) }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let response = client.lookup_page(&token, &reference, None).await;
+        server.abort();
+        if accepted {
+            assert_eq!(response.unwrap().items.len(), 2);
+        } else {
+            assert!(matches!(response, Err(Error::Unavailable)));
+        }
+    }
+}
+
+#[tokio::test]
 async fn start_distinguishes_local_and_remote_key_refusals_from_unavailability() {
     use registry_platform_httputil::{client::BearerToken, PeerPolicy};
 

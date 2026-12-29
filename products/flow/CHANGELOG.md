@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- BREAKING: Stop writers, run `migrate` and check `plan` before serving.
+  Review any listed prior bindings and unavailable returns. One `reconcile` checks
+  each eligible held request. Verified late results can settle the original
+  request. A message's send deadline no longer ends delivery tracking.
+- For a [corrected filing](activities.md#return-a-filing-for-correction), review
+  `reviewReturns` and any `unavailableReviewReturns` in the operator plan.
+  Flow can verify a return after the original payload is erased if Casework
+  still retains the result and the link remains eligible.
+- Update both ends of the optional [Evidence operations binding](integration/evidence_journey/README.md)
+  together. They now check the installed generation on every request and reply.
+- Both installation formats use the same structural checks offline and at
+  startup. A [date wait](procedures.md#wait-before-asking-an-office) can
+  precede an office question. Check repeated questions for routes that reach
+  the repeat outcome without an answer.
+- BREAKING: `call lookup` and `POST /v1/runs/lookup` require `read-own` or `read-all`.
+  Complete arrays are limited to 64 visible runs and 1,048,576 bytes. For
+  `flow.lookup.page-required`, [request a page of status links](../../crates/registry-flow/README.md#list-runs-for-a-reference).
+  The migration builds both lookup indexes. Confirm with `call lookup`
+  using the same reference and `"page": {}` on standard input.
 - `flow-runtime check` now refuses every runtime file setting that startup
   refuses without opening a secret, package or service file: an empty client
   or scope list, a secret reference that is malformed or names a provider the

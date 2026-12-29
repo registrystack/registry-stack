@@ -130,7 +130,7 @@ pub fn snapshot(
         })?;
         exports.insert(alias.to_string(), export);
     }
-    project(site, roles, revision, &exports)
+    project(site, roles, revision, &exports, false)
 }
 
 // These are the fixed legacy handler's own constraints. An absent grant
@@ -175,6 +175,7 @@ fn project(
     roles: &ServiceRoles,
     revision: &str,
     exports: &BTreeMap<String, FlowProvider>,
+    prior: bool,
 ) -> Export<Target> {
     if site.capability_version.is_none()
         && (!site.schedules.is_empty() || site.allow_local_scripts.is_some())
@@ -216,7 +217,7 @@ fn project(
                         continue;
                     }
                     let selected = grant.selection(op).map_err(|e| failure(e, &field))?;
-                    component(site, p, op, selected).map_err(|_incompatible_handler| {
+                    component(site, p, op, selected, prior).map_err(|_incompatible_handler| {
                         failure(Error::Incompatible, &format!("{field}/variants"))
                     })?
                 } else {
@@ -295,11 +296,16 @@ fn project(
 // Only called after validate_plan checked exact identities, digests, roles,
 // bindings and all configured hooks. Unknowns are still checked by the live
 // installer. An offline target can never be presented here as authority.
-pub(super) fn validate(site: &Installation, plan: &Plan, roles: &ServiceRoles) -> Result<()> {
+pub(super) fn validate(
+    site: &Installation,
+    plan: &Plan,
+    roles: &ServiceRoles,
+    prior: bool,
+) -> Result<()> {
     // This ephemeral comparison has no effective runtime file. Its local
     // revision covers only the validated exports and is never disclosed.
     let pins = cfg::sha256_uri(&serde_json::to_vec(&plan.provider_digests)?);
-    let target = project(site, roles, &pins, &plan.contracts).map_err(|e| e.error)?;
+    let target = project(site, roles, &pins, &plan.contracts, prior).map_err(|e| e.error)?;
     let report = target::compare(Some(plan), Some(&target), true);
     if let Some(f) = report
         .findings
@@ -324,6 +330,7 @@ fn component(
     provider: &Provider,
     op: &Operation,
     choice: &crate::components::Variant,
+    prior: bool,
 ) -> Result<Handler> {
     if let Some(pin) = &choice.function {
         return if crate::function::accepts(pin, op) {
@@ -333,7 +340,7 @@ fn component(
         };
     }
     if let Some(evidence) = &choice.evidence {
-        return crate::evidence::target(evidence, op, provider.provider.as_str());
+        return crate::evidence::target(evidence, op, provider.provider.as_str(), prior);
     }
     if let Some(commands) = &choice.commands {
         crate::register::commands::check_contract(commands, op, provider.provider.as_str())?;

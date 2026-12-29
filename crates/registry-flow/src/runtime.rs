@@ -400,6 +400,37 @@ impl Runtime {
         }
         value["inventory"] = json!(inventory);
         let retention = &self.loaded.config.retention;
+        let package = self.plan.package();
+        let unavailable = worker::execution::returns::unavailable(db, package).await?;
+        if !unavailable.is_empty() {
+            value["unavailableReviewReturns"] = json!({
+                "runs":unavailable, "owner":"Casework",
+                "remedy":"Ask Casework to verify the original return and remaining eligibility. Do not start a new review from an unverified predecessor."
+            });
+        }
+        let checked = self.plan.checked();
+        let mut returns = BTreeMap::new();
+        for step in checked.processes.values().flat_map(|p| p.steps.values()) {
+            if checked
+                .operation(step)
+                .is_some_and(worker::execution::returns::selected)
+            {
+                let receipt = package
+                    .bindings
+                    .get(&step.reference)
+                    .ok_or(Error::Incompatible)?
+                    .receipt_seconds;
+                let mut window = json!({"owner":"Casework","evidenceSeconds":receipt,
+                    "limit":"Earlier of the original Casework result expiry and Flow history retention before admission."});
+                if receipt > i64::from(retention.history_seconds.get()) {
+                    window["remedy"]=json!("Ask Casework and the records owner to agree on a correction window covered by both the result and approved Flow history retention before applying.");
+                }
+                returns.insert(&step.reference, window);
+            }
+        }
+        if !returns.is_empty() {
+            value["reviewReturns"] = json!(returns);
+        }
         value["retention"] = json!({
             "payloadSeconds": retention.payload_seconds.get(),
             "historySeconds": retention.history_seconds.get(),

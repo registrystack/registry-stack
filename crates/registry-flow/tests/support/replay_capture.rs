@@ -35,7 +35,7 @@ struct Record {
     due: Option<i64>,
 }
 
-async fn read(db: &Database, run: Uuid, v2: bool) -> Record {
+async fn read(db: &Database, run: Uuid, capture_projections: bool) -> Record {
     let mut conn = db.protected_session().await.unwrap();
     let tx = conn
         .build_transaction()
@@ -98,7 +98,7 @@ async fn read(db: &Database, run: Uuid, v2: bool) -> Record {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    let projections = if v2 {
+    let projections = if capture_projections {
         tx.query(
             "SELECT state,state_digest FROM replay_observations WHERE run_id=$1 ORDER BY seq",
             &[&run],
@@ -623,6 +623,10 @@ async fn current_plan(db: &Database, root: &Path) -> Flow {
     )
     .await
     .unwrap();
+    open_plan(db, root, plan).await
+}
+
+async fn open_plan(db: &Database, root: &Path, plan: Arc<InstalledPlan>) -> Flow {
     let journal = AuditWriter::open(
         AuditDestination::File(FileDestination::new(root.join("audit.jsonl")).unwrap()),
         Posture::Development,
@@ -645,15 +649,26 @@ async fn current_plan(db: &Database, root: &Path) -> Flow {
     .unwrap()
 }
 
+async fn v2_ledger() -> Database {
+    let retention = serde_json::from_value(json!({
+        "payloadSeconds":3600, "historySeconds":3600,
+        "auditSeconds":86400, "backupSeconds":86400
+    }))
+    .unwrap();
+    let db = Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap()
+        .with_retention(retention);
+    db.migrate().await.unwrap();
+    db
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "uses one fresh loopback database and starts the registered worker"]
 async fn current_writer() {
     use tokio::time::{sleep, timeout};
     let source = writer();
-    let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
-        serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap()
-    );
-    db.migrate().await.unwrap();
+    let db = v2_ledger().await;
     let root = tempfile::tempdir().unwrap();
     let flow = current_plan(&db, root.path()).await;
     let c = db.protected_session().await.unwrap();
@@ -770,4 +785,113 @@ async fn current_writer() {
         })
         .collect();
     export("v2", &cases);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "uses a restored copy of the previous v2 writer's ledger and its captures"]
+async fn previous_v2_reader() {
+    let source = writer();
+    let checkpoint: Value = serde_json::from_slice(
+        &fs::read(std::env::var("FLOW_TEST_V2_CHECKPOINT").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let db = v2_ledger().await;
+    let mut records = vec![];
+    let previous = checkpoint["cases"].as_array().unwrap();
+    let capabilities = ["admission", "call", "wait"];
+    assert_eq!(previous.len(), capabilities.len());
+    for (capability, case) in capabilities.into_iter().zip(previous) {
+        let run = serde_json::from_value(case["admission"]["run"].clone()).unwrap();
+        let mut observed = read(&db, run, false).await;
+        assert!(observed.admission["interpreter"] == INTERPRETER_VERSION_V2);
+        assert!(observed.effect.is_none());
+        // The previous writer removed its observation trigger and table.
+        // Recover each committed projection once, even when two decision
+        // boundaries share the same activity receipt.
+        for step in case["checkpoints"].as_array().unwrap() {
+            let state = &step["state"];
+            if state["receipts"].as_array().unwrap().len() == observed.projections.len() {
+                observed.projections.push(state["projection"].clone());
+            }
+        }
+        assert_eq!(observed.projections.len(), observed.receipts.len() + 1);
+        let row = db
+            .protected_session()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT state, state_digest FROM flow_execution WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        let last = observed.projections.last().unwrap();
+        assert!(*last == row.get::<_, Value>(0) && digest(last).unwrap() == row.get::<_, &str>(1));
+        records.push((capability, run, observed, case));
+    }
+    let cases: Vec<_> = records
+        .iter()
+        .map(|(capability, _, record, case)| {
+            let replay = Case {
+                capability,
+                writer: &source,
+                reference: record,
+                reader: record,
+                original: &case["original"],
+            };
+            assert!(replay.capture(None) == **case);
+            replay
+        })
+        .collect();
+    export("previous-v2", &cases);
+
+    // Resume a live wait under its original activation. A repeated hint
+    // may cause only one new turn and cannot advance the appointment.
+    let (_, run, before, _) = records.last().unwrap();
+    assert!(before.due.is_some() && before.events.last().unwrap()["type"] == "TimerCreated");
+    let root = tempfile::tempdir().unwrap();
+    let plan = Arc::new(InstalledPlan::restore(&before.package).unwrap());
+    let flow = open_plan(&db, root.path(), plan).await;
+    let caller = Principal {
+        subject: "synthetic-clerk".into(),
+        role: "intake".into(),
+        permissions: vec![Permission::Wake],
+    };
+    let engine = Engine::start(flow.clone(), Duration::from_secs(30))
+        .await
+        .unwrap();
+    flow.wake(&caller, *run, "same-hint").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let report = engine.sweep().await.unwrap();
+            assert_eq!(report.interrupted + report.unavailable, 0);
+            let after = read(&db, *run, false).await;
+            if after.events.len() > before.events.len()
+                && after.events.last().unwrap()["type"] == "TimerCreated"
+            {
+                assert!(after.events.starts_with(&before.events));
+                assert!(after.receipts.starts_with(&before.receipts));
+                assert_eq!(after.receipts.len(), before.receipts.len() + 1);
+                assert!(after.admission == before.admission && after.effect.is_none());
+                assert_eq!(after.due, before.due);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .expect("resuming the original appointment");
+    flow.wake(&caller, *run, "same-hint").await.unwrap();
+    let hints = db
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM flow_outbox WHERE run_id=$1 AND intent LIKE 'wake:%'",
+            &[run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(hints.get::<_, i64>(0), 1);
+    engine.stop().await.unwrap();
 }

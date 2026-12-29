@@ -7,6 +7,43 @@ use serde_json::json;
 use std::{fs, time::Duration};
 use tokio::time::{sleep, timeout};
 
+#[test]
+fn startup_keeps_the_checked_installation_and_its_diagnostics() {
+    let path = Path::new("installation.yaml");
+    let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
+    let check = |text: &str, environment| {
+        crate::installation::read_bytes(path, text.as_bytes(), posture, environment)
+    };
+    let current =
+        include_str!("../../../../products/flow/examples/installation-v2/installation.yaml");
+    let legacy = include_str!("../../../../products/flow/examples/installation/installation.yaml");
+    for (text, envelope) in [(legacy, ENVELOPE), (current, ENVELOPE_V2)] {
+        let (_, offline, _) = check(text, false).unwrap();
+        let site = Site::from_config(path, posture, check(text, true), &mut None).unwrap();
+        assert_eq!(site.envelope, envelope);
+        assert_eq!(site.revision, offline.effective_digest);
+        assert_eq!(
+            site.config.capability_version,
+            offline.config.capability_version
+        );
+        assert_eq!(
+            site.config.providers.keys().collect::<Vec<_>>(),
+            offline.config.providers.keys().collect::<Vec<_>>()
+        );
+    }
+
+    let invalid = current.replace("capabilityVersion: 2\n", "");
+    let (_, offline) = check(&invalid, false).unwrap_err();
+    let mut diagnostic = None;
+    let startup = Site::from_config(path, posture, check(&invalid, true), &mut diagnostic);
+    assert!(matches!(startup, Err(Error::Incompatible)));
+    assert_eq!(
+        diagnostic.as_ref(),
+        cfg::deciding_diagnostic(offline.diagnostics())
+    );
+    assert_eq!(diagnostic.unwrap().code, "config.missing-key");
+}
+
 fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
     let flow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow");
     let project = registry_flow_core::load(flow.join("examples/notify")).unwrap();
@@ -132,13 +169,17 @@ fn apply(plan: &Value, prior: &[PathBuf]) -> Operation {
 }
 
 fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
-    let site = Site::load(installation, declared(Some("development")).unwrap())?;
+    let site = Site::load(
+        installation,
+        declared(Some("development")).unwrap(),
+        &mut None,
+    )?;
     let runtime = Runtime::load(
         runtime,
         Some("development"),
         site.providers(Arc::new(Standalone))?,
     )?;
-    site.bind(&runtime, None, false)?;
+    site.bind(&runtime, None, Deployment::Current)?;
     Ok(runtime)
 }
 

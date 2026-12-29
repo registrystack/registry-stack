@@ -477,6 +477,22 @@ fn returning() -> (Config, Operation) {
 }
 
 #[test]
+fn return_preflight_points_to_the_failed_binding_without_policy_or_subject_data() {
+    let (config, _) = returning();
+    let diagnostic = config.preflight_problem("offices.review").unwrap();
+    assert_eq!(diagnostic.code, "flow.review.return-unavailable");
+    assert_eq!(diagnostic.path, "/providers/offices/operations/review");
+    assert!(diagnostic.suggested_action.contains("Casework"));
+    assert!(diagnostic.suggested_action.contains("retention"));
+    assert!(!json!(diagnostic)
+        .to_string()
+        .contains(config.policy.digest.as_str()));
+    assert!(configuration()
+        .preflight_problem("offices.question")
+        .is_none());
+}
+
+#[test]
 fn only_a_checked_by_key_decision_can_return_and_never_its_receipt_or_result() {
     let (c, op) = returning();
     c.check_operation(&op).unwrap();
@@ -732,6 +748,51 @@ fn returned_work_binds_the_original_case_across_a_renamed_step() {
         "workId":proof["workId"],"round":2,"requesterReference":"first-key","returnReview":proof["returnReview"],
         "evidence":{"request":next}});
     Body::prior(&retained).unwrap();
+    // The previous run has erased the display and the released instructions.
+    // Its acceptance still lets this office look up the exact release.
+    let mut erased = proof.clone();
+    erased["returnPredecessor"] = json!({
+        "operationKey":"first-key", "workId":proof["workId"], "requesterReference":"first-key",
+        "work":first.request().work, "initiatorDigest":proof["initiator"],
+        "firstSubmittedAt":first.request().first_submitted_at, "receipt":receipt,
+        "resultId":result.result_id,"resultDigest":digest(&result).unwrap(),
+        "availableUntil":result.available_until
+    });
+    let corrected = submit(&values, &erased).expect("reconstruct without the prior payload");
+    assert_eq!(json!(corrected), json!(next));
+    let lookup: returns::PredecessorProof =
+        serde_json::from_value(erased["returnPredecessor"].clone()).unwrap();
+    lookup
+        .release(&config, &policy, &result, result.completed_at)
+        .unwrap();
+    assert!(lookup
+        .release(&config, &policy, &result, result.available_until)
+        .is_err());
+    let mut changed_result = result.clone();
+    changed_result.public_reason = Some("Date".into());
+    dispatch::verify_release(&policy, &receipt, &changed_result).unwrap();
+    assert!(lookup
+        .release(&config, &policy, &changed_result, result.completed_at)
+        .is_err());
+    changed_result = result.clone();
+    changed_result.result.as_mut().unwrap()["corrections"][0]["instruction"] = json!("private");
+    assert!(lookup
+        .release(&config, &policy, &changed_result, result.completed_at)
+        .is_err());
+    for (field, bad) in [
+        ("operationKey", json!("next-key")),
+        ("workId", json!(Uuid::new_v4())),
+        ("requesterReference", json!("other")),
+        ("initiatorDigest", json!(ContentDigest::for_bytes(b"other"))),
+        ("firstSubmittedAt", json!("2026-03-14T08:30:01Z")),
+        ("resultId", json!(Uuid::new_v4())),
+        ("receipt", Value::Null),
+        ("resultDigest", Value::Null),
+    ] {
+        let mut changed = erased.clone();
+        changed["returnPredecessor"][field] = bad;
+        assert!(submit(&values, &changed).is_err(), "{field}");
+    }
     assert!(config
         .body("renewed", "first-key", None, &values, &proof, "source")
         .is_err());
@@ -773,6 +834,8 @@ fn returned_work_binds_the_original_case_across_a_renamed_step() {
             .pointer_mut(path)
             .unwrap() = json!(value);
         let values = fields(&mut changed, "2027-06-02");
+        assert!(submit(&values, &changed).is_err(), "{path}");
+        changed["returnPredecessor"] = erased["returnPredecessor"].clone();
         assert!(submit(&values, &changed).is_err(), "{path}");
     }
 }

@@ -152,9 +152,10 @@ impl InstalledPlan {
         {
             return Err(Error::Incompatible);
         }
-        if project.digest().map_err(incompatible_project)? != package.package_digest
-            || !project.test().diagnostics.is_empty()
-        {
+        let project = project
+            .match_digest(&package.package_digest)
+            .map_err(incompatible_project)?;
+        if !project.test().diagnostics.is_empty() {
             return Err(Error::Incompatible);
         }
         let verified = Self::assemble(project, &package.package_digest, archive.deployment)?;

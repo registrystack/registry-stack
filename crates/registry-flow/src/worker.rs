@@ -27,6 +27,20 @@ struct Attempt {
 }
 
 impl Attempt {
+    fn accepts(&self, acceptance: &Acceptance, now: DateTime<Utc>) -> bool {
+        let expected = self
+            .request
+            .deadline_seconds
+            .and_then(chrono::Duration::try_seconds)
+            .and_then(|d| acceptance.created_at.checked_add_signed(d));
+        acceptance.binding.is_object()
+            && !evidence_expired(self.binding.kind, acceptance, now)
+            && acceptance.due_at == expected
+            && (self.request.deadline_seconds.is_none() || expected.is_some())
+            && expected.is_none_or(|d| d < acceptance.available_until)
+            && self.acceptance.as_ref().is_none_or(|old| old == acceptance)
+    }
+
     fn can_resume_upload(&self) -> bool {
         self.storage
             && self.binding.kind == Kind::Other
@@ -760,18 +774,7 @@ impl Flow {
         match observation {
             Observation::Unknown | Observation::NoReceipt if final_lookup => {}
             Observation::Accepted(acceptance) => {
-                let expected_due = a
-                    .request
-                    .deadline_seconds
-                    .and_then(chrono::Duration::try_seconds)
-                    .and_then(|d| acceptance.created_at.checked_add_signed(d));
-                if !acceptance.binding.is_object()
-                    || evidence_expired(a.binding.kind, &acceptance, now)
-                    || acceptance.due_at != expected_due
-                    || (a.request.deadline_seconds.is_some() && expected_due.is_none())
-                    || expected_due.is_some_and(|d| d >= acceptance.available_until)
-                    || a.acceptance.as_ref().is_some_and(|old| old != &acceptance)
-                {
+                if !a.accepts(&acceptance, now) {
                     return block(tx, ticket, "acceptance-mismatch").await;
                 }
                 due = acceptance.due_at;

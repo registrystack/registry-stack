@@ -62,6 +62,12 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref se
 
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
+For a v2 run, one `reconcile` requests one check of each eligible held or interrupted operation. Retry the same command UUID and revision to retrieve the original response. An active lease defers that operation. Other accepted tasks keep their scheduled polls. If access is still denied or an owner remains unavailable, resolve the cause and issue a new command at the latest revision. An unresolved manual write without a close operation needs owner review.
+
+The `Wake` permission applies across the ledger. A hint names one run and can advance eligible observations there. It grants no access to results or permission to send. Flow still checks the current service authority at each attempt. Retrying an interrupted read consumes its original budget, even when another read is recovering independently.
+
+After automatic recovery ends, an authorised check can still confirm an existing operation. Only matching owner evidence can release its expiry. Stopping prevents further business steps. For delivery reports, Messaging's `expiresAt` limits sending. A submitted message awaits its owner's final report.
+
 An authorised `cancel` stops remaining work on a blocked run or a retired definition.
 If the register already confirmed a write, that write stands. The cancellation
 receipt confirms the run stopped. Check the original register receipt before
@@ -78,6 +84,40 @@ identity. Use `reconcile` on that cancelled run with fresh operator authority.
 An authenticated receipt can change the reason to `delivery-accounted`.
 The original cancellation receipt remains and no new send occurs.
 This exception applies only to notifications.
+
+### List runs for a reference
+
+Use `call lookup` with the exact source, object type and reference on standard
+input. `read-own` lists the caller's runs. `read-all` lists all matching runs.
+Results also require `read-result`. The usual response is a complete JSON
+array up to 64 visible runs and 1,048,576 bytes, including any results.
+
+For longer histories, or after HTTP 422 with `flow.lookup.page-required`
+(`Error::PageRequired` in Rust), add `"page": {}`. The same
+`POST /v1/runs/lookup` returns `items` in admission order, using run ID to
+break ties. Each item has a `statusLink`. Use `call status RUN_ID` to open
+one run with your current permissions.
+
+```sh
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN lookup <<'JSON'
+{"source":"desk","objectType":"service","reference":"request-7","page":{}}
+JSON
+```
+
+If the response includes `nextCursor`, copy that value into `cursor` in the
+next request. Keep the same caller and reference. Stop when `nextCursor`
+is absent.
+
+```sh
+flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN lookup <<'JSON'
+{"source":"desk","objectType":"service","reference":"request-7","page":{"cursor":"paste-nextCursor-here"}}
+JSON
+```
+
+The Rust client reads one page per `lookup_page(&token, &reference, cursor)`
+call. Start with `None`, then use `page.next_cursor.as_deref()` while
+present. The list is live. Later admissions may appear and erased references
+disappear. If visibility changes, start again with an empty page object.
 
 ### Delivery after document access ended
 
@@ -110,9 +150,13 @@ recorded runtime role before changing the schema or adding an extension.
 This includes idle connection pools. Close them cleanly and retry if
 migration is refused. The check cannot stop a supervisor from starting a
 new worker. Keep the deployment fenced until verification is complete.
+The reference lookup migration builds two ordered indexes. Allow space and
+time for both builds on a large ledger. Existing references need no backfill.
 Running `migrate` again verifies the installed migration identifiers and
 digests. Version 5 retains earlier scope and event identities and adds the
 business identity ledger. Do not start an older binary on an upgraded ledger.
+
+For an older run still marked `recovery-expired` after the owner confirmed the operation, use `reconcile`. The worker compares the saved result and receipt before continuing. For a notification marked `acceptance-mismatch`, recovery requires a fresh check of the original acceptance and evidence that the send deadline had passed at the recorded mismatch. Refer conflicting or inconclusive evidence to the owner. Keep the original operation key and ledger intact.
 
 Use `plan` with the original prior runtimes, approve a fresh digest, then
 `apply` and `serve` as described above. Check the original admission and
@@ -130,6 +174,23 @@ The operator plan includes the four retention periods and the policy for admissi
 Run `migrate`, `plan` and `apply` before serving an installation upgraded from schema version 3. Records without a previously approved retention policy remain intact. A new policy never applies retroactively.
 
 The recovery sweep removes terminal payloads, references and provider history in bounded batches. The periods start at the later of termination and the last recorded check. A notification with reason `delivery-unknown` remains recoverable until owner reconciliation. The sweep never forces deletion of a running execution. The ledger keeps opaque deduplication keys, request digests and receipts indefinitely. An expired output is no longer available. Replaying its admission returns the original receipt.
+
+For a formal correction, review `reviewReturns` in the operator plan. The
+original filing's approved `historySeconds` limits how long an unclaimed
+link survives. Casework's result expiry can end eligibility sooner. Agree
+the correction window with Casework and the records owner before applying.
+Payload cleanup still erases the filing display, answers and instructions.
+The link retains the work and filing identity, initiator digest, acceptance,
+result reference and digest. An admitted correction holds that link until
+the new request takes it, the run ends or eligibility expires. Before a
+fresh submission the host retrieves the original result from Casework and
+checks the exact release again.
+
+Schema version 10 migrates intact returns. If `unavailableReviewReturns`
+lists a run or a correction stops with `return-proof-unavailable`, ask
+Casework to verify the original return and remaining eligibility. A missing
+proof cannot be recreated from an admission receipt. Reconciliation cannot
+renew eligibility or turn the correction into a first filing.
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
 
@@ -172,6 +233,8 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |
+| Formal corrections | One successor can claim a verified return. Cleanup preserves only the bounded lookup. Casework rechecks eligibility and decides the new round. | Return migration and competing claim test, renamed step and release checks, hosted formal return after erasure |
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
-| Recovery | A failed execution cannot authorize more dispatches. Recovery uses the same run and identities. | Provider poison, overdue wait and snapshot tests |
+| Reference lookup | Each request requires run visibility. Scope the query before paging. Summaries omit results and occurrence details. Mark status and lookup responses `no-store`. | `occurrence_tests::lookup` covers denial, byte and row limits, both index plans and typed page traversal. `tests/contracts.rs` checks the wire contract. |
+| Recovery | Recovery keeps the original identities, retry limits and cutoffs. A failed execution cannot authorize more dispatches. Each explicit recheck settles once or remains leased. | Provider poison, overdue wait, snapshot, `occurrence_tests::{fair_lookup,independent,external}` and `notification` tests |
 | Cancellation | A confirmed register write stands. An unknown write requires reconciliation. Only an authorised operator may retire an unresolved notification after a final lookup at the recovery limit. | Interrupted stop, late acceptance and hosted issuance with revoked access |

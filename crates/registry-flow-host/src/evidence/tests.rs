@@ -133,6 +133,10 @@ fn config(f: &Value) -> Value {
         "jwksRef":"secret:file/jwks","jwksDigest":f["jwksDigest"],"revokedKeyIds":[]})
 }
 
+pub(crate) fn installation_fixture() -> Value {
+    config(&fixture())
+}
+
 fn plan(site: &Value) -> Plan {
     checked_plan(site, None)
 }
@@ -579,6 +583,7 @@ async fn native_evidence() {
                 ),
                 connections: &connections,
             },
+            false,
         )
     };
     let owner = build(&site, "token").unwrap();
@@ -833,6 +838,66 @@ fn operations_require_exact_grants_and_a_separate_authenticated_participant() {
     assert!(check_contract(&site, &unsupported, "evidence.authority").is_err());
 }
 
+#[tokio::test]
+async fn expired_prior_offer_can_be_retained_but_never_used() {
+    let mut site = private_config("offer", "issued", "required");
+    let p = plan(&site);
+    let process = &p.processes["service"];
+    let step = &process.steps["check"];
+    let operation = p.operation(step).unwrap();
+    let mut binding = binding();
+    binding.kind = registry_flow::Kind::Other;
+    binding.business_uniqueness = true;
+    let connections = BTreeMap::new();
+    // The retired issuer's public keys need not be reinstalled.
+    let directory = tempfile::tempdir().unwrap();
+    let resolver = Arc::new(
+        SecretResolver::new(
+            [SecretProvider::File],
+            directory.path().canonicalize().unwrap(),
+        )
+        .unwrap(),
+    );
+    let bind = |config: &Value, prior: bool| {
+        let variant: crate::components::Variant =
+            serde_json::from_value(json!({"settings":operation.settings,"evidence":config}))
+                .unwrap();
+        variant.install(
+            Context {
+                plan: &p,
+                process,
+                step,
+                operation,
+                binding: &binding,
+                profile: "granted".into(),
+                endpoint: "http://127.0.0.1:8809".parse().unwrap(),
+                token: Arc::new(StaticToken::new("unused").unwrap()),
+                peer: PeerPolicy::AcceptDevelopmentPeer,
+                database: None,
+                proposed: !prior,
+                resolver: resolver.clone(),
+                connections: &connections,
+            },
+            prior,
+        )
+    };
+    site["operations"]["availableUntil"] = json!(1);
+    assert!(matches!(bind(&site, false), Err(Error::Incompatible)));
+    let old = bind(&site, true).expect("retain the expired binding for the original operation");
+    old.preflight().await.unwrap();
+    let (mut req, _) = make_request(&p, &fixture());
+    req.protected["prepared"] = json!({"requestDigest":digest(&json!("original")).unwrap()});
+    assert_eq!(old.access(&req).await, Err(Error::Denied));
+    for mode in [Mode::Lookup, Mode::Close, Mode::Dispatch] {
+        assert!(matches!(
+            old.observe(&req, mode, None).await,
+            Observation::Denied
+        ));
+    }
+    site["operations"]["channel"] = json!("another");
+    assert!(matches!(bind(&site, true), Err(Error::Incompatible)));
+}
+
 /// Invoked by the separate PostgreSQL delivery driver. Each round is a
 /// fresh process. Only the original key, prepared digest and acceptance
 /// are restored, never a wallet instruction or a presented credential.
@@ -879,6 +944,7 @@ async fn native_operation() {
             resolver: Arc::new(SecretResolver::new([SecretProvider::File], &root).unwrap()),
             connections: &BTreeMap::new(),
         },
+        false,
     )
     .unwrap();
     let (mut req, state) = make_request(&p, &f);

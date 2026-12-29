@@ -778,6 +778,16 @@ entries:
       - {file: crates/registry-evidence-oid4vci/src/service.rs, name: timed_out_audited_offer_and_credential_requests_record_unfinished_with_inbound_trace_id}
       - {file: crates/registry-evidence-oid4vci/tests/draft13_profile.rs, name: draft13_audited_offer_and_credential_record_valid_inbound_trace_id_without_bleed}
       - {file: crates/registry-evidence-oid4vci/tests/draft13_profile.rs, name: draft13_refused_and_invalid_traceparent_requests_keep_trace_boundaries}
+  - id: sec-oid4vci-private-operation-generation
+    tests:
+      - {file: crates/registry-evidence-client/src/client.rs, name: private_operations_verify_generation_on_absence_and_receipts}
+      - {file: crates/registry-evidence-oid4vci/src/service/operations.rs, name: the_installed_catalogue_decides_every_private_command}
+      - {file: crates/registry-evidence-oid4vci/tests/operations/wallet.rs, name: private_commands_require_a_generation_outside_the_business_request}
+      - {file: crates/registry-evidence-oid4vci/tests/operations/wallet.rs, name: the_private_wire_rejects_missing_absence_and_unsolicited_evidence}
+      - {file: crates/registry-evidence-oid4vci/tests/operations/wallet.rs, name: private_operations_require_the_installed_generation_even_for_absence}
+      - {file: crates/registry-evidence-oid4vci/tests/operations/wallet.rs, name: changing_generation_after_preflight_holds_the_original_operation}
+      - {file: crates/registry-evidence-oid4vci/tests/operations/wallet.rs, name: the_default_service_registers_no_private_channels}
+      - {file: crates/registry-evidence-oid4vci/tests/inji_interoperability.rs, name: copied_config_checks_starts_and_completes_the_real_binary_journey}
   - id: sec-oid4vci-code-single-use
     tests:
       - {file: crates/registry-evidence-oid4vci/src/service.rs, name: a_pre_authorized_code_is_redeemable_once}

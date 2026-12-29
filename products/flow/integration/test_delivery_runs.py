@@ -2,12 +2,14 @@
 """Exercise all supported delivery authoring combinations and guards offline."""
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from delivery_runs import (CASES, EMAIL, PHONE, build_project, configuration, read, DELIVERY_STATUSES,
                            AGENT, ACCESS, LETTER, SUMMARY)
+from notification_recovery import LostReplies, occurrence_sms, restart_after_loss
 from projects import write
 
 
@@ -52,6 +54,40 @@ class DeliveryProjects(unittest.TestCase):
             for variant in variants:
                 self.assertEqual(variant["delivery"]["type"], expected)
                 self.assertNotIn("kind", variant["delivery"])
+
+    def test_sms_recovery_requires_an_owner_backed_correction_and_short_send_deadline(self):
+        with tempfile.TemporaryDirectory() as private:
+            root = Path(private)
+            service = occurrence_sms(root, None, None)
+            model = read(service / "messaging.yaml")
+            self.assertEqual(model["senderProfiles"]["counter"]["defaultExpirySeconds"], 60)
+            self.assertEqual(model["templates"], [{"id": "corrections", "version": "1"}])
+            self.assertEqual(model["accessProfiles"]["case-notices"]["templates"], ["corrections"])
+
+    def test_sms_expiry_wait_does_not_suspend_the_worker(self):
+        worker, next_worker, service = Mock(), Mock(), Mock()
+        gateway = Mock(requests=[("message", "Reminder Atlas 2")])
+        evidence = LostReplies()
+        evidence.events.append(("report-read",))
+        evidence.hold_reports = True
+        deadline = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        moments = iter([deadline - timedelta(seconds=1), deadline])
+
+        def now(zone):
+            self.assertEqual(zone, timezone.utc)
+            worker.close.assert_not_called()
+            self.assertTrue(evidence.hold_reports)
+            evidence.events.append(("report-read",))
+            return next(moments)
+
+        with patch("notification_recovery.datetime", wraps=datetime) as clock, \
+                patch("notification_recovery.delivery.message", return_value={"expiresAt": deadline.isoformat()}):
+            clock.now.side_effect = now
+            before = restart_after_loss(worker, next_worker, evidence, gateway, service)
+        self.assertEqual(before, 3)
+        self.assertFalse(evidence.hold_reports)
+        worker.close.assert_called_once_with()
+        worker.enter_context.assert_called_once_with(next_worker)
 
     def test_two_rendered_versions_and_grants_select_named_steps(self):
         root, j = self.generate("combined")

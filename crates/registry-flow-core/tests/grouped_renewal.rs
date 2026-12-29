@@ -147,6 +147,72 @@ fn blocked_or_empty_never_requests_approval() {
 }
 
 #[test]
+fn repeat_uses_the_named_question_and_outcome_even_without_a_merge() {
+    let mut files = load(SERVICE).unwrap().sources().clone();
+    let provider = files
+        .get_mut("contracts/providers/casework.licensing.json")
+        .unwrap();
+    let mut owner: Value = serde_json::from_slice(provider).unwrap();
+    owner["operations"]["ask"][1]["enforcesExpiry"] = true.into();
+    let site = &mut owner["operations"]["review"][0]["native"]["answerRoles"]["sites"];
+    site["step"] = "inspection".into();
+    site["revisit"]["outcome"] = "inspect_again".into();
+    *provider = serde_json::to_vec(&owner).unwrap();
+    for (name, from, to) in [
+        ("flow.yaml", "revisit: {}", "inspect_again: {}"),
+        (
+            "processes/inspect_site.bpmn",
+            r#"whileOutcome="revisit""#,
+            r#"whileOutcome="inspect_again""#,
+        ),
+        (
+            "processes/visit.bpmn",
+            r#"id="revisit""#,
+            r#"id="inspect_again""#,
+        ),
+        (
+            "processes/visit.bpmn",
+            r#"targetRef="revisit""#,
+            r#"targetRef="missing""#,
+        ),
+        (
+            "processes/visit.bpmn",
+            "</process>",
+            r#"<boundaryEvent id="limit" attachedToRef="ask" cancelActivity="true">
+      <timerEventDefinition><timeDuration>PT1H</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="timed_out" sourceRef="limit" targetRef="inspect_again"/>
+  </process>"#,
+        ),
+        ("processes/visit.bpmn", r#""ask""#, r#""inspection""#),
+        ("processes/visit.bpmn", "ask.", "inspection."),
+    ] {
+        let content = files.get_mut(name).unwrap();
+        *content = std::str::from_utf8(content)
+            .unwrap()
+            .replace(from, to)
+            .into_bytes();
+    }
+    let manifest = files.get_mut("flow.yaml").unwrap();
+    let (before, visit) = std::str::from_utf8(manifest)
+        .unwrap()
+        .split_once("  visit:\n")
+        .unwrap();
+    *manifest = format!(
+        "{before}  visit:\n{}",
+        visit.replace("step: ask", "step: inspection")
+    )
+    .into_bytes();
+    let Err(errors) = registry_flow_core::load_sources(files) else {
+        panic!("expiry accepted as an answer");
+    };
+    let d = &errors[0];
+    assert_eq!(d.code, "flow.repeat.answer", "{errors:?}");
+    assert_eq!(d.object_id, "timed_out");
+    assert!(d.message.contains("inspection") && d.message.contains("inspect_again"));
+}
+
+#[test]
 fn repeated_work_requires_an_owner_authorized_outcome_and_pass_limit() {
     let source = load(SERVICE).unwrap();
     for (file, from, to) in [

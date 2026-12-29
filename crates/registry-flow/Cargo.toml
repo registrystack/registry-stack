@@ -23,6 +23,7 @@ postgres-test = []
 schema = ["dep:schemars", "registry-platform-config/schema", "registry-platform-yaml/schema", "registry-platform-hooks/schema"]
 
 [dependencies]
+base64 = "0.22"
 registry-platform-httputil = { path = "../registry-platform-httputil" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 schemars = { version = "=1.2.3", optional = true, features = ["chrono04", "uuid1"] }
@@ -65,7 +66,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-base64 = "0.22"
 registry-platform-testing = { path = "../registry-platform-testing", features = ["test-utils"] }
 tower = { version = "0.5" }
 

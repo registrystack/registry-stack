@@ -93,6 +93,15 @@ impl fmt::Debug for Request {
     }
 }
 
+fn valid_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    })
+}
+
 impl Request {
     #[must_use]
     pub fn valid(&self) -> bool {
@@ -100,12 +109,7 @@ impl Request {
             !s.is_empty() && s.len() <= limit && s.bytes().all(|c| c.is_ascii_graphic())
         }
         bounded(&self.key, 256)
-            && self.revision.strip_prefix("sha256:").is_some_and(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-            })
+            && valid_digest(&self.revision)
             && bounded(&self.subject_ref, 256)
             && bounded(&self.filing_ref, 256)
             && [
@@ -136,6 +140,8 @@ impl Request {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
+    /// Owner fingerprint, verified against the original installation.
+    pub generation: String,
     pub handle: String,
     pub outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -199,6 +205,7 @@ impl Receipt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Command {
     pub mode: Mode,
+    pub expected_generation: String,
     pub request: Request,
     pub nonce: String,
 }
@@ -207,6 +214,7 @@ pub struct Command {
 #[serde(rename_all = "camelCase")]
 pub struct Reply {
     pub nonce: String,
+    pub generation: String,
     // Only explicit null can establish absence. A missing member is invalid.
     #[serde(deserialize_with = "Option::deserialize")]
     pub receipt: Option<Receipt>,
@@ -215,15 +223,27 @@ pub struct Reply {
 impl EvidenceClient {
     /// Exactly one authenticated POST. Only an explicit absent observation is
     /// `None`. A malformed, mismatched or unavailable peer is an error.
-    pub async fn operation(&self, mode: Mode, request: &Request) -> Result<Option<Receipt>, Error> {
+    /// Use the original installation's fingerprint even when recovering a key.
+    pub async fn operation(
+        &self,
+        mode: Mode,
+        request: &Request,
+        expected_generation: &str,
+    ) -> Result<Option<Receipt>, Error> {
         if !request.valid() || self.progressive.is_some() {
             return Err(Error::configuration(
                 "the operation requires a complete private reference and an explicit caller",
             ));
         }
+        if !valid_digest(expected_generation) {
+            return Err(Error::configuration(
+                "use the approved private operation generation digest",
+            ));
+        }
         let nonce = RequestNonce::generate()?;
         let command = Command {
             mode,
+            expected_generation: expected_generation.to_owned(),
             request: request.clone(),
             nonce: nonce.as_str().to_owned(),
         };
@@ -237,14 +257,35 @@ impl EvidenceClient {
             .header(CONTENT_TYPE, JSON_MEDIA_TYPE)
             .body(body);
         let response = self.exchange(outbound, Credential::Required).await?;
-        let raw = self.expect_success(response, JSON_MEDIA_TYPE, 4096).await?;
+        let incompatible = || {
+            Error::configuration(
+                "check the original generation and upgrade the Evidence client and owner together",
+            )
+        };
+        let raw = self
+            .expect_success(response, JSON_MEDIA_TYPE, 4096)
+            .await
+            .map_err(|error| match error {
+                Error::Protocol {
+                    status: 400 | 404, ..
+                } => incompatible(),
+                other => other,
+            })?;
         let refused = || Error::Protocol {
             status: 200,
             code: None,
             trace_id: raw.trace_id.clone(),
             retry_after_seconds: None,
         };
-        let answer: Reply = decode_response_object(&raw.body).map_err(|()| refused())?;
+        let answer: Reply = decode_response_object(&raw.body).map_err(|()| incompatible())?;
+        if answer.generation != expected_generation
+            || answer
+                .receipt
+                .as_ref()
+                .is_some_and(|r| r.generation != expected_generation)
+        {
+            return Err(incompatible());
+        }
         if answer.nonce != nonce.as_str()
             || match &answer.receipt {
                 Some(receipt) => !receipt.accepts(request.kind),
@@ -515,12 +556,15 @@ mod reply_tests {
     #[test]
     fn additive_metadata_cannot_replace_an_explicit_receipt_or_outcome() {
         let bytes =
-            br#"{"nonce":"n","added":1,"receipt":{"handle":"h","outcome":"pending","added":2}}"#;
+            br#"{"nonce":"n","generation":"g","added":1,"receipt":{"generation":"g","handle":"h","outcome":"pending","added":2}}"#;
         let reply: Reply = decode_response_object(bytes).unwrap();
         assert_eq!(reply.receipt.unwrap().outcome, Outcome::Pending);
-        assert!(decode_response_object::<Reply>(br#"{"nonce":"n","added":1}"#).is_err());
+        assert!(
+            decode_response_object::<Reply>(br#"{"nonce":"n","generation":"g","added":1}"#)
+                .is_err()
+        );
         assert!(decode_response_object::<Reply>(
-            br#"{"nonce":"n","receipt":{"handle":"h","outcome":"unknown"}}"#
+            br#"{"nonce":"n","generation":"g","receipt":{"generation":"g","handle":"h","outcome":"unknown"}}"#
         )
         .is_err());
     }

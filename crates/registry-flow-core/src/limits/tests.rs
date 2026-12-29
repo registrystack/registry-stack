@@ -337,3 +337,42 @@ fn unbounded_or_over_budget_expansion_is_refused_at_the_call() {
         refused(&plan, &p);
     }
 }
+
+#[test]
+fn absolute_wait_does_not_hide_excessive_or_overflowing_fixed_costs() {
+    let mut plan = plan();
+    let mut p = graph(
+        &plan,
+        &[
+            ("start", Kind::Request, "", &["opening"]),
+            ("opening", Kind::Wait, "", &["visits"]),
+            ("visits", Kind::Call, "body", &["end"]),
+            ("end", Kind::End, "", &[]),
+        ],
+    );
+    p.steps.get_mut("opening").unwrap().wait = Some(Wait::Instant("2030-01-01T00:00:00Z".into()));
+    p.steps.get_mut("visits").unwrap().control = Some(repeat(2, 1));
+    let half = (Bounds::LIMITS.duration_seconds - 86400) / 2;
+    child(
+        &mut plan,
+        "body",
+        Bounds {
+            duration_seconds: half,
+            ..REQUEST
+        },
+    );
+    assert!(plan.bounds_for(&p).is_ok());
+    for seconds in [half + 1, u64::MAX / 2 + 1, u64::MAX / 2] {
+        child(
+            &mut plan,
+            "body",
+            Bounds {
+                duration_seconds: seconds,
+                ..REQUEST
+            },
+        );
+        let error = plan.bounds_for(&p).unwrap_err();
+        assert_eq!(error.code, "flow.call.limit");
+        assert_eq!(error.object_id, "visits");
+    }
+}

@@ -18,6 +18,21 @@ fn one(status: &Value) -> (&str, &Value) {
 }
 
 #[tokio::test]
+async fn erased_return_directs_the_supervisor_to_casework() {
+    let (flow, _, run, _dir) = customer_run(Arc::new(Controlled::default())).await;
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_runs SET state='blocked',reason='return-proof-unavailable' WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let status = flow.status(&operator(), run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("return-proof-unavailable"));
+    assert_eq!(status.next_action.as_deref(), Some("contact-casework"));
+}
+
+#[tokio::test]
 async fn read_all_counts_distinct_occurrences_without_private_fields() {
     let owner = Arc::new(Controlled {
         review: true,

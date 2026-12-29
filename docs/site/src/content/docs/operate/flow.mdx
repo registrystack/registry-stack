@@ -142,11 +142,28 @@ Keep the original request identifier and the connection settings for that run.
 If a reply is missing, check the original request with the owner.
 A timeout alone cannot tell you whether a licence changed.
 
+For a v2 run with several blocked questions, issue one `reconcile` command at the current revision.
+Flow checks each eligible request once, leaving other questions on their usual schedule.
+If the office is still unavailable, wait until it returns, read the new revision and reconcile again.
+If you lost the command reply, repeat the original command with the same ID and revision to retrieve its receipt.
+After the recovery window closes, Flow can still accept a verified result for the original request.
+Do not submit a second renewal.
+
+{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends */}
+
+If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
+If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.
+Use each page's `nextCursor` to continue and open the relevant `statusLink` for the result.
+
+{/* Evidence: crates/registry-flow/src/model.rs LOOKUP_REMEDY, crates/registry-flow/src/service/lookup.rs lookup_page */}
+
 After requesting cancellation, check status again for a terminal receipt.
 If the run stays blocked, reconcile outstanding requests with their owners.
 Cancellation cannot undo a confirmed write or recall a sent notice.
 
 For a procedure that also sends a document notice, check the reason on the run.
+The deadline for sending a message can pass before the delivery report arrives.
+Keep checking the original message with Messaging.
 
 - `delivery-unknown` means the delivery still needs confirmation. Keep the original connection available for a late receipt, even after cancellation.
 - `delivered-access-inactive` means the notice arrived but access ended. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document.

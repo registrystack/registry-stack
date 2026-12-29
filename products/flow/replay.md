@@ -39,11 +39,15 @@ new work. Do not resubmit an affected filing to trigger a second decision.
 
 Use the repository's Rust toolchain, PostgreSQL 17 tools and Python 3.
 Select the previous supported **source revision** in `PREVIOUS_WRITER`.
+For an upgrade with open v2 work, use the revision that wrote that work.
+It must include the v2 `current_writer` capture test.
 Set `FLOW_TEST_SERVER_URL` to a numeric loopback URL including the local test
 role and port, without a trailing slash or database name. Configure the
 PostgreSQL tools for that same server and role using their normal connection
 settings. Keep credentials out of the command line and logs. Start with
-four distinct, unused database names. Run from the repository root.
+six distinct, unused database names. Run from the repository root.
+Check for one passing test in each Cargo invocation. A missing test name
+can return success with zero tests run.
 
 ```sh
 set -eu
@@ -54,8 +58,9 @@ current="$(git rev-parse --verify HEAD)"
 run="$(mktemp -d)"
 export FLOW_TEST_REPLAY_DIR="$run/captures"
 export FLOW_TEST_V1_CHECKPOINT="$run/original.json"
-mkdir "$run/previous" "$FLOW_TEST_REPLAY_DIR"
-for db in flow_source flow_reference flow_upgrade flow_current
+export FLOW_TEST_V2_CHECKPOINT="$run/previous-captures/v2/expected.json"
+mkdir "$run/previous" "$FLOW_TEST_REPLAY_DIR" "$run/previous-captures"
+for db in flow_source flow_reference flow_upgrade flow_v2_source flow_v2_upgrade flow_current
 do
     createdb "$db"
 done
@@ -67,18 +72,24 @@ replay_test() {
 }
 (
     cd "$run/previous"
-    sha256sum crates/registry-flow/Cargo.lock crates/registry-flow/tests/postgres_replay.rs
+    sha256sum crates/registry-flow/Cargo.lock crates/registry-flow/tests/postgres_replay.rs \
+        crates/registry-flow/tests/support/replay_capture.rs
     export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_source"
     replay_test --test postgres_replay -- --ignored --exact previous_supported_writer
+    export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_v2_source"
+    export FLOW_TEST_WRITER_REVISION="$previous"
+    export FLOW_TEST_REPLAY_DIR="$run/previous-captures"
+    replay_test --lib -- --ignored --exact engine::replay_capture::current_writer
 )
 pg_dump -Fc -f "$run/source.dump" flow_source
-sha256sum "$run/source.dump" "$FLOW_TEST_V1_CHECKPOINT"
+pg_dump -Fc -f "$run/v2.dump" flow_v2_source
+sha256sum "$run/source.dump" "$FLOW_TEST_V1_CHECKPOINT" "$run/v2.dump" "$FLOW_TEST_V2_CHECKPOINT"
 ```
 
-Only the test driver is copied. The writer uses the old production sources
+Only the v1 test driver is copied. The writer uses the old production sources
 and locked engine and PostgreSQL provider versions. Retain the source
 revision, lockfile, driver and binary digests with the dump and checkpoint.
-The writer creates an uninterrupted control, a blocked notification reply
+The v1 writer creates an uninterrupted control, a blocked notification reply
 with a 24-hour appointment, and an admitted, unstarted run. It verifies
 that PostgreSQL redelivers the same activity after the lost acknowledgement
 and the receiver sees a single dispatch. Ten idle sweeps leave history
@@ -88,7 +99,7 @@ writer if it expires.
 ## Compare both readers
 
 Each reader starts from its own complete copy of the old database. Leave
-the writer database untouched. The two tests resume the wait by lookup,
+the writer databases untouched. The two v1 tests resume the wait by lookup,
 handle duplicate wakes, start the queued ticket and assert that the original
 receipts, operation identities, bindings and versions survive.
 
@@ -108,6 +119,13 @@ export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_upgrade"
 replay_test --test postgres_replay -- --exact versioned_starts_wait_replay_and_cached_redelivery
 export FLOW_TEST_WRITER_REVISION="$previous"
 replay_test --lib -- --ignored --exact engine::replay_capture::previous_writer
+pg_restore --single-transaction --exit-on-error --no-owner --no-acl \
+    -d flow_v2_upgrade "$run/v2.dump"
+export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_v2_upgrade"
+replay_test --lib -- --ignored --exact engine::replay_capture::previous_v2_reader
+folder="$FLOW_TEST_REPLAY_DIR/previous-v2"
+python3 products/flow/integration/execution_replay.py \
+    "$FLOW_TEST_V2_CHECKPOINT" "$folder/actual.json" --restart-dir "$folder/restarts"
 ```
 
 The previous reader supplies the recorded observations, timer deadlines
@@ -117,6 +135,12 @@ digests, protected commands and owner evidence. Fresh wall-clock readings
 and new terminal UUIDs belong to each separate live run. Replay uses the
 exact original observed times and receipts. It never substitutes a new
 time for an existing appointment.
+
+The v2 reader migrates the restored ledger, checks the previous writer's
+captured projections against the stored history and latest state, and replays
+every decision before resuming the original wait. Sending the same hint twice
+must produce one new turn and preserve the appointment. The offline comparison
+uses the previous writer's expected file directly.
 
 ## Check the current writer and restart boundaries
 

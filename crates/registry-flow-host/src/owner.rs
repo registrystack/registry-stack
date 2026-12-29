@@ -318,6 +318,18 @@ impl ProductOwner {
         Ok(())
     }
 
+    pub(crate) async fn preflight_components(
+        &self,
+    ) -> std::result::Result<(), (&str, &str, Error)> {
+        for ((process, step), (_, owner)) in &self.components {
+            owner
+                .preflight()
+                .await
+                .map_err(|error| (process.as_str(), step.as_str(), error))?;
+        }
+        Ok(())
+    }
+
     fn component(&self, request: &Invocation) -> Option<&dyn Owner> {
         let id = request.protected["process"].as_str()?;
         let (operation, owner) = self
@@ -364,10 +376,9 @@ impl Owner for ProductOwner {
     }
 
     async fn preflight(&self) -> Result<()> {
-        for (_, owner) in self.components.values() {
-            owner.preflight().await?;
-        }
-        Ok(())
+        self.preflight_components()
+            .await
+            .map_err(|(_, _, error)| error)
     }
 
     async fn access(&self, request: &Invocation) -> Result<()> {

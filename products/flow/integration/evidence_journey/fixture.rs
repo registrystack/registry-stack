@@ -137,7 +137,7 @@ async fn flow_participant() {
     let data = json!({
         "endpoint":server.server_url("/").unwrap().as_str(), "token":bearer(&owner.auth,"operator"),
         "resource":ADOPTER_ORIGIN,"keys":owner.issuer.trusted_jwks(),"availableUntil":until,
-        "generation":"test-v1","concept":CONCEPT,"evidenceType":EVIDENCE_TYPE,
+        "generation":owner.generation,"concept":CONCEPT,"evidenceType":EVIDENCE_TYPE,
         "template":request(Kind::Status,"template"),"uncheckedCredentialRef":UNCHECKED_REFERENCE
     });
     writeln!(pipe, "{data}").unwrap();

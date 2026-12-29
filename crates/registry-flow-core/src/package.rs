@@ -78,6 +78,17 @@ impl Project {
         )
         .map_err(|_may_quote_package_paths| vec![error()])
     }
+    /// Match recompiled sources against an independent approval. Older
+    /// packages charged each absolute wait the full execution ceiling. Only
+    /// accept that calculation when the entire canonical digest matches.
+    pub fn match_digest(mut self, approved: &str) -> Result<Self, Errors> {
+        if self.digest()? != approved
+            && (self.plan.restore_date_costs().is_none() || self.digest()? != approved)
+        {
+            return Err(vec![error()]);
+        }
+        Ok(self)
+    }
     pub fn build(&self, directory: impl AsRef<Path>) -> Result<String, Errors> {
         let failures = self.test().diagnostics;
         if !failures.is_empty() {
@@ -119,8 +130,8 @@ pub fn verify(directory: impl AsRef<Path>, approved_digest: &str) -> Result<Proj
     }
     let mut files = read_files(dir, true)?;
     let plan = files.remove("plan.json").ok_or_else(fail)?;
-    let project = load_sources(files)?;
-    if project.files()?.get("plan.json") != Some(&plan) || project.digest()? != approved_digest {
+    let project = load_sources(files)?.match_digest(approved_digest)?;
+    if project.files()?.get("plan.json") != Some(&plan) {
         return Err(fail());
     }
     let findings = project.test().diagnostics;

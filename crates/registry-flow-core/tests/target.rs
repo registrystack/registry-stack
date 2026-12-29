@@ -454,3 +454,56 @@ fn the_operation_grant_includes_both_sites_and_the_independent_file_branch() {
         assert!(read(&serde_json::to_vec(&doc).unwrap()).is_err());
     }
 }
+
+#[path = "support/dates.rs"]
+mod dates;
+#[path = "support/recovery.rs"]
+mod recovery;
+
+#[test]
+fn absolute_waits_in_a_reused_child_charge_only_the_admitted_run_horizon() {
+    for date in ["1970-01-01T00:01:00Z", "start.readyAt"] {
+        let files = dates::question(date);
+        let source = registry_flow_core::load_sources(files.clone()).unwrap();
+        let plan = &source.plan;
+        let bounds = &plan.composition.as_ref().unwrap().bounds;
+        let root = bounds["accept"];
+        assert_eq!(root.duration_seconds, 2 * 86400);
+        assert_eq!(
+            (root.requests, root.attempts, root.recovery_seconds),
+            (1, 2, 3600)
+        );
+        assert_eq!((bounds["classify"].steps, bounds["classify"].waits), (4, 1));
+        assert_eq!(root.steps, 5 + 2 * 4);
+        let mut doc = reviewed(plan);
+        doc["projectVersions"] = json!(["v1alpha2"]);
+        doc["callerRoles"] = json!(["intake"]);
+        doc["hooks"] = json!({});
+        doc["providers"]["office"]["operations"]["check"]["role"] = json!("worker");
+        doc["providers"]["office"]["operations"]["check"]["variants"][0]["handler"] =
+            json!(Handler::Independent);
+        doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
+        doc["capabilities"]["execution"]["maximumRunningTimeSeconds"] = json!(172800);
+        let matched = check(plan, &doc);
+        assert_eq!(matched.status, Status::Match, "{matched:?}");
+        doc["capabilities"]["execution"]["maximumRunningTimeSeconds"] = json!(172799);
+        let refused = check(plan, &doc);
+        assert_eq!(refused.status, Status::Mismatch);
+        assert_eq!(refused.findings.len(), 1);
+        let f = &refused.findings[0];
+        assert_eq!(f.process.as_deref(), Some("accept"));
+        assert_eq!(f.field, "maximumRunningTimeSeconds");
+        assert_eq!(f.required_limit.unwrap().get(), 172800);
+
+        let mut files = files;
+        let manifest = std::str::from_utf8(&files["flow.yaml"])
+            .unwrap()
+            .replace("    runDeadlineDays: 2\n", "");
+        files.insert("flow.yaml".into(), manifest.into_bytes());
+        let plan = registry_flow_core::load_sources(files).unwrap().plan;
+        assert_eq!(
+            plan.composition.unwrap().bounds["accept"].duration_seconds,
+            registry_flow_core::Bounds::LIMITS.duration_seconds
+        );
+    }
+}

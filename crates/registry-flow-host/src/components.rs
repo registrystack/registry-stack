@@ -240,9 +240,9 @@ impl Variant {
         }
     }
 
-    pub fn install(&self, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+    pub fn install(&self, ctx: Context<'_>, prior: bool) -> Result<Arc<dyn Owner>> {
         if let Some(pin) = &self.evidence {
-            return crate::evidence::install(pin, ctx);
+            return crate::evidence::install(pin, ctx, prior);
         }
         if let Some(pin) = &self.commands {
             return crate::register::commands::install(pin, ctx);

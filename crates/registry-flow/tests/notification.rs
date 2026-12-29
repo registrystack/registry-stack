@@ -18,6 +18,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 fn install(version: &str) -> Arc<InstalledPlan> {
+    // Recovering a lost acceptance, observing pending delivery and reading
+    // the report after restart require three distinct one-second polls.
+    const RECOVERY_SECONDS: i64 = 8;
     let original = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
     let mut files = original.sources().clone();
     let manifest = files.get_mut("flow.yaml").unwrap();
@@ -31,7 +34,7 @@ fn install(version: &str) -> Arc<InstalledPlan> {
     let mut test_export: Value = serde_json::from_slice(contract).unwrap();
     test_export["operations"]["notify"][0]["settings"] = json!({"policy":"delivery"});
     test_export["operations"]["notify"][0]["recovery"] = json!({"method":"lookup","protection":"none",
-        "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":3,"evidenceSeconds":60});
+        "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":RECOVERY_SECONDS,"evidenceSeconds":60});
     *contract = serde_json::to_vec(&test_export).unwrap();
     // Two calls under one policy exercise replay-only work identity through
     // cancellation, including when a prior deployment handles the lookup.
@@ -71,7 +74,7 @@ fn install(version: &str) -> Arc<InstalledPlan> {
         maximum_attempts: 1,
         retry_delay_seconds: 1,
         attempt_timeout_milliseconds: 1000,
-        recovery_seconds: 3,
+        recovery_seconds: RECOVERY_SECONDS,
         receipt_seconds: 60,
     };
     let deployment=Deployment{
@@ -89,6 +92,8 @@ fn install(version: &str) -> Arc<InstalledPlan> {
 struct Faults {
     dispatch: Option<(String, String)>,
     send_window: Option<TimeDelta>,
+    lose_acceptance: bool,
+    original: Option<Acceptance>,
     receipt: bool,
     pending: bool,
     inactive: bool,
@@ -130,18 +135,29 @@ impl Owner for Receiver {
             assert!(state.dispatch.replace(identity).is_none());
             if let Some(window) = state.send_window {
                 let now = Utc::now();
-                return Observation::Accepted(Acceptance {
+                let receipt = Acceptance {
                     binding: json!({"key":r.operation_key}),
                     created_at: now - TimeDelta::minutes(1),
                     due_at: None,
                     available_until: now + window,
-                });
+                };
+                if state.lose_acceptance {
+                    state.original = Some(receipt);
+                    return Observation::Unknown;
+                }
+                return Observation::Accepted(receipt);
             }
             return Observation::Unknown;
         }
         assert!(mode == Mode::Lookup);
         assert_eq!(state.dispatch.as_ref(), Some(&identity));
         state.lookups += 1;
+        if let Some(original) = &state.original {
+            let Some(saved) = accepted else {
+                return Observation::Accepted(original.clone());
+            };
+            assert!(saved == original && Utc::now() >= saved.available_until);
+        }
         if state.send_window.is_some() {
             if accepted.is_none() {
                 let now = Utc::now();
@@ -361,15 +377,22 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     drop(flow);
     assert!(db.inspect().await.unwrap().open.is_empty());
     let flow = open(vec![]).await.unwrap();
-    let engine = Engine::start(flow.clone(), Duration::from_secs(10))
+    let mut engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
     // The owner can confirm delivery after the send deadline, even when
     // Flow first records the queued receipt after that deadline.
-    for (key, millis) in [("late-report", 500), ("late-acceptance", -500)] {
+    for (key, millis) in [
+        ("late-report", 500),
+        ("late-acceptance", -500),
+        ("lost-acceptance", -500),
+    ] {
+        let lost = key == "lost-acceptance";
         *owner.0.lock().unwrap() = Faults {
             send_window: Some(TimeDelta::milliseconds(millis)),
-            receipt: true,
+            lose_acceptance: lost,
+            pending: lost,
+            receipt: !lost,
             ..Default::default()
         };
         let run = flow
@@ -383,9 +406,40 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
             .await
             .unwrap()
             .run;
+        if lost {
+            // Observe the original acceptance and a pending delivery, then
+            // restart with the report available under that same identity.
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    engine.sweep().await.unwrap();
+                    let status = flow.status(&operator, run).await.unwrap();
+                    assert_ne!(status.state, "blocked");
+                    if status.state == "waiting" && owner.0.lock().unwrap().lookups >= 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            engine.stop().await.unwrap();
+            let row = db.protected_session().await.unwrap().query_one(
+                "SELECT attempts,acceptance FROM flow_effects WHERE run_id=$1 AND step='send' AND phase='accepted'",
+                &[&run],
+            ).await.unwrap();
+            assert_eq!(row.get::<_, i16>(0), 1);
+            assert_eq!(
+                row.get::<_, Value>(1),
+                json!(owner.0.lock().unwrap().original)
+            );
+            owner.0.lock().unwrap().receipt = true;
+            engine = Engine::start(flow.clone(), Duration::from_secs(10))
+                .await
+                .unwrap();
+        }
         let done = wait(&flow, &operator, &engine, run, "completed").await;
         assert_eq!(done.outcome.as_deref(), Some("acknowledged"));
-        assert!(owner.0.lock().unwrap().lookups > 0);
+        assert!(owner.0.lock().unwrap().lookups >= if lost { 3 } else { 1 });
     }
     for late_acceptance in [false, true] {
         cancel_pending_withdrawal(&flow, &owner, &operator, &engine, late_acceptance).await;

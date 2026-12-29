@@ -105,6 +105,9 @@ pub enum Observation {
     Pending,
     /// Definitive proof that no send happened or can still succeed.
     NotDispatched,
+    /// A predecessor release could not be verified before sending a
+    /// correction. This attempt never submitted the successor.
+    ReturnUnavailable,
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,

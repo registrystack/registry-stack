@@ -477,14 +477,7 @@ impl Action {
             Err(BaseRegistryClientError::Transport {
                 kind: TransportKind::Connect,
             }) if mode == Mode::Dispatch => Ok(Observation::NotDispatched),
-            Err(error) => Ok(match breg_error(error) {
-                Error::Unavailable if matches!(mode, Mode::Lookup | Mode::Close) => {
-                    Observation::Pending
-                }
-                Error::Unavailable => Observation::Unknown,
-                Error::Denied => Observation::Denied,
-                _ => Observation::Invalid,
-            }),
+            Err(error) => Ok(crate::failed_attempt(breg_error(error))),
         }
     }
 }

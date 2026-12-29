@@ -2,8 +2,100 @@
 //! A corrected filing opens one new round of the original work. The marker
 //! is protected evidence. Casework independently checks the live case.
 use super::*;
+use chrono::{DateTime, Utc};
 use registry_flow::{Predecessor, VerifiedEvent};
 use registry_review_protocol::{ReviewReturnProof, ReviewReturnSnapshot};
+use uuid::Uuid;
+
+impl Config {
+    pub(crate) fn preflight_problem(
+        &self,
+        operation: &str,
+    ) -> Option<registry_platform_yaml::Diagnostic> {
+        let (alias, name) = operation.split_once('.')?;
+        self.formal_return().then(|| registry_platform_yaml::Diagnostic::error(
+            "flow.review.return-unavailable",
+            format!("/providers/{alias}/operations/{name}"),
+            "The host could not verify the formal return binding.",
+            "Ask Casework to check the pinned return policy, producer access and receipt and result retention against this operation's evidence window.",
+        ))
+    }
+}
+
+// Only this office can resolve the stored acceptance. Neither this pointer
+// nor a matching local fingerprint can authorize another round.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PredecessorProof {
+    operation_key: String,
+    requester_reference: String,
+    work_id: Uuid,
+    work: ReviewWork,
+    initiator_digest: ContentDigest,
+    first_submitted_at: DateTime<Utc>,
+    pub(super) receipt: ReviewAcceptance,
+    result_id: Uuid,
+    result_digest: ContentDigest,
+    available_until: DateTime<Utc>,
+}
+
+impl PredecessorProof {
+    fn matches(
+        &self,
+        config: &Config,
+        work: &ReviewWorkSubmission,
+        key: &str,
+        previous: &ReviewReturnProof,
+    ) -> Result<()> {
+        let next = &work.request;
+        let name = next.work.as_ref().ok_or(Error::Invalid)?;
+        let accepted = &self.receipt.accepted;
+        self.receipt.check().map_err(crate::invalid_review)?;
+        match (work.expires_after_seconds, self.receipt.timed_binding()) {
+            (Some(seconds), Some(timed)) => timed
+                .check_duration(seconds)
+                .map_err(crate::invalid_review)?,
+            (None, None) => (),
+            _ => return Err(Error::Invalid),
+        }
+        require(
+            !self.operation_key.is_empty()
+                && self.operation_key != key
+                && (self.work.round == 1) == (self.operation_key == self.requester_reference)
+                && self.work_id == work.work_id
+                && !self.work.step.is_empty()
+                && self.work.procedure == name.procedure
+                && self.work.round.checked_add(1) == Some(name.round)
+                && self.requester_reference == next.requester_reference
+                && Some(self.first_submitted_at) == next.first_submitted_at
+                && self.initiator_digest == digest(next.initiator.as_ref().ok_or(Error::Invalid)?)?
+                && accepted.policy == config.binding()?
+                && accepted.request_id == previous.request_id
+                && accepted.subject == previous.subject
+                && accepted.submission_digest == previous.submission_digest
+                && self.result_id == previous.result_id,
+        )
+    }
+
+    pub(super) fn release<S: Copy + Serialize + Into<TimedReviewResultStatus>>(
+        &self,
+        config: &Config,
+        policy: &ReviewPolicyClosure,
+        result: &ReviewResult<S>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        dispatch::verify_release(policy, &self.receipt, result)?;
+        require(
+            result.result_id == self.result_id
+                && result.status.into() == ReviewResultStatus::ChangesRequested
+                && result.available_until == self.available_until
+                && now < self.available_until
+                && digest(result)? == self.result_digest,
+        )?;
+        config.project(result, &registry_flow_core::Fields::new())?;
+        Ok(())
+    }
+}
 
 pub(super) fn identity(
     work: &ReviewWorkSubmission,
@@ -97,6 +189,11 @@ fn successor(
     previous: &ReviewReturnProof,
     prior: &Value,
 ) -> Result<()> {
+    if prior.get("receipt").is_some() {
+        let lookup: PredecessorProof = serde_json::from_value(prior.clone())?;
+        return lookup.matches(config, work, key, previous);
+    }
+    // Already frozen invocations still bind the full legacy submission.
     let body = Body::prior(prior)?;
     let Body::Work(old) = &body else {
         return Err(Error::Invalid);
@@ -128,8 +225,8 @@ fn successor(
     Ok(())
 }
 
-/// Check the exact signed release again before sending a successor. Only
-/// the proof travels to the owner, never the prior instructions or answers.
+/// Check the display and any legacy inline evidence. A protected lookup
+/// is resolved separately before a fresh dispatch, never to recover a send.
 pub(super) fn validate(policy: &ReviewPolicyClosure, body: &Body, protected: &Value) -> Result<()> {
     let request = body.request();
     let name = request.work.as_ref().ok_or(Error::Invalid)?;
@@ -151,7 +248,7 @@ pub(super) fn validate(policy: &ReviewPolicyClosure, body: &Body, protected: &Va
                 .values()
                 .all(|rule| snapshot.display.get(rule.input.as_str()).is_some()),
     )?;
-    if name.round > 1 {
+    if name.round > 1 && protected["returnPredecessor"].get("receipt").is_none() {
         let (receipt, result) = terminal(&protected["returnPredecessor"])?;
         dispatch::verify_release(policy, &receipt, &result)?;
     }

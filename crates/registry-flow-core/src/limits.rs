@@ -171,6 +171,30 @@ impl Plan {
     }
 
     pub(crate) fn bounds_for(&self, p: &Process) -> Checked<(Bounds, Index<u64>)> {
+        // Absolute waits share their enclosing run's deadline. Compose
+        // and validate the finite costs first.
+        self.costs(p, 0)
+    }
+
+    /// Reproduce the old report only when checking previously approved
+    /// bytes. Callables already report the full horizon in both versions.
+    pub(crate) fn restore_date_costs(&mut self) -> Option<()> {
+        let c = self.composition.as_ref()?;
+        if c.deadlines_days.is_empty() {
+            return None;
+        }
+        for (id, process) in &self.processes {
+            let (bounds, _) = self.costs(process, Bounds::LIMITS.duration_seconds).ok()?;
+            self.composition
+                .as_mut()?
+                .bounds
+                .get_mut(id)?
+                .duration_seconds = bounds.duration_seconds;
+        }
+        Some(())
+    }
+
+    fn costs(&self, p: &Process, date_seconds: u64) -> Checked<(Bounds, Index<u64>)> {
         let c = self.composition.as_ref().unwrap();
         // Sequential steps and exclusive alternatives share a maximum in
         // their enclosing arm. Carry its edge ID instead of copying a map
@@ -203,7 +227,7 @@ impl Plan {
                     add.waits = 1;
                     add.duration_seconds = match &step.wait {
                         Some(Wait::Delay(s)) => *s,
-                        Some(Wait::Field(_) | Wait::Instant(_)) => Bounds::LIMITS.duration_seconds,
+                        Some(Wait::Field(_) | Wait::Instant(_)) => date_seconds,
                         None => return None,
                     };
                 }

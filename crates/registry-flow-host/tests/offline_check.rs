@@ -66,7 +66,10 @@ fn each_variant_and_register_must_choose_one_operation() {
             .unwrap()
             .contains(choice));
     }
-    let valid = source(json!({"settings":{},"register":read}));
+    let valid = format!(
+        "{}capabilityVersion: 2\n",
+        source(json!({"settings":{},"register":read}))
+    );
     assert_eq!(check_source(&valid, 0)["ok"], true);
     let null = invalid(&source(json!({"settings":{},"notification":null})));
     assert_eq!(null["code"], "config.null-value");
@@ -161,6 +164,95 @@ fn installation_check_accepts_the_published_second_version_only_with_its_declare
 }
 
 #[test]
+#[cfg(unix)]
+fn version_selection_keeps_the_trusted_file_and_size_rules() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let file = directory.join("installation.yaml");
+    let link = directory.join("link.yaml");
+    let example = include_str!("../../../products/flow/examples/installation-v2/installation.yaml");
+    std::fs::write(&file, example).unwrap();
+    symlink(&file, &link).unwrap();
+    let report = check(&link, 1);
+    let error = &report["diagnostics"][0];
+    assert_eq!(error["code"], "platform.runtime-config.unsafe-file");
+    assert_eq!(error["source"]["file"], link.to_str().unwrap());
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(registry_platform_config::DEFAULT_MAX_RUNTIME_CONFIG_BYTES + 1)
+        .unwrap();
+    assert_eq!(check(&file, 1)["diagnostics"][0]["code"], "yaml.too-large");
+}
+
+#[test]
+fn missing_variants_identify_the_grant_before_opening_any_provider() {
+    let example = include_str!("../../../products/flow/examples/installation-v2/installation.yaml");
+    let (prefix, _) = example.split_once("        variants:\n").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let installation = directory.join("installation.yaml");
+    let service = directory.join("service.yaml");
+    let target = directory.join("target.json");
+    std::fs::write(&installation, format!("{prefix}hooks: {{}}\n")).unwrap();
+    std::fs::write(
+        &service,
+        concat!(
+            "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\n",
+            "kind: RStackService\nroles:\n",
+            "  hours-reader: {actorKind: service, accessProfiles: {partner: [hours]}}\n",
+        ),
+    )
+    .unwrap();
+    let grant = "/providers/directory/operations/hours";
+    let offline = check(&installation, 1);
+    assert_eq!(offline["diagnostics"].as_array().unwrap().len(), 1);
+    let problem = &offline["diagnostics"][0];
+    assert_eq!(problem["code"], "config.missing-key");
+    assert_eq!(problem["path"], grant);
+    let line = problem["source"]["line"].as_u64().unwrap() as usize;
+    assert_eq!(prefix.lines().nth(line - 1).unwrap().trim(), "hours:");
+    let host = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flow-host"));
+        command
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--posture", "development", "--installation"])
+            .arg(&installation);
+        command
+    };
+    let startup = host()
+        .arg("--runtime")
+        .arg(directory.join("runtime.yaml"))
+        .arg("plan")
+        .output()
+        .unwrap();
+    assert_eq!(startup.status.code(), Some(1));
+    assert!(startup.stdout.is_empty());
+    let refusal: serde_json::Value = serde_json::from_slice(&startup.stderr).unwrap();
+    assert_eq!(refusal["code"], "flow.deployment.incompatible");
+    let mut expected = problem.clone();
+    expected["source"]["file"] = "installation.yaml".into();
+    assert_eq!(refusal["diagnostic"], expected);
+    assert!(!refusal.to_string().contains(directory.to_str().unwrap()));
+    let export = host()
+        .args(["catalogue", "--service"])
+        .arg(service)
+        .arg("--for-check")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert_eq!(export.status.code(), Some(1));
+    assert!(export.stdout.is_empty() && !target.exists());
+    let refusal: serde_json::Value = serde_json::from_slice(&export.stderr).unwrap();
+    assert_eq!(refusal["code"], "flow.target.unsupported");
+    assert_eq!(refusal["path"], grant);
+    assert_eq!(refusal["source"]["line"], problem["source"]["line"]);
+    assert!(!refusal.to_string().contains(directory.to_str().unwrap()));
+}
+
+#[test]
 fn offline_grants_enforce_the_installed_limits_and_private_ranges() {
     let source = include_str!("../../../products/flow/examples/installation-v2/installation.yaml");
     assert_eq!(check_source(source, 0)["ok"], true);
@@ -168,10 +260,16 @@ fn offline_grants_enforce_the_installed_limits_and_private_ranges() {
     let (entry, suffix) = rest.split_once("hooks:").unwrap();
     let path = "/providers/directory/operations/hours/variants";
     for list in [" []\n".to_string(), format!("\n{}", entry.repeat(129))] {
-        let problem = invalid(&format!("{prefix}        variants:{list}hooks:{suffix}"));
+        let report = check_source(&format!("{prefix}        variants:{list}hooks:{suffix}"), 1);
+        let problems = report["diagnostics"].as_array().unwrap();
+        assert_eq!(problems.iter().filter(|d| d["path"] == path).count(), 1);
+        let problem = &problems[0];
         assert_eq!(problem["path"], path, "{problem}");
     }
-    let problem = invalid(&source.replace("172.29.183.3/32", "172.29.183.3/33"));
+    let report = check_source(&source.replace("172.29.183.3/32", "172.29.183.3/33"), 1);
+    let problems = report["diagnostics"].as_array().unwrap();
+    assert_eq!(problems.len(), 1);
+    let problem = &problems[0];
     assert_eq!(
         problem["path"],
         format!("{path}/0/external/allowedPrivateCidrs/0")

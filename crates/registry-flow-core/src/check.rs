@@ -1055,6 +1055,15 @@ impl Plan {
         p: &mut Process,
         query: &mut crate::authoring::Query,
     ) -> Checked<()> {
+        self.check_routes(p, query, BTreeSet::new())
+    }
+
+    pub(crate) fn check_routes(
+        &self,
+        p: &mut Process,
+        query: &mut crate::authoring::Query,
+        repeat_ends: BTreeSet<&str>,
+    ) -> Checked<()> {
         p.input = match self.callable(&p.id) {
             Some(c) => c.inputs.clone(),
             None => self.trigger(p)?,
@@ -1081,6 +1090,20 @@ impl Plan {
                 return Err(graph(id));
             }
         }
+        // Only a direct office question carries a private answer into the
+        // next pass. repeat_authority checks exclusivity and owner permission.
+        let question = if repeat_ends.is_empty() {
+            None
+        } else {
+            p.steps
+                .values()
+                .find(|step| {
+                    self.operation(step)
+                        .is_some_and(|op| op.activity == Activity::AskAnOffice)
+                })
+                .map(|step| (step.id.clone(), format!("{}.status", step.id)))
+        };
+        let mut unanswered = Index::new();
         // Each token carries its open AND regions. Alternatives may merge
         // inside an arm but cannot jump into a sibling or escape a region.
         let mut regions = Index::<Vec<(String, String)>>::new();
@@ -1153,6 +1176,19 @@ impl Plan {
                     fields.clone()
                 }
                 Kind::End => {
+                    if let Some((ask, status)) = &question {
+                        if repeat_ends.contains(id.as_str()) && available(&state, status).is_none()
+                        {
+                            let incoming = &p.routes[&step.incoming[0]];
+                            let edge = unanswered.get(&incoming.source).unwrap_or(&incoming.id);
+                            return Err(problem(
+                                "repeat.answer",
+                                edge,
+                                &format!("The {id} outcome in {} requires an answer from {ask} on every path.", p.id),
+                                &format!("Route {edge} to a non-repeating exit. Remove the merge if it has only one input left."),
+                            ));
+                        }
+                    }
                     for (name, map) in &step.inputs {
                         if map
                             .source()
@@ -1248,6 +1284,16 @@ impl Plan {
                             }
                         }
                     } else {
+                        // Keep one route for the diagnostic before intersection
+                        // removes the status from the whole merge.
+                        if question
+                            .as_ref()
+                            .is_some_and(|(_, status)| available(&next, status).is_none())
+                        {
+                            unanswered
+                                .entry(target.id.clone())
+                                .or_insert_with(|| edge.clone());
+                        }
                         intersect(&mut entry.1, &next);
                     }
                     if entry.0 < target.incoming.len() {

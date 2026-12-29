@@ -5,7 +5,7 @@ use crate::{
     composition::instant,
     execute::{invalid, project},
     fields::validate,
-    problem, Bounds, Call, Checked, FlowExample, Index, Kind, Plan, Process, Progress, Step, Wait,
+    problem, Call, Checked, FlowExample, Index, Kind, Plan, Process, Progress, Step, Wait,
 };
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::sha256_uri;
@@ -285,10 +285,7 @@ impl Plan {
             .processes
             .get(process)
             .ok_or_else(|| invalid(process))?;
-        let seconds = c
-            .deadlines_days
-            .get(process)
-            .map_or(Bounds::LIMITS.duration_seconds, |d| u64::from(*d) * 86400);
+        let seconds = c.horizon_seconds(process);
         let deadline = now
             .checked_add(i64::try_from(seconds * 1000).map_err(|_| invalid(process))?)
             .ok_or_else(|| invalid(process))?;
@@ -512,6 +509,15 @@ impl Execution {
                     .entry(key.into())
                     .or_default()
                     .insert("evidence-conflict".into());
+            } else if let Some(reasons) = self.holds.get_mut(key) {
+                // Older checkpoints may already contain the authenticated
+                // completion, with a stale recovery cutoff still attached.
+                if !reasons.contains("evidence-conflict") {
+                    reasons.remove("recovery-expired");
+                    if reasons.is_empty() {
+                        self.holds.remove(key);
+                    }
+                }
             }
             return Ok(());
         }
@@ -577,6 +583,9 @@ impl Execution {
             ));
         }
         if let Some(reasons) = self.holds.get_mut(key) {
+            if !reasons.contains("evidence-conflict") {
+                reasons.remove("recovery-expired");
+            }
             reasons.retain(|reason| {
                 !matches!(reason.as_str(), "unknown" | "pending" | "attempt-budget")
             });

@@ -294,9 +294,10 @@ tests = [
 
 [[manual]]
 file = "crates/registry-flow/tests/support/replay_capture.rs"
-reason = "By design: compares two restored copies of a previous writer's ledger after running the original and upgraded readers separately."
+reason = "By design: requires a previous writer's ledger and its independent checkpoint captures to exercise an upgrade."
 tests = [
     "previous_writer",
+    "previous_v2_reader",
 ]
 
 [[manual]]

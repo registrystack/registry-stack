@@ -4,7 +4,8 @@
 use crate::{
     http::*,
     runtime::{RuntimeConfig, ENVELOPE},
-    Admission, Command, Reference, Status,
+    Admission, Command, LookupPage, Reference, Status, LOOKUP_REMEDY, MAX_JSON_BYTES,
+    MAX_LOOKUP_CURSOR,
 };
 use registry_platform_hooks::HookEnvelope;
 use registry_platform_yaml::{ExternalId, LocalId};
@@ -69,6 +70,7 @@ fn openapi() -> serde_json::Result<Value> {
     add::<Admission>(&mut schemas, "Admission")?;
     add::<Command>(&mut schemas, "Command")?;
     add::<Reference>(&mut schemas, "Reference")?;
+    add::<LookupPage>(&mut schemas, "LookupPage")?;
     add::<Status>(&mut schemas, "Status")?;
     add::<ScheduleQuery>(&mut schemas, "ScheduleQuery")?;
     add::<crate::schedule::History>(&mut schemas, "ScheduleHistory")?;
@@ -97,7 +99,30 @@ fn openapi() -> serde_json::Result<Value> {
     items["StartInput"] = json!({"type":"object","description":"The exact typed input of this installed process. The principal is established by its signed token."});
     items["Wake"] = json!({"type":"object","additionalProperties":false,"required":["eventId"],
         "properties":{"eventId":{"type":"string","format":"uuid","description":"Delivery identity for an authorized hint. The host checks pending work at its owner."}}});
-    items["LookupResult"] = json!({"type":"array","items":{"$ref":"#/components/schemas/Status"}});
+    let cursor = json!({"type":"string","minLength":1,"maxLength":MAX_LOOKUP_CURSOR,
+        "description":"Opaque continuation for this caller, visibility and reference."});
+    let mut request = items["Reference"].clone();
+    request["title"] = json!("LookupRequest");
+    request["properties"]["page"] = json!({"type":"object","additionalProperties":false,
+        "description":"Supply an empty object for the first page. Omit page for the complete array.",
+        "properties":{"cursor":cursor}});
+    items["LookupRequest"] = request;
+    let mut summary = items["Status"].clone();
+    summary["title"] = json!("LookupSummary");
+    summary["additionalProperties"] = json!(false);
+    let fields = summary["properties"]
+        .as_object_mut()
+        .expect("status fields");
+    fields.remove("output");
+    fields.remove("occurrences");
+    items["LookupSummary"] = summary;
+    items["LookupPage"]["properties"]["items"] = json!({"type":"array","maxItems":crate::schedule::PAGE,
+        "items":{"$ref":"#/components/schemas/LookupSummary"}});
+    items["LookupPage"]["properties"]["nextCursor"] = cursor;
+    items["LookupResult"] = json!({"type":"array","maxItems":crate::schedule::PAGE,
+        "items":{"$ref":"#/components/schemas/Status"}});
+    items["LookupResponse"] = json!({"oneOf":[{"$ref":"#/components/schemas/LookupResult"},
+        {"$ref":"#/components/schemas/LookupPage"}]});
     items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],
        "properties":{"project":{"type":"string"},"version":{"type":"string"},"packageDigest":{"type":"string"},"bindingRevision":{"type":"string"},"engineVersion":{"type":"string"},"interpreterVersion":{"type":"string"},"operations":{"type":"array","items":{"type":"string"}},"eventTriggers":{"type":"array","items":{"type":"string"}}}});
     items["Problem"] = json!({"type":"object","required":["type","title","status","code","detail","traceId"],
@@ -115,8 +140,8 @@ fn openapi() -> serde_json::Result<Value> {
         (
             LOOKUP,
             "lookupRuns",
-            Some("Reference"),
-            "LookupResult",
+            Some("LookupRequest"),
+            "LookupResponse",
             "200",
         ),
         (STATUS, "getRun", None, "Status", "200"),
@@ -168,6 +193,25 @@ fn openapi() -> serde_json::Result<Value> {
         };
         for code in ["400", "401", "403", "404", "409", "422", "503"] {
             op["responses"][code] = json!({"description":"Request refused","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}});
+        }
+        if matches!(path, LOOKUP | STATUS) {
+            for response in op["responses"]
+                .as_object_mut()
+                .expect("responses")
+                .values_mut()
+            {
+                response["headers"]["Cache-Control"] =
+                    json!({"schema":{"type":"string","const":"no-store"}});
+            }
+        }
+        if path == LOOKUP {
+            op["description"] = json!(format!(
+                "Requires read-own or read-all. Without page, returns the complete array with permitted results, up to {} visible runs and {MAX_JSON_BYTES} JSON bytes. With page, returns live summaries ordered by admission time then run ID. Continue with nextCursor until absent. Open statusLink for a permitted result.",
+                crate::schedule::PAGE));
+            op["responses"]["422"]["description"] = json!(format!(
+                "Invalid reference or cursor, or {} for an oversized array. {LOOKUP_REMEDY}",
+                crate::Error::PageRequired
+            ));
         }
         if path == START {
             op["responses"]["400"]["description"] = json!(format!(

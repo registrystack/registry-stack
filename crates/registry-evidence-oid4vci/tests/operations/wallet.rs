@@ -9,7 +9,12 @@ use registry_evidence_oid4vci::{
     operations::{Capability, Grant, INTERACTIONS_PATH},
 };
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig};
+use std::sync::atomic::AtomicI64;
 use store_support::{postgres, Keys};
+
+// Fingerprints of the JSON strings "test-v1" and "test-v2" in the installed profiles.
+const PIN: &str = "sha256:dae23e878b89723c0beb5d5903133eea8cfbe0545da54d47324002006a0c19c1";
+const NEXT: &str = "sha256:2c287c30422412ca3a60d3d9d6ee5d0119469b9c54a176fc6e15f8dd47ff3c31";
 
 fn request(kind: Kind, key: &str) -> Request {
     let mut request: Request = serde_json::from_str(include_str!(
@@ -63,6 +68,8 @@ fn operation_auth(keys: &FixtureIssuer) -> MintResourceServer {
 }
 
 struct Owner {
+    generation: &'static str,
+    elapsed: Arc<AtomicI64>,
     issuer: Arc<FixtureIssuer>,
     auth: FixtureIssuer,
     holder: FixtureKey,
@@ -72,6 +79,8 @@ struct Owner {
 impl Owner {
     fn new() -> Self {
         Self {
+            generation: "test-v1",
+            elapsed: Arc::default(),
             issuer: Arc::new(FixtureIssuer::new(definitions())),
             auth: FixtureIssuer::new(definitions()),
             holder: FixtureKey::generate(),
@@ -129,6 +138,7 @@ impl Owner {
         })
         .chain(extra)
         .collect();
+        let elapsed = self.elapsed.clone();
         let service = DeliveryService::with_halves(
             write_config(directory.path()),
             Arc::new(FixtureAuthorizer),
@@ -144,10 +154,10 @@ impl Owner {
                 .unwrap(),
             ),
         )
-        .with_clock(move || Utc::now().timestamp() + offset)
+        .with_clock(move || Utc::now().timestamp() + offset + elapsed.load(Ordering::SeqCst))
         .with_operations(
             Arc::new(store),
-            store_support::generation("test-v1"),
+            store_support::generation(self.generation),
             operation_auth(&self.auth),
             grants,
         )
@@ -192,11 +202,123 @@ impl Owner {
 }
 
 async fn send(client: &EvidenceClient, mode: Mode, request: &Request) -> Receipt {
-    client
-        .operation(mode, request)
+    let receipt = client
+        .operation(mode, request, PIN)
         .await
         .expect("owner reachable")
-        .expect("durable receipt")
+        .expect("durable receipt");
+    assert_eq!(receipt.generation, PIN);
+    receipt
+}
+
+#[tokio::test]
+async fn private_operations_require_the_installed_generation_even_for_absence() {
+    use registry_evidence_client::{nonce::RequestNonce, operations::PATH};
+    let owner = Owner::new();
+    let server = owner.start().await;
+    let req = request(Kind::Offer, "absent");
+    for mode in [Mode::Observe, Mode::Create, Mode::Prevent] {
+        for pin in [None, Some(NEXT)] {
+            let nonce = RequestNonce::generate().unwrap();
+            let mut command = json!({"request":req,"mode":mode,"nonce":nonce.as_str()});
+            if let Some(pin) = pin {
+                command["expectedGeneration"] = json!(pin);
+            }
+            let response = server
+                .post(PATH)
+                .add_header(
+                    "authorization",
+                    format!("Bearer {}", bearer(&owner.auth, "operator")),
+                )
+                .json(&command)
+                .await;
+            assert_eq!(
+                response.status_code(),
+                if pin.is_some() {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::BAD_REQUEST
+                }
+            );
+            let body = response.text();
+            for value in [
+                PIN,
+                NEXT,
+                nonce.as_str(),
+                &req.subject_ref,
+                "receipt",
+                "handle",
+            ] {
+                assert!(!body.contains(value));
+            }
+        }
+    }
+    assert_eq!(postgres::count(&owner.schema, "operations").await, 0);
+    assert_eq!(postgres::count(&owner.schema, "offer_ledgers").await, 0);
+    assert_eq!(
+        postgres::count(&owner.schema, "operation_namespace").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn changing_generation_after_preflight_holds_the_original_operation() {
+    let mut owner = Owner::new();
+    let original = owner.start().await;
+    let first = owner.client(&original, "operator");
+    let outstanding = request(Kind::Offer, "open");
+    let unsent = request(Kind::Offer, "not-sent");
+    let opened = send(&first, Mode::Create, &outstanding).await;
+    assert_eq!(opened.outcome, Outcome::Offered);
+    assert!(first
+        .operation(Mode::Observe, &unsent, PIN)
+        .await
+        .unwrap()
+        .is_none());
+    owner.generation = "test-v2";
+    let replacement = owner.start().await;
+    let changed = owner.client(&replacement, "operator");
+    for req in [&unsent, &outstanding] {
+        for mode in [Mode::Create, Mode::Observe, Mode::Prevent] {
+            assert!(changed.operation(mode, req, PIN).await.is_err());
+        }
+    }
+    // Even the replacement's own pin cannot authenticate the stored scope.
+    for mode in [Mode::Create, Mode::Observe, Mode::Prevent] {
+        assert!(changed.operation(mode, &outstanding, NEXT).await.is_err());
+    }
+    assert_eq!(postgres::count(&owner.schema, "operations").await, 1);
+    assert_eq!(postgres::count(&owner.schema, "offer_ledgers").await, 1);
+    assert_eq!(send(&first, Mode::Observe, &outstanding).await, opened);
+    assert_eq!(send(&first, Mode::Create, &outstanding).await, opened);
+    assert_eq!(postgres::count(&owner.schema, "offer_ledgers").await, 1);
+    let separate = request(Kind::Presentation, "new-filing");
+    assert!(changed
+        .operation(Mode::Create, &separate, PIN)
+        .await
+        .is_err());
+    let pending = changed
+        .operation(Mode::Create, &separate, NEXT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.generation, NEXT);
+    assert_eq!(pending.outcome, Outcome::Pending);
+    assert_eq!(
+        changed
+            .operation(Mode::Observe, &separate, NEXT)
+            .await
+            .unwrap(),
+        Some(pending)
+    );
+    // Once the original grant expires, even its correct pin authorizes no
+    // lookup or prevention. Keep the outstanding offer for its owner.
+    owner.elapsed.store(601, Ordering::SeqCst);
+    for mode in [Mode::Create, Mode::Observe, Mode::Prevent] {
+        assert!(first.operation(mode, &outstanding, PIN).await.is_err());
+    }
+    assert_eq!(postgres::count(&owner.schema, "operations").await, 2);
+    assert_eq!(postgres::count(&owner.schema, "offer_ledgers").await, 1);
 }
 
 #[tokio::test]
@@ -208,7 +330,11 @@ async fn withdrawal_serializes_with_creation_and_binds_the_original_request() {
     let b = owner.client(&second, "operator");
     for (kind, key) in [(Kind::Presentation, "p"), (Kind::Offer, "o")] {
         let req = request(kind, key);
-        assert!(a.operation(Mode::Observe, &req).await.unwrap().is_none());
+        assert!(a
+            .operation(Mode::Observe, &req, PIN)
+            .await
+            .unwrap()
+            .is_none());
         let prevented = send(&a, Mode::Prevent, &req).await;
         assert_eq!(prevented.outcome, Outcome::Prevented);
         assert_eq!(send(&b, Mode::Create, &req).await, prevented);
@@ -243,12 +369,12 @@ async fn withdrawal_serializes_with_creation_and_binds_the_original_request() {
                 4 => wrong.revision.push('x'),
                 _ => wrong.purpose.push('x'),
             }
-            assert!(a.operation(Mode::Observe, &wrong).await.is_err());
+            assert!(a.operation(Mode::Observe, &wrong, PIN).await.is_err());
             wrong = req.clone();
         }
         assert!(owner
             .client(&second, "other")
-            .operation(Mode::Create, &req)
+            .operation(Mode::Create, &req, PIN)
             .await
             .is_err());
     }
@@ -267,7 +393,7 @@ async fn lost_replies_recover_one_offer_one_issuance_and_one_consumed_presentati
     let original = send(&a, Mode::Create, &offer).await;
     assert_eq!(original.outcome, Outcome::Offered);
     assert!(a
-        .operation(Mode::Create, &request(Kind::Presentation, "first"))
+        .operation(Mode::Create, &request(Kind::Presentation, "first"), PIN)
         .await
         .is_err());
     assert_eq!(owner.issuer.call_count(), 0);
@@ -497,6 +623,11 @@ async fn status_uses_a_pinned_private_credential_and_the_current_signed_list() {
     .unwrap();
     let server = owner.start_with(vec![grant], 0).await;
     let client = owner.client(&server, "operator");
+    assert!(client
+        .operation(Mode::Create, &status_request, NEXT)
+        .await
+        .is_err());
+    assert_eq!(postgres::count(&owner.schema, "operations").await, 0);
     let wait = request(Kind::Presentation, "pending-during-status-change");
     let pending = send(&client, Mode::Create, &wait).await;
     assert_eq!(pending.outcome, Outcome::Pending);
@@ -547,7 +678,10 @@ async fn status_uses_a_pinned_private_credential_and_the_current_signed_list() {
     assert_eq!(pending, send(&client, Mode::Observe, &wait).await);
     let mut wrong_ref = status_request.clone();
     wrong_ref.credential_ref = Some("wallet-original".into());
-    assert!(client.operation(Mode::Create, &wrong_ref).await.is_err());
+    assert!(client
+        .operation(Mode::Create, &wrong_ref, PIN)
+        .await
+        .is_err());
     writer.send_replace(Some(Arc::new(StatusSnapshot {
         fetched_at: now,
         token: b"unverifiable".to_vec(),
@@ -780,11 +914,27 @@ async fn a_valid_holder_signature_alone_does_not_establish_the_requested_finding
 }
 
 #[test]
+fn private_commands_require_a_generation_outside_the_business_request() {
+    use registry_evidence_client::{nonce::RequestNonce, operations::Command};
+    let request = request(Kind::Presentation, "private-operation");
+    for mode in [Mode::Create, Mode::Observe, Mode::Prevent] {
+        let nonce = RequestNonce::generate().unwrap();
+        let mut command = json!({"mode":mode,"request":request,"nonce":nonce.as_str()});
+        assert!(serde_json::from_value::<Command>(command.clone()).is_err());
+        command["expectedGeneration"] = json!(PIN);
+        let decoded: Command = serde_json::from_value(command.clone()).unwrap();
+        assert_eq!(decoded.request, request);
+        assert_eq!(json!(decoded), command);
+    }
+}
+
+#[test]
 fn the_private_wire_rejects_missing_absence_and_unsolicited_evidence() {
     use registry_evidence_client::operations::Reply;
-    assert!(serde_json::from_value::<Reply>(json!({"nonce":"n"})).is_err());
+    assert!(serde_json::from_value::<Reply>(json!({"nonce":"n","generation":PIN})).is_err());
+    assert!(serde_json::from_value::<Reply>(json!({"nonce":"n","receipt":null})).is_err());
     assert!(
-        serde_json::from_value::<Reply>(json!({"nonce":"n","receipt":null}))
+        serde_json::from_value::<Reply>(json!({"nonce":"n","generation":PIN,"receipt":null}))
             .unwrap()
             .receipt
             .is_none()
@@ -904,6 +1054,12 @@ async fn the_check_receipt_is_recovered_without_a_second_signed_read() {
     };
     let instance = owner.start_with(vec![grant()], 0).await;
     let client = owner.client(&instance, "operator");
+    assert!(client
+        .operation(Mode::Create, &request, NEXT)
+        .await
+        .is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(postgres::count(&owner.schema, "operations").await, 0);
     let result = send(&client, Mode::Create, &request).await;
     assert_eq!(result.outcome, Outcome::VerifiedFalse);
     drop((source, instance));
@@ -924,7 +1080,7 @@ async fn saturated_or_rekeyed_owners_cannot_reopen_an_exchange() {
     let pending = request(Kind::Presentation, "pending");
     let record = send(&client, Mode::Create, &pending).await;
     let other = request(Kind::Presentation, "second");
-    assert!(client.operation(Mode::Create, &other).await.is_err());
+    assert!(client.operation(Mode::Create, &other, PIN).await.is_err());
     assert_eq!(
         send(&client, Mode::Prevent, &other).await.outcome,
         Outcome::Prevented
@@ -938,7 +1094,10 @@ async fn saturated_or_rekeyed_owners_cannot_reopen_an_exchange() {
         )
         .await;
     let rotated = owner.client(&rotated, "operator");
-    assert!(rotated.operation(Mode::Create, &pending).await.is_err());
+    assert!(rotated
+        .operation(Mode::Create, &pending, PIN)
+        .await
+        .is_err());
     assert_eq!(send(&client, Mode::Observe, &pending).await, record);
     assert_eq!(postgres::count(&owner.schema, "operations").await, 2);
 }

@@ -30,7 +30,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -387,6 +387,11 @@ impl Database {
         if schema.applied.len() < 9 {
             tx.batch_execute(include_str!("../migrations/009.sql"))
                 .await?;
+        }
+        if schema.applied.len() < 10 {
+            tx.batch_execute(include_str!("../migrations/010.sql"))
+                .await?;
+            crate::worker::execution::returns::backfill(&tx).await?;
         }
         for migration in migrations {
             let expected = migration.digest()?;

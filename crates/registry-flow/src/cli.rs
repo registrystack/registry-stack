@@ -87,7 +87,8 @@ pub enum Request {
         #[arg(long)]
         before: Option<chrono::NaiveDate>,
     },
-    /// Read a resolved exact business reference from standard input.
+    /// Read a reference as JSON from standard input. Add "page": {} for status links.
+    /// Continue with "page": {"cursor":"<nextCursor>"}. Use status RUN for a result.
     Lookup,
     /// Read one revision-checked command from standard input.
     Command { run: uuid::Uuid },
@@ -97,10 +98,26 @@ fn body() -> Result<Value> {
     use std::io::Read;
     let mut input = Vec::new();
     std::io::stdin()
-        .take(1_048_577)
+        .take(crate::MAX_JSON_BYTES as u64 + 1)
         .read_to_end(&mut input)
         .map_err(|_unreadable_stdin| crate::Error::Malformed)?;
     crate::decode(&input)
+}
+
+pub(crate) async fn lookup(
+    client: &crate::client::FlowClient,
+    token: &registry_platform_httputil::client::BearerToken,
+    input: Value,
+) -> Result<Value> {
+    let (reference, page) = crate::lookup_request(input)?;
+    Ok(match page {
+        None => json!(client.lookup(token, &reference).await?),
+        Some(page) => json!(
+            client
+                .lookup_page(token, &reference, page.cursor.as_deref())
+                .await?
+        ),
+    })
 }
 
 pub async fn run_with_provider(
@@ -130,11 +147,7 @@ pub async fn run_loaded(
             Request::ScheduleHistory { schedule, before } => {
                 json!(client.schedule_history(&token, schedule, *before).await?)
             }
-            Request::Lookup => json!(
-                client
-                    .lookup(&token, &serde_json::from_value(body()?)?)
-                    .await?
-            ),
+            Request::Lookup => lookup(&client, &token, body()?).await?,
             Request::Command { run } => json!(
                 client
                     .command(&token, *run, &serde_json::from_value(body()?)?)

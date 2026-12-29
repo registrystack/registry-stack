@@ -42,7 +42,7 @@ pub mod installation;
 pub mod permit;
 
 mod bootstrap;
-pub use bootstrap::{catalogue, catalogue_target, run, run_with_prior};
+pub use bootstrap::{catalogue, catalogue_target, run, run_with_prior, run_with_prior_diagnostic};
 
 // Only a fully checked submission, receipt or result can serve as review evidence.
 fn invalid_review(_failed_check: registry_review_protocol::ProtocolError) -> Error {
@@ -79,6 +79,7 @@ fn failed_attempt(error: Error) -> Observation {
         Error::Malformed
         | Error::IdempotencyKeyInvalid
         | Error::Invalid
+        | Error::PageRequired
         | Error::Missing
         | Error::Conflict
         | Error::Incompatible => Observation::Invalid,

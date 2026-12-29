@@ -173,6 +173,10 @@ async fn independent_pending_and_frozen_proofs() {
 
 fn waiting_plan() -> InstalledPlan {
     let source = registry_flow_core::load("../../products/flow/examples/waiting-room").unwrap();
+    install_waiting_plan(source)
+}
+
+fn install_waiting_plan(source: registry_flow_core::Project) -> InstalledPlan {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("package");
     let digest = source.build(&package).unwrap();
@@ -431,6 +435,39 @@ async fn customer_fixture(
     review: bool,
     files: registry_flow_core::Index<Vec<u8>>,
 ) -> (Flow, Principal, tempfile::TempDir) {
+    worker_fixture(
+        owner,
+        files,
+        "intake",
+        "office.check",
+        customer_binding(review),
+    )
+    .await
+}
+
+fn customer_binding(review: bool) -> Binding {
+    Binding {
+        destination: "record".into(),
+        audience: "desk".into(),
+        role: "worker".into(),
+        kind: if review { Kind::Review } else { Kind::Read },
+        owner_expiry: false,
+        maximum_attempts: 2,
+        retry_delay_seconds: 2,
+        attempt_timeout_milliseconds: 30000,
+        recovery_seconds: 3600,
+        receipt_seconds: 7200,
+        business_uniqueness: review,
+    }
+}
+
+async fn worker_fixture(
+    owner: Arc<dyn Owner>,
+    files: registry_flow_core::Index<Vec<u8>>,
+    caller_role: &str,
+    operation: &str,
+    binding: Binding,
+) -> (Flow, Principal, tempfile::TempDir) {
     let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
         serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap());
     db.migrate_with(&[]).await.unwrap();
@@ -451,14 +488,13 @@ async fn customer_fixture(
         institution: "test".into(),
         policy_revision: "test-auth".into(),
         roles: serde_json::from_value(
-            json!({"intake":{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
-        "worker":{"actorKind":"service","accessProfiles":{"desk":["check"]}}}),
+            json!({(caller_role):{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
+        (binding.role.as_str()):{"actorKind":"service","accessProfiles":{(binding.audience.as_str()):["check"]}}}),
         )
         .unwrap(),
-        providers: BTreeMap::from([(
-            "desk.incoming".into(),
-            source.plan.provider_digests["office"].clone(),
-        )]),
+        providers: source.plan.contracts.iter().map(|(alias, contract)|
+            (contract.provider.clone(), source.plan.provider_digests[alias].clone())
+        ).collect(),
         bindings: BTreeMap::new(),
         schedules: BTreeMap::new(),
         event_sources: BTreeMap::new(),
@@ -467,22 +503,7 @@ async fn customer_fixture(
         InstalledPlan::verify(&package, &digest, deployment.clone()),
         Err(Error::Incompatible)
     ));
-    deployment.bindings.insert(
-        "office.check".into(),
-        Binding {
-            destination: "record".into(),
-            audience: "desk".into(),
-            role: "worker".into(),
-            kind: if review { Kind::Review } else { Kind::Read },
-            owner_expiry: false,
-            maximum_attempts: 2,
-            retry_delay_seconds: 2,
-            attempt_timeout_milliseconds: 30000,
-            recovery_seconds: 3600,
-            receipt_seconds: 7200,
-            business_uniqueness: review,
-        },
-    );
+    deployment.bindings.insert(operation.into(), binding);
     let plan = Arc::new(InstalledPlan::verify(&package, &digest, deployment).unwrap());
     let p = plan.package();
     db.activate(
@@ -499,7 +520,7 @@ async fn customer_fixture(
         .unwrap();
     let caller = Principal {
         subject: "synthetic-clerk".into(),
-        role: "intake".into(),
+        role: caller_role.into(),
         permissions: vec![
             Permission::Start,
             Permission::ReadOwn,
@@ -722,7 +743,9 @@ async fn v2_refuses_conflicting_bound_completion_field() {
     completion_projection(false).await;
 }
 
+mod dates;
 mod external;
 mod fair_lookup;
 mod independent;
+mod lookup;
 mod status;
