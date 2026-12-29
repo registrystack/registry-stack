@@ -810,10 +810,10 @@ fn check_project(
 
 /// The tool files a project holds beside its sources, each identified by its
 /// envelope and checked as `bregctl check --file` checks it (CFG-CHECK-2):
-/// every `.yaml` and `.yml` file directly under
+/// `examples/scenarios.json`, and every `.yaml` and `.yml` file directly under
 /// `tests/`. A file whose kind is no BReg tool file's is refused by the
 /// reader, never skipped, and a directory under `tests/` is named as unread.
-/// The journeys are held to `registry` when the project compiled.
+/// Both are held to `registry` when the project compiled.
 fn check_tool_files(project: &Path, registry: Option<&CompiledRegistry>, outcome: &mut Outcome) {
     if project.as_os_str().is_empty()
         || has_parent_component(project)
@@ -826,6 +826,10 @@ fn check_tool_files(project: &Path, registry: Option<&CompiledRegistry>, outcome
     let retired = project.join(file_check::RETIRED_DEVELOPMENT_FILE);
     if retired.symlink_metadata().is_ok() {
         files.push(retired);
+    }
+    let scenarios = project.join(crate::examples::CATALOGUE_FILE);
+    if scenarios.symlink_metadata().is_ok() {
+        files.push(scenarios);
     }
     let tests = project.join("tests");
     match SafeDir::resolve(&tests).map(|directory| directory.read_entries()) {

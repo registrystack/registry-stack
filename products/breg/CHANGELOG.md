@@ -89,6 +89,11 @@
   After more than 100 mistakes in one file, the check stops and says that there
   may be more. Mistakes that depend on several files or Record types are still
   reported once every file has the right format.
+- Fixed: `bregctl check PROJECT` reads `examples/scenarios.json`. It refuses a
+  file that is not valid, and with `breg.examples.step-not-granted` a step whose
+  access profile the project does not grant the operation or the captured result.
+  A `history` step also needs `get`. A step that expects a refusal needs `get` on
+  one Proposal Action only.
 - Fixed: `bregctl check PROJECT --runtime-config` refuses a runtime file that
   does not fit the project, where only `breg` refused it before: a missing or
   unused `destinations.hooks` binding, a delivery or classification ceiling

@@ -4162,9 +4162,9 @@ fn check_reads_a_runtime_configuration_beside_the_project() {
         rendered.starts_with("Authoring check passed; registry revision sha256:"),
         "{rendered}"
     );
-    // The project, journeys and separately checked runtime.
+    // The project, journeys, example scenarios and separately checked runtime.
     assert!(
-        rendered.ends_with("\n0 errors, 0 warnings in 3 files\n"),
+        rendered.ends_with("\n0 errors, 0 warnings in 4 files\n"),
         "{rendered}"
     );
 
@@ -4228,7 +4228,7 @@ fn check_refuses_a_runtime_configuration_in_the_reader_words() {
         "{rendered}"
     );
     assert!(
-        rendered.ends_with("\n1 error, 0 warnings in 3 files\n"),
+        rendered.ends_with("\n1 error, 0 warnings in 4 files\n"),
         "{rendered}"
     );
 }
@@ -14349,6 +14349,13 @@ fn codes_and_paths(report: &Value) -> Vec<(&str, &str)> {
     codes_and_paths_where(report, |_| true)
 }
 
+/// The diagnostics the project's `check-acceptances.yaml` does not accept.
+fn unaccepted(report: &Value) -> Vec<(&str, &str)> {
+    codes_and_paths_where(report, |diagnostic| {
+        diagnostic.get("acceptedReason").is_none()
+    })
+}
+
 fn codes_and_paths_where(report: &Value, kept: impl Fn(&Value) -> bool) -> Vec<(&str, &str)> {
     report["diagnostics"]
         .as_array()
@@ -14408,4 +14415,164 @@ fn one_check_reports_every_format_mistake_of_a_starter() {
         ],
         "{report}"
     );
+}
+
+/// The example scenarios are held to the project offline: `examples run`
+/// would refuse each of these steps against a running registry.
+#[test]
+fn a_project_check_holds_each_scenario_step_to_the_project() {
+    let scratch = TestProject::asset_fixture();
+    let project = edited_facility_starter(
+        &scratch,
+        &[
+            (
+                "examples/scenarios.json",
+                "\"assignment\": \"assignment\"",
+                "\"assignments\": \"assignment\"",
+            ),
+            (
+                "examples/scenarios.json",
+                "\"accessProfile\": \"operator-editor\"",
+                "\"accessProfile\": \"facility-reader\"",
+            ),
+            (
+                "examples/scenarios.json",
+                "\"recordType\": \"facility-assignment\"",
+                "\"recordType\": \"facility-assignments\"",
+            ),
+            (
+                "examples/scenarios.json",
+                "\"accessProfile\": \"facility-correction-applier\"",
+                "\"accessProfile\": \"facility-correction-author\"",
+            ),
+            (
+                "examples/scenarios.json",
+                "\"action\": \"correct-address\"",
+                "\"action\": \"correct-adress\"",
+            ),
+        ],
+    );
+    let output = bregctl(&["--format", "json", "check", path(&project)]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = json_stdout(&output);
+    assert_eq!(
+        unaccepted(&report),
+        [
+            "/scenarios/0/steps/0",
+            "/scenarios/0/steps/1",
+            "/scenarios/0/steps/3",
+            "/scenarios/1/steps/5",
+            "/scenarios/2/steps/0",
+        ]
+        .map(|step| ("breg.examples.step-not-granted", step)),
+        "{report}"
+    );
+}
+
+fn not_granted(report: &Value) -> Vec<(&str, &str)> {
+    codes_and_paths_where(report, |diagnostic| {
+        diagnostic["code"] == "breg.examples.step-not-granted"
+    })
+}
+
+/// A step that expects a refusal asks for what the profile is not granted.
+/// `examples run` sends it as soon as the profile can read some Proposal.
+#[test]
+fn a_project_check_accepts_a_step_that_expects_a_refusal() {
+    let scratch = TestProject::asset_fixture();
+    let refused = |project: &Path, step: usize, profile: &str| {
+        let file = project.join("examples/scenarios.json");
+        let mut catalogue: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let step = &mut catalogue["scenarios"][1]["steps"][step];
+        step["accessProfile"] = json!(profile);
+        step["expect"] = json!({"status": 404, "problemCode": "resource.not-found"});
+        fs::write(file, serde_json::to_vec_pretty(&catalogue).unwrap()).unwrap();
+    };
+    let project = edited_facility_starter(
+        &scratch,
+        &[(
+            "registry.yaml",
+            "        - action: deactivate-facility
+          operations: [get, list, apply]
+          targets:
+            - recordType: facility
+              rowBoundaries:
+                rowBoundarySet: same-jurisdiction
+",
+            "",
+        )],
+    );
+    for step in 2..=5 {
+        refused(&project, step, "facility-correction-applier");
+    }
+    let report = json_stdout(&bregctl(&["--format", "json", "check", path(&project)]));
+    assert_eq!(not_granted(&report), [], "{report}");
+
+    refused(&project, 2, "facility-reader");
+    let report = json_stdout(&bregctl(&["--format", "json", "check", path(&project)]));
+    assert_eq!(
+        not_granted(&report),
+        [("breg.examples.step-not-granted", "/scenarios/1/steps/2")],
+        "{report}"
+    );
+}
+
+/// `examples run` finds the history of a Record through the route that `get`
+/// opens, so a history step needs both operations.
+#[test]
+fn a_project_check_holds_a_history_step_to_get_as_well() {
+    let granted = "          operations: [get, list]
+          readableFields: [operator-code, status, jurisdiction]
+";
+    for (operations, expected) in [
+        ("get, revisions", vec![]),
+        (
+            "revisions",
+            vec![("breg.examples.step-not-granted", "/scenarios/0/steps/2")],
+        ),
+    ] {
+        let scratch = TestProject::asset_fixture();
+        let project = edited_facility_starter(
+            &scratch,
+            &[(
+                "registry.yaml",
+                granted,
+                &format!(
+                    "          operations: [{operations}]
+          revisionAccess: true
+          readableFields: [operator-code, status, jurisdiction]
+"
+                ),
+            )],
+        );
+        let file = project.join("examples/scenarios.json");
+        let mut catalogue: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let step = &mut catalogue["scenarios"][0]["steps"][2];
+        step["operation"] = json!("history");
+        step["recordType"] = json!("operator");
+        step["record"] = json!("operator");
+        fs::write(file, serde_json::to_vec_pretty(&catalogue).unwrap()).unwrap();
+        let report = json_stdout(&bregctl(&["--format", "json", "check", path(&project)]));
+        assert_eq!(not_granted(&report), expected, "{report}");
+    }
+}
+
+#[test]
+fn a_project_check_reads_the_example_scenarios() {
+    let scratch = TestProject::asset_fixture();
+    let project = edited_facility_starter(
+        &scratch,
+        &[(
+            "examples/scenarios.json",
+            "\"kind\": \"BRegExampleScenarios\"",
+            "\"kind\": \"BRegExampleScenario\"",
+        )],
+    );
+    let output = bregctl(&["--format", "json", "check", path(&project)]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json_stdout(&output);
+    let [(code, path)] = unaccepted(&report)[..] else {
+        panic!("the scenarios refusal alone is reported: {report}");
+    };
+    assert_eq!((code, path), ("config.wrong-kind", "/kind"));
 }
