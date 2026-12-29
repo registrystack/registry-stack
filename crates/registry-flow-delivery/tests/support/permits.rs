@@ -31,8 +31,8 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
     let (db, schema) = support::flow_database().await;
     let journal = Handoff::new(&db);
     let gateway = Gateway::start().await;
-    let messaging = Deployment::start("messaging", &issuer, Some(&gateway)).await;
-    let sender = messaging.sender();
+    let notifications = Deployment::start("notifications", &issuer, Some(&gateway)).await;
+    let sender = notifications.sender();
     let renderer = render.render_client();
     let mut first = None;
     for (index, (id, version, reader, other)) in [
@@ -226,7 +226,7 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
                 grant.document()
             )
         );
-        // Receiving the gateway request does not mean that the Messaging
+        // Receiving the gateway request does not mean that the Notifications
         // worker has committed the submit result yet.
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
@@ -248,7 +248,10 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
         })
         .await
         .unwrap();
-        assert!(gateway.report(&messaging, &actual, true).await.is_success());
+        assert!(gateway
+            .report(&notifications, &actual, true)
+            .await
+            .is_success());
         let delivery = sender
             .observe(
                 &notice,
@@ -266,7 +269,7 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
     }
     assert_eq!(gateway.len(), 2);
     println!("Verified permit package {}", render.package_digest());
-    messaging.finish().await;
+    notifications.finish().await;
     render.finish().await;
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await

@@ -7,7 +7,7 @@ use registry_flow_delivery::{
     notices::{Evidence, Template, Transport},
     Effect, Failure,
 };
-use registry_messaging_client::Recipient;
+use registry_notifications_client::Recipient;
 use serde_json::json;
 
 fn scope() -> Effect<'static> {

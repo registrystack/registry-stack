@@ -96,16 +96,16 @@ def owners(root, bin_dir, origin, *, historical=True, capture=False):
     source.mkdir(mode=0o700)
     service, dev = register_project(source, origin, capture=capture)
     projects.render(source, bin_dir)
-    starter = PRODUCTS / "render/examples/starter"
-    service["products"]["render"] = dict(path="render")
+    starter = PRODUCTS / "document-generation/examples/starter"
+    service["products"]["documentGeneration"] = dict(path="document-generation")
     service["roles"]["reader"] = read(starter / "service.yaml")["roles"]["reader"]
     plan = read(starter / "dev.yaml")
     dev["audiences"].update(plan["audiences"])
-    dev["people"]["render-reader"] = plan["people"]["reader"]
+    dev["people"]["document-generation-reader"] = plan["people"]["reader"]
     write(source / "dev.yaml", dev)
     write(source / "service.yaml", service)
-    render = source / "render"
-    model = read(render / "render.yaml")
+    render = source / "document-generation"
+    model = read(render / "document-generation.yaml")
     labels = read(render / "labels/en.yaml")
     labels["labels"]["title"] = "Avis de visite"
     write(render / "labels/fr.yaml", labels)
@@ -126,7 +126,7 @@ def owners(root, bin_dir, origin, *, historical=True, capture=False):
         f'#d.name\n\n#d.address\n\n{clock}\n\n'
         '#if d.inspections.len() == 0 [Aucune visite]\n'
         '#for entry in d.inspections [Visite #entry.finding #linebreak()]\n')
-    write(render / "render.yaml", model)
+    write(render / "document-generation.yaml", model)
     return source
 
 
@@ -266,7 +266,7 @@ def installation(service, path, env, *, historical=True):
     env["EVENT_KEY"] = (service.source / "fixture/submissions-key").read_text()
     dev = read(service.source / "dev.yaml")
     roles = {"flow-operator": hosted.role(flow=["inspect"]),
-             WORKER: hosted.role(breg=["licensing_read"], render=["render"])}
+             WORKER: hosted.role(breg=["licensing_read"], **{"document-generation": ["render"]})}
     providers = {}
 
     def add(alias, product, profile, actor, operation, variants):
@@ -295,12 +295,12 @@ def installation(service, path, env, *, historical=True):
                        request=dict(type="query", snapshot=False, equals=dict(licenceId="licence")))
     add("history", "breg", "licensing_read", "read-worker", "read",
         [dict(settings=dict(projection="visits"), register=dict(owner, collection=inspections))])
-    bundle = service.request("render", "/v1/document-types", "render-reader")[1]["bundleHash"]
+    bundle = service.request("document-generation", "/v1/document-types", "document-generation-reader")[1]["bundleHash"]
     render = dict(type="render", packageDigest="sha256:" + bundle,
                   data=dict(name="name", address="address", inspections="inspections"))
     if historical:
         render["data"]["filedAt"] = "filedAt"
-    add("press", "render", "render", "render-reader", "compose", [dict(settings=delivery.LETTER, delivery=render)])
+    add("press", "document-generation", "render", "document-generation-reader", "compose", [dict(settings=delivery.LETTER, delivery=render)])
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
                   kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
                   workLimits=delivery.WORK_LIMITS, providers=providers, hooks={trigger: hook})
@@ -497,7 +497,7 @@ def reference(service, stamp, expected, other_address):
     body = dict(locale="fr", issuedAt=stamp, data=expected)
     rows = expected["inspections"]
     excess = len(rows) > LIMIT
-    status, pdf, headers = service.request("render", "/v1/render/letter", "render-reader", method="POST",
+    status, pdf, headers = service.request("document-generation", "/v1/render/letter", "document-generation-reader", method="POST",
                                           body=body, expected=(400,) if excess else (200,))
     if excess:
         assert pdf["code"] == "render.data-invalid" and pdf["pointers"] == ["/data/inspections"]
@@ -532,7 +532,7 @@ def exercise(args):
         if args.capture:
             receiver.binding = "/v1/triggers/letter/events", (service.source / "fixture/submissions-key").read_bytes()
             service.events = receiver.events
-        assert set(service.origins) == {"breg", "render"}
+        assert set(service.origins) == {"breg", "document-generation"}
         path = project(root, service.source, args.bin_dir, historical=args.historical)
         package = upgrade.build(args.bin_dir / "flow", path, root / "package", env)
         if args.expected_digest:
@@ -592,7 +592,7 @@ def main():
     parser.add_argument("--capture", action="store_true",
                         help="Observe admission of the original signed delivery via the local test receiver")
     parser.add_argument("--historical", action=argparse.BooleanOptionalAction, default=True,
-                        help="Show the signed filing text and take Render's issuance clock from its exact revision")
+                        help="Show the signed filing text and take the Document Generation issuance clock from its exact revision")
     args = parser.parse_args()
     args.flow_bin_dir = args.bin_dir
     exercise(args)

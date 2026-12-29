@@ -77,7 +77,7 @@ def configuration(service, project, env, scenario):
     register_binding(service, env, config, profiles)
     pins = directories(env, hook, scenario)
     policies = {name: delivery.policy_binding(service, name) for name in (LETTER, LICENCE)}
-    bundle = service.request("render", "/v1/document-types", "render-reader")[1]["bundleHash"]
+    bundle = service.request("document-generation", "/v1/document-types", "document-generation-reader")[1]["bundleHash"]
 
     def variant(contract):
         settings = contract["settings"]
@@ -312,7 +312,7 @@ def confirmed(service, record, approval, *, issue=True):
 
 
 def verify_documents(service, output, trace, verdicts, issued_at):
-    """Match the two downloads to the real Render responses, verdicts, and sole grants."""
+    """Match the two downloads to the real Document Generation responses, verdicts, and sole grants."""
     assert len(verdicts) == 2 and len(trace.grants) == 2
     assert len({doc for _, doc, _ in trace.grants}) == len({ver for _, _, ver in trace.grants}) == 2
     page = service.request("documents", "/v1/documents", "documents-reader")[1]
@@ -348,7 +348,7 @@ def verify_report(receipt, scenario):
     expected = {"delivered": "delivered", "failed": "undelivered"}[scenario]
     assert receipt["status"] == scenario
     assert receipt["dispatch"] == "submitted" and receipt["report"] == expected
-    print("Messaging receipt", scenario, "submitted", expected, flush=True)
+    print("Notifications receipt", scenario, "submitted", expected, flush=True)
 
 
 def exercise(args):

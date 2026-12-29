@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Drive terminal and uncertain states through a real disposable Messaging worker."""
+"""Drive terminal and uncertain states through a real disposable Notifications worker."""
 import hmac
 import json
 import os
@@ -81,7 +81,7 @@ def provision(service, root, scenario):
     from hosted import run, serving
 
     state = Path(service.env["RSTACK_DEV_STATE_DIR"]) / service.run
-    runtime = read(state / "messaging-runtime.yaml")
+    runtime = read(state / "notifications-runtime.yaml")
     runtime.pop("metricsListener", None)
     admin = service.env["RSTACK_DEV_DATABASE_URL"]
     db = urlsplit(admin)
@@ -110,27 +110,27 @@ def provision(service, root, scenario):
         endpoint["authentication"]["tokenRef"] = "secret:env/TEST_GATEWAY"
         endpoint["callbackVerifier"].update(header=SIGNATURE, secretRef="secret:env/TEST_REPORT")
         env.update(TEST_GATEWAY=server.token, TEST_REPORT=server.key)
-        path = root / "messaging-checked.yaml"
+        path = root / "notifications-checked.yaml"
         write(path, runtime)
         options = ["--runtime-config", path, "--posture", "development"]
-        ctl = [service.bin_dir / "messagingctl", "--format", "json"]
+        ctl = [service.bin_dir / "notificationsctl", "--format", "json"]
         report = run(ctl + ["provision", *options, "--admin-url-env", "TEST_ADMIN"],
                      {**env, "TEST_ADMIN": admin}, timeout=180)
         assert report["status"] == "complete"
         assert run(ctl + ["apply", *options], env, timeout=180)["ok"]
-        original = service.origins["messaging"]
-        with serving([service.bin_dir / "messaging", *options], env, origin, probe="/ready"):
-            service.origins["messaging"] = origin
+        original = service.origins["notifications"]
+        with serving([service.bin_dir / "notifications", *options], env, origin, probe="/ready"):
+            service.origins["notifications"] = origin
             try:
                 yield server
             finally:
-                service.origins["messaging"] = original
+                service.origins["notifications"] = original
 
 
 def callback(service, server, status):
     payload = json.dumps(dict(id=server.reference, status=status)).encode()
     signature = hmac.digest(server.key.encode(), payload, "sha256").hex()
-    exchange(service.origins["messaging"], "/v1/provider-callbacks/sms-gateway",
+    exchange(service.origins["notifications"], "/v1/provider-callbacks/sms-gateway",
              {"Content-Type": "application/json", SIGNATURE: signature},
              method="POST", body=payload, expected=(200, 202, 204))
 
@@ -171,8 +171,8 @@ def verify(service, host, admission, server, *, licence=False):
             callback(service, server, "failed")
         elif scenario == "cancelled":
             wait_for(lambda: state() == "queued", 30)
-            answer = service.request("messaging", f"/v1/messages/{msg}/cancel",
-                                     "messaging-case-system", method="POST")[1]
+            answer = service.request("notifications", f"/v1/messages/{msg}/cancel",
+                                     "notifications-case-system", method="POST")[1]
             assert answer["status"] == "cancelled"
         expected = "expired" if scenario == "delivery-expired" else scenario
         wait_for(lambda: state() == expected, 90)

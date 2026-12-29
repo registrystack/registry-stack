@@ -117,7 +117,7 @@ blocks the run. See [the repeat visits](examples/renewal-visits/) and
 
 An open supplement keeps its assignment and deadline. A formal return
 settles the review as `changes-requested` under an explicit Casework policy.
-In the [licence example](integration/formal_return.py), Messaging sends the
+In the [licence example](integration/formal_return.py), Notifications sends the
 public reason, approved instructions and any examples to the verified
 initiator. Keep private notes with Casework. This route ends without a
 licence write.
@@ -229,7 +229,7 @@ applies to the original worker.
 ### Render a document
 
 For `render-document` select `documentType`, `template`, `version` and
-`locale`. Render selects a template by document type, so the two names
+`locale`. Document Generation selects a template by document type, so the two names
 must agree. Pin the package digest. Authorize the renderer only for the
 mapped template fields and the confirmed `issuedAt` instant. A render
 cannot turn a proposed date into a confirmed fact.
@@ -295,7 +295,7 @@ at delivery. A matching phone number cannot authorize another recipient.
 
 For a document notice, set `access.expiryHours` to the grant duration,
 at most 720 hours (30 days). Flow sends the original grant expiry as
-the message deadline, including on retry. Messaging requires the time
+the message deadline, including on retry. Notifications requires the time
 remaining at acceptance to fit its configured `payloadRetentionDays`.
 If that period is shorter, choose a grant duration that fits it.
 
@@ -363,7 +363,7 @@ projection available for prior admissions.
 A typed instant must use UTC with a trailing `Z`. The
 [inspection letter](integration/letter_record.py) displays the exact
 signed filing text, including its original UTC offset. It separately
-binds Render's clock to the confirmed instant on that same historical
+binds the Document Generation clock to the confirmed instant on that same historical
 filing revision. A business result called `completedAt` has no effect
 on expiry. The installed office mapping selects the optional projection
 of the owner's settlement time.

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- BREAKING: For the delivery and issuance journeys, supply
+  `registry-document-generation`, `notifications` and `notificationsctl`
+  from the same release as Flow. Use `RSTACK_DOCUMENT_GENERATION_BIN`,
+  `RSTACK_NOTIFICATIONS_BIN` and `RSTACK_NOTIFICATIONSCTL_BIN` for source
+  overrides. Review scopes before issuing credentials. Keep existing
+  provider IDs, verified contract digests, message IDs and retry keys.
+  `bookingId` continues to identify a reservation. The office protocol at
+  `/v1/notifications` remains separate from the sender's `/v1/messages`.
+
 - BREAKING: Stop writers, run `migrate` and check `plan` before serving.
   Review any listed prior bindings and unavailable returns. One `reconcile` checks
   each eligible held request. Verified late results can settle the original

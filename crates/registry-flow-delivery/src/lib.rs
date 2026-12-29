@@ -6,7 +6,7 @@
 //!
 //! Document delivery uses a grant to a specific human reader and a separate
 //! notice with a document reference. The recipient signs in to retrieve the
-//! granted version. Messaging has no attachment field. A requirement to
+//! granted version. Notifications has no attachment field. A requirement to
 //! attach the PDF is unsupported and must stop installation of that variant.
 //! A public link or a second mail transport would bypass the grant.
 //!

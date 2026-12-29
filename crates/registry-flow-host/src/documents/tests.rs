@@ -282,9 +282,11 @@ impl DocumentContacts for Directory {
 }
 
 async fn installation(contacts: Arc<Directory>) -> DocumentOwner {
+    use registry_document_generation_client::{
+        DocumentGenerationClient, DocumentGenerationClientConfig,
+    };
     use registry_documents_client::{DocumentsClient, DocumentsClientConfig};
     use registry_platform_httputil::PeerPolicy;
-    use registry_render_client::{RenderClient, RenderClientConfig};
 
     let peer = PeerPolicy::AcceptDevelopmentPeer;
     let url = || url::Url::parse("http://127.0.0.1:38010/").unwrap();
@@ -304,10 +306,14 @@ async fn installation(contacts: Arc<Directory>) -> DocumentOwner {
         producer_id: o.producer_id,
         producer_profile: o.profile,
         source: o.source,
-        render: RenderClient::new(RenderClientConfig::new(url().to_string()), peer).unwrap(),
+        document_generation: DocumentGenerationClient::new(
+            DocumentGenerationClientConfig::new(url().to_string()),
+            peer,
+        )
+        .unwrap(),
         documents: DocumentsClient::new(DocumentsClientConfig::new(url(), peer)).unwrap(),
-        messaging: registry_messaging_client::MessagingClientConfig::new(url(), peer),
-        render_token: Arc::new(NoAuthority),
+        notifications: registry_notifications_client::NotificationsClientConfig::new(url(), peer),
+        document_generation_token: Arc::new(NoAuthority),
         store_token: Arc::new(NoAuthority),
         grant_token: Arc::new(NoAuthority),
         message_token: Arc::new(NoAuthority),

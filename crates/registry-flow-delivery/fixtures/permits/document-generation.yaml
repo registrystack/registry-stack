@@ -1,6 +1,6 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-kind: RenderProject
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/document-generation/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
 project:
   id: permits
   version: "1"

@@ -1011,7 +1011,7 @@ impl Flow {
 }
 
 fn evidence_expired(kind: Kind, acceptance: &Acceptance, now: DateTime<Utc>) -> bool {
-    // Messaging's expiresAt limits sending. Only an owner lookup can
+    // Notifications’ expiresAt limits sending. Only an owner lookup can
     // establish the outcome, still subject to the original recovery window.
     kind != Kind::Notification && now >= acceptance.available_until
 }

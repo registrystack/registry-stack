@@ -22,7 +22,7 @@ class CertificateRuns(unittest.TestCase):
             self.assertEqual(document_binding(policy), DOCUMENT_PIN)
             with self.assertRaises(ValueError):
                 document_binding(dict(policy, version="2"))
-            template = read(source / "messaging/templates/refused/1/schema.json")
+            template = read(source / "notifications/templates/refused/1/schema.json")
             self.assertEqual(template["properties"]["publicReason"]["maxLength"], 128)
 
     def test_machine_grant_and_contact_binding(self):

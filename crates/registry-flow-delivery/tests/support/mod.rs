@@ -4,17 +4,19 @@
 //! loopback listener and isolated schema. Test code reads owner counts but
 //! uses public clients for all business actions.
 use chrono::Utc;
+use registry_document_generation_client::{
+    DocumentGenerationClient, DocumentGenerationClientConfig,
+};
 use registry_documents_client::{DocumentsClient, DocumentsClientConfig, LocalId, PolicyBinding};
 use registry_documents_core::DocumentsProject;
 use registry_flow_delivery::{documents::Store, notices::Sender};
-use registry_messaging_client::MessagingClientConfig;
+use registry_notifications_client::NotificationsClientConfig;
 use registry_platform_config::package::{verify_package, PackageLimits};
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{client::BearerToken, PeerPolicy};
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key, ReservedPort,
 };
-use registry_render_client::{RenderClient, RenderClientConfig};
 use serde_json::json;
 use std::{
     fs,
@@ -65,10 +67,10 @@ impl Issuer {
     }
     pub fn render(&self) -> BearerToken {
         self.token(
-            "render",
+            "document-generation",
             "city-office",
             "certificate-worker",
-            "render:render",
+            "document-generation:render",
             "service",
         )
     }
@@ -92,10 +94,10 @@ impl Issuer {
     }
     pub fn notices(&self) -> BearerToken {
         self.token(
-            "messaging",
+            "notifications",
             "city-office",
             "certificate-worker",
-            "messaging:send",
+            "notifications:send",
             "service",
         )
     }
@@ -162,7 +164,7 @@ impl Deployment {
     }
 
     pub async fn permits(issuer: &Issuer) -> Self {
-        Self::install("render", "permits", issuer, None, None).await
+        Self::install("document-generation", "permits", issuer, None, None).await
     }
 
     pub async fn verified_documents(issuer: &Issuer, verifier: &Verifier) -> Self {
@@ -194,22 +196,23 @@ impl Deployment {
         let source = home.join("source");
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
         copy(&project.join("fixtures").join(fixture), &source);
-        if name == "messaging" {
+        if name == "notifications" {
             copy(
-                &project.join("../../products/messaging/examples/starter/providers/sms-gateway"),
+                &project
+                    .join("../../products/notifications/examples/starter/providers/sms-gateway"),
                 &source.join("providers/sms-gateway"),
             );
         }
         let package = home.join("package");
         let cfg = home.join("runtime.yaml");
-        let tool = if name == "render" {
-            "registry-render".to_owned()
+        let tool = if name == "document-generation" {
+            "registry-document-generation".to_owned()
         } else {
             format!("{name}ctl")
         };
         let mut package_cmd = binary(&tool);
         package_cmd.arg("package");
-        if name == "render" {
+        if name == "document-generation" {
             package_cmd.arg("--bundle");
         }
         run(package_cmd.arg(&source).arg("--output").arg(&package));
@@ -223,7 +226,7 @@ impl Deployment {
         .to_owned();
         let mut runtime = json!({
             "apiVersion":format!("id.registrystack.org/formats/{name}/runtime/v1alpha1"),
-            "kind":match name{"documents"=>"DocumentsRuntimeConfig","messaging"=>"MessagingRuntimeConfig",_=>"RenderRuntimeConfig"},
+            "kind":match name{"documents"=>"DocumentsRuntimeConfig","notifications"=>"NotificationsRuntimeConfig",_=>"DocumentGenerationRuntimeConfig"},
             "listener":{"bind":bind.to_string()},
             "package":{"root":package,"expectedDigest":digest},
             "secretProviders":{"file":{"root":secrets}},
@@ -234,7 +237,7 @@ impl Deployment {
             }}}},
             "audit":{"path":home.join("audit/records.ndjson"),"retentionDays":90}
         });
-        let db = if name == "render" {
+        let db = if name == "document-generation" {
             runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
                 json!(["certificate-worker"]);
             None
@@ -271,7 +274,7 @@ impl Deployment {
             Some((db, schema))
         };
         fs::write(&cfg, serde_norway::to_string(&runtime).unwrap()).unwrap();
-        let mut cmd = if name == "render" {
+        let mut cmd = if name == "document-generation" {
             let mut render = binary(&tool);
             render.arg("serve");
             render
@@ -285,7 +288,7 @@ impl Deployment {
         cmd.arg("--runtime-config")
             .arg(&cfg)
             .args(["--posture", "development"]);
-        if name != "render" {
+        if name != "document-generation" {
             cmd.arg("serve");
         }
         let mut service = Service(
@@ -303,8 +306,12 @@ impl Deployment {
         }
     }
 
-    pub fn render_client(&self) -> RenderClient {
-        RenderClient::new(RenderClientConfig::new(self.port.origin()), PEER).unwrap()
+    pub fn render_client(&self) -> DocumentGenerationClient {
+        DocumentGenerationClient::new(
+            DocumentGenerationClientConfig::new(self.port.origin()),
+            PEER,
+        )
+        .unwrap()
     }
 
     pub fn package_digest(&self) -> &str {
@@ -341,7 +348,7 @@ impl Deployment {
     pub fn sender(&self) -> Sender {
         Sender::new(
             "messaging.counter",
-            MessagingClientConfig::new(self.port.origin().parse().unwrap(), PEER),
+            NotificationsClientConfig::new(self.port.origin().parse().unwrap(), PEER),
         )
         .unwrap()
     }
@@ -388,7 +395,7 @@ async fn wait_for_bind(addr: SocketAddr, service: &mut Service) {
 }
 
 async fn database(name: &str) -> (tokio_postgres::Client, String, url::Url) {
-    assert!(matches!(name, "flow" | "documents" | "messaging"));
+    assert!(matches!(name, "flow" | "documents" | "notifications"));
     let base = std::env::var("FLOW_DELIVERY_TEST_DATABASE_URL")
         .expect("supply a disposable loopback PostgreSQL database");
     let schema = format!("delivery_{name}_{}", Uuid::new_v4().simple());

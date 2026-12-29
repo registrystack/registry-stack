@@ -175,42 +175,42 @@ def documents(root):
     write(root / "documents/documents.yaml", model)
 
 
-def messaging(root):
-    starter = PRODUCTS / "messaging/examples/starter"
-    model = read(starter / "messaging.yaml")
+def notifications(root):
+    starter = PRODUCTS / "notifications/examples/starter"
+    model = read(starter / "notifications.yaml")
     del model["providers"]["mail-relay"]
     model["senderProfiles"] = {"counter": model["senderProfiles"]["reminders-sms"]}
     model["templates"] = []
     model["accessProfiles"]["case-notices"].update(
         senderProfiles=["counter"], templates=["ready", "refused"])
-    shutil.copytree(starter / "providers", root / "messaging/providers")
+    shutil.copytree(starter / "providers", root / "notifications/providers")
     for template, version, field, example in [
             ("ready", "2", "document", "synthetic-1"),
             ("refused", "1", "publicReason", "Venue unavailable")]:
         model["templates"].append(dict(id=template, version=version))
-        dest = root / "messaging/templates" / template / version
+        dest = root / "notifications/templates" / template / version
         shutil.copytree(starter / "templates/appointment-reminder-sms/1", dest)
         write(dest / "schema.json", closed(**{field: TEXT}))
         write(dest / "sample.json", {field: example})
         (dest / "en/text.j2").write_text("{{ " + field + " }}")
-    write(root / "messaging/messaging.yaml", model)
+    write(root / "notifications/notifications.yaml", model)
 
 
 def publication_templates():
     return [
         (item["id"], item["version"], read(PERMIT_BUNDLE / item["schemaFile"]),
          (PERMIT_BUNDLE / item["entryFile"]).read_text())
-        for item in read(PERMIT_BUNDLE / "render.yaml")["documentTypes"]
+        for item in read(PERMIT_BUNDLE / "document-generation.yaml")["documentTypes"]
     ]
 
 
 def render(root, bin_dir, *, publication=False):
-    dest = root / "render"
+    dest = root / "document-generation"
     if publication:
         shutil.copytree(PERMIT_BUNDLE, dest)
         return
-    PLATFORM["checked"](bin_dir / "registry-render", "init", dest)
-    model = read(dest / "render.yaml")
+    PLATFORM["checked"](bin_dir / "registry-document-generation", "init", dest)
+    model = read(dest / "document-generation.yaml")
     model["documentTypes"] = []
     templates = [
             ("certificate", 2, closed(name=TEXT), "Certificate for #d.name"),
@@ -224,7 +224,7 @@ def render(root, bin_dir, *, publication=False):
         (dest / f"templates/{name}.typ").write_text(
             "#let payload = json(bytes(sys.inputs.data))\n#let d = payload.data\n"
             "#set text(font: \"Libertinus Serif\")\n" + body + "\n\nIssued #payload.issuedAt\n")
-    write(dest / "render.yaml", model)
+    write(dest / "document-generation.yaml", model)
 
 
 def project(root: Path, variant, hook_origin=None, bin_dir=None):
@@ -265,13 +265,13 @@ def project(root: Path, variant, hook_origin=None, bin_dir=None):
             permits(root, hook_origin, service, dev, cross_office=variant == "offices")
         if variant in ("documents", "offices"):
             documents(root)
-            messaging(root)
+            notifications(root)
             if bin_dir:
                 render(root, bin_dir, publication=variant == "offices")
             for name, starter in [("documents", "development-starter"),
-                                  ("messaging", "starter"), ("render", "starter")]:
+                                  ("notifications", "starter"), ("document-generation", "starter")]:
                 source = PRODUCTS / name / "examples" / starter
-                service["products"][name] = {"path": name}
+                service["products"]["documentGeneration" if name == "document-generation" else name] = {"path": name}
                 plan = read(source / "dev.yaml")
                 dev["audiences"].update(plan["audiences"])
                 for key, role in read(source / "service.yaml")["roles"].items():

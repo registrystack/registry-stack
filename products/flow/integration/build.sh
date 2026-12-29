@@ -9,9 +9,9 @@ if [[ $(uname -s) == Darwin ]]; then
 fi
 "${build[@]}" --locked --bins \
 	-p registry-flowctl -p registry-rstack -p registry-breg -p registry-bregctl \
-	-p registry-casework -p registry-caseworkctl -p registry-render \
+	-p registry-casework -p registry-caseworkctl -p registry-document-generation \
 	-p registry-documents -p registry-documentsctl \
-	-p registry-messaging -p registry-messagingctl \
+	-p registry-notifications -p registry-notificationsctl \
 	--features registry-breg/runtime,registry-bregctl/schema
 "${build[@]}" --locked --manifest-path crates/registry-flow/Cargo.toml \
 	-p registry-flow-host --bin flow-host --target-dir "${CARGO_TARGET_DIR:-target}"

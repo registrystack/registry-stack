@@ -19,14 +19,14 @@ OFFLINE = {CORE, "registry-flowctl"}
 CLI_SUPPORT = {"registry-cli-reference", "registry-cli-report"}
 CLIENTS = {
     "registry-breg-client", "registry-casework-client", "registry-documents-client",
-    "registry-render-client", "registry-messaging-client", "registry-evidence-client",
+    "registry-document-generation-client", "registry-notifications-client", "registry-evidence-client",
 }
 # Runtime-free support below a maintained client must not become a direct API.
 SUPPORT = {
     "registry-casework-core": "registry-casework-client",
     "registry-review-client": "registry-casework-client",
     "registry-documents-core": "registry-documents-client",
-    "registry-messaging-core": "registry-messaging-client",
+    "registry-notifications-core": "registry-notifications-client",
     "registry-evidence-verifier": "registry-evidence-client",
 }
 # Also inspect external packages. A library hidden behind a feature or an

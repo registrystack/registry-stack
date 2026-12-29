@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_messaging_client::Recipient;
+use registry_notifications_client::Recipient;
 
 #[test]
 fn prevention_binds_the_original_keys_and_cannot_replace_either_acceptance() {

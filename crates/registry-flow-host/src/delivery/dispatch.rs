@@ -4,7 +4,7 @@ use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
 };
-use registry_messaging_client::MessageStatus;
+use registry_notifications_client::MessageStatus;
 use serde::de::DeserializeOwned;
 
 #[cfg(test)]
@@ -50,7 +50,7 @@ struct Issued {
 }
 
 impl Trace {
-    // Flow may have crashed between journalling Messaging's receipt and
+    // Flow may have crashed between journalling Notifications’ receipt and
     // committing the corresponding acceptance. Neither may be overwritten.
     fn prevented(
         &self,
@@ -315,7 +315,7 @@ impl Delivery {
                 }
                 let content = match journal.render(&render, client, &bearer, exchange).await {
                     Ok(content) => content,
-                    // Render has no durable mutation. The protected staging
+                    // Rendering has no durable mutation. The protected staging
                     // table is the authoritative receipt for this operation.
                     Err(Failure::Unknown) if !first => return Ok(Observation::NoReceipt),
                     Err(error) => return Err(failure(error)),

@@ -20,10 +20,10 @@ pub struct Reader {
 pub struct PublicationInstallation {
     pub database: Arc<Database>,
     pub institution: String,
-    pub render: registry_render_client::RenderClient,
+    pub document_generation: registry_document_generation_client::DocumentGenerationClient,
     pub documents: registry_documents_client::DocumentsClient,
-    pub messaging: registry_messaging_client::MessagingClientConfig,
-    pub render_token: Arc<dyn TokenProvider>,
+    pub notifications: registry_notifications_client::NotificationsClientConfig,
+    pub document_generation_token: Arc<dyn TokenProvider>,
     pub store_token: Arc<dyn TokenProvider>,
     pub grant_token: Arc<dyn TokenProvider>,
     pub message_token: Arc<dyn TokenProvider>,

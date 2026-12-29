@@ -1,6 +1,6 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/render/labels/labels.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/render/labels/v1alpha1
-kind: RenderLabels
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/document-generation/labels/labels.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/document-generation/labels/v1alpha1
+kind: DocumentGenerationLabels
 labels:
   permit: Event permit
   summary: Counter copy

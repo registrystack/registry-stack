@@ -8,10 +8,10 @@
 //! Approval of a selector does not confer access on another reader sharing
 //! that phone. Always recheck access independently of the SMS report.
 use chrono::{DateTime, Utc};
-use registry_messaging_client::{
+use registry_notifications_client::{
     BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
-    MessageSettlement, MessageStatus, MessagingClient, MessagingClientConfig, MessagingClientError,
-    ProblemCode, SubmitMessageRequest, TemplateReference,
+    MessageSettlement, MessageStatus, NotificationsClient, NotificationsClientConfig,
+    NotificationsClientError, ProblemCode, SubmitMessageRequest, TemplateReference,
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
@@ -122,7 +122,7 @@ impl Template {
         &self,
         effect: Effect<'_>,
         subject: &str,
-        contact: &registry_messaging_client::Recipient,
+        contact: &registry_notifications_client::Recipient,
         data: Value,
         grant: Option<&'a Grant>,
     ) -> Result<Notice<'a>, Failure> {
@@ -200,7 +200,7 @@ impl Template {
     fn project<'a>(
         &self,
         effect: Effect<'_>,
-        contact: &registry_messaging_client::Recipient,
+        contact: &registry_notifications_client::Recipient,
         subject: &str,
         grant: Option<&'a Grant>,
         data: Value,
@@ -259,7 +259,7 @@ impl Notice<'_> {
     pub fn request(&self) -> &SubmitMessageRequest {
         &self.request
     }
-    /// For private reconciliation only. Messaging receives the document
+    /// For private reconciliation only. Notifications receives the document
     /// reference, never the grant ID.
     pub fn grant_id(&self) -> Option<&str> {
         self.grant.map(Grant::id)
@@ -318,20 +318,20 @@ pub struct Observation {
 
 pub struct Sender {
     destination: ExternalId,
-    client: MessagingClient,
+    client: NotificationsClient,
 }
 
 impl Sender {
-    pub fn new(destination: &str, config: MessagingClientConfig) -> Result<Self, Failure> {
-        let client = MessagingClient::new(config.with_maximum_mutation_retries(0))
-            .map_err(|_messaging_client_unavailable| Failure::Unavailable)?;
+    pub fn new(destination: &str, config: NotificationsClientConfig) -> Result<Self, Failure> {
+        let client = NotificationsClient::new(config.with_maximum_mutation_retries(0))
+            .map_err(|_notifications_client_unavailable| Failure::Unavailable)?;
         Ok(Self {
             destination: identifier(destination)?,
             client,
         })
     }
 
-    /// Access uses the Document Store credential only. Messaging receives
+    /// Access uses the Document Store credential only. Notifications receives
     /// its own bearer and the permitted phone/email and template data.
     pub async fn exchange(
         &self,
@@ -476,17 +476,17 @@ impl Sender {
     }
 }
 
-fn failure(error: MessagingClientError) -> Failure {
+fn failure(error: NotificationsClientError) -> Failure {
     match error {
-        MessagingClientError::Problem {
+        NotificationsClientError::Problem {
             status: 401 | 403, ..
         } => Failure::Denied,
-        MessagingClientError::Problem {
+        NotificationsClientError::Problem {
             code: ProblemCode::ReceiptUnresolved,
             ..
         } => Failure::Unknown,
-        MessagingClientError::Problem { status: 410, .. } => Failure::Expired,
-        MessagingClientError::Problem { status: 409, .. } => Failure::Binding,
+        NotificationsClientError::Problem { status: 410, .. } => Failure::Expired,
+        NotificationsClientError::Problem { status: 409, .. } => Failure::Binding,
         _ if error.is_outcome_unknown() => Failure::Unknown,
         _ => Failure::Unavailable,
     }
@@ -519,7 +519,7 @@ mod tests {
                         destination: "messaging.counter",
                     },
                     &format!("sha256:{}", "1".repeat(64)),
-                    &registry_messaging_client::Recipient::Phone(phone.into()),
+                    &registry_notifications_client::Recipient::Phone(phone.into()),
                     json!({"title":"Atlas"}),
                     None,
                 )

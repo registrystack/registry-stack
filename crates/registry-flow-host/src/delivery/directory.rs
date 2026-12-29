@@ -2,7 +2,7 @@
 //! Entries are installed capabilities. Re-read the pinned source on every
 //! attempt. No contact or secret may be persisted in an effect or echoed.
 use super::*;
-use registry_messaging_client::Recipient;
+use registry_notifications_client::Recipient;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

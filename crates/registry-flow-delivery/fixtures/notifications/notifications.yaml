@@ -1,6 +1,6 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/messaging/project/project.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/notifications/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
 project: {id: counter, version: "1"}
 providers:
   sms-gateway:
@@ -18,7 +18,7 @@ templates:
 accessProfiles:
   office:
     principalClaim: sub
-    requiredScopes: [messaging:send]
+    requiredScopes: [notifications:send]
     requesterClients: [certificate-worker]
     actorKind: service
     actsAs: sender

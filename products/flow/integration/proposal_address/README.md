@@ -40,7 +40,7 @@ In the manual case, check the executor's Apply receipt separately from
 that final observation. In the read-only case, the observer sees `pending`
 even when BReg offers the clerk an Apply link.
 The driver checks a single application, record revision, answer, review,
-Messaging receipt and SMS at the development gateway. Replay after restart
+Notifications receipt and SMS at the development gateway. Replay after restart
 must preserve the activation, binding revision, package, operation keys and
 terminal receipt.
 

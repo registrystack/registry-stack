@@ -5,6 +5,9 @@ mod tests;
 
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
+use registry_document_generation_client::{
+    DocumentGenerationClient, DocumentGenerationClientConfig,
+};
 use registry_documents_client::{DocumentsClient, DocumentsClientConfig, PolicyBinding};
 use registry_flow::{
     Acceptance, Binding, Database, Error, Invocation, Mode, Observation, Owner, Result,
@@ -17,11 +20,10 @@ use registry_flow_delivery::{
     notices::{Evidence, Sender, Template, Transport},
     Effect, Failure, Mode as Exchange,
 };
-use registry_messaging_client::MessagingClientConfig;
+use registry_notifications_client::NotificationsClientConfig;
 use registry_platform_config::{SecretReference, SecretResolver};
 use registry_platform_httputil::client::{BearerToken, TokenProvider};
 use registry_platform_yaml::{BoundedU32, Digest, ExternalId, LocalId};
-use registry_render_client::{RenderClient, RenderClientConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -177,7 +179,7 @@ pub struct Access {
     document_role: LocalId,
     policy: Policy,
     custodian: ExternalId,
-    // The notice uses the grant expiry as its fixed Messaging deadline.
+    // The notice uses the grant expiry as its fixed Notifications deadline.
     // Even the longest payload retention permits only 30 days at acceptance.
     expiry_hours: BoundedU32<1, 720>,
 }
@@ -199,7 +201,7 @@ struct GrantCheck {
 
 enum Task {
     Render {
-        client: RenderClient,
+        client: DocumentGenerationClient,
         template: DocumentTemplate,
         data: Projection,
         consumed: bool,

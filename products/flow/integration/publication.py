@@ -17,13 +17,13 @@ def check(bin_dir):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         render(root, bin_dir, publication=True)
-        subprocess.run([bin_dir / "registry-render", "check", "--bundle", root / "render",
+        subprocess.run([bin_dir / "registry-document-generation", "check", "--bundle", root / "document-generation",
                         "--deny-warnings"], timeout=60, check=True, capture_output=True)
         request = root / "input.json"
         sample = dict(permit="example-permit-1", capacity=180, conditions="Example condition")
         for name, version, _, _ in publication_templates():
             target = root / (name + ".pdf")
-            command = [bin_dir / "registry-render", "compile", "--bundle", root / "render",
+            command = [bin_dir / "registry-document-generation", "compile", "--bundle", root / "document-generation",
                        "--type", name, "--data", request, "--issued-at", ISSUED, "--locale", "en",
                        "--output", target, "--strict", "--timeout", "45"]
             for extra in (dict(contact="private"), dict(capacity=10001), dict(conditions="x"*201)):

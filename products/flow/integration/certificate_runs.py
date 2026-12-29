@@ -67,10 +67,10 @@ def configure(service, env, provider, roles, issuer):
     roles[ROLE] = dict(actorKind="service", accessProfiles=profiles)
     for alias, product, identity, actor, profile, operations in (
         ("offices", "casework", "casework.municipal", ROLE, "producer", ["review"]),
-        ("renderer", "render", "render.certificates", "render-reader", "render", ["render"]),
+        ("renderer", "document-generation", "render.certificates", "document-generation-reader", "render", ["render"]),
         ("store", "documents", "documents.municipal", "documents-reader", "custodian-app",
          ["reserve_and_upload", "grant"]),
-        ("notices", "messaging", "messaging.counter", "messaging-case-system", "case-notices", ["send"]),
+        ("notices", "notifications", "messaging.counter", "notifications-case-system", "case-notices", ["send"]),
     ):
         profiles[product] = [profile]
         grants = {}
@@ -87,7 +87,7 @@ def configure(service, env, provider, roles, issuer):
     [active] = service.request("documents", "/v1/document-policies", "documents-reader")[1]["items"]
     assert active["id"] == binding["id"] and active["version"] == binding["version"]
     # Read the active package before dispatch. No preflight rendering or upload.
-    catalog = service.request("render", "/v1/document-types", "render-reader")[1]
+    catalog = service.request("document-generation", "/v1/document-types", "document-generation-reader")[1]
     assert any(t["id"] == "certificate" and t["version"] == 2 for t in catalog["documentTypes"])
     bundle = catalog["bundleHash"]
     assert len(bundle) == 64 and all(c in "0123456789abcdef" for c in bundle)

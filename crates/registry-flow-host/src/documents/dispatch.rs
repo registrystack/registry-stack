@@ -6,7 +6,7 @@ use registry_flow_delivery::{
     documents::{AccessRequest, ContentRef, Grant, Ready, Render, Reservation, Status},
     notices::{Notice, Progress},
 };
-use registry_messaging_client::MessageStatus;
+use registry_notifications_client::MessageStatus;
 use registry_review_protocol::ReviewCreateRequest;
 
 pub(super) enum Command<'a> {
@@ -304,7 +304,7 @@ impl Delivery {
         match command {
             Command::Render(render) => {
                 let mode = exchange()?;
-                let bearer = token(&self.render_token).await?;
+                let bearer = token(&self.document_generation_token).await?;
                 if mode == Exchange::First {
                     journal
                         .attach(&trace.key, &[render.key()])
@@ -312,7 +312,7 @@ impl Delivery {
                         .map_err(failure)?;
                 }
                 let content = journal
-                    .render(&render, &self.render, &bearer, mode)
+                    .render(&render, &self.document_generation, &bearer, mode)
                     .await
                     .map_err(failure)?;
                 let output = content_output(&render, &content);

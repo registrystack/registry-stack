@@ -22,7 +22,7 @@ DOCUMENTS = {
     ("GET", r"/v1/documents/[a-f0-9-]+/grants"): "access-read",
     ("GET", r"/v1/document-policies"): "policy-read",
 }
-MESSAGING = {
+NOTIFICATIONS = {
     ("POST", r"/v1/messages"): "send",
     ("POST", r"/v1/messages/receipt"): "send-read",
     ("GET", r"/v1/messages/[a-f0-9-]+"): "report-read",
@@ -136,7 +136,7 @@ def transport(origin, routes, evidence):
 def lose_replies(config):
     evidence = Evidence()
     with ExitStack() as stack:
-        for alias, routes in (("custody", DOCUMENTS), ("outbox", MESSAGING)):
+        for alias, routes in (("custody", DOCUMENTS), ("outbox", NOTIFICATIONS)):
             provider = config["providers"].get(alias)
             if provider:
                 provider["endpoint"] = stack.enter_context(transport(provider["endpoint"], routes,

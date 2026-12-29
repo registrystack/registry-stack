@@ -15,7 +15,7 @@ use registry_flow_delivery::{
     notices::{Evidence, Sender, Template, Transport},
     Effect, Failure, Mode as Exchange,
 };
-use registry_messaging_client::Recipient;
+use registry_notifications_client::Recipient;
 use registry_platform_httputil::client::{BearerToken, TokenProvider};
 use registry_review_protocol::{ReviewAcceptance, ReviewResult};
 use serde::{Deserialize, Serialize};
@@ -61,10 +61,10 @@ pub struct DocumentInstallation {
     pub producer_id: String,
     pub producer_profile: String,
     pub source: String,
-    pub render: registry_render_client::RenderClient,
+    pub document_generation: registry_document_generation_client::DocumentGenerationClient,
     pub documents: registry_documents_client::DocumentsClient,
-    pub messaging: registry_messaging_client::MessagingClientConfig,
-    pub render_token: Arc<dyn TokenProvider>,
+    pub notifications: registry_notifications_client::NotificationsClientConfig,
+    pub document_generation_token: Arc<dyn TokenProvider>,
     pub store_token: Arc<dyn TokenProvider>,
     pub grant_token: Arc<dyn TokenProvider>,
     pub message_token: Arc<dyn TokenProvider>,
@@ -81,8 +81,8 @@ struct Delivery {
     institution: String,
     contacts: Arc<dyn DocumentContacts>,
     budget: TimeDelta,
-    render: registry_render_client::RenderClient,
-    render_token: Arc<dyn TokenProvider>,
+    document_generation: registry_document_generation_client::DocumentGenerationClient,
+    document_generation_token: Arc<dyn TokenProvider>,
     store: Store,
     store_token: Arc<dyn TokenProvider>,
     grant_token: Arc<dyn TokenProvider>,
@@ -121,8 +121,8 @@ impl Delivery {
             institution: c.institution,
             contacts: c.contacts,
             budget: TimeDelta::seconds(c.budget_seconds),
-            render: c.render,
-            render_token: c.render_token,
+            document_generation: c.document_generation,
+            document_generation_token: c.document_generation_token,
             store: Store::new(
                 c.documents,
                 "documents.municipal",
@@ -133,7 +133,7 @@ impl Delivery {
             .map_err(crate::incompatible_delivery)?,
             store_token: c.store_token,
             grant_token: c.grant_token,
-            sender: Sender::new("messaging.counter", c.messaging)
+            sender: Sender::new("messaging.counter", c.notifications)
                 .map_err(crate::incompatible_delivery)?,
             ready: template("ready", "2", ResultKind::Ready)?,
             refused: template("refused", "1", ResultKind::Refusal)?,
@@ -190,10 +190,10 @@ impl DocumentOwner {
             delivery: Delivery::install(PublicationInstallation {
                 database: c.database,
                 institution: c.institution,
-                render: c.render,
+                document_generation: c.document_generation,
                 documents: c.documents,
-                messaging: c.messaging,
-                render_token: c.render_token,
+                notifications: c.notifications,
+                document_generation_token: c.document_generation_token,
                 store_token: c.store_token,
                 grant_token: c.grant_token,
                 message_token: c.message_token,
