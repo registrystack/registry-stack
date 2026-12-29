@@ -22,6 +22,8 @@ If the hold expires, the place becomes available again.
 
 Your service decides who is eligible. It issues a [task grant](../../reference/booking-task-grants/) for a specific service, location and action.
 A caller who can see available times still needs that grant to book.
+[Registry Casework](../../reference/casework-task-grants/) can issue it for an approved task, or your own software can.
+A development run issues none itself. To test a booking there, [bind the run to a task authority you run](../../configure/run-a-project-with-rstack-dev/#use-an-issuer-you-run).
 
 Booking checks the policy and the remaining places as it records each booking.
 Once someone takes the last place, the other caller must choose another time.
