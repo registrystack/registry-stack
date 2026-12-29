@@ -136,6 +136,35 @@ fn shared_source_conflicts_only_on_simultaneous_paths() {
 }
 
 #[test]
+fn an_exported_action_cannot_promise_a_result_it_never_reports() {
+    const FILE: &str = "contracts/providers/breg.stock.json";
+    let one = r#"<sequenceFlow id="entry" sourceRef="start" targetRef="left"/>
+      <sequenceFlow id="finish" sourceRef="left" targetRef="done"/>"#;
+    let files = project(&(command("left", "first") + one), None, false);
+    load_sources(files.clone()).unwrap();
+    let load = |edit: &dyn Fn(&mut Value)| {
+        let mut files = files.clone();
+        let mut provider: Value = serde_json::from_slice(&files[FILE]).unwrap();
+        edit(&mut provider["operations"]["action"][0]);
+        files.insert(FILE.into(), serde_json::to_vec(&provider).unwrap());
+        load_sources(files)
+    };
+    let errors = load(&|op| {
+        op["outputs"]["status"]["codes"] = json!(["committed", "withdrawn"]);
+    })
+    .expect_err("the host never reports the second code");
+    assert_eq!(errors[0].code, "flow.operation.result");
+    // A contract without a native pin belongs to another reviewed adapter. The
+    // next check then asks for a route for its second result.
+    let errors = load(&|op| {
+        op["outputs"]["status"]["codes"] = json!(["committed", "withdrawn"]);
+        op.as_object_mut().unwrap().remove("native");
+    })
+    .expect_err("the second result has no route");
+    assert_eq!(errors[0].code, "flow.route.invalid");
+}
+
+#[test]
 fn a_child_cannot_hide_a_shared_key() {
     let right = r#"<callActivity id="right" calledElement="write"><extensionElements>
       <flow:input name="first" from="start.first"/></extensionElements></callActivity>"#;

@@ -46,7 +46,9 @@ fn explanation(owner: &str) -> Value {
         "apiVersion":"id.registrystack.org/formats/casework/report/v1",
         "project":{"id":"licensing"},"reviewPolicies":[{
             "binding":{"id":"licence_renewal","version":"1","digest":outputs["review"][0]["native"]["revision"]},
-            "purpose":"approval","displaySchema":{
+            "purpose":"approval",
+            "outcomes":[{"id":"renew","settlement":"approved"},{"id":"decline","settlement":"rejected"}],
+            "displaySchema":{
                 "required":["currentExpiry","newExpiry","registrationNumber"],
                 "properties":{"currentExpiry":date,"newExpiry":date,"registrationNumber":number}
             }

@@ -6,14 +6,14 @@ use crate::{
         decode_profiles, project_version, recovery_contract, recovery_issue, MAPPING_FORMAT,
         MAPPING_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
     },
-    problem, verify_provider, Activity, Basis, Errors, Field, FlowProvider, Index, Operation,
-    Trigger, Type,
+    problem, verify_provider, Activity, Basis, Diagnostic, Errors, Field, FlowProvider, Index,
+    Operation, Settlement, Trigger, Type,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
-    escape_pointer_segment, BoundedU32, Digest, ExternalId, LocalId, Severity, UniqueList,
-    MAXIMUM_DOCUMENT_BYTES,
+    escape_pointer_segment, BoundedU32, Digest, Document, ExternalId, LocalId, Severity,
+    UniqueList, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -302,217 +302,240 @@ fn names(fields: &Index<String>) -> bool {
         .all(|(k, v)| crate::fields::field_name(k) && ExternalId::new(v).is_ok() && ids.insert(v))
 }
 
-fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Option<Operation> {
-    let op = &mut s.contract;
-    if op.native.is_some() || !names(&s.inputs) || !names(&s.outputs) {
-        return None;
+/// Why one selection cannot be exported. `at` is a pointer inside that
+/// selection. The text names public fields and decisions, never a value.
+struct Cause {
+    at: String,
+    message: String,
+    fix: String,
+}
+
+fn cause(at: impl Into<String>, message: impl Into<String>, fix: impl Into<String>) -> Cause {
+    Cause {
+        at: at.into(),
+        message: message.into(),
+        fix: fix.into(),
     }
-    if !s.required_outputs.is_empty()
-        && (!matches!(
-            (owner.product, op.activity),
-            (Product::Breg, Activity::ReadRecord)
-        ) || s.required_outputs.iter().any(|key| {
-            !s.outputs.contains_key(key.as_str()) || s.proposed.iter().any(|k| k == key)
-        }))
-    {
-        return None;
+}
+
+/// The report has the right envelope but not a member that the selection needs.
+fn unread(at: &str) -> Cause {
+    cause(
+        at,
+        "The owner report does not describe this definition completely.",
+        "Create the report again with the owner's own tool from the same release as flow.",
+    )
+}
+
+fn member(group: &str, key: &str) -> String {
+    format!("/{group}/{}", escape_pointer_segment(key))
+}
+
+fn unknown(group: &str, key: &str) -> Cause {
+    cause(
+        member(group, key),
+        "The owner's definition has no such field.",
+        "Use the public name of a field in the owner report.",
+    )
+}
+
+fn unsupported(group: &str, key: &str) -> Cause {
+    cause(
+        member(group, key),
+        "Flow cannot carry the type or the bounds that the owner states for this field.",
+        "Select a closed code list, a text with a maximum length, a whole number with \
+         a minimum and a maximum, a date, a date and time, a yes or no value or a reference.",
+    )
+}
+
+fn duplicate(group: &str, key: &str) -> Cause {
+    cause(
+        member(group, key),
+        "The contract declares this field a second time.",
+        "Declare each field once, either in the contract or in the selection.",
+    )
+}
+
+fn unwanted(at: &str) -> Cause {
+    cause(
+        at,
+        "This member does not apply to the selected activity.",
+        "Remove it from the selection.",
+    )
+}
+
+const RETURNED: &str = "changes-requested";
+
+/// Whether an installed office could report this decision with this code.
+fn reports(s: &Selection, result: &Value, outcome: &Value, code: &LocalId) -> bool {
+    let op = &s.contract;
+    let settlement = &outcome["settlement"];
+    let returned = settlement == RETURNED;
+    let by_key = op.recovery.settlement == Some(Settlement::ByKey);
+    let result_needed = s.result_on.contains(code)
+        && s.outputs
+            .values()
+            .any(|name| list(&result["required"]).iter().any(|n| n == name));
+    // These two codes report a review that ended without a decision.
+    !matches!(code.as_str(), "superseded" | "cancelled")
+        && if by_key {
+            returned == (code.as_str() == RETURNED)
+        } else {
+            !returned
+        }
+        && op
+            .outputs
+            .get("receipt")
+            .is_none_or(|f| f.on.contains(code) == (settlement == "approved"))
+        && op
+            .outputs
+            .iter()
+            .filter(|(name, f)| f.kind == Type::Code && *name != "status")
+            .all(|(_, f)| f.on.is_empty() || f.on.contains(code))
+        && (!result_needed || outcome["resultRequired"] == true)
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The operator links each decision to a code in the installation. Refuse
+/// here only when no link can work: a decision without a code, or a code that
+/// no decision can give. The host applies the same rules to the chosen links.
+fn check_decisions(s: &Selection, policy: &Value) -> Result<(), Cause> {
+    const STATUS: &str = "/contract/outputs/status/codes";
+    let result = &policy["resultSchema"];
+    let decisions = list(&policy["outcomes"]);
+    let codes = s
+        .contract
+        .outputs
+        .get("status")
+        .map_or(&[][..], |f| &f.codes[..]);
+    if decisions.is_empty() || codes.is_empty() {
+        return Err(if codes.is_empty() {
+            cause(
+                "/contract/outputs",
+                "The contract has no status codes.",
+                "Declare a status output with a code for each result of the review.",
+            )
+        } else {
+            unread("/contract/settings/policy")
+        });
     }
-    let mut action_revision = None;
-    let mut answer_roles = None;
-    let revision = match owner.product {
-        Product::Breg => {
+    let offered = list(&policy["stages"])
+        .last()
+        .and_then(|stage| stage["outcomes"].as_array());
+    for decision in decisions {
+        let id = decision["id"]
+            .as_str()
+            .ok_or_else(|| unread("/contract/settings/policy"))?;
+        // An approval that the last stage does not offer cannot settle a review.
+        if decision["settlement"] == "approved"
+            && offered.is_some_and(|ids| ids.iter().all(|v| v != id))
+        {
+            continue;
+        }
+        if let Some((name, _)) = s.contract.outputs.iter().find(|(name, f)| {
+            f.kind == Type::Code && *name != "status" && f.codes.iter().all(|c| c.as_str() != id)
+        }) {
+            return Err(cause(
+                format!("/contract{}/codes", member("outputs", name)),
+                format!("The policy can settle with the decision {id}, which this output does not list."),
+                format!("Add {id} to the codes, then route it in the process."),
+            ));
+        }
+        if !codes.iter().any(|code| reports(s, result, decision, code)) {
+            return Err(cause(
+                STATUS,
+                format!("No status code can report the decision {id} of the policy."),
+                if decision["settlement"] == RETURNED {
+                    format!("Add the code {RETURNED} and use by-key settlement in a v1alpha2 mapping, then route it in the process.")
+                } else {
+                    "Add a code for it and list that code in the outputs it fills. Do not reuse a code that promises a receipt or a required result the decision does not give.".into()
+                },
+            ));
+        }
+    }
+    for code in codes {
+        if !matches!(code.as_str(), "superseded" | "cancelled")
+            && !decisions.iter().any(|d| reports(s, result, d, code))
+        {
+            return Err(cause(
+                STATUS,
+                format!("No decision of the policy can give the status code {code}."),
+                "Remove the code, or select the policy version that has this decision.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Result<Operation, Cause> {
+    if s.contract.native.is_some() {
+        return Err(cause(
+            "/contract/native",
+            "The exporter writes this member from the owner report.",
+            "Remove it from the mapping.",
+        ));
+    }
+    for (group, fields) in [("inputs", &s.inputs), ("outputs", &s.outputs)] {
+        if !names(fields) {
+            return Err(cause(
+                format!("/{group}"),
+                "A field name is not valid, or two entries select the same owner field.",
+                "Start each name with a lowercase letter and select each owner field once.",
+            ));
+        }
+    }
+    if s.contract.activity != Activity::ReadRecord && !s.required_outputs.is_empty() {
+        return Err(unwanted("/requiredOutputs"));
+    }
+    for (i, key) in s.required_outputs.iter().enumerate() {
+        if !s.outputs.contains_key(key.as_str()) || s.proposed.contains(key) {
+            return Err(cause(
+                format!("/requiredOutputs/{i}"),
+                "Only a selected output that is not proposed can be required.",
+                "Select the field under outputs and remove it from proposed.",
+            ));
+        }
+    }
+    let (revision, action_revision, answer_roles) = match (owner.product, s.contract.activity) {
+        (Product::Breg, activity) => {
             let model = &report["explanation"];
             if report["kind"] != "BRegCtlReport"
                 || model["kind"] != "BRegModelExplanation"
                 || model["registryId"] != owner.project.as_str()
             {
-                return None;
+                return Err(other_project());
             }
-            match op.activity {
+            let action = match activity {
                 Activity::ReadRecord => {
-                    if !s.inputs.is_empty()
-                        || !s.effects.is_empty()
-                        || !s.result_on.is_empty()
-                        || s.proposed
-                            .iter()
-                            .any(|k| !s.outputs.contains_key(k.as_str()))
-                    {
-                        return None;
-                    }
-                    let record = find(
-                        &model["recordTypes"],
-                        "/id",
-                        s.record_type.as_ref()?.as_str(),
-                    )?;
-                    for (dst, name) in &s.outputs {
-                        let source = find(&record["fields"], "/apiName", name)?;
-                        let proposed = s.proposed.iter().any(|k| k.as_str() == dst);
-                        // Optional BReg fields use an explicit value-or-null union.
-                        // A selected proposed field must be present in the filing.
-                        let schema = &source["schema"];
-                        let schema = match schema.get("anyOf") {
-                            Some(choices)
-                                if source["required"] == false
-                                    && choices.as_array()?.len() == 2
-                                    && choices[1] == json!({"type":"null"}) =>
-                            {
-                                &choices[0]
-                            }
-                            Some(_) => return None,
-                            None => schema,
-                        };
-                        let mut f = field(
-                            schema,
-                            if proposed {
-                                Basis::Proposed
-                            } else {
-                                Basis::Confirmed
-                            },
-                        )?;
-                        // Turning a missing field into a successful read would
-                        // let later consumers rely on a condition that never held.
-                        f.optional = source["required"] != true
-                            && !proposed
-                            && !s.required_outputs.iter().any(|k| k.as_str() == dst);
-                        if op.outputs.insert(dst.clone(), f).is_some() {
-                            return None;
-                        }
-                    }
+                    bind_read(&mut s, model)?;
+                    None
                 }
-                Activity::RunRegistryAction => {
-                    if s.record_type.is_some()
-                        || !s.outputs.is_empty()
-                        || !s.proposed.is_empty()
-                        || !s.result_on.is_empty()
-                    {
-                        return None;
-                    }
-                    let action = find(&model["actions"], "/id", op.settings.get("action")?)?;
-                    let effects = action["plan"]["effects"].as_array()?;
-                    if action["execution"]["mode"] != "immediate"
-                        || effects.is_empty()
-                        || effects.len() != s.effects.len()
-                        || s.effects.iter().any(|name| {
-                            find(&action["plan"]["effects"], "/id", name.as_str()).is_none()
-                        })
-                    {
-                        return None;
-                    }
-                    // An operator cannot compensate for a missing process
-                    // input. Only owner-identified protected approval evidence
-                    // is populated separately from the checked process ports.
-                    for input in action["inputs"].as_array()? {
-                        let name = input["apiName"].as_str()?;
-                        let mapped = s.inputs.values().any(|api| api == name);
-                        if input["approvalEvidence"] == true {
-                            if mapped || input["required"] != true {
-                                return None;
-                            }
-                        } else if input["required"] == true && !mapped {
-                            return None;
-                        }
-                    }
-                    action_revision =
-                        Some(serde_json::from_value(action["revision"].clone()).ok()?);
-                    for (dst, name) in &s.inputs {
-                        let source = find(&action["inputs"], "/apiName", name)?;
-                        let mut f = field(
-                            &source["schema"],
-                            op.origins.get(dst)?.basis.unwrap_or_default(),
-                        )?;
-                        f.optional = source["required"] != true;
-                        if op.inputs.insert(dst.clone(), f).is_some() {
-                            return None;
-                        }
-                    }
-                }
-                _ => return None,
-            }
-            &model["revision"]
+                Activity::RunRegistryAction => Some(bind_action(&mut s, model)?),
+                _ => return Err(other_activity()),
+            };
+            (&model["revision"], action, None)
         }
-        Product::Casework => {
+        (Product::Casework, activity) => {
             if report["kind"] != "CaseworkReport"
                 || report["project"]["id"] != owner.project.as_str()
-                || !op.activity.human()
-                || s.record_type.is_some()
-                || !s.effects.is_empty()
-                || !s.proposed.is_empty()
             {
-                return None;
+                return Err(other_project());
             }
-            let policy = find(
-                &report["reviewPolicies"],
-                "/binding/id",
-                op.settings.get("policy")?,
-            )?;
-            if let Some(value) = policy.get("answerRoles") {
-                let roles: Index<AnswerRole> = serde_json::from_value(value.clone()).ok()?;
-                if json!(roles) != *value {
-                    return None;
-                }
-                answer_roles = Some(roles);
+            if !activity.human() {
+                return Err(other_activity());
             }
-            let display = &policy["displaySchema"];
-            if policy["binding"]["version"] != op.settings.get("version")?.as_str()
-                || policy["purpose"]
-                    != if op.activity == Activity::AskAnOffice {
-                        "answer"
-                    } else {
-                        "approval"
-                    }
-                || display["properties"].as_object()?.len() != s.inputs.len()
-                || s.outputs.is_empty() != s.result_on.is_empty()
-            {
-                return None;
-            }
-            for (dst, name) in &s.inputs {
-                let schema = &display["properties"][name];
-                let origin = op.origins.get(dst)?;
-                let mut f = if let Some(file) = schema.get("x-registry-file") {
-                    // The office owns the file and schema. Flow sends only the
-                    // version selected by a completed, required answer.
-                    if !file.is_object()
-                        || schema.get("type").is_some_and(|kind| kind != "object")
-                        || origin.basis.is_some_and(|b| b != Basis::Confirmed)
-                        || !op.requires.iter().any(|proof| {
-                            proof.group == origin.group
-                                && proof.provider == origin.provider
-                                && proof.operation == origin.operation
-                                && proof.settings == origin.settings
-                        })
-                    {
-                        return None;
-                    }
-                    Field {
-                        kind: Type::Reference,
-                        basis: Basis::Confirmed,
-                        ..Default::default()
-                    }
-                } else if v2 && schema["type"] == "array" {
-                    display_collection(schema, origin.basis.unwrap_or_default())?
-                } else {
-                    field(schema, origin.basis.unwrap_or_default())?
-                };
-                f.optional = !display["required"].as_array()?.iter().any(|n| n == name);
-                if op.inputs.insert(dst.clone(), f).is_some() {
-                    return None;
-                }
-            }
-            let result = &policy["resultSchema"];
-            for (dst, name) in &s.outputs {
-                let mut f = field(&result["properties"][name], Basis::Confirmed)?;
-                f.on = s.result_on.clone();
-                f.optional = !result["required"].as_array()?.iter().any(|n| n == name);
-                if op.outputs.insert(dst.clone(), f).is_some() {
-                    return None;
-                }
-            }
-            &policy["binding"]["digest"]
+            let policy = bind_review(&mut s, report, v2)?;
+            (&policy["binding"]["digest"], None, answer_roles(policy)?)
         }
     };
+    let mut op = s.contract;
     op.native = Some(Native {
         project: owner.project.clone(),
-        revision: serde_json::from_value(revision.clone()).ok()?,
+        revision: serde_json::from_value(revision.clone())
+            .map_err(|_may_quote_owner_report| unread(""))?,
         action_revision,
         record_type: s.record_type,
         inputs: s.inputs,
@@ -520,7 +543,327 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Option<Ope
         effects: s.effects,
         answer_roles,
     });
-    Some(s.contract)
+    Ok(op)
+}
+
+fn other_project() -> Cause {
+    cause(
+        "",
+        "The owner report describes another project than the mapping names.",
+        "Create the report from the project that owner.product and owner.project name.",
+    )
+}
+
+fn other_activity() -> Cause {
+    cause(
+        "/contract/activity",
+        "This command cannot export the activity from this owner's report.",
+        "Use a record read or an immediate action for a register, and a question or a decision for an office.",
+    )
+}
+
+fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
+    for (at, absent) in [
+        ("/inputs", s.inputs.is_empty()),
+        ("/effects", s.effects.is_empty()),
+        ("/resultOn", s.result_on.is_empty()),
+    ] {
+        if !absent {
+            return Err(unwanted(at));
+        }
+    }
+    if let Some(i) = s
+        .proposed
+        .iter()
+        .position(|k| !s.outputs.contains_key(k.as_str()))
+    {
+        return Err(cause(
+            format!("/proposed/{i}"),
+            "Only a selected output can be proposed.",
+            "Select the field under outputs.",
+        ));
+    }
+    let record = s
+        .record_type
+        .as_ref()
+        .and_then(|id| find(&model["recordTypes"], "/id", id.as_str()))
+        .ok_or_else(|| {
+            cause(
+                "/recordType",
+                "The register has no record type with this name.",
+                "Use the identifier of a record type in the owner report.",
+            )
+        })?;
+    for (dst, name) in &s.outputs {
+        let source =
+            find(&record["fields"], "/apiName", name).ok_or_else(|| unknown("outputs", dst))?;
+        let proposed = s.proposed.iter().any(|k| k.as_str() == dst);
+        // Optional BReg fields use an explicit value-or-null union.
+        // A selected proposed field must be present in the filing.
+        let schema = &source["schema"];
+        let schema = match schema.get("anyOf") {
+            Some(choices)
+                if source["required"] == false
+                    && list(choices).len() == 2
+                    && choices[1] == json!({"type":"null"}) =>
+            {
+                &choices[0]
+            }
+            Some(_) => return Err(unsupported("outputs", dst)),
+            None => schema,
+        };
+        let mut f = field(
+            schema,
+            if proposed {
+                Basis::Proposed
+            } else {
+                Basis::Confirmed
+            },
+        )
+        .ok_or_else(|| unsupported("outputs", dst))?;
+        // Turning a missing field into a successful read would
+        // let later consumers rely on a condition that never held.
+        f.optional = source["required"] != true
+            && !proposed
+            && !s.required_outputs.iter().any(|k| k.as_str() == dst);
+        if s.contract.outputs.insert(dst.clone(), f).is_some() {
+            return Err(duplicate("outputs", dst));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the pinned revision of the action's definition.
+fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
+    for (at, absent) in [
+        ("/recordType", s.record_type.is_none()),
+        ("/outputs", s.outputs.is_empty()),
+        ("/proposed", s.proposed.is_empty()),
+        ("/resultOn", s.result_on.is_empty()),
+    ] {
+        if !absent {
+            return Err(unwanted(at));
+        }
+    }
+    let op = &mut s.contract;
+    let action = op
+        .settings
+        .get("action")
+        .and_then(|id| find(&model["actions"], "/id", id))
+        .ok_or_else(|| {
+            cause(
+                "/contract/settings/action",
+                "The register has no action with this name.",
+                "Use the identifier of an action in the owner report.",
+            )
+        })?;
+    if action["execution"]["mode"] != "immediate" {
+        return Err(cause(
+            "/contract/settings/action",
+            "This action waits for a review or runs elsewhere. A run-registry-action step needs an immediate action.",
+            "Select an immediate action, or use proposal steps for a reviewed change.",
+        ));
+    }
+    if !op.reports_immediate_results() {
+        return Err(cause(
+            "/contract/outputs/status/codes",
+            "An immediate action reports only the status committed.",
+            "Declare status as a code with committed as its only code.",
+        ));
+    }
+    let effects = &action["plan"]["effects"];
+    if list(effects).is_empty()
+        || list(effects).len() != s.effects.len()
+        || s.effects
+            .iter()
+            .any(|name| find(effects, "/id", name.as_str()).is_none())
+    {
+        return Err(cause(
+            "/effects",
+            "The selection does not name exactly the changes this action makes.",
+            "List every effect of the action in the owner report once.",
+        ));
+    }
+    // An operator cannot compensate for a missing process
+    // input. Only owner-identified protected approval evidence
+    // is populated separately from the checked process ports.
+    for input in list(&action["inputs"]) {
+        let name = input["apiName"].as_str().ok_or_else(|| unread("/inputs"))?;
+        let mapped = s.inputs.iter().find(|(_, api)| *api == name);
+        if input["approvalEvidence"] == true {
+            if let Some((dst, _)) = mapped {
+                return Err(cause(
+                    member("inputs", dst),
+                    "The host fills this input from the approval itself.",
+                    "Remove it from the selected inputs.",
+                ));
+            }
+            if input["required"] != true {
+                return Err(cause(
+                    "/contract/settings/action",
+                    format!("The action does not require its approval evidence {name}."),
+                    "Ask the register's owner to make the approval evidence required.",
+                ));
+            }
+        } else if input["required"] == true && mapped.is_none() {
+            return Err(cause(
+                "/inputs",
+                format!("The action requires the input {name}, which the selection leaves out."),
+                format!("Select {name} under inputs and state its origin."),
+            ));
+        }
+    }
+    for (dst, name) in &s.inputs {
+        let source =
+            find(&action["inputs"], "/apiName", name).ok_or_else(|| unknown("inputs", dst))?;
+        let origin = op.origins.get(dst).ok_or_else(|| no_origin(dst))?;
+        let mut f = field(&source["schema"], origin.basis.unwrap_or_default())
+            .ok_or_else(|| unsupported("inputs", dst))?;
+        f.optional = source["required"] != true;
+        if op.inputs.insert(dst.clone(), f).is_some() {
+            return Err(duplicate("inputs", dst));
+        }
+    }
+    serde_json::from_value(action["revision"].clone())
+        .map_err(|_may_quote_owner_report| unread("/contract/settings/action"))
+}
+
+fn no_origin(key: &str) -> Cause {
+    cause(
+        member("inputs", key),
+        "The contract does not say where this input comes from.",
+        "Add an entry with the same name under contract.origins.",
+    )
+}
+
+fn answer_roles(policy: &Value) -> Result<Option<Index<AnswerRole>>, Cause> {
+    let Some(value) = policy.get("answerRoles") else {
+        return Ok(None);
+    };
+    serde_json::from_value::<Index<AnswerRole>>(value.clone())
+        .ok()
+        .filter(|roles| json!(roles) == *value)
+        .map(Some)
+        .ok_or_else(|| unread("/contract/settings/policy"))
+}
+
+fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a Value, Cause> {
+    for (at, absent) in [
+        ("/recordType", s.record_type.is_none()),
+        ("/effects", s.effects.is_empty()),
+        ("/proposed", s.proposed.is_empty()),
+    ] {
+        if !absent {
+            return Err(unwanted(at));
+        }
+    }
+    let op = &s.contract;
+    let policy = op
+        .settings
+        .get("policy")
+        .and_then(|id| find(&report["reviewPolicies"], "/binding/id", id))
+        .ok_or_else(|| {
+            cause(
+                "/contract/settings/policy",
+                "The office has no review policy with this name.",
+                "Use the identifier of a review policy in the owner report.",
+            )
+        })?;
+    if op
+        .settings
+        .get("version")
+        .is_none_or(|v| policy["binding"]["version"] != v.as_str())
+    {
+        return Err(cause(
+            "/contract/settings/version",
+            "The office has another version of this policy.",
+            "Review the current version, then select it here and in the process.",
+        ));
+    }
+    let purpose = if op.activity == Activity::AskAnOffice {
+        "answer"
+    } else {
+        "approval"
+    };
+    if policy["purpose"] != purpose {
+        return Err(cause(
+            "/contract/activity",
+            "The purpose of the policy does not fit this activity.",
+            "Use ask-an-office for a policy that answers and request-decision for one that approves.",
+        ));
+    }
+    if s.outputs.is_empty() != s.result_on.is_empty() {
+        return Err(cause(
+            "/resultOn",
+            "Result fields and the codes that carry them must be given together.",
+            "List the status codes that carry the selected outputs, or remove both.",
+        ));
+    }
+    check_decisions(s, policy)?;
+    let display = &policy["displaySchema"];
+    let shown = display["properties"]
+        .as_object()
+        .ok_or_else(|| unread("/contract/settings/policy"))?;
+    if let Some(name) = shown.keys().find(|k| s.inputs.values().all(|v| v != *k)) {
+        return Err(cause(
+            "/inputs",
+            format!("The review shows the field {name}, which the selection leaves out."),
+            format!("Select {name} under inputs and state its origin."),
+        ));
+    }
+    let op = &mut s.contract;
+    for (dst, name) in &s.inputs {
+        let schema = shown.get(name).ok_or_else(|| unknown("inputs", dst))?;
+        let origin = op.origins.get(dst).ok_or_else(|| no_origin(dst))?;
+        let mut f = if let Some(file) = schema.get("x-registry-file") {
+            // The office owns the file and schema. Flow sends only the
+            // version selected by a completed, required answer.
+            if !file.is_object()
+                || schema.get("type").is_some_and(|kind| kind != "object")
+                || origin.basis.is_some_and(|b| b != Basis::Confirmed)
+                || !op.requires.iter().any(|proof| {
+                    proof.group == origin.group
+                        && proof.provider == origin.provider
+                        && proof.operation == origin.operation
+                        && proof.settings == origin.settings
+                })
+            {
+                return Err(cause(
+                    member("inputs", dst),
+                    "A shown file must come from a completed answer that this step requires.",
+                    "Add the answer that selects the file under contract.requires.",
+                ));
+            }
+            Field {
+                kind: Type::Reference,
+                basis: Basis::Confirmed,
+                ..Default::default()
+            }
+        } else if v2 && schema["type"] == "array" {
+            display_collection(schema, origin.basis.unwrap_or_default())
+                .ok_or_else(|| unsupported("inputs", dst))?
+        } else {
+            field(schema, origin.basis.unwrap_or_default())
+                .ok_or_else(|| unsupported("inputs", dst))?
+        };
+        f.optional = !list(&display["required"]).iter().any(|n| n == name);
+        if op.inputs.insert(dst.clone(), f).is_some() {
+            return Err(duplicate("inputs", dst));
+        }
+    }
+    let result = &policy["resultSchema"];
+    for (dst, name) in &s.outputs {
+        let schema = result["properties"]
+            .get(name)
+            .ok_or_else(|| unknown("outputs", dst))?;
+        let mut f = field(schema, Basis::Confirmed).ok_or_else(|| unsupported("outputs", dst))?;
+        f.on = s.result_on.clone();
+        f.optional = !list(&result["required"]).iter().any(|n| n == name);
+        if op.outputs.insert(dst.clone(), f).is_some() {
+            return Err(duplicate("outputs", dst));
+        }
+    }
+    Ok(policy)
 }
 
 /// A comparison lists the operation names that need another review.
@@ -539,7 +882,7 @@ pub struct Comparison {
 
 /// The declared mapping profile selects the output envelope. The owner's
 /// explanation keeps its own version and is checked independently by bind.
-fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, bool), Errors> {
+fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document, bool), Errors> {
     let (decoded, v2) = decode_profiles::<FlowMapping>(
         "mapping.json", bytes, MAPPING_FORMAT, MAPPING_V2_FORMAT,
     )
@@ -595,29 +938,42 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, bool), Errors> {
                     .into()]);
             }
             if let Some((key, remedy)) = recovery_issue(&selection.contract, v2) {
-                let base = format!(
-                    "/operations/{}/{i}/contract/recovery",
-                    escape_pointer_segment(name)
-                );
-                let path = format!("{base}/{key}");
-                let at = if decoded.document.key_span_of(&path).is_some() {
-                    &path
-                } else {
-                    &base
-                };
-                let mut d = decoded.document.diagnostic_at_key(
-                    Severity::Error,
+                return Err(vec![placed(
+                    &decoded.document,
                     "flow.operation.settlement",
-                    at,
+                    name,
+                    i,
+                    &format!("/contract/recovery/{key}"),
                     "The recovery settings do not match this activity and mapping version.",
                     remedy,
-                );
-                d.path = path;
-                return Err(vec![d.into()]);
+                )]);
             }
         }
     }
-    Ok((spec, v2))
+    Ok((spec, decoded.document, v2))
+}
+
+/// Report a problem in one selection at the closest member the mapping has.
+fn placed(
+    document: &Document,
+    code: &str,
+    operation: &str,
+    index: usize,
+    at: &str,
+    message: &str,
+    fix: &str,
+) -> Diagnostic {
+    let selection = format!("/operations/{}/{index}", escape_pointer_segment(operation));
+    let path = format!("{selection}{at}");
+    let mut closest = path.as_str();
+    while closest.len() > selection.len() && document.span_of(closest).is_none() {
+        closest = closest.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+    let mut finding = document.diagnostic_at_key(Severity::Error, code, closest, message, fix);
+    finding.path = path;
+    let mut diagnostic = Diagnostic::from(finding);
+    diagnostic.object_id = operation.to_owned();
+    diagnostic
 }
 
 pub fn export(
@@ -626,7 +982,7 @@ pub fn export(
     output: &Path,
     against: Option<&Path>,
 ) -> Result<(String, Comparison), Errors> {
-    let (spec, v2) = read_mapping(&load(mapping, MAXIMUM_DOCUMENT_BYTES)?)?;
+    let (spec, document, v2) = read_mapping(&load(mapping, MAXIMUM_DOCUMENT_BYTES)?)?;
     let report = parse_json_strict_within(
         &load(report, 8 * MAXIMUM_DOCUMENT_BYTES)?,
         ParseLimits {
@@ -647,12 +1003,27 @@ pub fn export(
         return Err(invalid("report"));
     }
     let mut operations = Index::new();
+    let mut refused = Errors::new();
     for (name, choices) in spec.operations {
-        let selections = choices
-            .into_iter()
-            .map(|s| bind(s, &spec.owner, &report, v2).ok_or_else(|| invalid(&name)))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut selections = Vec::new();
+        for (i, selection) in choices.into_iter().enumerate() {
+            match bind(selection, &spec.owner, &report, v2) {
+                Ok(op) => selections.push(op),
+                Err(Cause { at, message, fix }) => refused.push(placed(
+                    &document,
+                    "flow.export.incompatible",
+                    &name,
+                    i,
+                    &at,
+                    &message,
+                    &fix,
+                )),
+            }
+        }
         operations.insert(name, selections);
+    }
+    if !refused.is_empty() {
+        return Err(refused);
     }
     let provider = spec.provider.as_str();
     let mut contract = json!(FlowProvider {
