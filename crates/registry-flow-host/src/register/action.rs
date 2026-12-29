@@ -75,10 +75,7 @@ impl Action {
         declare(&mut outputs, &op.outputs, "status", Type::Code)?;
         // This immediate protocol has a commit receipt only. A refusal
         // stops the run and cannot drive a declared business branch.
-        require(
-            op.outputs["status"].codes.len() == 1
-                && op.outputs["status"].accepts(&json!("committed")),
-        )?;
+        require(op.reports_immediate_results())?;
         let mut targets = BTreeSet::new();
         for effect in self.effects.values() {
             if let Some(api) = &effect.target {

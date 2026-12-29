@@ -193,6 +193,15 @@ the regenerated input bounds, projected result fields, action revision,
 effect names and approval requirements with the receiving owner.
 For each action, pin its guard at the same revision as its definition.
 
+The export checks the results a process can receive. An office contract
+needs a status code for every decision of its policy. A decision that
+returns a filing needs the code `changes-requested` and by-key settlement.
+A code that promises a receipt or a required result cannot stand in for a
+decision that gives none. When the policy gains a decision, the export
+stops and names it until the mapping and the process handle it. The codes
+`superseded` and `cancelled` report a review that ended without a decision.
+An immediate action reports only `committed`.
+
 Other wire protocols still need a separately reviewed provider document.
 For example, the [delivery exercises](integration/delivery.md) select
 document policies and contact directories in the operator installation.
