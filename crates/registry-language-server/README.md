@@ -177,8 +177,9 @@ a C/C++ toolchain, CMake, Go, Perl and libclang. The BReg runtime and
 operator tooling features stay off in the standalone build. Node is unnecessary.
 
 ```sh
-cargo build --locked -p registry-language-server
-server="$PWD/target/debug/registry-language-server"
+. scripts/cargo-runtime-library-path.sh
+registry_cargo_build "$PWD" --locked -p registry-language-server
+server="${CARGO_TARGET_DIR:-target}/debug/registry-language-server"
 "$server" --authoring-capabilities
 "$server" --authoring-schemas
 ```
@@ -285,6 +286,9 @@ as for source questions. Keep these commands separate from cursor requests.
   consumed to prepare its declared registers. A register can still supply
   types after a Function loses access. Use the Function's `products` and
   `serviceProducts` to determine which client members to expose.
+  The generator also receives each Function's declared collection names,
+  connection names and kinds, and secret binding names. No values, connection
+  endpoints or webhook credentials are needed. Keep this input in the host.
   Pass the checked bindings and generated OpenAPI to the
   matching [TypeScript client](../../clients/typescript/README.md). Drop
   the result when an input changes. No application code runs.

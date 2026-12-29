@@ -440,6 +440,22 @@ fn offline_bundle_resolves_only_owned_uris() {
         &Value::Null,
         true,
     );
+    for product in ["booking", "notifications", "document-generation"] {
+        let file = format!("{product}.yaml");
+        let format = format!("id.registrystack.org/formats/{product}/project/v1alpha1");
+        assert!(
+            inventory["schemas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| {
+                    entry["product"] == product
+                        && entry["file"] == file
+                        && entry["format"] == format
+                }),
+            "missing project association for {product}"
+        );
+    }
     for entry in inventory["schemas"].as_array().unwrap() {
         let uri = entry["uri"].as_str().unwrap();
         assert_eq!(bundle["schemas"][uri]["$id"], uri);

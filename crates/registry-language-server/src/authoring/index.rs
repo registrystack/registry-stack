@@ -111,10 +111,16 @@ impl Project {
         let kind = match symbol.kind {
             SymbolKind::Evidence(kind) => kind.slug().to_owned(),
             SymbolKind::Product(_, label) => {
-                let stem = ["BReg ", "Casework ", "Scheduling ", "Messaging ", "Render "]
-                    .iter()
-                    .find_map(|prefix| label.strip_prefix(prefix))
-                    .unwrap_or(label);
+                let stem = [
+                    "BReg ",
+                    "Casework ",
+                    "Booking ",
+                    "Notifications ",
+                    "Document Generation ",
+                ]
+                .iter()
+                .find_map(|prefix| label.strip_prefix(prefix))
+                .unwrap_or(label);
                 stem.replace(' ', "-").to_ascii_lowercase()
             }
         };
