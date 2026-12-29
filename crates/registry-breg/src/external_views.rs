@@ -41,6 +41,8 @@ pub struct ExternalRecordTypeSource {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_field: Option<String>,
+    /// The fields this registry may show. A field the other registry has but that is not
+    /// named here cannot be used.
     pub fields: Vec<ExternalFieldSource>,
 }
 
@@ -55,9 +57,11 @@ impl registry_platform_yaml::Identified for ExternalRecordTypeSource {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalFieldSource {
     pub id: LocalId,
+    /// The type of value the source sends. An answer with another type is not accepted.
     #[serde(rename = "type")]
     pub value_type: ExternalFieldType,
     pub classification: Classification,
+    /// Accept a source record that has no value here. Defaults to false.
     #[serde(default)]
     pub nullable: bool,
 }
@@ -94,8 +98,8 @@ pub enum ExternalCardinality {
 /// The deployment binding and the stored scope hold the same bound.
 pub const MAXIMUM_CACHE_TTL_SECONDS: u32 = 31_536_000;
 
-/// Authoring form of an external projection. `compile` fills the derived
-/// members of [`ExternalProjectionSource`].
+/// One way to fetch fields of an external record type from its source.
+// `compile` fills the derived members of [`ExternalProjectionSource`].
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -111,9 +115,16 @@ pub struct ExternalProjectionDeclaration {
     /// the record type's identifier scheme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector_scheme: Option<ExternalId>,
+    /// `live` asks the source on each read and keeps nothing. `indexed` keeps a refreshed
+    /// copy in this registry, which callers can filter, sort and count.
     pub mode: ExternalProjectionMode,
+    /// `one` when an identifier leads to at most one record, `many` when it leads to
+    /// several.
     pub cardinality: ExternalCardinality,
+    /// The fields to use, at least one. A field not named here is never shown.
     pub fields: UniqueSet<LocalId>,
+    /// How long an indexed copy may be used, in seconds from when the source observed it,
+    /// at most one year. Needed for `indexed` and refused for `live`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl_seconds: Option<BoundedU32<1, MAXIMUM_CACHE_TTL_SECONDS>>,
 }
@@ -124,13 +135,15 @@ impl registry_platform_yaml::Identified for ExternalProjectionDeclaration {
     }
 }
 
-/// Authoring form of an external view.
+/// Fields of another registry shown beside the Records of one type.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalViewDeclaration {
     pub id: LocalId,
     pub record_type: LocalId,
+    /// How a Record leads to the outside data. Whoever can change the field a link starts
+    /// from decides whose data is fetched, so grant that write with care.
     pub links: Vec<ExternalLinkDeclaration>,
 }
 
@@ -140,8 +153,8 @@ impl registry_platform_yaml::Identified for ExternalViewDeclaration {
     }
 }
 
-/// Authoring form of a view link. The identifier scheme and fields come from
-/// the projection it names.
+/// One path from a field of the Record to the outside data. The kind of identifier and
+/// the fields come from the projection it names.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -154,8 +167,8 @@ pub struct ExternalLinkDeclaration {
     pub label: Option<ExternalLabelDeclaration>,
 }
 
-/// Authoring form of a link label. The identifier scheme and fields come from
-/// the projection it names.
+/// A readable name for a linked row. The kind of identifier and the fields come from the
+/// projection it names.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -219,7 +232,9 @@ pub struct ExternalLabelSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalViewPermissionSource {
+    /// The external view this permission covers.
     pub view: LocalId,
+    /// The links of the view the caller may follow. A link left out cannot be read.
     pub links: Vec<ExternalLinkPermissionSource>,
 }
 
@@ -228,11 +243,22 @@ pub struct ExternalViewPermissionSource {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalLinkPermissionSource {
     pub link: LocalId,
+    /// The source fields the caller receives through this link. Name at least one. A
+    /// field left out is never returned.
     pub readable_fields: UniqueSet<LocalId>,
+    /// The source fields the caller may filter by. Each must also be readable, the
+    /// projection must be `indexed`, and the profile needs `list` on the view's Record
+    /// type.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub filterable_fields: UniqueSet<LocalId>,
+    /// The source fields the caller may sort by. Each must also be readable, the
+    /// projection must be `indexed`, and the profile needs `list` on the view's Record
+    /// type.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub sortable_fields: UniqueSet<LocalId>,
+    /// Return the total number of matching Records when the caller asks for it. Needs an
+    /// `indexed` projection, and `list` with `allowCount` on the view's Record type.
+    /// Defaults to false.
     #[serde(default)]
     pub allow_count: bool,
     /// A separate grant for label fields reached through the related row.

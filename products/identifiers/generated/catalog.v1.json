@@ -6693,7 +6693,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
-        "sha256": "2558b4e570b95f18d79f2f0fe45830b05a49ceba0ccd2fc18d5722b83fd1f4fb",
+        "sha256": "95bb74c4bf35b6d90870736cbaa2b736df824dad4c68e3089779f1b30e63f31a",
         "mediaType": "application/schema+json"
       }
     },
@@ -6797,11 +6797,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
+        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "0b536d415067a263842dce7575c10f01dc6445336c9de36dc1ba15298e21582e",
+        "sha256": "b4c425b45bb6c7d69e79558c82866a89131bf3af1bbf9e486f28d0b532241ee0",
         "mediaType": "application/schema+json"
       }
     },
@@ -6815,11 +6815,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
+        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "6d402310a7387bd3eefc2a8ab0bb9e979fba0c93c4b4918bc37d6d2e81ba8789",
+        "sha256": "b94256baf46691e32f00b493cd2605a171da765e8bedbb610c40ac3969227a08",
         "mediaType": "application/schema+json"
       }
     },
@@ -6905,7 +6905,7 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "d7e9ddd269bee17ded226b9a04ff5a1e6a06c50ab3642b9b14de1d90f2767191"
+        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",

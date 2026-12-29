@@ -204,6 +204,14 @@ impl schemars::JsonSchema for RowBoundarySource {
     }
 }
 
+/// A hand-written member's schema with the text its readers see.
+#[cfg(feature = "schema")]
+fn described(schema: schemars::Schema, description: &str) -> serde_json::Value {
+    let mut schema = schema.to_value();
+    schema["description"] = description.into();
+    schema
+}
+
 #[cfg(feature = "schema")]
 fn row_boundary_schema(
     generator: &mut schemars::SchemaGenerator,
@@ -212,10 +220,22 @@ fn row_boundary_schema(
     use serde_json::json;
 
     let mut properties = json!({
-        "field": {"type": "string"},
-        "claim": {"type": "string"},
-        "operator": generator.subschema_for::<BoundaryOperator>(),
-        "value": generator.subschema_for::<RowBoundaryValue>()
+        "field": {
+            "type": "string",
+            "description": "The field of the Record that is compared. With `membership`, the reference field that names the Record the caller must be a member of, or `id` for this Record itself."
+        },
+        "claim": {
+            "type": "string",
+            "description": "The claim of the caller's token that `field` must match. A caller whose token lacks it reaches no Record. Write either `claim` or `value`."
+        },
+        "operator": described(
+            generator.subschema_for::<BoundaryOperator>(),
+            "`equals` for a claim that holds one value, `in` for a claim that holds several, any of which may match. `in` with a claim that holds a single value reaches no Record.",
+        ),
+        "value": described(
+            generator.subschema_for::<RowBoundaryValue>(),
+            "A fixed value `field` must equal, the same for every caller. It must have the field's type and goes only with `operator: equals`.",
+        )
     });
     let direct = json!({
         "required": ["field", "operator"],
@@ -225,9 +245,16 @@ fn row_boundary_schema(
     });
     let mut shape = if supports_membership {
         let local_id = generator.subschema_for::<LocalId>();
-        properties["membership"] = json!(local_id);
-        properties["within"] = json!(local_id);
+        properties["membership"] = described(
+            local_id.clone(),
+            "The membership Record type that says who belongs where. The caller reaches a Record only while it holds a current, active membership of the Record that `field` names.",
+        );
+        properties["within"] = described(
+            local_id.clone(),
+            "The hierarchy Record type. A member of one unit also reaches the Records of every unit below it. Needs `fields` and `membership`, and takes none of `field`, `claim`, `operator` and `value`.",
+        );
         properties["fields"] = json!({
+            "description": "With `within`, the reference fields that place a Record in the hierarchy. To read a Record, one of them must be in reach. To change one, every changed field must be in reach before and after.",
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
@@ -365,8 +392,9 @@ impl<'de> Deserialize<'de> for RowBoundaryEntry {
 }
 
 /// A reference to a named list of row boundaries the file declares under
-/// `rowBoundarySets`. The reader expands a reference into the set's boundaries
-/// before the typed model is decoded, so the compiler never holds one.
+/// `rowBoundarySets`. It means the same as writing the set's boundaries here.
+// The reader expands a reference into the set's boundaries before the typed
+// model is decoded, so the compiler never holds one.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -477,6 +505,8 @@ impl Serialize for RowBoundaries {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct AuthoredTargetPermission {
+    /// The Record type the Action reaches. Naming it here does not let the caller read or
+    /// change its Records outside the Action.
     record_type: String,
     row_boundaries: RowBoundaries,
 }
@@ -983,24 +1013,34 @@ pub(super) fn permissions<'de, D: Deserializer<'de>>(
 
 // The authored form of `EntityPermissionSource`. It holds the row reach as
 // written, so a permission that omits it is told what to write.
-/// What a profile may do with one entity.
+/// What a profile may do with the Records of one Record type.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "EntityPermissionSource"))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct AuthoredEntityPermission {
+    /// The Record type this permission covers. Write one permission for each Record type.
     #[serde(rename = "recordType")]
     entity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acting_for: Option<super::ActingForSource>,
+    /// What the caller may do with the Records in its row reach. Anything not named is
+    /// refused. `batch` also needs `create` or `patch`, `lookup` needs `lookups`, and
+    /// `reference` must stand alone.
     operations: UniqueSet<Operation>,
+    /// The fields the caller receives, by field id. A field left out is never returned,
+    /// not even in the answer to the caller's own write.
     #[serde(default)]
     readable_fields: ReadableFields,
     /// Record attachment slots the profile may download. Requires `get`.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     readable_attachments: UniqueSet<String>,
+    /// The stored fields the caller may set or change, by field id. A write that names
+    /// any other field is refused.
     #[serde(default)]
     writable_fields: UniqueSet<String>,
+    /// The fields the caller may filter by. Each must also be readable, and an encrypted
+    /// field is refused.
     #[serde(default)]
     filterable_fields: UniqueSet<String>,
     /// Alternative search criteria; a `list` must satisfy at least one. Omit to put no criteria on lists.
@@ -1019,8 +1059,11 @@ pub(super) struct AuthoredEntityPermission {
         )
     )]
     required_filters: Vec<RequiredFilterSource>,
+    /// The fields the caller may sort by. Each must also be readable, and an encrypted
+    /// field is refused.
     #[serde(default)]
     sortable_fields: UniqueSet<String>,
+    /// Let the caller search the Records on a map. Omit to refuse such queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spatial_queries: Option<SpatialQueryPermissionSource>,
     /// Row reach: `unrestricted`, or a list of at least one row boundary.
@@ -1031,17 +1074,28 @@ pub(super) struct AuthoredEntityPermission {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     require_consent: Vec<ConsentRequirementSource>,
+    /// Let the caller find one Record by exact values instead of its id, one permission
+    /// for each lookup. Needs the `lookup` operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     lookups: Vec<LookupPermissionSource>,
+    /// The related Records the caller may read starting from one of these. The
+    /// permissions and row boundaries of the related Record type are not applied, so each
+    /// path states its own readable fields.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     read_paths: Vec<ReadPathPermissionSource<ReadableFields>>,
+    /// Return the total number of matching Records when the caller asks for it. Needs
+    /// `list` or `snapshot`. Defaults to false.
     #[serde(default, skip_serializing_if = "super::is_false")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = false)))]
     allow_count: bool,
+    /// Let the caller read earlier revisions, including values that were changed since.
+    /// The `revisions` operation and `provenanceFields` need it. Defaults to false.
     #[serde(default)]
     revision_access: bool,
+    /// What the caller sees about how each revision came about, such as its reason and
+    /// sources. Needs `revisionAccess`. Nothing is shown when left out.
     #[serde(
         default,
         deserialize_with = "super::unique_items",
@@ -1052,6 +1106,8 @@ pub(super) struct AuthoredEntityPermission {
         schemars(with = "UniqueSet<ProvenanceFieldSource>", extend("default" = []))
     )]
     provenance_fields: Vec<ProvenanceFieldSource>,
+    /// Let the caller export every Record in its row reach in bulk. Needs `list` and
+    /// readable fields, and is refused beside `requiredFilters`. Defaults to false.
     #[serde(default)]
     allow_data_export: bool,
 }

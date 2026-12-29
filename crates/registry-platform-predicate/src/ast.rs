@@ -1277,6 +1277,11 @@ impl schemars::JsonSchema for PredicateExpr {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,63}$"
         });
+        let described = |schema: &serde_json::Value, description: &str| {
+            let mut schema = schema.clone();
+            schema["description"] = description.into();
+            schema
+        };
         let operand = serde_json::json!({
             "oneOf": [
                 scalar,
@@ -1284,7 +1289,12 @@ impl schemars::JsonSchema for PredicateExpr {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["input"],
-                    "properties": { "input": local_id }
+                    "properties": {
+                        "input": described(
+                            &local_id,
+                            "Compare with this input, which must be required and of the same type."
+                        )
+                    }
                 },
                 {
                     "type": "object",
@@ -1292,15 +1302,18 @@ impl schemars::JsonSchema for PredicateExpr {
                     "required": ["today"],
                     "properties": {
                         "today": {
+                            "description": "Compare with today's date in the project's time zone. Only for a date.",
                             "type": "object",
                             "additionalProperties": false,
                             "properties": {
                                 "offsetDays": {
+                                    "description": "Move the date by this many days. A negative number goes back.",
                                     "type": "integer",
                                     "minimum": MIN_TODAY_OFFSET_DAYS,
                                     "maximum": MAX_TODAY_OFFSET_DAYS
                                 },
                                 "offsetMonths": {
+                                    "description": "Move the date by this many months. A negative number goes back. A day the month does not have becomes its last day.",
                                     "type": "integer",
                                     "minimum": MIN_TODAY_OFFSET_MONTHS,
                                     "maximum": MAX_TODAY_OFFSET_MONTHS
@@ -1331,7 +1344,7 @@ impl schemars::JsonSchema for PredicateExpr {
         });
         let schema = serde_json::json!({
             "title": "Predicate",
-            "description": "Unified predicate expression tree.",
+            "description": "A test that holds or does not. Use at most 16 single tests, nested at most 3 deep.",
             "oneOf": [
                 {
                     "type": "object",
@@ -1339,6 +1352,7 @@ impl schemars::JsonSchema for PredicateExpr {
                     "required": ["allOf"],
                     "properties": {
                         "allOf": {
+                            "description": "Holds when every one of these tests holds.",
                             "type": "array",
                             "minItems": MIN_GROUP_SIZE,
                             "maxItems": MAX_GROUP_SIZE,
@@ -1352,6 +1366,7 @@ impl schemars::JsonSchema for PredicateExpr {
                     "required": ["anyOf"],
                     "properties": {
                         "anyOf": {
+                            "description": "Holds when at least one of these tests holds.",
                             "type": "array",
                             "minItems": MIN_GROUP_SIZE,
                             "maxItems": MAX_GROUP_SIZE,
@@ -1364,7 +1379,10 @@ impl schemars::JsonSchema for PredicateExpr {
                     "additionalProperties": false,
                     "required": ["not"],
                     "properties": {
-                        "not": { "$ref": "#/$defs/Predicate" }
+                        "not": {
+                            "description": "Holds when this test does not. A test on a missing value fails, so `not` around it holds.",
+                            "$ref": "#/$defs/Predicate"
+                        }
                     }
                 },
                 {
@@ -1372,21 +1390,46 @@ impl schemars::JsonSchema for PredicateExpr {
                     "additionalProperties": false,
                     "allOf": [leaf_subject, leaf_op],
                     "properties": {
-                        "field": local_id,
-                        "output": local_id,
-                        "equals": operand,
+                        "field": described(
+                            &local_id,
+                            "The value to test, by the id of a field or input. When it is missing, every test except `isNull` fails."
+                        ),
+                        "output": described(
+                            &local_id,
+                            "The value to test, by the name of an answer from an Evidence provider. Use it only in a check of that Evidence."
+                        ),
+                        "equals": described(
+                            &operand,
+                            "Holds when the value is the same. Upper and lower case differ."
+                        ),
                         "in": {
+                            "description": "Holds when the value is one of these, from 1 to 32.",
                             "type": "array",
                             "minItems": MIN_IN_VALUES,
                             "maxItems": MAX_IN_VALUES,
                             "uniqueItems": true,
                             "items": scalar
                         },
-                        "isNull": { "type": "boolean" },
-                        "atLeast": operand,
-                        "atMost": operand,
-                        "lessThan": operand,
-                        "greaterThan": operand
+                        "isNull": {
+                            "description": "`true` holds when there is no value, `false` when there is one.",
+                            "type": "boolean"
+                        },
+                        "atLeast": described(
+                            &operand,
+                            "Holds when the value is this or more. For a date, this day or later."
+                        ),
+                        "atMost": described(
+                            &operand,
+                            "Holds when the value is this or less. For a date, this day or earlier."
+                        ),
+                        "lessThan": described(
+                            &operand,
+                            "Holds when the value is less than this. For a date, before this day."
+                        ),
+                        "greaterThan": described(
+                            &operand,
+                            "Holds when the value is more than this. For a date, after this day."
+                        )
                     }
                 }
             ]

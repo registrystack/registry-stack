@@ -73,6 +73,8 @@ macro_rules! serialize_tagged_union {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RegistryProject {
+    /// The Evidence services Actions may ask for assertions. The deployment, not this
+    /// file, supplies each one's address and credentials.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -86,15 +88,23 @@ pub struct RegistryProject {
         )
     )]
     pub evidence_providers: Vec<crate::action_evidence_contracts::EvidenceProviderSource>,
+    /// Names the format of this file. Only the value shown is accepted.
     pub api_version: String,
+    /// Marks this file as a registry project. Only the value shown is accepted.
     pub kind: String,
+    /// The registry's name, version, language, time zone and public address.
     pub project: RegistryIdentitySource,
+    /// Which revision of your source the package is built from. You can leave it out
+    /// while authoring, but a production package is refused without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<PackageIdentitySource>,
+    /// Describe the registry in a published catalogue. It can describe only what the
+    /// access profile it names may read. Omit to publish no catalogue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_projection: Option<ManifestProjectionSource>,
-    /// Written as a mapping from each module id to its locked version and digest
-    /// (CFG-ID-5) and held sorted by id.
+    /// The modules this project uses, each by its id. A production package also needs
+    /// each module's `digest`, so its content cannot change unnoticed.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
@@ -105,8 +115,9 @@ pub struct RegistryProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<ModuleLockSource>")
     )]
     pub modules: Vec<ModuleLockSource>,
-    /// Written as a mapping from each Record type id to the rest of the Record
-    /// type (CFG-ID-5) and held sorted by id.
+    /// The kinds of Record the registry keeps, each by its id. A new Record type is
+    /// closed to everyone until an access profile grants it.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         rename = "recordTypes",
@@ -118,6 +129,8 @@ pub struct RegistryProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<EntitySource>")
     )]
     pub entities: Vec<EntitySource>,
+    /// Named groups of Records for a published catalogue. Each Record type names the one
+    /// it belongs to in `primaryDataset`.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
@@ -128,6 +141,9 @@ pub struct RegistryProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<DatasetSource>")
     )]
     pub datasets: Vec<DatasetSource>,
+    /// The outside services that may decide reviews, such as Registry Casework. An
+    /// Action's review must name one of them. The deployment, not this file, supplies the
+    /// address and credentials.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
@@ -138,6 +154,8 @@ pub struct RegistryProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<ReviewAuthoritySource>")
     )]
     pub review_authorities: Vec<ReviewAuthoritySource>,
+    /// Value types declared once and used by several fields and inputs through `typeRef`,
+    /// such as a postal code. A change here changes every use.
     #[serde(default, deserialize_with = "local_id_map")]
     #[cfg_attr(
         feature = "schema",
@@ -155,8 +173,8 @@ pub struct RegistryProject {
         schemars(schema_with = "local_id_map_schema::<RowBoundarySetSource>")
     )]
     pub row_boundary_sets: BTreeMap<String, RowBoundarySetSource>,
-    /// Written as a mapping from each Action Plan id to the rest of the plan
-    /// (CFG-ID-5) and held sorted by id.
+    /// The scripts that decide what an Action writes, each by its id.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         rename = "actionPlans",
@@ -168,8 +186,9 @@ pub struct RegistryProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<FunctionSource>")
     )]
     pub functions: Vec<FunctionSource>,
-    /// Written as a mapping from each Action id to the rest of the Action
-    /// (CFG-ID-5) and held sorted by id.
+    /// Named operations that change one or more Records under their own rules, each by
+    /// its id. Nobody can invoke one until an access profile grants it.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -181,12 +200,13 @@ pub struct RegistryProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<ActionSource>")
     )]
     pub actions: Vec<ActionSource>,
-    /// Root-owned enablement of autonomous Record timers. Modules may declare
-    /// timers, but cannot contribute this authority.
+    /// Permission for each Record timer to run by itself. The project is refused while a
+    /// declared timer has none. A module cannot grant its own timers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timer_grants: Vec<TimerGrantSource>,
-    /// Written as a mapping from each profile id to the rest of the profile
-    /// (CFG-ID-5) and held sorted by id.
+    /// Who may use the registry and what each caller may do or see, by profile id.
+    /// Anything no profile grants is refused.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
@@ -199,6 +219,7 @@ pub struct RegistryProject {
         )
     )]
     pub access_profiles: Vec<ProjectAccessProfileSource>,
+    /// Named sets of codes, used by fields and inputs of type `vocabulary-code`.
     #[serde(
         default,
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
@@ -223,6 +244,7 @@ pub struct RegistryProject {
         )
     )]
     pub statistical_datasets: Vec<StatisticalDatasetSource>,
+    /// Kinds of record another registry owns, with the fields this registry may show.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -236,6 +258,8 @@ pub struct RegistryProject {
         )
     )]
     pub external_record_types: Vec<crate::external_views::ExternalRecordTypeSource>,
+    /// How to fetch fields of those records: which source route to call, for what
+    /// purpose, and whether to keep a copy.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -249,6 +273,8 @@ pub struct RegistryProject {
         )
     )]
     pub external_projections: Vec<crate::external_views::ExternalProjectionDeclaration>,
+    /// Fields of another registry shown beside the Records of one type. An access profile
+    /// must grant each view.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -464,6 +490,8 @@ pub struct ReviewAuthoritySource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
+    /// The review protocol the service speaks. Only
+    /// `id.registrystack.org/protocols/review/v1` can be used by an Action.
     pub protocol: String,
     #[serde(
         default,
@@ -495,6 +523,7 @@ pub struct ReviewAuthoritySource {
 // Authored once per bounded package, rather than allocated per Record.
 #[allow(clippy::large_enum_variant)]
 pub enum ActionExecutionSource {
+    /// The Action writes in the same request that invokes it, with no review.
     Immediate {
         #[serde(
             default,
@@ -502,7 +531,11 @@ pub enum ActionExecutionSource {
         )]
         concurrency: ActionConcurrency,
     },
+    /// The request becomes a draft that is submitted, reviewed if required, and applied
+    /// later. Nothing is written to the target Records before it is applied.
     Proposal {
+        /// How the Proposal is reviewed, applied and kept, and what it may carry besides
+        /// the Action's inputs.
         proposal: ProposalPolicySource,
     },
 }
@@ -530,15 +563,26 @@ serialize_tagged_union!(ActionExecutionSource, tag = "mode");
 #[serde(remote = "Self", deny_unknown_fields, rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum ActionPlanSource {
+    /// The Action always writes the effects declared here.
     Fixed {
+        /// The creates and patches the Action makes, applied in the order written. All of
+        /// them are saved together or none is.
         effects: Vec<ActionEffectSource>,
     },
+    /// A Rhai script decides what to write, within the `writes` declared here.
     #[serde(rename = "scripted")]
     Function {
+        /// The Action Plan under `actionPlans` that holds the script.
         #[serde(rename = "actionPlan")]
         function: String,
+        /// The Action inputs the script receives, by id. The script cannot see any other
+        /// input. Only single values can be passed, and text of at most 4,096 characters.
         inputs: Vec<String>,
+        /// The most the script may write. An effect it returns outside these limits is
+        /// refused, and nothing is written.
         writes: Vec<ActionHandlerWriteSource>,
+        /// The reasons the script may give for refusing a request. Any other code it
+        /// returns is an error, not a refusal.
         #[serde(default)]
         refusals: Vec<ActionHandlerRefusalSource>,
     },
@@ -549,8 +593,12 @@ serialize_tagged_union!(ActionPlanSource, tag = "type");
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CommitGuardsSource {
+    /// Tests on the Records the Action works on, made against their current values while
+    /// they are locked.
     #[serde(default)]
     pub targets: Vec<ActionRequirementSource>,
+    /// Evidence assertions that must be obtained and pass before the Action writes. If
+    /// the provider fails or a test does not hold, nothing is written.
     #[serde(default)]
     pub evidence: Vec<CommitEvidenceSource>,
     /// Require a matching approval from the named review authority. Omit for an Action with no external decision.
@@ -564,32 +612,51 @@ pub struct CommitGuardsSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApprovalGuardSource {
+    /// The review authority, declared under `reviewAuthorities`, that must confirm the
+    /// approval.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub authority: String,
+    /// The exact review policy the approval must come from. State `id`, `version` and
+    /// `digest`: an approval under any other version is refused.
     pub policy: PolicySelectionSource,
+    /// The required reference input that names the Record under review. The Action must
+    /// patch that Record.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub target: String,
+    /// The required uuid input that carries the id of the review request.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub request: String,
+    /// The required uuid input that carries the id of the review result. It must differ
+    /// from `request`.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub result: String,
+    /// The required restricted string input that carries the exact submission the
+    /// authority reviewed.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub submission: String,
+    /// The fields of the target Record that keep who first submitted it for review.
     pub initiator: ApprovalInitiatorSource,
+    /// The timestamp field of the target Record that keeps when it was first submitted
+    /// for review.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub first_submitted_at: String,
+    /// The fields of the target Record the approval covers. The approval is refused when
+    /// one of them no longer matches what was reviewed. Encrypted fields cannot be used.
     #[serde(deserialize_with = "unique_local_id_set")]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub subject_fields: UniqueSet<String>,
+    /// Those of `subjectFields` that are also shown to the reviewer.
     #[serde(deserialize_with = "unique_local_id_set")]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_fields: UniqueSet<String>,
+    /// The required inputs shown to the reviewer. The project is refused when callers can
+    /// send an input the approval does not cover, because nobody would have reviewed it.
     #[serde(deserialize_with = "unique_local_id_set")]
     #[cfg_attr(feature = "schema", schemars(with = "UniqueSet<LocalId>"))]
     pub context_inputs: UniqueSet<String>,
@@ -687,12 +754,17 @@ fn required_answer_ids<'de, D: Deserializer<'de>>(
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ApprovalInitiatorSource {
+    /// The restricted string field that holds the issuer of the submitter's token. Only
+    /// the Action may write it, from the verified token.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub issuer: String,
+    /// The restricted string field that holds the name of the token claim that identified
+    /// the submitter.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub principal_claim: String,
+    /// The restricted string field that holds the submitter's value of that claim.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub subject: String,
@@ -712,12 +784,19 @@ pub struct FunctionSource {
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
     pub runtime: ActionHandlerKindSource,
+    /// The script file, as a `.rhai` path inside the project without `..`.
     pub source: String,
+    /// The function in the script that BReg calls.
     pub entrypoint: String,
+    /// The contract between BReg and the script. Only the value shown is accepted.
     #[cfg_attr(feature = "schema", schemars(schema_with = "action_plan_abi_schema"))]
     pub abi: String,
+    /// What the script may use beyond its inputs. `evidence` lets it ask for the Evidence
+    /// its Action declares. Omit to give it nothing more.
     #[serde(default)]
     pub capabilities: UniqueSet<FunctionCapabilitySource>,
+    /// How much work and output the script is allowed. A script that goes over fails, and
+    /// nothing is written.
     #[serde(default)]
     pub limits: FunctionLimitsSource,
 }
@@ -786,6 +865,7 @@ fn review_context_fields_schema(generator: &mut schemars::SchemaGenerator) -> sc
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FunctionLimitsSource {
+    /// The most steps one run of the script may take, up to 100,000. Defaults to 10,000.
     #[serde(
         default = "default_function_operations",
         deserialize_with = "bounded_u64::<_, 1, { crate::rhai_planner::MAXIMUM_OPERATIONS }>"
@@ -795,6 +875,7 @@ pub struct FunctionLimitsSource {
         schemars(with = "BoundedU64<1, { crate::rhai_planner::MAXIMUM_OPERATIONS }>")
     )]
     pub maximum_operations: u64,
+    /// The largest result the script may return, in bytes. Defaults to 8,192.
     #[serde(
         default = "default_function_output_bytes",
         deserialize_with = "bounded_u32::<_, 1, { crate::plan::MAX_PLAN_SNAPSHOT_BYTES }>"
@@ -823,7 +904,11 @@ fn default_function_output_bytes() -> u32 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalPolicySource {
+    /// Whether an outside authority must approve a submitted Proposal before it can be
+    /// applied.
     pub review: ProposalReviewSource,
+    /// Who applies the Proposal. When left out, BReg applies it by itself once it is
+    /// approved, or right after it is submitted if no review is required.
     #[serde(default)]
     pub application: ProposalApplicationSource,
     /// Allocate generated identifiers for all created Records at Submit (the default)
@@ -831,7 +916,9 @@ pub struct ProposalPolicySource {
     #[serde(default, skip_serializing_if = "IdentifierAllocation::is_submit")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = "submit")))]
     pub allocate_identifiers: IdentifierAllocation,
+    /// Whether an operator may later erase what a finished Proposal contained.
     pub retention: ProposalRetentionSource,
+    /// The files a Proposal can carry, each with its own rules. At most 8.
     #[serde(default)]
     pub attachments: Vec<AttachmentSlotSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -850,6 +937,8 @@ pub struct ProposalPolicySource {
         )
     )]
     pub additional_forms: BTreeMap<String, AdditionalFormSource>,
+    /// The information `get-review-context` gives to reviewers. Nothing from the Proposal
+    /// appears there unless it is named here.
     #[serde(default)]
     pub review_context: Option<ProposalReviewContextSource>,
     /// The person the Proposal is about, frozen at its first Submit.
@@ -886,9 +975,12 @@ const UNSUPPORTED_ADDITIONAL_FORM_TYPES: [&str; 5] = [
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AdditionalFormSource {
+    /// The most entries of this form one Proposal may carry. Defaults to 8.
     #[serde(default = "default_additional_form_count")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 32)))]
     pub maximum_count: u8,
+    /// The questions of the form. They are declared like Action inputs, but references,
+    /// places, structured values, vocabulary codes and `pattern` are refused.
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "additional_form_inputs_schema")
@@ -1010,10 +1102,17 @@ impl ProposalEventTransition {
 #[serde(remote = "Self", deny_unknown_fields, rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum ProposalReviewSource {
+    /// No review. With automatic application BReg writes the change soon after it is
+    /// submitted, so the access rules and commit guards are the only checks.
     None {},
+    /// The named authority must approve the submitted Proposal before it can be applied.
     Required {
+        /// The review authority that decides, declared under `reviewAuthorities`.
         authority: String,
+        /// The name the review authority knows this registry by. It must match the source
+        /// configured there. At most 256 bytes.
         source: String,
+        /// The review policy the authority decides under.
         policy: PolicySelectionSource,
     },
 }
@@ -1024,12 +1123,18 @@ serialize_tagged_union!(ProposalReviewSource, tag = "type");
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[cfg_attr(feature = "schema", schemars(extend("dependentRequired" = {"version": ["digest"], "digest": ["version"]})))]
 pub struct PolicySelectionSource {
+    /// The review policy, by the exact id its authority uses. On its own it selects the
+    /// policy version that is current when the authority accepts the submission.
     #[serde(deserialize_with = "review_policy_id")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "review_policy_id_schema"))]
     pub id: String,
+    /// Pin one version of the policy, together with `digest`. Omit both to follow the
+    /// authority's policy changes without approving them here. An approval guard needs
+    /// both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub version: Option<String>,
+    /// The digest of the pinned policy version. Write it only together with `version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Digest"))]
     pub digest: Option<Digest>,
@@ -1044,8 +1149,14 @@ pub struct PolicySelectionSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "mode"))]
 pub enum ProposalApplicationSource {
+    /// An authorised caller must apply the Proposal, using a permission that grants
+    /// `apply`. BReg never retries by itself.
     Manual {},
+    /// BReg applies the Proposal by itself, with nobody pressing a button.
     Automatic {
+        /// How often BReg tries to apply the Proposal while a service it depends on is
+        /// failing. After that the Proposal stays blocked until someone retries it.
+        /// Defaults to 3.
         #[serde(
             default = "default_apply_attempts",
             deserialize_with = "bounded_u16::<_, 1, 32>"
@@ -1083,6 +1194,9 @@ impl IdentifierAllocation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalRetentionSource {
+    /// `retain` refuses to erase a Proposal's detail. `operator-erase` lets an operator
+    /// erase the detail of a finished one for good, including its forms, messages and
+    /// receipts.
     pub mode: ProposalRetentionMode,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1099,6 +1213,9 @@ pub struct ProposalReviewContextSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
+    /// Each name is a field the reviewer sees, and its value says where the content comes
+    /// from. A reviewer sees only the fields its profile names in
+    /// `readableContextFields`. At most 64.
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "review_context_fields_schema")
@@ -1115,26 +1232,34 @@ pub struct ProposalReviewContextSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum ProposalContextValueSource {
+    /// Show the entries filed on one of the Proposal's additional forms. Only a person
+    /// reading for themselves may see it, never an agent, a service or a task grant.
     AdditionalForm {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
         form: String,
     },
+    /// Show the files added to the Proposal after it was submitted.
     Additions {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
         slot: String,
     },
+    /// Show the file in one attachment slot. BReg cannot tell whom an uploaded file is
+    /// about, so add a `record` or `changes` field when consent decides who may review.
     Document {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
         slot: String,
     },
+    /// Show an Action input as it was submitted.
     Input {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
         input: String,
     },
+    /// Show the current value of a field on a Record the Proposal refers to. It can
+    /// change while the review is open.
     Record {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
@@ -1143,10 +1268,14 @@ pub enum ProposalContextValueSource {
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
         field: String,
     },
+    /// Show what the Proposal would write to the Records of one type, as fixed when it
+    /// was submitted.
     Changes {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
         record_type: String,
+        /// The fields whose changes are shown, from 1 to 64. Encrypted fields are
+        /// refused. A change to a field not named here is not shown to the reviewer.
         fields: Vec<String>,
     },
 }
@@ -1219,7 +1348,12 @@ pub enum ProposalSubmitsFor {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalSubjectSource {
+    /// The required input that says whom the Proposal is about. That person may then
+    /// follow it under a `party: subject` permission. It must name the submitter, unless
+    /// the permission sets `submitsFor: anyone`.
     pub input: String,
+    /// Read the person from this string or text field of the Record `input` refers to.
+    /// Omit when the input holds the person's identifier itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
 }
@@ -1238,6 +1372,8 @@ pub(crate) fn valid_source_label(label: &str) -> bool {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SubmitGuardsSource {
+    /// Checks of a person's identity that must have been made before Submit. A profile
+    /// that may submit must vouch for each of them with `attests`. At most 16.
     #[cfg_attr(
         feature = "schema",
         schemars(length(min = 1, max = MAXIMUM_SUBMIT_IDENTITY_GUARDS))
@@ -1253,6 +1389,7 @@ pub struct IdentitySubmitGuardSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
+    /// What was checked, in words staff and auditors understand. At most 256 bytes.
     #[serde(deserialize_with = "registry_platform_yaml::display_text")]
     #[cfg_attr(
         feature = "schema",
@@ -1266,9 +1403,13 @@ pub struct IdentitySubmitGuardSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalAttestationSource {
+    /// The identity condition of the Action's `submitGuards` this profile vouches for.
+    /// BReg takes the channel's word: it does not check the person's identity itself.
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub guard: String,
+    /// Names how the channel made the check, such as an ID card at the counter. BReg
+    /// records it with the Proposal and does not check it. At most 256 bytes.
     #[serde(deserialize_with = "registry_platform_yaml::display_text")]
     #[cfg_attr(
         feature = "schema",
@@ -1307,6 +1448,9 @@ pub struct ProposalOwnerVerificationSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ProposalPermissionSource {
+    /// The Action whose Proposals this permission covers. Write one permission for each
+    /// `party`. A permission without `party` covers every Proposal of the Action and must
+    /// be the only one.
     pub action: String,
     /// Opt in to a positive owner match for an exact, submitted Proposal.
     /// Requires a direct service Get and a self-only human submission.
@@ -1314,10 +1458,17 @@ pub struct ProposalPermissionSource {
     pub verify_owner: Option<ProposalOwnerVerificationSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<ActingForSource>,
+    /// Reserve this permission for the review authority's own service, which may then
+    /// read review status and nothing else. It must grant only `get-review-status`, with
+    /// no targets and no readable fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_authority: Option<String>,
+    /// Also show the party how far the review has come. Needs `party`,
+    /// `get-review-status` and an Action with a required review. Defaults to false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub readable_review_progress: bool,
+    /// What the caller may do with the Proposals this permission covers. Anything not
+    /// named is refused. Starting a Proposal is granted under `actions`.
     pub operations: UniqueSet<ProposalOperation>,
     /// Binds the grant to one party of each Proposal. Absent grants are not
     /// bound to a party, as a reviewer's or officer's are.
@@ -1336,18 +1487,30 @@ pub struct ProposalPermissionSource {
         schemars(length(min = 1, max = MAXIMUM_SUBMIT_IDENTITY_GUARDS))
     )]
     pub attests: Vec<ProposalAttestationSource>,
+    /// The rows a Proposal may reach under this profile, one permission for each Record
+    /// type the Action creates, patches or references. A missing one is refused.
     #[serde(default)]
     pub targets: Vec<ProposalTargetPermissionSource>,
+    /// The fields of the Action's `reviewContext` the caller may see. Fields that show
+    /// Record values also need ordinary `get` permission on those Records.
     #[serde(default)]
     pub readable_context_fields: UniqueSet<String>,
+    /// The Action inputs the caller may read back from a Proposal. Needs `get`. A caller
+    /// that edits, revises or rebases must be able to read every input it may write,
+    /// because a client that cannot see an input would clear it.
     #[serde(default)]
     pub readable_inputs: UniqueSet<String>,
+    /// The attachment slots whose files the caller may download. Needs `get`.
     #[serde(default)]
     pub readable_attachments: UniqueSet<String>,
+    /// The attachment slots the caller may upload to. Needs `edit`, or `add` for the
+    /// additions slot.
     #[serde(default)]
     pub writable_attachments: UniqueSet<String>,
+    /// The additional forms whose entries the caller may read. Needs `get`.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub readable_forms: UniqueSet<String>,
+    /// The additional forms the caller may add entries to. Needs `add`.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub writable_forms: UniqueSet<String>,
     /// Action inputs this grant may set. Absent leaves every declared input writable.
@@ -2269,7 +2432,10 @@ pub struct RegistryIdentitySource {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/identity"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub identity: registry_platform_yaml::ProjectIdentity,
+    /// The language of the labels in this project, as a language tag such as `en`.
     pub default_language: String,
+    /// The web address the registry's published identifiers start with. Production
+    /// refuses a placeholder such as `https://registry.invalid`.
     // Keep omissions in the compiler's field-specific diagnostic domain while
     // telling schemars not to inherit serde's compatibility default. Published
     // schemas therefore structurally require a non-null string member.
@@ -2322,6 +2488,8 @@ impl Serialize for RegistryIdentitySource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PackageIdentitySource {
+    /// The revision of your source this project comes from, such as a commit. BReg
+    /// records it in the package but does not compare it with your repository.
     pub source_revision: String,
 }
 
@@ -2658,6 +2826,7 @@ pub struct ModuleLockSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The version the module must state. A module with another version is refused.
     pub version: String,
     #[serde(
         default,
@@ -2681,9 +2850,8 @@ pub struct RegistryModule {
     /// Identifiers of modules that must be applied before this module.
     #[serde(default)]
     pub dependencies: Vec<String>,
-    /// Record types introduced by this module, written as a mapping from each
-    /// Record type id to the rest of the Record type (CFG-ID-5) and held sorted
-    /// by id.
+    /// The Record types this module adds, each by its id.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         rename = "recordTypes",
@@ -2695,10 +2863,10 @@ pub struct RegistryModule {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<EntitySource>")
     )]
     pub entities: Vec<EntitySource>,
-    /// Additive contributions to Record types already declared by the project
-    /// or another module, written as a mapping from the Record type each
-    /// extends to the rest of the extension and held sorted by that Record
-    /// type.
+    /// What this module adds to Record types that the project or another module declares,
+    /// each by the id of that Record type. It can add to them but not change what is
+    /// there.
+    // Written as a mapping keyed by the extended Record type and held sorted by it.
     #[serde(
         default,
         rename = "extendRecordTypes",
@@ -2710,6 +2878,8 @@ pub struct RegistryModule {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<EntityExtensionSource>")
     )]
     pub extend_entities: Vec<EntityExtensionSource>,
+    /// Value types declared once and used by several fields and inputs through `typeRef`,
+    /// such as a postal code. A change here changes every use.
     #[serde(default, deserialize_with = "local_id_map")]
     #[cfg_attr(
         feature = "schema",
@@ -2727,8 +2897,8 @@ pub struct RegistryModule {
         schemars(schema_with = "local_id_map_schema::<RowBoundarySetSource>")
     )]
     pub row_boundary_sets: BTreeMap<String, RowBoundarySetSource>,
-    /// Written as a mapping from each Action Plan id to the rest of the plan
-    /// (CFG-ID-5) and held sorted by id.
+    /// The scripts that decide what an Action writes, each by its id.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         rename = "actionPlans",
@@ -2740,9 +2910,9 @@ pub struct RegistryModule {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<FunctionSource>")
     )]
     pub functions: Vec<FunctionSource>,
-    /// Named Actions introduced by this module.
-    /// Written as a mapping from each Action id to the rest of the Action
-    /// (CFG-ID-5) and held sorted by id.
+    /// Named operations this module adds, each by its id. Nobody can invoke one until an
+    /// access profile of the project grants it.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -2897,6 +3067,7 @@ pub struct EntitySource {
     pub batch: Option<BatchSource>,
     #[serde(default = "default_classification")]
     pub classification: Classification,
+    /// The values each Record holds.
     #[serde(default)]
     pub fields: Vec<FieldSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2923,6 +3094,7 @@ pub struct EntitySource {
     /// Subject-facing record access history, separate from the operational audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_log: Option<AccessLogSource>,
+    /// Rules the database checks on every write, whoever makes it.
     #[serde(default)]
     pub constraints: Vec<ConstraintSource>,
     #[serde(default)]
@@ -2941,8 +3113,7 @@ pub struct EntitySource {
     #[serde(default)]
     pub hooks: Vec<HookSource>,
     /// Rules that withhold the record, its history or named fields from profiles they do not exempt.
-    /// Written as a mapping from each condition id to the rest of the
-    /// condition (CFG-ID-5) and held sorted by id.
+    // Written as a mapping keyed by id (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -2960,6 +3131,8 @@ pub struct EntitySource {
     pub temporal: Option<TemporalSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<DerivedSource>,
+    /// Ways to find one Record by exact values instead of its id. Nobody can use one
+    /// until an access profile grants it.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "lookups")]
     pub selector_profiles: Vec<SelectorProfileSource>,
     #[serde(
@@ -2972,7 +3145,7 @@ pub struct EntitySource {
     pub read_paths: Vec<ReadPathSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation_policy: Option<MutationPolicySource>,
-    /// Declares this entity's rows as subject-issued consent decisions that
+    /// Makes the Records of this type consent decisions by the person concerned, which
     /// `requireConsent` permissions check before returning a subject's row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent_record: Option<ConsentRecordSource>,
@@ -3290,15 +3463,15 @@ pub struct ConsentValiditySource {
 /// 365.25 days.
 pub const MAX_CONSENT_DURATION_DAYS: u32 = 3652;
 
-/// A consent check ANDed into one read permission.
+/// A consent that must currently hold before the caller may read a Record.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ConsentRequirementSource {
-    /// The consent-record entity checked.
+    /// The consent Record type to check.
     pub record: String,
-    /// The permission entity's field the consent subject references; `id` is
-    /// the row's own identity.
+    /// The field of the granted Record type that names whose consent is needed, or `id`
+    /// when the Record is that person.
     pub on: String,
 }
 
@@ -3357,13 +3530,20 @@ pub struct AttachmentSlotSource {
         schemars(extend("minItems" = 1, "maxItems" = MAX_ATTACHMENT_DOCUMENT_TYPES))
     )]
     pub document_types: Option<Vec<AttachmentDocumentTypeSource>>,
+    /// The largest file this slot accepts, in bytes, up to 16,777,216. A larger upload is
+    /// refused.
     #[serde(deserialize_with = "bounded_u32::<_, 1, MAX_ATTACHMENT_BYTES>")]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "BoundedU32<1, MAX_ATTACHMENT_BYTES>")
     )]
     pub maximum_bytes: u32,
+    /// The media types the slot accepts, such as `application/pdf`. Write 1 to 16 exact
+    /// lowercase types without wildcards or parameters. Any other upload is refused.
     pub content_types: Vec<String>,
+    /// How sensitive the file is. This label does not decide who may download it: grant
+    /// that with `readableAttachments`. A Record slot that keeps the file must be at
+    /// least as sensitive.
     pub classification: Classification,
 }
 
@@ -3375,6 +3555,7 @@ pub struct AttachmentDocumentTypeSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The name of the document an applicant chooses from.
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub label: String,
 }
@@ -3387,14 +3568,21 @@ pub struct AdditionSlotSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The largest file this slot accepts, in bytes, up to 16,777,216. A larger upload is
+    /// refused.
     #[cfg_attr(
         feature = "schema",
         schemars(with = "BoundedU32<1, MAX_ATTACHMENT_BYTES>")
     )]
     pub maximum_bytes: u32,
+    /// The most files one submission may gain through this slot, from 1 to 32.
     #[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1, 32>"))]
     pub maximum_count: u32,
+    /// The media types the slot accepts, such as `application/pdf`. Write 1 to 16 exact
+    /// lowercase types without wildcards or parameters. Any other upload is refused.
     pub content_types: Vec<String>,
+    /// How sensitive the files are. This label does not decide who may download them:
+    /// grant that with `readableAttachments`.
     pub classification: Classification,
 }
 
@@ -3459,7 +3647,8 @@ pub struct EntityExtensionSource {
     pub entity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geojson: Option<GeoJsonSource>,
-    /// Add mandatory requirements only when the entity has none; replacing them is refused.
+    /// Requirements every permission on the Record type must meet. Refused when the Record
+    /// type already has some, because a module cannot replace them.
     #[serde(
         default,
         deserialize_with = "sentinel::access_requirements",
@@ -3471,10 +3660,13 @@ pub struct EntityExtensionSource {
         schemars(with = "Option<sentinel::AuthoredAccessRequirements>")
     )]
     pub access_requirements: Option<AccessRequirementsSource>,
+    /// Fields this module adds to the Record type.
     #[serde(default)]
     pub fields: Vec<FieldSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<DerivedSource>,
+    /// Rules this module adds, which the database checks on every write, whoever makes
+    /// it.
     #[serde(default)]
     pub constraints: Vec<ConstraintSource>,
     #[serde(default)]
@@ -3492,10 +3684,12 @@ pub struct EntityExtensionSource {
     pub access_profiles: Vec<AccessProfileSource>,
     #[serde(default)]
     pub hooks: Vec<HookSource>,
+    /// Ways this module adds to find one Record by exact values. Nobody can use one until
+    /// an access profile grants it.
     #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "lookups")]
     pub selector_profiles: Vec<SelectorProfileSource>,
-    /// Additive timer definitions. Only a root-project `timerGrants` entry can
-    /// enable a contributed timer.
+    /// Timers this module adds. None of them runs until the project enables it under
+    /// `timerGrants`.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -3658,16 +3852,23 @@ pub struct CommitEvidenceSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The Evidence provider to ask, declared under `evidenceProviders`.
     pub provider: String,
+    /// The requirement the provider must answer, by its id in the reviewed contract.
     pub requirement: String,
+    /// Whom or what the question is about, by the subject names of the reviewed contract.
     #[serde(deserialize_with = "external_id_map")]
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "external_id_map_schema::<CommitEvidenceSubjectSource>")
     )]
     pub subjects: BTreeMap<String, CommitEvidenceSubjectSource>,
+    /// The test the answer must pass, using `output` to name what the provider returned.
+    /// Required: a check that tests nothing is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<registry_platform_predicate::PredicateExpr>,
+    /// How old the provider's observation may be when the Action writes, from 1 to 300
+    /// seconds. An older one is refused.
     #[serde(
         deserialize_with = "bounded_u64::<_, 1, { crate::action_evidence_contracts::MAX_EVIDENCE_AGE_SECONDS }>"
     )]
@@ -3684,9 +3885,10 @@ pub struct CommitEvidenceSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CommitEvidenceSubjectSource {
+    /// How the contract identifies this subject. It decides which `selectors` are needed.
     pub profile: String,
-    /// Exact governed selector-profile field map. Every profile field must be
-    /// present exactly once and no undeclared field is admitted.
+    /// Where each value that identifies the subject comes from. Every field of `profile`
+    /// needs one, and no other is accepted.
     #[serde(deserialize_with = "external_id_map")]
     #[cfg_attr(
         feature = "schema",
@@ -3700,8 +3902,19 @@ pub struct CommitEvidenceSubjectSource {
 #[serde(remote = "Self", deny_unknown_fields, rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum CommitEvidenceSelectorSource {
-    Input { input: String },
-    TargetField { input: String, field: String },
+    /// Send the value of an Action input. The caller chooses it.
+    Input {
+        /// The required Action input to send.
+        input: String,
+    },
+    /// Send a value the registry holds, read from a Record the Action works on. The
+    /// caller picks the Record but not the value.
+    TargetField {
+        /// The required reference input that names the Record.
+        input: String,
+        /// The field of that Record to send. It must be required and not encrypted.
+        field: String,
+    },
 }
 registry_platform_yaml::tagged_union!(CommitEvidenceSelectorSource);
 serialize_tagged_union!(CommitEvidenceSelectorSource, tag = "type");
@@ -3731,11 +3944,16 @@ pub struct CommitEvidenceRequirementSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionSource {
+    /// Evidence assertions a scripted plan may ask for while it runs. Only an immediate
+    /// Action may use this, and its Action Plan must declare the `evidence` capability.
+    /// Check a Proposal with `commitGuards.evidence` instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<crate::action_evidence_contracts::ActionEvidenceSource>,
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The Action's name in the HTTP API and the generated clients. Defaults to the id in
+    /// camelCase. Changing it changes what callers must send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_name: Option<String>,
     #[serde(
@@ -3762,10 +3980,16 @@ pub struct ActionSource {
     pub title_field: Option<String>,
     #[serde(default, skip_serializing_if = "GroupingSource::is_empty")]
     pub presentation: GroupingSource,
+    /// Whether the Action writes at once or first becomes a Proposal that can be
+    /// reviewed. Callers cannot choose this themselves.
     pub execution: ActionExecutionSource,
+    /// What the caller sends. An Action needs at least one input.
     #[serde(default)]
     pub inputs: Vec<ActionInputSource>,
+    /// What the Action writes, as fixed effects or decided by a script.
     pub plan: ActionPlanSource,
+    /// What must still be true at the moment the Action writes. When a guard fails,
+    /// nothing is written. Omit to add no condition beyond the access rules.
     #[serde(default)]
     pub commit_guards: CommitGuardsSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3799,8 +4023,13 @@ pub struct ActionHandlerWriteSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The Record this write creates or patches.
     pub target: ActionTargetSource,
+    /// `create` or `patch`. A script can do nothing else.
     pub operation: Operation,
+    /// The stored fields the script may set or clear, by field id. For `create` include
+    /// every required field. A field may not be less sensitive than any input the script
+    /// receives.
     pub fields: Vec<String>,
 }
 
@@ -3808,7 +4037,10 @@ pub struct ActionHandlerWriteSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionHandlerRefusalSource {
+    /// The code the script returns, and the caller receives as `refusalCode`. At most 64
+    /// letters, digits, hyphens, underscores or dots.
     pub code: String,
+    /// The reason shown to the caller. It is fixed text of at most 256 bytes.
     #[serde(deserialize_with = "registry_platform_yaml::display_text")]
     #[cfg_attr(
         feature = "schema",
@@ -3821,8 +4053,11 @@ pub struct ActionHandlerRefusalSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionRequirementSource {
+    /// The required reference input that names the Record to test. The Action must use
+    /// that input.
     pub input: String,
-    /// Stable application copy key; disclosure still requires readable guard facts.
+    /// A stable code an application can use to choose its own wording. The caller
+    /// receives it only when its profile may read every fact the guard tests.
     #[serde(
         default,
         deserialize_with = "optional_local_id",
@@ -3857,6 +4092,7 @@ pub struct ActionRequirementSource {
 pub struct ActionInputSource {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The input's name in requests. Defaults to the id in camelCase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_name: Option<String>,
     #[serde(flatten)]
@@ -3865,6 +4101,8 @@ pub struct ActionInputSource {
     /// dialect and with the bounds of a Record field `pattern`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// Refuse a request without this input. A Proposal draft may still be saved without
+    /// it. Cannot be combined with `requiredWhen` or `allowedWhen`. Defaults to false.
     #[serde(default)]
     pub required: bool,
     /// Predicate that makes this action input required when true.
@@ -3873,13 +4111,17 @@ pub struct ActionInputSource {
     /// Predicate that restricts when this action input may carry a non-null value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// How sensitive the value is. This label does not hide it from anyone. A script that
+    /// receives the input cannot write to a less sensitive field.
     pub classification: Classification,
+    /// The name people see for this input. It changes no rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "Option<registry_platform_yaml::DisplayText>")
     )]
     pub label: Option<String>,
+    /// Help text for whoever fills in this input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
@@ -3936,8 +4178,14 @@ pub struct ActionEffectSource {
         schemars(with = "Option<registry_platform_yaml::LocalId>")
     )]
     pub id: Option<String>,
+    /// The Record this effect creates or patches.
     pub target: ActionTargetSource,
+    /// `create` or `patch`. An immediate Action is refused for an operation the Record
+    /// type allows only through a Proposal.
     pub operation: Operation,
+    /// The stored fields to write, by field id, and where each value comes from. A create
+    /// must set every required field. A field whose optional input is missing keeps its
+    /// value unless `onMissing` says otherwise.
     #[serde(default)]
     #[serde(deserialize_with = "local_id_map")]
     #[cfg_attr(
@@ -3945,6 +4193,7 @@ pub struct ActionEffectSource {
         schemars(schema_with = "local_id_map_schema::<ActionValueSource>")
     )]
     pub set: BTreeMap<String, ActionValueSource>,
+    /// The optional fields to empty, by field id. Only for `patch`.
     #[serde(default)]
     pub clear: UniqueSet<String>,
     /// Record slots the effect fills, keyed by slot id. An immediate create
@@ -3966,9 +4215,12 @@ pub struct ActionEffectSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionTargetSource {
+    /// The Record type to create a Record of. Write this for `create` and `fromInput` for
+    /// `patch`, never both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "recordType")]
     pub entity: Option<String>,
+    /// The required reference input that names the Record to patch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "fromInput")]
     pub from_field: Option<String>,
@@ -3984,11 +4236,16 @@ pub struct ActionValueSource {
     /// Clear an optional patch field when its named input is absent. Omitting this keeps its prior value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_missing: Option<MissingInputSource>,
+    /// Copy the value of this input. Its type must match the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(rename = "fromInput")]
     pub from_field: Option<String>,
+    /// Refer to the Record created by this effect, which must come earlier in the plan.
+    /// Only for a reference field to that Record type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_effect: Option<String>,
+    /// A fixed value, the same for every request. It must have the field's type, and a
+    /// reference field cannot take one.
     #[serde(
         default,
         deserialize_with = "present_json_value",
@@ -4103,9 +4360,13 @@ pub enum NormalizationStep {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FieldLookupSource {
+    /// Changes made to a value before it is matched, in the order written, so that small
+    /// differences in spelling still match. Omit to match only the exact value.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(length(max = 8)))]
     pub normalization: Vec<NormalizationStep>,
+    /// Refuse a second Record whose value matches after `normalization`. Defaults to
+    /// false.
     #[serde(default)]
     pub unique: bool,
 }
@@ -4125,7 +4386,9 @@ pub struct FieldLookupSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum FieldGenerationSource {
+    /// Issue the next number of a count.
     Sequence {
+        /// Text put before the number. Defaults to none.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         #[cfg_attr(
             feature = "schema",
@@ -4136,6 +4399,8 @@ pub enum FieldGenerationSource {
             )
         )]
         prefix: String,
+        /// Fill the number up with leading zeros to this many digits. It grows longer
+        /// when the count needs more.
         #[serde(
             deserialize_with = "bounded_u32::<_, 1, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH>"
         )]
@@ -4144,6 +4409,9 @@ pub enum FieldGenerationSource {
             schemars(with = "BoundedU32<1, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH>")
         )]
         minimum_digits: u32,
+        /// Count separately for each combination of these fields, such as one count for
+        /// each district. Each must be a required field, and cannot be changed later.
+        /// Omit for one count.
         #[serde(default)]
         #[cfg_attr(
             feature = "schema",
@@ -4151,7 +4419,9 @@ pub enum FieldGenerationSource {
         )]
         scope: UniqueSet<String>,
     },
+    /// Issue a random code, which does not show how many Records exist.
     Random {
+        /// Text put before the code. Defaults to none.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         #[cfg_attr(
             feature = "schema",
@@ -4162,6 +4432,7 @@ pub enum FieldGenerationSource {
             )
         )]
         prefix: String,
+        /// The number of random characters.
         #[serde(
             deserialize_with = "bounded_u32::<_, 1, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH>"
         )]
@@ -4170,6 +4441,8 @@ pub enum FieldGenerationSource {
             schemars(with = "BoundedU32<1, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH>")
         )]
         length: u32,
+        /// The characters used. `base32` uses A to Z and 2 to 7. Omit to use digits and
+        /// capitals without 0, 1, I and O, which are easy to confuse.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -4300,17 +4573,27 @@ struct BooleanFieldSourceSchema {
 struct StringFieldSourceSchema {
     #[schemars(with = "registry_platform_yaml::LocalId")]
     id: String,
+    /// The field's name in the HTTP API. Defaults to the id in camelCase. Changing it
+    /// breaks clients that use the old name.
     #[serde(default)]
     api_name: Option<String>,
     #[serde(rename = "type")]
     field_type: StringFieldKindSchema,
+    /// Refuse a Record without this value. Cannot be combined with `requiredWhen` or
+    /// `allowedWhen`. Defaults to false.
     #[serde(default)]
     required: bool,
+    /// Require a value only while this test holds.
     #[serde(default)]
     required_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// Refuse a value unless this test holds.
     #[serde(default)]
     allowed_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// How sensitive the value is. This label does not hide it from anyone: access
+    /// profiles decide who reads it, though one may choose fields by classification.
     classification: Classification,
+    /// Use this date or timestamp as the start (`valid-from`) or end (`valid-to`) of the
+    /// time the Record holds true. The start field must be required.
     #[serde(default)]
     valid_time_role: Option<ValidTimeRole>,
     #[serde(default, rename = "minimumLength")]
@@ -4319,12 +4602,19 @@ struct StringFieldSourceSchema {
     #[serde(rename = "maximumLength")]
     #[schemars(with = "BoundedU32<1, MAX_STRING_FIELD_LENGTH>")]
     max_length: u32,
+    /// A regular expression the value must match, in PostgreSQL's dialect. It matches any
+    /// part of the value unless you anchor it with `^` and `$`.
     #[serde(default)]
     pattern: Option<String>,
+    /// Store the value encrypted, so it cannot be read, filtered or sorted in the
+    /// database. Needs `classification: restricted`. Defaults to false.
     #[serde(default)]
     encrypted: bool,
+    /// Let an encrypted field be matched exactly without decrypting it.
     #[serde(default)]
     lookup: Option<FieldLookupSource>,
+    /// Let BReg issue the value when the Record is created, such as a registration
+    /// number. Callers cannot set it.
     #[serde(default)]
     generate: Option<FieldGenerationSource>,
 }
@@ -5137,6 +5427,8 @@ pub struct SelectorProfileSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The fields a caller must give together to find one Record. An encrypted field
+    /// needs its own `lookup`.
     pub fields: Vec<String>,
 }
 
@@ -5147,6 +5439,8 @@ pub struct SelectorProfileSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RequiredFilterSource {
+    /// The fields the caller must match exactly, all of them together. Each must also be
+    /// filterable.
     pub fields: UniqueSet<String>,
     /// Minimum number of characters in each named text equality term.
     #[serde(
@@ -5358,14 +5652,19 @@ fn reject_type_options<E: serde::de::Error>(
     rename_all_fields = "camelCase"
 )]
 pub enum FieldTypeSource {
+    /// True or false.
     Boolean,
+    /// Text of a limited length, such as a name or a code.
     String {
+        /// The fewest characters accepted. Defaults to 0, so an empty text is accepted.
         #[serde(default, rename = "minimumLength")]
         #[cfg_attr(
             feature = "schema",
             schemars(with = "BoundedU32<0, MAX_STRING_FIELD_LENGTH>")
         )]
         min_length: u32,
+        /// The most characters accepted, up to 1,000,000. A longer value is refused, not
+        /// cut short.
         #[serde(rename = "maximumLength")]
         #[cfg_attr(
             feature = "schema",
@@ -5373,7 +5672,10 @@ pub enum FieldTypeSource {
         )]
         max_length: u32,
     },
+    /// Longer text, such as a note. It has no minimum length.
     Text {
+        /// The most characters accepted, up to 10,000,000. A longer value is refused, not
+        /// cut short.
         #[serde(rename = "maximumLength")]
         #[cfg_attr(
             feature = "schema",
@@ -5381,56 +5683,88 @@ pub enum FieldTypeSource {
         )]
         max_length: u32,
     },
+    /// A whole number.
     Int64,
+    /// An exact decimal number, such as an amount of money. Callers send it as text, not
+    /// as a JSON number.
     Decimal {
+        /// The most digits in total, before and after the decimal point, from 1 to 38.
         #[cfg_attr(
             feature = "schema",
             schemars(with = "BoundedU32<1, MAX_DECIMAL_PRECISION>")
         )]
         precision: u8,
+        /// The number of digits after the decimal point. It cannot exceed `precision`.
         #[cfg_attr(
             feature = "schema",
             schemars(with = "BoundedU32<0, MAX_DECIMAL_PRECISION>")
         )]
         scale: u8,
+        /// The smallest value accepted, written as quoted text with exactly `scale`
+        /// decimals.
         #[serde(skip_serializing_if = "Option::is_none")]
         minimum: Option<String>,
+        /// The largest value accepted, written as quoted text with exactly `scale`
+        /// decimals.
         #[serde(skip_serializing_if = "Option::is_none")]
         maximum: Option<String>,
     },
+    /// A calendar date, written `YYYY-MM-DD`.
     Date,
+    /// A date and time with its offset from UTC, such as `2026-01-31T09:30:00Z`.
     Timestamp,
+    /// A UUID in lowercase with hyphens. Other spellings are refused.
     Uuid,
+    /// One code from a vocabulary. Any other value is refused.
     #[serde(rename = "vocabulary-code")]
     VocabularyCode {
+        /// The vocabulary, declared under `vocabularies`, that supplies the codes.
         vocabulary: String,
+        /// Accept these codes instead of all the vocabulary's codes. They are not
+        /// compared with the vocabulary, so a misspelt code is accepted here. Omit to use
+        /// the vocabulary's own codes.
         #[serde(default)]
         values: Vec<String>,
     },
+    /// The id of a Record of another type, or of the same type.
     Reference {
+        /// The Record type referred to.
         target: String,
+        /// `restrict`, the only choice and the default, keeps the referenced Record from
+        /// being removed from the database while it is referred to.
         #[serde(default)]
         on_delete: ReferenceDelete,
     },
+    /// One place on the map, as longitude and latitude.
     #[serde(rename = "crs84-point")]
     Crs84Point {
+        /// The most decimal places a coordinate may have, from 0 to 9. A more exact
+        /// coordinate is refused, not rounded.
         #[cfg_attr(
             feature = "schema",
             schemars(with = "BoundedU32<0, MAX_CRS84_PRECISION>")
         )]
         precision: u8,
+        /// Refuse places outside this rectangle. Omit to accept any place on earth.
         #[serde(skip_serializing_if = "Option::is_none")]
         bbox: Option<Crs84BboxSource>,
     },
+    /// An area on the map, as a polygon of longitudes and latitudes.
     #[serde(rename = "crs84-polygon")]
     Crs84Polygon {
+        /// The most decimal places a coordinate may have, from 0 to 9. A more exact
+        /// coordinate is refused, not rounded.
         #[cfg_attr(
             feature = "schema",
             schemars(with = "BoundedU32<0, MAX_CRS84_PRECISION>")
         )]
         precision: u8,
+        /// Refuse areas that reach outside this rectangle. Omit to accept any area on
+        /// earth.
         #[serde(skip_serializing_if = "Option::is_none")]
         bbox: Option<Crs84BboxSource>,
+        /// The most points an area may have, from 4 to 10,000, counted over all its rings
+        /// with the point that closes each ring.
         #[serde(rename = "maximumPositions")]
         #[cfg_attr(
             feature = "schema",
@@ -5440,13 +5774,17 @@ pub enum FieldTypeSource {
         )]
         max_positions: u32,
     },
+    /// A JSON value checked against its own JSON Schema.
     Structured {
+        /// The largest value accepted, in bytes of compact JSON, up to 1,048,576.
         #[serde(rename = "maximumBytes")]
         #[cfg_attr(
             feature = "schema",
             schemars(with = "BoundedU32<1, MAX_STRUCTURED_VALUE_BYTES>")
         )]
         max_bytes: u32,
+        /// The JSON Schema (draft 2020-12) every value must meet. Each object must state
+        /// `additionalProperties: false`, and `$ref` can point only inside this schema.
         #[cfg_attr(
             feature = "schema",
             schemars(extend("x-registry-foreign" = "json-schema-2020-12"))
@@ -5633,9 +5971,14 @@ impl FieldTypeSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Crs84BboxSource {
+    /// The western edge in quoted decimal degrees of longitude. It cannot be greater than
+    /// `east`, so a rectangle cannot cross the 180th meridian.
     pub west: String,
+    /// The southern edge in quoted decimal degrees of latitude.
     pub south: String,
+    /// The eastern edge in quoted decimal degrees of longitude.
     pub east: String,
+    /// The northern edge in quoted decimal degrees of latitude.
     pub north: String,
 }
 
@@ -6050,6 +6393,7 @@ pub enum ValidTimeRole {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum ConstraintSource {
+    /// No two Records may hold the same values in these fields.
     Unique {
         #[serde(default)]
         #[serde(deserialize_with = "optional_local_id")]
@@ -6058,12 +6402,19 @@ pub enum ConstraintSource {
             schemars(with = "Option<registry_platform_yaml::LocalId>")
         )]
         id: Option<String>,
+        /// The fields whose values together must be unique. A Record that lacks one of
+        /// them is not compared, so make each of them required.
         fields: Vec<String>,
+        /// Compare only active Records, so that the values of a tombstoned one can be
+        /// used again. Defaults to false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         active_only: bool,
+        /// Compare only the Records for which this test holds. Omit to compare all of
+        /// them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         when: Option<registry_platform_predicate::PredicateExpr>,
     },
+    /// Two fields of one Record must stand in a given order, such as a start and an end.
     Compare {
         #[serde(default)]
         #[serde(deserialize_with = "optional_local_id")]
@@ -6072,10 +6423,14 @@ pub enum ConstraintSource {
             schemars(with = "Option<registry_platform_yaml::LocalId>")
         )]
         id: Option<String>,
+        /// The first field. Both must be of the same type: int64, date or timestamp.
         left: String,
+        /// How the first field must compare with the second.
         operator: ComparisonOperator,
+        /// The second field.
         right: String,
     },
+    /// A whole number must stay within limits.
     IntRange {
         #[serde(default)]
         #[serde(deserialize_with = "optional_local_id")]
@@ -6084,14 +6439,18 @@ pub enum ConstraintSource {
             schemars(with = "Option<registry_platform_yaml::LocalId>")
         )]
         id: Option<String>,
+        /// The int64 field to limit.
         field: String,
+        /// The smallest value accepted. Write `minimum`, `maximum` or both.
         #[serde(default)]
         #[cfg_attr(feature = "schema", schemars(range(min = i64::MIN, max = i64::MAX)))]
         minimum: Option<i64>,
+        /// The largest value accepted.
         #[serde(default)]
         #[cfg_attr(feature = "schema", schemars(range(min = i64::MIN, max = i64::MAX)))]
         maximum: Option<i64>,
     },
+    /// A field may hold only some of its vocabulary's codes.
     Vocabulary {
         #[serde(default)]
         #[serde(deserialize_with = "optional_local_id")]
@@ -6100,9 +6459,13 @@ pub enum ConstraintSource {
             schemars(with = "Option<registry_platform_yaml::LocalId>")
         )]
         id: Option<String>,
+        /// The `vocabulary-code` field to limit.
         field: String,
+        /// The codes accepted. Each must be one the field already accepts.
         values: Vec<String>,
     },
+    /// Records with the same scope may not cover the same time, such as two addresses of
+    /// one person.
     #[serde(rename = "temporal-non-overlap")]
     TemporalNonOverlap {
         #[serde(default)]
@@ -6112,9 +6475,14 @@ pub enum ConstraintSource {
             schemars(with = "Option<registry_platform_yaml::LocalId>")
         )]
         id: Option<String>,
+        /// The fields that decide which Records are compared. Each must be required.
         scope_fields: Vec<String>,
+        /// The field with `validTimeRole: valid-from`. It can be left out, because the
+        /// role already names it.
         #[serde(default)]
         start_field: Option<String>,
+        /// The field with `validTimeRole: valid-to`. It can be left out, because the role
+        /// already names it.
         #[serde(default)]
         end_field: Option<String>,
         /// The inclusive last day, named in place of `endField` when the
@@ -6319,10 +6687,10 @@ pub enum Operation {
     Snapshot,
     Invoke,
     Start,
-    /// Create records through a durable ingestion run, and nothing else. The
-    /// grant is enabled only while an operator-opened import authority is open
-    /// for the entity and profile. It declares no item route and no raw batch
-    /// route, and change control does not count it as a direct write.
+    /// Create Records through a durable ingestion run, and nothing else. It works
+    /// only while an operator has opened an import for the Record type and profile.
+    // It declares no item route and no raw batch route, and change control does
+    // not count it as a direct write.
     Import,
     /// Let the profile's direct writes name records of this Record type, and
     /// nothing else. A write naming a record reads it under this grant's row
@@ -6339,8 +6707,8 @@ pub enum ActorKindSource {
     Service,
 }
 
-/// A member of a revision's `changeContext` a profile may read. Each value
-/// is spelled as the member it names is (CFG-NAME-2).
+/// One part of a revision's `changeContext`, which says how the change came about.
+// Each value is spelled as the member it names is (CFG-NAME-2).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
     feature = "schema",
@@ -6658,15 +7026,13 @@ pub enum MissingInputSource {
     Clear,
 }
 
-/// One declared hook on an entity.
-///
-/// The shape is [`registry_platform_hooks::HookDeclaration`] with `trigger`
-/// and `when` closed to the vocabulary this compiler validates, and with
-/// `handler` optional. A hook that declares no handler is still recorded in
-/// the outbox and delivered nowhere; production compilation refuses that.
-///
-/// Entity hooks run after the triggering transaction commits, so `phase` is
-/// written and the compiler refuses any value it cannot run.
+/// Something to run after a Record of this type changes or is read. A hook without
+/// a `handler` is recorded but sent nowhere, and production refuses it.
+// The shape is [`registry_platform_hooks::HookDeclaration`] with `trigger`
+// and `when` closed to the vocabulary this compiler validates, and with
+// `handler` optional. Entity hooks run after the triggering transaction
+// commits, so `phase` is written and the compiler refuses any value it cannot
+// run.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -6723,13 +7089,14 @@ pub struct HookSource {
     pub handler: Option<HookHandlerSource>,
 }
 
-/// Closed Version 1 event selection language.
-///
-/// A tagged shape leaves room for a later, separately governed rule ABI
-/// without turning fields into an ad hoc expression language. The shared
-/// reader's union helper decodes it, so an error inside a variant keeps its
-/// position (CFG-SCHEMA-8). An unset value is stated with `isNull` in
-/// `before` or `after`; `null` is never a comparison literal (CFG-EMPTY-1).
+/// Which changes run the hook. Every test written here must hold. To test for a
+/// missing value write `isNull`, never `null`.
+// Closed Version 1 event selection language. A tagged shape leaves room for a
+// later, separately governed rule ABI without turning fields into an ad hoc
+// expression language. The shared reader's union helper decodes it, so an error
+// inside a variant keeps its position (CFG-SCHEMA-8). An unset value is stated
+// with `isNull` in `before` or `after`; `null` is never a comparison literal
+// (CFG-EMPTY-1).
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -6879,6 +7246,10 @@ pub struct ProjectAccessProfileSource {
         schemars(with = "Option<registry_platform_yaml::DisplayText>")
     )]
     pub description: Option<String>,
+    /// Use this profile when a caller names none and more than one profile fits the
+    /// request. Without a default, such a request is refused as ambiguous. A default
+    /// grants nothing more: the caller must still meet everything the profile requires.
+    /// Defaults to false.
     #[serde(default)]
     pub default: bool,
     /// The caller kind this profile serves. A token whose kind is another one,
@@ -6900,6 +7271,10 @@ pub struct ProjectAccessProfileSource {
         schemars(with = "sentinel::Listed<UniqueSet<String>, sentinel::ProfileClients>")
     )]
     pub requester_clients: UniqueSet<String>,
+    /// Serve only an agent whose token carries a signed task grant, and only within what
+    /// that grant allows. Also needs `actorKind: agent`, `requesterClients` and
+    /// `requiredPurposes`. Such a profile changes Records only through Actions and
+    /// Proposals, never directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_grant: Option<TaskGrantSource>,
     /// The token claim that names the caller. Every profile serves authenticated callers, so every profile names one.
@@ -6945,7 +7320,8 @@ impl registry_platform_yaml::Identified for ProjectAccessProfileSource {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PermissionsSource {
-    /// What the profile may do with entities: one permission for each entity it names.
+    /// What the profile may do with Records directly: one permission for each Record type
+    /// it names. Records of any other type cannot be read or changed directly.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -6953,16 +7329,24 @@ pub struct PermissionsSource {
     )]
     #[serde(rename = "records")]
     pub entities: Vec<EntityPermissionSource>,
+    /// What the profile may do with Proposals that already exist. This does not let a
+    /// caller start one: grant that with `start` under `actions`.
     #[serde(default)]
     pub proposals: Vec<ProposalPermissionSource>,
-    /// The actions the profile may invoke: one permission for each action it names.
+    /// The Actions the profile may invoke, or start as a Proposal: one permission for
+    /// each Action it names.
     #[serde(default)]
     pub actions: Vec<ActionPermissionSource>,
     /// What the profile may do with statistical datasets: one permission for each dataset it names.
     #[serde(default)]
     pub datasets: Vec<DatasetPermissionSource>,
+    /// The external views the profile may read, one permission for each view. The profile
+    /// also needs `get` on the view's `recordType`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_views: Vec<crate::external_views::ExternalViewPermissionSource>,
+    /// The indexed external projections the caller may refresh from their source. Only a
+    /// service profile with `requesterClients`, `requiredScopes` and `requiredPurposes`
+    /// may hold this, and it also needs `list` on the Record type of the view.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub refresh_external_projections: UniqueSet<LocalId>,
     /// Membership Record types this service may check for mandates. Grants no Record access.
@@ -7016,6 +7400,9 @@ pub enum DatasetOperation {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskGrantSource {
+    /// The authority whose task grants this profile accepts, such as Casework's
+    /// `taskAuthority.issuer`. It is not the identity provider's issuer. The deployment
+    /// must list it under `taskGrantStatus`, or BReg does not start.
     #[serde(deserialize_with = "url_text")]
     #[cfg_attr(feature = "schema", schemars(with = "Url"))]
     pub source_issuer: String,
@@ -7044,6 +7431,9 @@ pub struct CompiledTaskGrantPermissionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActingForSource {
+    /// Names where the calling service learned whom it acts for, such as a front desk.
+    /// BReg records the label for audit and does not check the statement. At most 256
+    /// bytes.
     #[serde(deserialize_with = "registry_platform_yaml::display_text")]
     #[cfg_attr(
         feature = "schema",
@@ -7102,13 +7492,21 @@ pub struct EntityPermissionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ActionPermissionSource {
+    /// The Action this permission covers. Name an Action at most once in a profile.
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acting_for: Option<ActingForSource>,
+    /// `invoke` for an immediate Action, `start` for one that runs as a Proposal. Neither
+    /// lets the caller read or change the same Records directly.
     pub operations: UniqueSet<Operation>,
+    /// The rows the Action may reach under this profile, one permission for each Record
+    /// type it creates, patches or references. The project is refused when one is missing
+    /// or when one is named that the Action does not use.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     pub targets: Vec<ActionTargetPermissionSource>,
+    /// The effects, by id, whose Record the answer identifies to the caller. An effect
+    /// left out still happens, but the caller is not told about its Record.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     pub results: UniqueSet<String>,
@@ -7118,6 +7516,8 @@ pub struct ActionPermissionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpatialQueryPermissionSource {
+    /// Let the caller ask for the Records inside a rectangle on the map, up to the size
+    /// set here. Omit to refuse bounding box queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bbox: Option<SpatialBboxPermissionSource>,
 }
@@ -7126,7 +7526,11 @@ pub struct SpatialQueryPermissionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SpatialBboxPermissionSource {
+    /// The widest rectangle the caller may ask for, in degrees of longitude. Above 0 and
+    /// at most 360. A wider one is refused.
     pub maximum_longitude_span_degrees: serde_json::Number,
+    /// The tallest rectangle the caller may ask for, in degrees of latitude. Above 0 and
+    /// at most 180. A taller one is refused.
     pub maximum_latitude_span_degrees: serde_json::Number,
 }
 
@@ -7134,8 +7538,14 @@ pub struct SpatialBboxPermissionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LookupPermissionSource {
+    /// Names one of the Record type's lookups.
     pub selector: String,
+    /// Who supplies the values to match. With `request` the caller sends any value, so it
+    /// can test whether a Record exists. With `verified-claim` they come from the
+    /// caller's token and cannot be chosen.
     pub value_origin: LookupValueOrigin,
+    /// The token claim that supplies each field of the lookup, written as field to claim.
+    /// With `verified-claim` every field needs one. Refused with `request`.
     #[serde(default)]
     #[serde(deserialize_with = "local_id_map")]
     #[cfg_attr(
@@ -7157,16 +7567,27 @@ pub enum LookupValueOrigin {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReadPathPermissionSource<Fields: Default = UniqueSet<String>> {
+    /// Names one of the Record type's `readPaths`. The permissions and row boundaries of
+    /// the related Record type are not applied: the caller sees every related Record the
+    /// path returns.
     pub path: String,
+    /// The fields of the related Record type the caller receives, by field id. A field
+    /// left out is never returned.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     pub readable_fields: Fields,
     #[serde(skip)]
     pub(crate) readable_fields_ceiling: Option<ReadableFieldsCeiling>,
+    /// The related fields the caller may filter by. Each must also be readable through
+    /// this path.
     #[serde(default)]
     pub filterable_fields: UniqueSet<String>,
+    /// The related fields the caller may sort by. Each must also be readable through this
+    /// path.
     #[serde(default)]
     pub sortable_fields: UniqueSet<String>,
+    /// Return the total number of related Records when the caller asks for it. Defaults
+    /// to false.
     #[serde(default)]
     pub allow_count: bool,
 }
@@ -7194,6 +7615,8 @@ pub struct VocabularySource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The accepted codes. Any other value is refused in a field or input that uses this
+    /// vocabulary.
     pub values: Vec<String>,
 }
 
