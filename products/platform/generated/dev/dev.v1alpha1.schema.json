@@ -371,6 +371,17 @@
       ],
       "type": "object"
     },
+    "CaseworkProjects": {
+      "description": "One project by path, or several by project ID. With several, each role names the project ID in accessProfiles.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        {
+          "$ref": "#/$defs/NamedProjects"
+        }
+      ]
+    },
     "DerivedId": {
       "description": "A dotted development journey step identifier whose segments are local identifiers.",
       "maxLength": 64,
@@ -569,7 +580,7 @@
           "$ref": "#/$defs/NamedProjects"
         },
         "casework": {
-          "$ref": "#/$defs/ProjectReference"
+          "$ref": "#/$defs/CaseworkProjects"
         },
         "discovery": {
           "$ref": "#/$defs/ProjectReference"
