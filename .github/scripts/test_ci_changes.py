@@ -936,11 +936,27 @@ class RustGateInventoryTest(unittest.TestCase):
                 case "$1" in
                     run) echo fixture ;;
                     port) echo 127.0.0.1:12345 ;;
-                    exec) if [[ "$3" != pg_isready ]]; then echo "${*:3}" >&2; fi ;;
+                    exec)
+                        if [[ "$2" == -i ]]; then
+                            [[ "$*" == "exec -i --env FLOW_OWNER --env FLOW_WORKER fixture psql -X -U postgres -v ON_ERROR_STOP=1" ]] || exit 1
+                            [[ -n "$FLOW_OWNER" && -n "$FLOW_WORKER" && "$FLOW_OWNER" != "$FLOW_WORKER" ]] || exit 1
+                            awk '/^CREATE DATABASE / { print $3 }' >&2
+                        elif [[ "$3" != pg_isready ]]; then
+                            echo "${*:3}" >&2
+                        fi ;;
                 esac
             }
             cargo() {
                 local database="${FLOW_DELIVERY_TEST_DATABASE_URL:-${FLOW_TEST_DATABASE_URL:-}}"
+                case "${database##*/}" in
+                    installed|posture|production)
+                        [[ "$database" == postgresql://flow_worker:* ]] || exit 1
+                        [[ "$FLOW_TEST_MIGRATION_URL" == postgresql://flow_owner:*@"${database##*@}" ]] || exit 1
+                        if [[ "${database##*/}" == production ]]; then
+                            [[ "$FLOW_TEST_RESTORE_URL" == "${database%/*}/restored" ]] || exit 1
+                            [[ "$FLOW_TEST_PG_CONTAINER" == fixture ]] || exit 1
+                        fi ;;
+                esac
                 echo "${database##*/} $*" >&2
                 echo "test result: ok. 1 passed; 0 failed"
             }
@@ -966,6 +982,17 @@ class RustGateInventoryTest(unittest.TestCase):
                 f"{database} test --locked --manifest-path crates/registry-flow/Cargo.toml "
                 f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
             )
+        runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
+        expected.extend([
+            "installed;", "posture;", "production;", "restored;",
+            "installed test --locked --manifest-path crates/registry-flow/Cargo.toml "
+            "-p registry-flow-host --features schema --lib "
+            "bootstrap::carry::installed_activation_uses_separate_authority_and_keeps_its_posture -- --ignored --exact",
+            f"posture {runtime} --test postgres_posture "
+            "migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact",
+            f"production {runtime} --test http_runtime "
+            "production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact",
+        ])
         for target in ("http_runtime", "notification", "postgres_recovery"):
             expected.append(f"createdb -U postgres {target}")
             expected.append(
@@ -987,7 +1014,6 @@ class RustGateInventoryTest(unittest.TestCase):
             if test.kind == "lib" and test.ignored is None
             and any("postgres-test" in condition for condition in test.conditions)
         )
-        runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
         for index, name in enumerate(ledger_tests):
             expected.append(f"createdb -U postgres ledger_{index}")
             expected.append(f"ledger_{index} {runtime} --lib {name} -- --exact")

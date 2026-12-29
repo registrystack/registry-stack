@@ -1912,7 +1912,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     cache["with"]["key"],
-                    recipe_prefix + "${{ hashFiles('Cargo.lock') }}",
+                    recipe_prefix + "${{ hashFiles('Cargo.lock', 'crates/registry-flow/Cargo.lock') }}",
                 )
                 self.assertEqual(
                     cache["with"]["restore-keys"].splitlines(), [recipe_prefix]

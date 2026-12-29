@@ -177,20 +177,11 @@ class ReleaseImageOciLabelsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             layout = Path(temporary) / "layout"
             write_oci_layout(layout, labels)
-            with unittest.mock.patch.object(self.module.subprocess, "run") as run:
-                result = self.module.main(
-                    [
-                        f"oci-layout://{layout}",
-                        "--source",
-                        SOURCE,
-                        "--revision",
-                        REVISION,
-                        "--version",
-                        VERSION,
-                    ]
-                )
+            self.argv[0] = f"oci-layout://{layout}"
+            result, stdout, stderr, run = self.run_with_inspect()
 
-        self.assertEqual(0, result)
+        self.assertEqual(0, result, stderr)
+        self.assertIn("verified release image OCI labels", stdout)
         run.assert_not_called()
 
     def test_oci_layout_rejects_corrupted_config_blob(self) -> None:
@@ -203,19 +194,12 @@ class ReleaseImageOciLabelsTest(unittest.TestCase):
             layout = Path(temporary) / "layout"
             config_blob = write_oci_layout(layout, labels)
             config_blob.write_bytes(config_blob.read_bytes() + b"corrupt")
-            result = self.module.main(
-                [
-                    f"oci-layout://{layout}",
-                    "--source",
-                    SOURCE,
-                    "--revision",
-                    REVISION,
-                    "--version",
-                    VERSION,
-                ]
-            )
+            self.argv[0] = f"oci-layout://{layout}"
+            result, _, stderr, run = self.run_with_inspect()
 
         self.assertEqual(1, result)
+        self.assertIn("OCI blob digest mismatch", stderr)
+        run.assert_not_called()
 
     def test_inspection_command_failure_is_rejected(self) -> None:
         result, _, stderr, _ = self.run_with_inspect(
@@ -572,13 +556,13 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "set -euo pipefail\n"
                 "{ printf 'BEGIN\\n'; printf '%s\\n' \"$@\"; printf 'END\\n'; } "
                 '>> "${DOCKER_LOG}"\n'
-                "case \"$*\" in\n"
+                'case "$*" in\n'
                 "  'buildx version') echo 'github.com/docker/buildx v0.33.0 test' ;;\n"
                 "  'buildx create '* )\n"
                 "    for ((argument = 1; argument <= $#; argument++)); do\n"
                 "      if [[ \"${!argument}\" == '--name' ]]; then\n"
                 "        next=$((argument + 1))\n"
-                "        printf 'buildx_buildkit_%s0\\n' \"${!next}\" > \"${DOCKER_STATE}\"\n"
+                '        printf \'buildx_buildkit_%s0\\n\' "${!next}" > "${DOCKER_STATE}"\n'
                 "      fi\n"
                 "    done ;;\n"
                 "  'buildx inspect '* ) printf 'Driver: docker-container\\nBuildKit version: v0.31.2\\n' ;;\n"
@@ -588,11 +572,13 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "  'image inspect '* ) echo 'ghcr.io/registrystack/buildkit@sha256:2f5adac4ecd194d9f8c10b7b5d7bceb5186853db1b26e5abd3a657af0b7e26ec' ;;\n"
                 "  'port '* ) echo '127.0.0.1:5000' ;;\n"
                 "  'buildx build '* )\n"
-                "    context=\"${!#}\"\n"
-                "    for staged in \"${context}\"/dist/image-bin/*; do\n"
-                "      if [[ -x \"${staged}\" ]]; then printf ' %s' \"${staged##*/}\" >> \"${STAGED_LOG}\"; fi\n"
-                "    done\n"
-                "    printf '\\n' >> \"${STAGED_LOG}\" ;;\n"
+                '    "$TEST_PYTHON" - "${!#}" >> "$STAGED_LOG" <<\'PY\'\n'
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "inputs = (Path(sys.argv[1]) / 'dist/image-bin').iterdir()\n"
+                "print(json.dumps({p.name: p.stat().st_mtime_ns for p in inputs if os.access(p, os.X_OK)}))\n"
+                "PY\n"
+                "    ;;\n"
                 "esac\n",
                 encoding="utf-8",
             )
@@ -603,8 +589,8 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "set -euo pipefail\n"
                 "{ printf 'BEGIN\\n'; printf '%s\\n' \"$@\"; printf 'END\\n'; } "
                 '>> "${CHECKER_LOG}"\n'
-                "case \"$*\" in\n"
-                "  *release_roster.py*standard-service-images*) exec " + sys.executable + " \"$@\" ;;\n"
+                'case "$*" in\n'
+                '  *release_roster.py*standard-service-images*) exec "$TEST_PYTHON" "$@" ;;\n'
                 "  *check-release-image-oci-labels.py*missing-version*|"
                 "*check-release-image-oci-labels.py*wrong-revision*|"
                 "*check-release-image-oci-labels.py*'{{json .Image.config}}'*) "
@@ -620,6 +606,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             environment["CHECKER_LOG"] = str(checker_log)
             staged_log = Path(temporary) / "staged.log"
             environment["STAGED_LOG"] = str(staged_log)
+            environment["TEST_PYTHON"] = sys.executable
 
             result = subprocess.run(
                 [str(SMOKE_SCRIPT)],
@@ -724,17 +711,30 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             ):
                 self.assertEqual(
                     2,
-                    dockerfiles.count(
-                        str(ROOT / f"release/docker/Dockerfile.{name}")
-                    ),
+                    dockerfiles.count(str(ROOT / f"release/docker/Dockerfile.{name}")),
                 )
             # Each build sees an executable stand-in for every binary a
             # release Dockerfile installs, including the operator tools the
             # stateful product images carry beside their runtime.
-            staged = {
-                tuple(sorted(line.split()))
+            snapshots = [
+                json.loads(line)
                 for line in staged_log.read_text(encoding="utf-8").splitlines()
-            }
+            ]
+            for name in ("registry-service-runtime-standard", "registry-service-tools"):
+                recipe = ROOT / f"release/docker/Dockerfile.{name}"
+                first, second = [
+                    inputs
+                    for path, inputs in zip(dockerfiles, snapshots, strict=True)
+                    if path == str(recipe)
+                ]
+                for line in recipe.read_text().splitlines():
+                    if line.startswith("COPY --chmod=0755 dist/image-bin/"):
+                        binary = Path(line.split()[2]).name
+                        with self.subTest(image=name, binary=binary):
+                            self.assertIn(binary, first)
+                            self.assertIn(binary, second)
+                            self.assertNotEqual(first[binary], second[binary])
+            staged = {tuple(sorted(inputs)) for inputs in snapshots}
             self.assertEqual(
                 {
                     tuple(
@@ -763,6 +763,9 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                                 "registry-service-runtime",
                                 "registry-service-tools",
                                 "evidencectl",
+                                "flow",
+                                "flow-host",
+                                "flow-runtime",
                                 "registry-compact",
                             )
                         )

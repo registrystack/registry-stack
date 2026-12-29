@@ -28,6 +28,8 @@ binary = args[args.index("--bin") + 1]
 target = args[args.index("--target") + 1]
 with Path(os.environ["CALLS"]).open("a") as log:
     log.write(json.dumps(args) + "\\n")
+if binary in ("flow-host", "flow-runtime"):
+    assert os.environ.get("SOURCE_DATE_EPOCH") == "0", "vendored OpenSSL must use a fixed build time"
 output = Path(os.environ["CARGO_TARGET_DIR"]) / target / "release" / binary
 output.parent.mkdir(parents=True, exist_ok=True)
 version = os.environ["FAKE_VERSION"]
@@ -39,6 +41,7 @@ output.chmod(0o755)
         output = root / "platform"
         environment = os.environ | {
             "CARGO": str(cargo),
+            "SOURCE_DATE_EPOCH": "123456789",
             "CARGO_TARGET_DIR": str(root / "target"),
             "CALLS": str(root / "calls.jsonl"),
             "FAKE_VERSION": "0.1.0" if wrong_version else version,
@@ -91,6 +94,22 @@ output.chmod(0o755)
                 ]
                 self.assertEqual(expected, calls)
                 self.assertFalse(any(path.name.startswith("adapter-job") for path in output.iterdir()))
+
+    def test_flow_arm_builds_use_their_own_locked_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result, output = self.run_builder(root, "0.64.0")
+            self.assertEqual(0, result.returncode, result.stderr)
+            calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+            for binary in ("flow", "flow-host", "flow-runtime"):
+                self.assertTrue((output / f"{binary}-v0.64.0-linux-arm64").is_file())
+                call, = [args for args in calls if args[args.index("--bin") + 1] == binary]
+                self.assertIn("--locked", call)
+                if binary == "flow":
+                    self.assertNotIn("--manifest-path", call)
+                else:
+                    self.assertTrue(call[call.index("--manifest-path") + 1].endswith("crates/registry-flow/Cargo.toml"))
+                    self.assertIn("--target-dir", call)
 
     def test_historical_release_has_no_additional_builds(self):
         with tempfile.TemporaryDirectory() as temporary:

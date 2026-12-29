@@ -457,6 +457,15 @@ its tests and the gate inventory together after provisioning. Obtain new
 v4 reviews for **both** digests. The historical runtime review covers a
 different executable. Do not copy it or waive a missing review.
 
+The same boundary adds `flow`, `flow-host` and `flow-runtime` to the manifest
+and native downloads on Linux amd64, Linux arm64 and macOS arm64. Use the
+root workspace for `registry-flowctl` and the locked workspace at
+`crates/registry-flow/Cargo.toml` for `registry-flow-host` and `registry-flow`.
+Check the offline quote example, the installed host's serving arguments
+and both migration commands. Keep `flow-host` in the serving image and all
+three commands in tools. Do not add a separate Flow image. Both shared
+images must start without a system libssl.
+
 The Linux amd64 core shard transports the selector only to the image merge.
 The merged `image-bin/SHA256SUMS` binds each command to the same staged input
 as its native download. Keep both OCI layouts, per-image SBOMs, provenance,
@@ -1317,8 +1326,8 @@ only after the rehearsal has passed from the published previous release.
 
 ### Rehearse the upgrade from the previous release
 
-Registry Flow is a single-office development preview built from source. It has no previous
-release binary. Include its [source upgrade steps](../products/flow/CHANGELOG.md)
+For the first packaged Registry Flow preview there is no previous release
+binary. Include its [source upgrade steps](../products/flow/CHANGELOG.md)
 in the compatibility notes. When testing an earlier preview, use a copy
 of its project and installation. Rebuild the `classify` project, verify the
 new digest and check both row decisions in `examples/two.json`. Check the
@@ -2102,8 +2111,11 @@ The surfaces to move are the ones `registry-release prepare` holds equal to
 the workspace version in its `workspace-versions`, `client-package-versions`,
 `excluded-fuzz-locks`, and `openapi-versions` checks: path dependencies and
 `Cargo.lock`, the native client packages and generated loaders, the lockfiles
-in `FUZZ_LOCK_RELEASE_SURFACE_PATHS`, and the committed OpenAPI documents. The
-Rust tests also hold two committed report examples to a development build's
+in `FUZZ_LOCK_RELEASE_SURFACE_PATHS`, and the committed OpenAPI documents.
+From the planned v0.64.0 transition, update the package versions in
+`crates/registry-flow/Cargo.toml` and `crates/registry-flow-host/Cargo.toml`
+and refresh `crates/registry-flow/Cargo.lock` with the same path versions.
+The Rust tests also hold two committed report examples to a development build's
 `<version>-dev`:
 `products/breg/examples/formats/ctl-report.json` and
 `products/casework/examples/formats/reports/check-report.json`; move their

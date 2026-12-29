@@ -168,7 +168,6 @@ target_root="${CARGO_TARGET_DIR:-${repo_root}/target}"
 if [[ "${target_root}" != /* ]]; then
   target_root="${repo_root}/${target_root}"
 fi
-fips_library_root="${target_root}/${target}/release/build"
 packager="${repo_root}/release/scripts/macos_fips_packaging.py"
 staged_executable=""
 
@@ -176,7 +175,8 @@ stage() {
   local binary="$1"
   local destination="$2"
   local dependencies
-  local source="${target_root}/${target}/release/${binary}"
+  local release_dir="${3:-$target_root}/${target}/release"
+  local source="${release_dir}/${binary}"
   if [[ "${bundle_fips}" -eq 1 && "${binary}" != registry-manifest ]]; then
     local archive="${temporary}/platform/${destination}.tar.gz"
     local extracted="${temporary}/smoke/${destination}"
@@ -184,7 +184,7 @@ stage() {
     # explicit so a missing FIPS load on any required consumer still fails in
     # the strict FIPS packager instead of silently becoming plain.
     if [[ "${binary}" == rstack || "${binary}" == discovery ||
-      "${binary}" == registry-language-server ]]; then
+      "${binary}" == registry-language-server || "${binary}" == flow ]]; then
       python3 "${packager}" archive-plain \
         --binary "${source}" \
         --asset-name "${destination}" \
@@ -198,7 +198,7 @@ stage() {
       python3 "${packager}" archive \
         --binary "${source}" \
         --asset-name "${destination}" \
-        --library-root "${fips_library_root}" \
+        --library-root "${release_dir}/build" \
         --notice "${repo_root}/THIRD_PARTY_NOTICES" \
         --output "${archive}"
       python3 "${packager}" extract \
@@ -368,12 +368,22 @@ if [[ "${exclude_discovery}" -eq 1 ]]; then
   additional_platform_builds="${filtered_platform_builds%$'\n'}"
 fi
 build_additional_platforms() {
-  local package binary expected typst_pin
+  local package binary expected typst_pin build_root
   [[ -n "${additional_platform_builds}" ]] || return 0
   while read -r package binary; do
     [[ "${binary}" != "${booking}" ]] || continue
-    "${cargo_bin}" build --release --locked -p "${package}" --bin "${binary}" --target "${target}"
-    stage "${binary}" "${binary}-${tag}-${asset}"
+    build_root="$target_root"
+    if [[ "$package" == registry-flow || "$package" == registry-flow-host ]]; then
+      # The Flow lockfile can build a different FIPS dylib with the same name.
+      # Keep its binaries and build scripts together, outside the root dylib search.
+      build_root="$target_root/flow"
+      CARGO_BUILD_BUILD_DIR="$build_root" "${cargo_bin}" build --release --locked \
+        -p "$package" --bin "$binary" --target "$target" \
+        --manifest-path "$repo_root/crates/registry-flow/Cargo.toml" --target-dir "$build_root"
+    else
+      "${cargo_bin}" build --release --locked -p "${package}" --bin "${binary}" --target "${target}"
+    fi
+    stage "${binary}" "${binary}-${tag}-${asset}" "$build_root"
     expected="${binary} ${display_version}"
     if [[ "${binary}" == registry-document-generation || "${binary}" == registry-render ]]; then
       typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^"]*\)";$/\1/p' "${repo_root}/crates/registry-document-generation/src/lib.rs")"

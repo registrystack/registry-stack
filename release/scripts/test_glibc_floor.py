@@ -43,6 +43,14 @@ row="$(awk -v name="$name" -F '|' '$1 == name {print $2 "|" $3}' "${READELF_TABL
 highest="${row%%|*}"
 unversioned="${row##*|}"
 case "$1" in
+  --dynamic)
+    library="$(cat "$binary")"
+    if [[ "$library" == unreadable ]]; then
+      printf 'unreadable dynamic section\\n' >&2
+      exit 1
+    fi
+    printf ' 0x0000000000000001 (NEEDED) Shared library: [%s]\\n' "$library"
+    ;;
   --version-info)
     if [[ -n "${highest}" ]]; then
       printf '  0x0020: Name: GLIBC_2.17  Flags: none  Version: 2\\n'
@@ -195,6 +203,25 @@ class GlibcFloorGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("requires GLIBC_2.35, at or below the GLIBC_2.35 floor", result.stdout)
         self.assertIn("requires GLIBC_2.34, at or below", result.stdout)
+
+    def test_flow_native_and_image_inputs_must_start_without_system_openssl(self):
+        names = ("flow", "flow-host", "flow-runtime", "flow-host-v0.64.0-linux-amd64",
+                 "flow-runtime-v0.64.0-nightly.20261229." + "a" * 40 + "-linux-arm64")
+        paths = self.declare({name: ("GLIBC_2.34", "") for name in names})
+        for path in paths:
+            Path(path).write_text("libc.so.6")
+        result = self.run_gate("2.35", *paths)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for library in ("libssl.so.3", "libcrypto.so.3", "libssl.so", "unreadable"):
+            with self.subTest(library=library):
+                for path in paths:
+                    Path(path).write_text(library)
+                result = self.run_gate("2.35", *paths)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unreadable dynamic section" if library == "unreadable"
+                              else "requires system OpenSSL", result.stderr)
+                for name in names:
+                    self.assertIn(name, result.stderr)
 
     def test_refuses_a_binary_above_the_floor(self) -> None:
         paths = self.declare(

@@ -79,7 +79,7 @@
       "description": "Namespace for Registry Flow HTTP problem types. Each URI ends with the dotted error code.",
       "source": {
         "path": "crates/registry-flow/src/http.rs",
-        "sha256": "5e9f1e523116c4216ad0e7a8561586aaa02cbfbfc4640625ea65c3d819a0fd30"
+        "sha256": "313f7b1443319b1cfccc4801ac5813207d9845f13add73b4727ff8ad2f4aedd3"
       }
     },
     {
@@ -7710,11 +7710,11 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "074c8c17fbf3e3c807fe3f23bd3f9e5a30bff82767cdebcd3fe4397704492878"
+        "sha256": "43b02554d0c536e46f65288e9c3a84dcc49836806a07bd1bb09cde4d5e3c0e62"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha1.schema.json",
-        "sha256": "046be0130b4485e9d4f17377975b0bd09050bf5e86d1b6a11a12d8eb000b1b2a",
+        "sha256": "6b2297738964107f35a595af80b719877828dc6a44c96720d4a9bf92560d000a",
         "mediaType": "application/schema+json"
       }
     },
@@ -7728,11 +7728,11 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "074c8c17fbf3e3c807fe3f23bd3f9e5a30bff82767cdebcd3fe4397704492878"
+        "sha256": "43b02554d0c536e46f65288e9c3a84dcc49836806a07bd1bb09cde4d5e3c0e62"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha2.schema.json",
-        "sha256": "d891552ee9693fce244beb674c782f18a2f5e567798126ba9467e425dc90d288",
+        "sha256": "471e2615fd795d59daa23c94e0b42d3aef8ced5cf4ef11c0634ce387c2a57587",
         "mediaType": "application/schema+json"
       }
     },
@@ -7890,11 +7890,11 @@
       "description": "Registry Flow runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-flow/src/schema.rs",
-        "sha256": "97f2fe529600d39a14dbadd9c4d3946b9020dfd133addc7fb8bb45bf0cb2f1bc"
+        "sha256": "ed5721bfe79194de2c4678ab3539a4a84e496b8d129ced974daf31da21a378a5"
       },
       "artifact": {
         "path": "products/flow/generated/runtime/runtime.v1alpha1.schema.json",
-        "sha256": "9aaaf1ced03988c7e959a926e70be3b0fc01df8081acc5d54980e5b808596bf5",
+        "sha256": "72546fb58e6f88cf88f0af22ddfc4b4b4255d5bd77cfbc4cafb5e43d9d6c8ae1",
         "mediaType": "application/schema+json"
       }
     },
@@ -8250,7 +8250,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "0da8f37de6300fc12f632a92989c5ac686b12caddc5f3f05b9af5082d205719d"
+        "sha256": "3cb7183081214837127c1d1bc48b54531c9253a929d90d45ea363a2dc0d1156f"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",

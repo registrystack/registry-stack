@@ -248,7 +248,7 @@
         "components": {
           "type": "object",
           "propertyNames": {
-            "enum": ["breg", "casework", "discovery", "evidence", "manifest", "booking", "document-generation", "notifications", "messaging", "render", "scheduling", "coordinator", "adapter", "documents", "session", "compact"]
+            "enum": ["breg", "casework", "discovery", "evidence", "manifest", "booking", "document-generation", "notifications", "messaging", "render", "scheduling", "coordinator", "adapter", "documents", "session", "compact", "flow"]
           },
           "additionalProperties": {"$ref": "#/$defs/rstackComponent"}
         }

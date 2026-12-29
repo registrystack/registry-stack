@@ -45,6 +45,7 @@ COPY --chmod=0755 dist/image-bin/breg /usr/local/bin/breg
 COPY --chmod=0755 dist/image-bin/casework /usr/local/bin/casework
 COPY --chmod=0755 dist/image-bin/documents /usr/local/bin/documents
 COPY --chmod=0755 dist/image-bin/evidence /usr/local/bin/evidence
+COPY --chmod=0755 dist/image-bin/flow-host /usr/local/bin/flow-host
 COPY --chmod=0755 dist/image-bin/notifications /usr/local/bin/notifications
 COPY --chmod=0755 dist/image-bin/booking /usr/local/bin/booking
 

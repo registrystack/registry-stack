@@ -331,6 +331,8 @@ def artifact_inventory_errors(version: str, artifacts: dict[Any, Any]) -> list[s
             expected_inventory.update({"adapter", "adapterctl"})
         if release_roster.documents_in_release(parsed_version):
             expected_inventory.update({"documents", "documentsctl"})
+        if release_roster.standard_service_images(parsed_version):
+            expected_inventory.update(release_roster.FLOW_BINARIES)
         if release_roster.rstack_in_release(parsed_version):
             expected_inventory.update({"rstack", "rstack-installer"})
         if release_roster.language_server_in_release(parsed_version):
@@ -2440,7 +2442,33 @@ def validate_workspace_versions(repo: Path, version: str) -> dict[str, Any]:
             raise ReleasePlanError(
                 f"Cargo.lock workspace package {package.get('name')} version must be {expected!r}"
             )
+    flow_surfaces = []
+    if release_roster.standard_service_images(strict_semver(version)):
+        # Flow's two serving packages cannot inherit the root workspace version.
+        names = {"registry-flow", "registry-flow-host"}
+        for name in sorted(names):
+            path = repo / "crates" / name / "Cargo.toml"
+            package = required_toml(path).get("package", {})
+            if (not isinstance(package, dict) or package.get("name") != name
+                    or package.get("version") != version):
+                raise ReleasePlanError(f"{relative_path(repo, path)} must declare {name} {version}")
+            flow_surfaces.append(path)
+        path = repo / "crates/registry-flow/Cargo.lock"
+        packages = required_toml(path).get("package", [])
+        if not isinstance(packages, list) or not all(isinstance(p, dict) for p in packages):
+            raise ReleasePlanError(f"{relative_path(repo, path)} must contain a package list")
+        local = [
+            p for p in packages
+            if "source" not in p and str(p.get("name", "")).startswith("registry-")
+        ]
+        if not names.issubset(p["name"] for p in local) or any(p.get("version") != version for p in local):
+            raise ReleasePlanError(
+                f"{relative_path(repo, path)} must lock both Flow packages and "
+                f"their Registry Stack path dependencies at {version}"
+            )
+        flow_surfaces.append(path)
     return {
+        "flow_surfaces": flow_surfaces,
         "cargo": cargo,
         "cargo_lock": cargo_lock,
         "path_dependency_count": len(path_dependencies),
@@ -3254,6 +3282,8 @@ def prepare_changes(context: dict[str, Any]) -> list[dict[str, Any]]:
         (repo / "Cargo.lock", "workspace-lock"),
         (context["documents"]["release_note"], "release-note"),
     ]
+    for path in context["workspace"]["flow_surfaces"]:
+        surfaces.append((path, "workspace-lock" if path.name == "Cargo.lock" else "workspace-version"))
     for path in context["client_surfaces"]:
         kind = (
             "generated-binding-loader"

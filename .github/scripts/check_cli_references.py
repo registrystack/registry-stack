@@ -4,8 +4,8 @@
 Help text, refusals, scripts and documentation name commands for a person to
 run. When a command is renamed or removed, nothing else tells that text. This
 gate reads each command written in the places below and looks up its
-subcommands and long flags in `crates/registry-cli-docs/catalog.json`, which a
-test holds to the binaries' own Clap trees.
+subcommands and long flags in `crates/registry-cli-docs/catalog.json` and the
+two Flow workspace references. Tests hold these to the binaries' own Clap trees.
 
 It reads a command:
 
@@ -33,12 +33,13 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = "crates/registry-cli-docs/catalog.json"
+FLOW_REFERENCES = ("crates/registry-flow/cli-reference.json", "crates/registry-flow-host/cli-reference.json")
 RSTACK = "crates/registry-rstack/src/cli.rs"
 ALLOW = re.compile(r"cli-reference: allow \w")
 # These hold text about older releases, or test text that is wrong on purpose.
@@ -70,23 +71,43 @@ class Command:
         return flag in self.options or any(child.anywhere(flag) for child in self.subcommands.values())
 
 
-def read_command(entry: Mapping, inherited: Mapping[str, tuple[str, ...] | None] | None = None) -> Command:
+def read_command(entry: Mapping, inherited: Mapping[str, tuple[str, ...] | None] | None = None, *,
+                 inherit_options: bool = True) -> Command:
     options: dict[str, tuple[str, ...] | None] = {"--help": None, "--version": None, **(inherited or {})}
     for option in entry["options"]:
         values = tuple(option["possible_values"]) if "<" in option["display"] else None
         options |= {name: values for name in LONG.findall(option["display"])}
     command = Command(entry["invocation"], options, takes_arguments=bool(entry["arguments"]))
     for child in entry["subcommands"]:
-        command.subcommands[child["name"]] = read_command(child, options)
+        command.subcommands[child["name"]] = read_command(
+            child, options if inherit_options else None, inherit_options=inherit_options
+        )
     if command.subcommands:
         command.subcommands.setdefault("help", Command(f"{command.invocation} help", options, takes_arguments=True))
     return command
 
 
-def read_catalog(text: str, delegated: Mapping[str, str]) -> dict[str, Command]:
+def managed_flow(command: Command) -> Command:
+    # The launcher accepts --format on either side of the action and translates
+    # human to text. Keep the original command trees strict for native calls.
+    return replace(
+        command,
+        options={**command.options, "--format": ("human", "text", "json")},
+        subcommands={name: managed_flow(child) for name, child in command.subcommands.items()},
+    )
+
+
+def read_catalog(text: str, delegated: Mapping[str, str], companions: Iterable[Mapping] = ()) -> dict[str, Command]:
     catalog = {entry["name"]: read_command(entry) for entry in json.loads(text)["binaries"]}
+    for entry in companions:
+        catalog[entry["name"]] = read_command(entry, inherit_options=False)
     for product, tool in delegated.items():
         catalog["rstack"].subcommands[product] = catalog[tool]
+    # Only the launcher selects these companions.
+    if "flow" in delegated:
+        flow = catalog["flow"]
+        commands = {**flow.subcommands, "host": catalog["flow-host"], "runtime": catalog["flow-runtime"]}
+        catalog["rstack"].subcommands["flow"] = managed_flow(replace(flow, subcommands=commands))
     # Everything after `evidencectl runtime` goes to `evidence` as it stands.
     catalog["evidencectl"].subcommands["runtime"] = catalog["evidence"]
     return catalog
@@ -223,7 +244,8 @@ def violations(
 def main() -> int:
     launcher = (ROOT / RSTACK).read_text(encoding="utf-8")
     delegated = dict(DELEGATED.findall(launcher[launcher.index("fn product_help(") :].split("};", 1)[0]))
-    catalog = read_catalog((ROOT / CATALOG).read_text(encoding="utf-8"), delegated)
+    companions = [json.loads((ROOT / path).read_text(encoding="utf-8")) for path in FLOW_REFERENCES]
+    catalog = read_catalog((ROOT / CATALOG).read_text(encoding="utf-8"), delegated, companions)
     hidden = hidden_names(path.read_text(encoding="utf-8") for path in sorted((ROOT / "crates").glob("*/src/**/*.rs")))
     tracked = subprocess.run(
         ("git", "ls-files", "-z", "*.md", "*.mdx", "*.rs", "*.sh"), cwd=ROOT, check=True, capture_output=True, text=True
@@ -238,7 +260,7 @@ def main() -> int:
         print("written commands that no binary accepts:", file=sys.stderr)
         for violation in found:
             print(f"- {violation}", file=sys.stderr)
-        print(f"\nThe commands are listed in {CATALOG}. Correct the text, or mark a deliberate mention of a "
+        print(f"\nThe commands are listed in {CATALOG} and the Flow CLI references. Correct the text, or mark a deliberate mention of a "
               "removed command with `cli-reference: allow <reason>`.", file=sys.stderr)
         return 1
     print(f"every command written in {len(tracked) - 1} files exists in {len(catalog)} binaries")

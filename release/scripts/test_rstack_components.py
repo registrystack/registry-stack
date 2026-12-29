@@ -132,6 +132,29 @@ class ComponentManifestTests(unittest.TestCase):
             rstack_components.DISTRIBUTION_ONLY_BINARIES,
         )
 
+    def test_flow_requires_the_complete_native_component_from_the_pair_cutover(self):
+        previous = rstack_components.build_component_manifest("0.63.99", payloads("0.63.99"))
+        self.assertNotIn("flow", previous["components"])
+        current = payloads("0.64.0")
+        component = rstack_components.build_component_manifest("0.64.0", current)["components"]["flow"]
+        self.assertEqual(component["entrypoint"], "flow")
+        for platform in rstack_components.PLATFORMS:
+            selected = component["platforms"][platform]
+            self.assertEqual(
+                [asset["name"].split("-v")[0] for asset in selected["assets"]],
+                ["flow", "flow-host", "flow-runtime"],
+            )
+            self.assertTrue(selected["capabilities"]["runtime"])
+        with self.assertRaisesRegex(ValueError, "incomplete flow"):
+            rstack_components.build_component_manifest("0.64.0", [
+                row for row in current if row["name"] != "flow-host-v0.64.0-linux-amd64"
+            ])
+        with self.assertRaisesRegex(ValueError, "incomplete flow"):
+            rstack_components.build_component_manifest("0.64.0", [
+                row for row in current
+                if not (row["name"].startswith("flow-") and row["name"].endswith("-linux-arm64"))
+            ])
+
     def test_compact_is_installable_on_linux_amd64_from_its_first_release(self) -> None:
         before = rstack_components.build_component_manifest("0.60.0", payloads("0.60.0"))
         self.assertNotIn("compact", before["components"])

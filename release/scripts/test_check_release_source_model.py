@@ -196,6 +196,15 @@ class MonorepoSourceModelTest(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(name, result.stderr)
 
+    def test_requires_flow_workspaces(self) -> None:
+        for path in ("registry-flowctl/Cargo.toml", "registry-flow-host/Cargo.toml",
+                     "registry-flow/Cargo.toml", "registry-flow/Cargo.lock"):
+            with self.subTest(path=path), MonorepoFixture() as stack_root:
+                (stack_root / "crates" / path).unlink()
+                result = run_validator(stack_root)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(path, result.stderr)
+
     def test_requires_every_document_store_source_path(self) -> None:
         for path, name in (
             ("crates/registry-documents-core", "registry-documents core crate"),
@@ -435,6 +444,10 @@ class MonorepoFixture:
             (stack_root / crate_dir / ".keep").write_text("", encoding="utf-8")
         release_scripts = stack_root / "release" / "scripts"
         for source in (
+            "crates/registry-flowctl/Cargo.toml",
+            "crates/registry-flow-host/Cargo.toml",
+            "crates/registry-flow/Cargo.toml",
+            "crates/registry-flow/Cargo.lock",
             "products/documents/generated/runtime/runtime.schema.json",
             "products/documents/generated/registry-documents.openapi.json",
         ):

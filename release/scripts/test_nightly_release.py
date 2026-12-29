@@ -75,9 +75,10 @@ class NightlyTest(unittest.TestCase):
 
     def test_standard_roster_is_not_valid_on_an_earlier_base(self):
         tag = f"v0.63.0-nightly.20261228.{SHA}"
-        future = nightly.frozen_roster(nightly.V2_12_ROSTER_PROFILE, tag)
-        with self.assertRaisesRegex(nightly.NightlyError, "predates"):
-            nightly.validate_v2_roster(future, tag)
+        for profile in (nightly.V2_12_ROSTER_PROFILE, nightly.V2_13_ROSTER_PROFILE):
+            future = nightly.frozen_roster(profile, tag)
+            with self.subTest(profile=profile), self.assertRaisesRegex(nightly.NightlyError, "predates"):
+                nightly.validate_v2_roster(future, tag)
 
     def test_numbered_service_runtime_keeps_the_nightly_inventory_frozen(self):
         version = "0.61.0"
@@ -668,8 +669,36 @@ class NightlyTest(unittest.TestCase):
                     released, f"documents-{tag}-linux-amd64" in roster["payloads"]
                 )
                 if released:
-                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_12_ROSTER_PROFILE
+                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_13_ROSTER_PROFILE
                     self.assertEqual(profile, roster["profile"])
+
+    def test_flow_nightly_assembly_keeps_the_previous_profile_verifiable(self):
+        base = "0.64.0"
+        tag = f"v{base}-nightly.20261229.{SHA}"
+        earlier = nightly.frozen_roster(nightly.V2_12_ROSTER_PROFILE, tag)
+        self.assertEqual(earlier, nightly.validate_v2_roster(earlier, tag))
+        self.assertFalse(any(name.startswith("flow-") for name in earlier["payloads"]))
+        roster = nightly.current_roster(base, tag)
+        self.assertEqual(roster["profile"], "registry-stack.nightly-roster.v2.13")
+        self.assertEqual(roster["images"], earlier["images"])
+        self.assertEqual(roster["installers"], earlier["installers"])
+        self.assertEqual([p for p in roster["payloads"] if not p.startswith("flow-")], earlier["payloads"])
+        self.plan.write_text(json.dumps(self.record | {
+            "tag": tag, "base_version": base, "version": tag[1:], "roster": roster,
+        }))
+        directories, images = self.payload(base, tag)
+        output = self.root / "public"
+        nightly.assemble(self.plan, directories, images, output)
+        manifest = nightly.read_manifest(output / "nightly.json")
+        assets = {asset["name"] for asset in manifest["assets"]}
+        for binary in ("flow", "flow-host", "flow-runtime"):
+            self.assertNotIn(binary, manifest["images"])
+            for suffix in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz"):
+                self.assertIn(f"{binary}-{tag}-{suffix}", assets)
+        host = directories[1] / f"flow-host-{tag}-linux-arm64"
+        host.unlink()
+        with self.assertRaisesRegex(nightly.NightlyError, "binary roster"):
+            nightly.assemble(self.plan, directories, images, self.root / "missing")
 
     def test_retirement_keeps_earlier_nightlies_at_the_same_base_readable(self):
         tag = f"v0.63.0-nightly.20261225.{SHA}"

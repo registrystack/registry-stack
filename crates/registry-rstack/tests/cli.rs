@@ -271,6 +271,57 @@ fn retired_component_is_refused_before_installation_or_dispatch() {
 }
 
 #[test]
+fn native_text_format_is_local_to_flow() {
+    for format in [&["--format", "text"][..], &["--format=text"]] {
+        let help = run(&[&["flow", "check", "--help"][..], format].concat());
+        assert!(help.status.success(), "{help:?}");
+        assert!(String::from_utf8_lossy(&help.stdout).contains("rstack flow check"));
+
+        for args in [
+            [format, &["flow", "check", "--help"]].concat(),
+            [&["breg", "check", "--help"][..], format].concat(),
+            [
+                &["--install-root", "flow", "breg", "check", "--help"][..],
+                format,
+            ]
+            .concat(),
+        ] {
+            let output = run(&args);
+            assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("human or json"));
+        }
+    }
+}
+
+#[test]
+fn flow_help_uses_the_offline_authoring_catalogue() {
+    let output = run(&["flow", "check", "--help", "--format", "json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"]["invocation"], "rstack flow check");
+    let project = &report["command"]["arguments"][0]["description"];
+    assert!(
+        project.as_str().unwrap().contains("or flow.yaml"),
+        "{project}"
+    );
+    let format = report["command"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["display"] == "--format <FORMAT>")
+        .unwrap();
+    assert_eq!(
+        format["possible_values"],
+        serde_json::json!(["human", "json"])
+    );
+    let help = run(&["help", "flow"]);
+    assert!(help.status.success(), "{help:?}");
+    let text = String::from_utf8(help.stdout).unwrap();
+    assert!(text.contains("rstack flow host"), "{text}");
+    assert!(text.contains("rstack flow runtime"), "{text}");
+}
+
+#[test]
 fn documents_help_is_offline_and_names_the_operator_tool_actions() {
     let output = run(&["help", "documents", "--format", "json"]);
     assert!(output.status.success(), "{output:?}");
@@ -476,7 +527,10 @@ fn unselected_component_inventory_has_stable_detail_fields() {
     assert!(output.status.success(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let components = report["components"].as_array().unwrap();
-    assert_eq!(components.len(), 12);
+    assert_eq!(components.len(), 13);
+    assert!(components
+        .iter()
+        .any(|component| component["name"] == "flow"));
     assert!(components
         .iter()
         .any(|component| component["name"] == "session"));

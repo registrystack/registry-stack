@@ -7,19 +7,21 @@ The selector replaces PID 1 with one executable. A service can restart, scale
 or return to a previous pin without changing the others. Follow each product's
 replica, storage, migration, access and networking requirements.
 
-Until both images pass release review, keep using the product images. The
+Until both images pass release review, keep using available product images.
+Flow has no earlier product image. The
 numbered v0.61–v0.63 runtime is an optional four-product launcher with different
 arguments. Earlier releases and nightlies retain their original inventories.
 All individual product images remain available during this transition.
 
 ## Coverage and exceptions
 
-| Product image retained | Standard runtime arguments | Matching tools command |
+| Service | Standard runtime arguments | Matching tools command |
 | --- | --- | --- |
 | `breg` | `breg --runtime-config /run/breg/runtime.yaml --posture production` | `bregctl` |
 | `casework` | `casework --runtime-config /run/casework/runtime.yaml --posture production serve` | `caseworkctl` |
 | `documents` | `documents --runtime-config /run/documents/runtime.yaml serve` | `documentsctl` |
 | `evidence` | `evidence serve --runtime-config /run/evidence/runtime.yaml` | `evidencectl` for authoring, `evidence` for native operator commands |
+| Flow (shared images only) | `flow-host --posture production --installation /run/flow/installation.yaml --runtime /run/flow/runtime.yaml serve` | `flow` for offline checks, `flow-host` for installed products, `flow-runtime` for standalone projects |
 | `notifications` | `notifications --runtime-config /run/notifications/runtime.yaml serve` | `notificationsctl` |
 | `booking` | `booking --runtime-config /run/booking/runtime.yaml serve` | `bookingctl` |
 
@@ -47,8 +49,11 @@ nightly arm64 build stays unpublished ([#506](https://github.com/registrystack/r
 The pair uses the existing Debian 13 base without libssl. Other base changes
 remain separate ([#3643](https://github.com/registrystack/registry-stack/issues/3643)).
 Historical Coordinator, Mint and Relay releases keep their original images and
-commands. Flow requires development mode and loopback networking. It has no
-selection in either image.
+commands.
+
+For Flow, [approve an installation](#deploy-flow) before starting a worker.
+Use `flow-host` as the [single-product build](#build-one-product-without-rust)
+argument. Keep the matching tools digest for operator work.
 
 ## Use the four-product launcher through v0.63
 
@@ -175,6 +180,82 @@ It checks the application journey, migrations, independent restart and
 same-release native rollback on a sealed candidate. Also review isolation
 and denied connections on the target networks before rolling out.
 
+## Deploy Flow
+
+Use the two [verified image digests](#use-a-numbered-release) from the same
+release. Pull both images first. This example starts a reviewed package on a
+[fresh PostgreSQL 17 or later database](../crates/registry-flow/README.md#prepare-a-production-database).
+For an existing office, [follow the upgrade procedure](../crates/registry-flow/README.md#upgrading-an-installation)
+before migration. Stop all writers and retain the previous image digests.
+
+Set `FLOW_NETWORK` to a user-defined private network with routes to the database,
+owners and your TLS proxy. Set `FLOW_ALIAS` to a unique service name on that
+network. Configure the proxy to reach that name on the listener port.
+Restrict incoming connections to the proxy. To bind to
+`0.0.0.0` in the container, set `networkExposure: container-private` and
+`tlsTermination: operator-controlled-upstream` under `listener`.
+Use `verified-tls` for a remote database. A private CA in `caBundleRef`
+needs a writable directory for a temporary certificate file. The commands
+give each container a private memory-backed `/tmp` for UID 65532.
+
+Set `FLOW_DIR` to the absolute path of a directory with four subdirectories.
+Inside the container, root or UID 65532 must own the configuration and secret
+directories and their files. Give UID 65532 read access and directory search
+access. Remove group and other write permissions. For secret files use mode
+`0400` owned by UID 65532 or `0440` owned by root with group 65532.
+
+| Directory | Contents |
+| --- | --- |
+| `config/` | `installation.yaml`, `runtime.yaml`, service roles, approved package and bindings. Use absolute container paths under `/run/flow`. |
+| `worker/` | Serving secrets, including the runtime database login. Set the file provider root to `/run/flow-secrets`. |
+| `admin/` | The same secrets plus the migration login for `migrationUrlRef`. Mount this directory only for `migrate` and `apply`. |
+| `audit/` | Private persistent volume writable by UID 65532. Set `auditFile` to `/var/lib/flow-audit/flow.jsonl`. |
+
+In both YAML files, set `secretProviders.file.root` to `/run/flow-secrets`.
+When adapting an environment-based example, change the name as well as the
+provider. For example, replace `secret:env/FLOW_DATABASE_URL` with
+`secret:file/flow-database-url` and mount the file named `flow-database-url`
+in both secret directories. Put the separate `flow-migration-url` file only
+in `admin/`. Keep secret values out of the YAML files.
+
+Use Bash. Check both files offline. Then migrate and inspect the plan.
+
+```bash
+set -euo pipefail
+: "${FLOW_DIR:?}" "${FLOW_NETWORK:?}" "${FLOW_ALIAS:?}" "${TOOLS_IMAGE:?}" "${runtime_image:?}"
+flow_job=(docker run --rm --pull never --read-only
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=65532,gid=65532
+  --mount "type=bind,src=$FLOW_DIR/config,dst=/run/flow,readonly")
+host=(flow-host --posture production --installation /run/flow/installation.yaml)
+"${flow_job[@]}" --network none "$TOOLS_IMAGE" "${host[@]}" check
+"${flow_job[@]}" --network none "$TOOLS_IMAGE" flow-runtime --posture production --runtime /run/flow/runtime.yaml check
+host+=(--runtime /run/flow/runtime.yaml)
+flow_job+=(--network "$FLOW_NETWORK")
+admin=(--mount "type=bind,src=$FLOW_DIR/admin,dst=/run/flow-secrets,readonly")
+worker=(--mount "type=bind,src=$FLOW_DIR/worker,dst=/run/flow-secrets,readonly")
+audit=(--mount "type=bind,src=$FLOW_DIR/audit,dst=/var/lib/flow-audit")
+"${flow_job[@]}" "${admin[@]}" "$TOOLS_IMAGE" "${host[@]}" migrate
+"${flow_job[@]}" "${worker[@]}" "$TOOLS_IMAGE" "${host[@]}" plan
+```
+
+Check the package digest and bindings. Stop if `inventory.incompatible` lists
+any runs. After review, set `APPROVED_PLAN` to the approved `planDigest` and
+`OPERATOR` to the operator's identifier. In the same shell, record the
+approval and start the worker. Both commands need the same persistent audit
+volume. Only one writer can hold the audit file at a time.
+
+```bash
+: "${APPROVED_PLAN:?}" "${OPERATOR:?}"
+"${flow_job[@]}" "${admin[@]}" "${audit[@]}" "$TOOLS_IMAGE" "${host[@]}" apply \
+  --approved-plan "$APPROVED_PLAN" --operator "$OPERATOR"
+"${flow_job[@]}" --network-alias "$FLOW_ALIAS" "${worker[@]}" "${audit[@]}" "$runtime_image" "${host[@]}" serve
+```
+
+The worker runs in the foreground. From the permitted network, require
+HTTP 200 from `/ready` before admitting filings. Check the approval in the
+audit destination. For a standalone project without installed owners, use
+`flow-runtime` in the tools image or its native binary.
+
 ## Build one product without Rust
 
 On Linux amd64, use Python 3.11+, Docker and `crane` from the verification
@@ -227,7 +308,7 @@ selected products should change.
 The four-product launcher through v0.63 uses the isolated build group.
 From v0.64 the standard images require every product group. Check both
 selectors against the same staged bytes. The runtime verification derives
-and smokes all six single-product images.
+and smokes all seven single-product images.
 
 The following check exports a local OCI layout and refuses registry output.
 Run it from the root of a fresh, clean Linux amd64 checkout with no `dist`

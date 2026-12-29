@@ -275,6 +275,15 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
         gate.chmod(0o755)
         self.fake_bin = self.root / "fake-bin"
         self.fake_bin.mkdir()
+        flow_command = """#!/usr/bin/env python3
+import json, sys
+with open("flow.jsonl", "a") as log:
+    log.write(json.dumps(sys.argv) + "\\n")
+if sys.argv[1:] == ["--version"]:
+    print("{binary} {version}")
+elif "{binary}" != "flow" or sys.argv[1:] != ["check", "products/flow/examples/quote", "--deny-warnings"]:
+    sys.exit(2)
+"""
         cargo = self.fake_bin / "cargo"
         cargo.write_text(
             "#!/usr/bin/env python3\n"
@@ -295,6 +304,14 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             "    sys.exit(7)\n"
             "target = pathlib.Path('target/release')\n"
             "target.mkdir(parents=True, exist_ok=True)\n"
+            "version = os.environ['RELEASE_TAG'].removeprefix('v')\n"
+            "base = version.split('-nightly.', 1)[0]\n"
+            "for package, binary in [('registry-flowctl', 'flow'), "
+            "(f'registry-flow-host@{base}', 'flow-host'), (f'registry-flow@{base}', 'flow-runtime')]:\n"
+            "    if package in sys.argv:\n"
+            "        path = target / binary\n"
+            f"        path.write_text({flow_command!r}.format(binary=binary, version=version))\n"
+            "        path.chmod(0o755)\n"
             "for binary in ('registry-manifest', 'rstack', 'relay', 'relayctl', 'evidence', "
             "'evidencectl', 'evidence-oid4vci', 'discovery', 'discoveryctl', 'breg', 'bregctl', "
             "'breg-mcp', 'breg-review', 'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
@@ -494,6 +511,9 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
     def test_standard_runtime_and_tools_use_one_image_only_selector(self) -> None:
         for nightly in (None, f"v0.64.0-nightly.20261201.{'1' * 40}"):
             for group in ("all", "core"):
+                tag = nightly or "v0.64.0"
+                flow_log = self.root / "flow.jsonl"
+                flow_log.unlink(missing_ok=True)
                 result, calls = self.run_payload(version="0.64.0", group=group, nightly_tag=nightly)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(any("registry-service-runtime" in call["args"] for call in calls))
@@ -502,6 +522,18 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
                                  (staged / "registry-service-tools").read_bytes())
                 for name in ("documents", "documentsctl", "evidence", "evidencectl"):
                     self.assertTrue((staged / name).is_file(), name)
+                expected = [
+                    ["dist/image-bin/flow", "check", "products/flow/examples/quote", "--deny-warnings"]
+                ]
+                for binary in ("flow", "flow-host", "flow-runtime"):
+                    asset = Path(f"dist/bin/{binary}-{tag}-linux-amd64")
+                    self.assertEqual(
+                        (staged / binary).read_bytes(), (self.root / asset).read_bytes()
+                    )
+                    expected.append([str(asset), "--version"])
+                self.assertCountEqual(
+                    [json.loads(line) for line in flow_log.read_text().splitlines()], expected
+                )
                 selectors = list((self.root / "dist/bin").glob("registry-service-*"))
                 self.assertEqual(len(selectors), int(group == "core"))
         result, _ = self.run_payload(version="0.64.0", group="service-runtime")

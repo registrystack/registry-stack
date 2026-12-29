@@ -180,6 +180,8 @@ def manifest(version: str, release_id: str, source_ref: str, status: str) -> dic
         inventory += ("coordinator", "coordinatorctl")
     if REGISTRY_RELEASE.release_roster.adapter_in_release(version_tuple):
         inventory += ("adapter", "adapterctl")
+    if version_tuple >= (0, 64, 0):
+        inventory += ("flow", "flow-host", "flow-runtime")
     if REGISTRY_RELEASE.release_roster.documents_in_release(version_tuple):
         inventory += ("documents", "documentsctl")
     if REGISTRY_RELEASE.release_roster.rstack_in_release(version_tuple):
@@ -297,6 +299,12 @@ version = "1.1.0"
 
 ''',
         )
+        packages = ""
+        for name in ("registry-flow", "registry-flow-host"):
+            package = f'[package]\nname = "{name}"\nversion = "1.1.0"\n'
+            write(root / "crates" / name / "Cargo.toml", package)
+            packages += package.replace("[package]", "[[package]]")
+        write(root / "crates/registry-flow/Cargo.lock", packages)
         write_yaml(
             root / "release/manifests/registry-stack-beta-7.yaml",
             manifest("1.0.0", "beta-7", self.candidate, "released"),
@@ -902,6 +910,9 @@ class RegistryReleasePlanTest(unittest.TestCase):
             {change["path"] for change in plan["changes"]},
         )
         for required_surface in (
+            "crates/registry-flow/Cargo.toml",
+            "crates/registry-flow-host/Cargo.toml",
+            "crates/registry-flow/Cargo.lock",
             "crates/registry-discovery-client-node/package.json",
             "crates/registry-discovery-client-node/index.js",
             "crates/registry-discovery-client-py/pyproject.toml",
@@ -952,6 +963,40 @@ class RegistryReleasePlanTest(unittest.TestCase):
         with_generated = self.prepare()
         self.assertEqual(0, with_generated.returncode, with_generated.stderr)
         self.assertEqual(without_generated.stdout, with_generated.stdout)
+
+    def test_flow_manifest_inventory_rejects_missing_and_premature_assets(self):
+        for version in ("0.63.99", "0.64.0"):
+            artifacts = manifest(version, "beta-fixture", f"v{version}", "candidate")["artifacts"]
+            self.assertEqual([], REGISTRY_RELEASE.artifact_inventory_errors(version, artifacts))
+            for name in ("flow", "flow-host", "flow-runtime"):
+                changed = dict(artifacts)
+                if version == "0.64.0":
+                    del changed[name]
+                else:
+                    changed[name] = version
+                self.assertIn(name, " ".join(REGISTRY_RELEASE.artifact_inventory_errors(version, changed)))
+
+    def test_flow_workspace_rejects_stale_package_or_lock(self):
+        for relative in ("registry-flow/Cargo.toml", "registry-flow-host/Cargo.toml", "registry-flow/Cargo.lock"):
+            with self.subTest(relative=relative):
+                path = self.repo.root / "crates" / relative
+                original = path.read_text()
+                path.write_text(original.replace("1.1.0", "1.0.0", 1))
+                with self.assertRaisesRegex(REGISTRY_RELEASE.ReleasePlanError, relative):
+                    REGISTRY_RELEASE.validate_workspace_versions(self.repo.root, "1.1.0")
+                path.write_text(original)
+
+    def test_flow_lock_requires_both_packages_and_only_matching_path_versions(self):
+        lock = self.repo.root / "crates/registry-flow/Cargo.lock"
+        original = lock.read_text()
+        for contents in (
+            original.replace("registry-flow-host", "registry-flow"),
+            original + '[[package]]\nname = "registry-flow-core"\nversion = "1.0.0"\n',
+            'package = "invalid"',
+        ):
+            lock.write_text(contents)
+            with self.assertRaisesRegex(REGISTRY_RELEASE.ReleasePlanError, "registry-flow/Cargo.lock"):
+                REGISTRY_RELEASE.validate_workspace_versions(self.repo.root, "1.1.0")
 
     def test_prepare_requires_release_docs_metadata(self) -> None:
         data_dir = self.repo.root / "docs/site/src/data"

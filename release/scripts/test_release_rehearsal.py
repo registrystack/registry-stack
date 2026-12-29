@@ -483,7 +483,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         )
         prefix = canonical_cache["with"]["restore-keys"].strip()
         self.assertEqual(
-            canonical_cache["with"]["key"], prefix + "${{ hashFiles('Cargo.lock') }}"
+            canonical_cache["with"]["key"], prefix + "${{ hashFiles('Cargo.lock', 'crates/registry-flow/Cargo.lock') }}"
         )
         self.assertNotIn("Cargo.lock", prefix)
         self.assertIn("${{ matrix.group }}", prefix)

@@ -304,13 +304,13 @@ HTTP_PROBE_DOCKERFILES = {
     Path("release/docker/Dockerfile.registry-service-runtime-standard"): {
         "binary": "registry-service-runtime",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]',
-        "commands": ("breg", "casework", "documents", "evidence", "notifications", "booking"),
+        "commands": ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking"),
     },
     Path("release/docker/Dockerfile.registry-service-tools"): {
         "binary": "registry-service-tools",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-tools"]',
         "commands": ("bregctl", "caseworkctl", "documentsctl", "evidencectl", "notificationsctl",
-                     "bookingctl", "evidence"),
+                     "bookingctl", "evidence", "flow", "flow-host", "flow-runtime"),
     },
     # The deployment must supply service.yaml and one runtime file per product.
     Path("release/docker/Dockerfile.registry-compact"): {

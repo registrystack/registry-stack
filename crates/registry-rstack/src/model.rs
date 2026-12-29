@@ -145,6 +145,19 @@ impl ComponentManifest {
                 if !names.contains(&entrypoint) {
                     return Err(format!("component {name} lacks entrypoint {entrypoint}"));
                 }
+                // The launcher dispatches both companions directly. Never select a
+                // partial Flow installation, even when the checker is present.
+                if name == "flow" {
+                    if component.entrypoint != "flow" {
+                        return Err("component flow requires the flow entrypoint".into());
+                    }
+                    for binary in ["flow-host", "flow-runtime"] {
+                        let asset = asset_name(binary, &self.release, platform);
+                        if !names.contains(&asset) {
+                            return Err(format!("component flow lacks {asset}"));
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -199,10 +212,16 @@ impl ComponentManifest {
         selected: &mut BTreeSet<String>,
         visiting: &mut BTreeSet<String>,
     ) -> Result<(), String> {
-        let component = self
-            .components
-            .get(name)
-            .ok_or_else(|| format!("unknown component {name}"))?;
+        let component = self.components.get(name).ok_or_else(|| {
+            if name == "flow" {
+                format!(
+                    "component flow is unavailable on {platform} in {}. Select a release that includes Flow.",
+                    self.release
+                )
+            } else {
+                format!("unknown component {name}")
+            }
+        })?;
         if !component.platforms.contains_key(platform) {
             return Err(format!("component {name} is unavailable on {platform}"));
         }

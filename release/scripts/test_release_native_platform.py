@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -176,12 +177,16 @@ with log.open("a") as handle:
 if os.environ.get("FAKE_CARGO_FAIL_CALL") == str(len(calls) + 1):
     raise SystemExit(42)
 target = args[args.index("--target") + 1]
-output = Path(os.environ["CARGO_TARGET_DIR"]) / target / "release"
+target_dir = args[args.index("--target-dir") + 1] if "--target-dir" in args else os.environ["CARGO_TARGET_DIR"]
+output = Path(target_dir) / target / "release"
 output.mkdir(parents=True, exist_ok=True)
 if archive_release:
-    artifacts = output / "build/aws-lc-fips-sys-fixture/out/build/artifacts"
+    # The two lockfiles can produce different libraries with the same install name.
+    workspace = "flow" if "--manifest-path" in args else "root"
+    build_dir = Path(os.environ.get("CARGO_BUILD_BUILD_DIR", target_dir)) / target / "release"
+    artifacts = build_dir / f"build/aws-lc-fips-sys-{workspace}/out/build/artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
-    (artifacts / "libaws_lc_fips_0_14_2_crypto.dylib").write_text("fixture dylib\\n")
+    (artifacts / "libaws_lc_fips_0_14_2_crypto.dylib").write_text(workspace)
 packages = [args[index + 1] for index, value in enumerate(args) if value == "-p"]
 binaries = {
     "registry-relayctl": "relayctl",
@@ -337,6 +342,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             {
                 "CARGO": str(self.fake_cargo),
                 "CARGO_TARGET_DIR": str(target),
+                "CARGO_BUILD_BUILD_DIR": str(target),
                 "FAKE_CARGO_LOG": str(log),
                 "FAKE_BINARY_SMOKE_LOG": str(self.root / f"{stem}-smoke.log"),
                 "FAKE_VERSION": version,
@@ -385,6 +391,11 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 "registry-session",
                 "adapter",
                 "adapterctl",
+                "documents",
+                "documentsctl",
+                "evidence-oid4vp",
+                "flow-host",
+                "flow-runtime",
             ]
             if missing_fips_binary is not None:
                 fips_binaries.remove(missing_fips_binary)
@@ -578,6 +589,30 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             self.assertFalse(any("registry-session" in call for call in calls))
             paths = [path.name for path in (output / "platform").iterdir()]
             self.assertCountEqual(paths, MODULE.rosters(version, nightly_tag)["core"])
+
+    def test_flow_release_profile_matches_the_platform(self):
+        platform = tomllib.loads((ROOT / "Cargo.toml").read_text())["profile"]["release"]
+        flow = tomllib.loads((ROOT / "crates/registry-flow/Cargo.toml").read_text())
+        self.assertEqual(flow.get("profile", {}).get("release"), platform)
+
+    def test_flow_nightly_relocates_checker_and_both_fips_bundles(self):
+        tag = f"v0.64.0-nightly.20261229.{SOURCE_SHA}"
+        result, output, calls = self.build("core", version="0.64.0", nightly_tag=tag)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            [path.name for path in (output / "platform").iterdir()],
+            MODULE.rosters("0.64.0", tag)["core"],
+        )
+        for binary in ("flow", "flow-runtime", "flow-host"):
+            call, = [args for args in calls if binary in args]
+            self.assertIn("--locked", call)
+            self.assertEqual("--manifest-path" in call, binary != "flow")
+            asset = f"{binary}-{tag}-macos-arm64"
+            with tarfile.open(output / "platform" / (asset + ".tar.gz")) as archive:
+                libraries = [] if binary == "flow" else ["libaws_lc_fips_0_14_2_crypto.dylib"]
+                self.assertEqual(archive.getnames(), [asset, *libraries, "THIRD_PARTY_NOTICES"])
+                for library in libraries:
+                    self.assertEqual(archive.extractfile(library).read(), b"flow")
 
     def test_v0_44_core_bundles_and_launches_every_additional_native_binary(self):
         result, output, calls = self.build("core", version="0.44.0")

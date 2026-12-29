@@ -14,6 +14,7 @@ const PRODUCTS: &[&str] = &[
     "casework",
     "documents",
     "evidence",
+    "flow-host",
     "notifications",
     "booking",
 ];
@@ -25,6 +26,9 @@ const TOOLS: &[&str] = &[
     "notificationsctl",
     "bookingctl",
     "evidence",
+    "flow",
+    "flow-host",
+    "flow-runtime",
 ];
 
 fn main() -> ExitCode {

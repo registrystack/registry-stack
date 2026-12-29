@@ -4047,6 +4047,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"adapter": version, "adapterctl": version})
             if module.release_roster.documents_in_release(version_tuple):
                 inventory.update({"documents": version, "documentsctl": version})
+            if version_tuple >= (0, 64, 0):
+                inventory.update({"flow": version, "flow-host": version, "flow-runtime": version})
             if module.release_roster.rstack_in_release(version_tuple):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if module.release_roster.language_server_in_release(version_tuple):
@@ -4209,6 +4211,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"adapter": version, "adapterctl": version})
             if roster.documents_in_release(version_tuple):
                 inventory.update({"documents": version, "documentsctl": version})
+            if version_tuple >= (0, 64, 0):
+                inventory.update({"flow": version, "flow-host": version, "flow-runtime": version})
             if roster.rstack_in_release(version_tuple):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if roster.language_server_in_release(version_tuple):
@@ -4410,6 +4414,8 @@ class RegistryReleaseTest(TestCase):
                         current.update({"adapter": version, "adapterctl": version})
                     if module.release_roster.documents_in_release(version_tuple):
                         current.update({"documents": version, "documentsctl": version})
+                    if version_tuple >= (0, 64, 0):
+                        current.update({"flow": version, "flow-host": version, "flow-runtime": version})
                     if module.release_roster.rstack_in_release(version_tuple):
                         current.update({"rstack": version, "rstack-installer": version})
                     if module.release_roster.language_server_in_release(version_tuple):
@@ -7012,6 +7018,8 @@ def write_manifest(
     if load_release_roster().documents_in_release(version_tuple):
         artifacts["documents"] = version
         artifacts["documentsctl"] = version
+    if version_tuple >= (0, 64, 0):
+        artifacts.update({"flow": version, "flow-host": version, "flow-runtime": version})
     if load_release_roster().rstack_in_release(version_tuple):
         artifacts["rstack"] = version
         artifacts["rstack-installer"] = version

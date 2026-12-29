@@ -48,6 +48,12 @@ PRODUCTS = {
         "optional": ("evidence-oid4vci", "evidence-oid4vp"),
         "runtime": "evidence",
     },
+    "flow": {
+        "entrypoint": "flow",
+        "baseline": release_roster.FLOW_BINARIES,
+        "optional": (),
+        "runtime": "flow-host",
+    },
     "manifest": {
         "entrypoint": "registry-manifest",
         "baseline": ("registry-manifest",),
@@ -200,6 +206,8 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
     for name, spec in products_for_version(parsed_version).items():
         if name == "coordinator" and not release_roster.coordinator_binaries_in_release(parsed_version):
             continue
+        if name == "flow" and not release_roster.standard_service_images(parsed_version):
+            continue
         baseline = spec["baseline"]
         optional = tuple(
             binary
@@ -213,7 +221,7 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
         supported: dict[str, dict[str, Any]] = {}
         for platform, published in binaries.items():
             present = group & published.keys()
-            if not present:
+            if not present and name != "flow":
                 continue
             missing = set(baseline) - published.keys()
             if missing:

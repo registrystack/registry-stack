@@ -20,18 +20,20 @@ rstack evidence check --help
 ```
 
 The first command installs the launcher alone. Pass component names to the
-installer, or use `--all`, to install them during bootstrap. The installable
-product names are `breg`, `casework`, `discovery`, `evidence`, `manifest`,
-`notifications`, `document-generation`, `booking`, and `adapter`, subject to
-availability in the exact release and platform. A selection that mixes available and
+installer, or use `--all`, to install them during bootstrap. Check the
+[component list](../../docs/site/src/content/docs/operate/advanced/check-a-release.mdx#2-download-the-files)
+and confirm availability for your release and platform with
+`rstack components list`. A selection that mixes available and
 unavailable products fails as a whole. A component's release payload includes
 its required runtime and companion files, with a capability inventory in the
 release manifest.
 
 Coordinator is retired. Keep existing cases on the original installation.
-New Flow projects start separately. Flow is a single-office development
-preview built from source. It cannot resume Coordinator cases, and there is
-no supported migration.
+Registry Flow cannot resume Coordinator cases. There is no supported migration.
+For new projects, [build Flow from source](../../products/flow/README.md#check-a-project-offline)
+through v0.63.0. The planned v0.64.0 component adds `rstack install flow`.
+Use `rstack flow` for offline checks, `rstack flow host` for connected
+procedures and `rstack flow runtime` for standalone procedures.
 
 The defaults are `~/.local/bin` for the public `rstack` link and
 `~/.local/lib/registrystack` for generations. Use `--bin-dir` and

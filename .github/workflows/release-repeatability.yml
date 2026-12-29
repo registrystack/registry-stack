@@ -202,6 +202,9 @@ jobs:
               "adapterctl": "adapterctl",
               "documents": "documents",
               "documentsctl": "documentsctl",
+              "flow": "flow",
+              "flow-host": "flow-host",
+              "flow-runtime": "flow-runtime",
           }
           # Historical repeatability still compares the immutable Relay bytes,
           # while current manifests cannot reintroduce them.
