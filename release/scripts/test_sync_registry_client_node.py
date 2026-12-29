@@ -203,14 +203,14 @@ class SyncRegistryClientNodeLicenceTest(unittest.TestCase):
         self.assertTrue(shipped == self.licence, CASEWORK_PYTHON_LICENCE)
 
     def test_the_notifications_binding_licences_are_gated(self) -> None:
-        # Both Messaging bindings compare their licence copies with the root
+        # Both Notifications bindings compare their licence copies with the root
         # LICENSE in their own checks, so the same gate holds them.
         for licence in NOTIFICATIONS_LICENCES:
             with self.subTest(licence=licence):
                 self.assertIn(licence, self.gated)
 
     def test_the_booking_binding_licences_are_gated(self) -> None:
-        # Both Scheduling bindings compare their licence copies with the root
+        # Both Booking bindings compare their licence copies with the root
         # LICENSE in their own checks, so the same gate holds them.
         for licence in BOOKING_LICENCES:
             with self.subTest(licence=licence):
