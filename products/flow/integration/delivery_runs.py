@@ -460,7 +460,8 @@ def configuration(service, root, env, journey, existing):
         if alias == "intake":
             continue
         product, _, actor, profile = ROLE[alias]
-        profiles[product] = [profile]
+        # Flow authorises the pinned provider. The local product selects its endpoint and audience.
+        profiles[provider_id.partition(".")[0]] = [profile]
         grants = {}
         for op, contracts in journey.providers[alias].items():
             name = alias.upper() + "_" + op.upper() + "_TOKEN"

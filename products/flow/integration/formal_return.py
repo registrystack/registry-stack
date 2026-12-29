@@ -339,7 +339,7 @@ def configure(owners, sms, project, env, pin, record):
     env["OUTBOX_TOKEN"] = sms.token("notifications-case-system")["Authorization"].split(" ", 1)[1]
     grant = dict(hosted.grant("case-notices", office.WORKER, "OUTBOX_TOKEN"),
                  variants=[dict(settings=NOTICE, delivery=binding)])
-    roles[office.WORKER]["accessProfiles"]["notifications"] = ["case-notices"]
+    roles[office.WORKER]["accessProfiles"]["outbox"] = ["case-notices"]
     config["providers"]["outbox"] = dict(
         provider="messaging.licensing", expectedDigest=delivery.digest(raw), contractRef="secret:env/OUTBOX_EXPORT",
         endpoint=sms.origins["notifications"], audience=read(sms.source / "dev.yaml")["audiences"]["notifications"],
